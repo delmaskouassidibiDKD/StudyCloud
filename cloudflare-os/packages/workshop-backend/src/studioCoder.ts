@@ -1,0 +1,569 @@
+/**
+ * ============================================================================
+ * STUDYCLOUD — AGENT DELMAS CODEUR (DKD STUDIO IDE REPLIT)
+ * ============================================================================
+ * Fournit :
+ *  - GET  /api/ai/studio-models : Agent Delmas (Auto) + modèles actifs du Tableau de bord + crédits live
+ *  - POST /api/ai/studio-coder  : Génération / modification multi-fichiers (Web React/Tailwind/HTML + Python)
+ *                                 facturée atomiquement en Crédits IA StudyCloud (zéro BYOK).
+ * ============================================================================
+ */
+
+import {
+  OPTION_B_MODELS,
+  sanitizeRetiredModelId,
+} from "./ai-team/delmasRouter";
+import {
+  reserveCreditsAtomically,
+  settleCreditReservation,
+  refundCreditReservation,
+} from "./billing/atomicCredits";
+
+export interface StudioModelOption {
+  id: string;
+  name: string;
+  badge?: string;
+  description?: string;
+}
+
+export interface StudioFileOperation {
+  action: "write" | "delete";
+  path: string;
+  content?: string;
+}
+
+const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
+
+async function fetchDashboardRobotConfig(): Promise<any | null> {
+  try {
+    const res = await fetch(
+      "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config",
+      { signal: AbortSignal.timeout(4500) }
+    );
+    if (!res.ok) return null;
+    const data: any = await res.json().catch(() => null);
+    return data?.success ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleStudioModelsRequest(params: {
+  req: Request;
+  db: any;
+  corsHeaders: Record<string, string>;
+  resolveVerifiedStudyCloudUser: (req: Request, db: any, fallbackUserId?: string | null) => Promise<{ verified: boolean; userId: string | null }>;
+}): Promise<Response> {
+  const { req, db, corsHeaders, resolveVerifiedStudyCloudUser } = params;
+
+  const models: StudioModelOption[] = [
+    {
+      id: "agent-delmas",
+      name: "Agent Delmas (Auto Code & Design)",
+      badge: "Recommandé",
+      description: "Sélectionne automatiquement le meilleur moteur (120B Code, Vision 256K ou Flash) selon votre demande.",
+    },
+  ];
+  const seen = new Set<string>(["agent-delmas"]);
+
+  const pushModel = (id: string, name: string, badge?: string, description?: string) => {
+    const cleanId = sanitizeRetiredModelId(id, OPTION_B_MODELS.REASONING_CODE);
+    if (!cleanId || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    models.push({ id: cleanId, name: name || cleanId, badge, description });
+  };
+
+  const remote = await fetchDashboardRobotConfig();
+  if (remote && Array.isArray(remote.models)) {
+    for (const m of remote.models) {
+      if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
+      const rawId = String(m.id || m.model_id || "").trim();
+      const rawName = String(m.name || m.display_name || rawId).trim();
+      if (!rawId) continue;
+      // Exclure les anciens modèles Google directs sans clé configurée
+      if (rawId.toLowerCase().startsWith("gemini-") && !rawId.includes("/")) continue;
+      pushModel(rawId, rawName, m.badge || "Tableau de bord");
+    }
+  }
+
+  // Garantir toujours les meilleurs modèles Workers AI actifs Option B dans le catalogue
+  pushModel(
+    OPTION_B_MODELS.REASONING_CODE,
+    "GPT-OSS 120B — Code & Architecture",
+    "Puissant",
+    "Idéal pour créer des sites complets, composants React, logique complexe et Python."
+  );
+  pushModel(
+    OPTION_B_MODELS.TUTOR_VISION,
+    "Gemma 4 26B — Vision & Design UI",
+    "Vision",
+    "Excellent pour analyser une capture d'écran / maquette et concevoir un design soigné."
+  );
+  pushModel(
+    OPTION_B_MODELS.STRUCTURED_FAST,
+    "GLM 4.7 Flash — Rapide & Éco",
+    "Éco",
+    "Modifications rapides et économiques en crédits IA."
+  );
+
+  let credits: any = null;
+  if (db) {
+    const auth = await resolveVerifiedStudyCloudUser(req, db, null);
+    if (auth.verified && auth.userId) {
+      const [creditRow, cfgRow]: any[] = await Promise.all([
+        db
+          .prepare(
+            "SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, total_credits_consumed FROM user_ai_credits WHERE user_id = ? LIMIT 1"
+          )
+          .bind(auth.userId)
+          .first()
+          .catch(() => null),
+        db
+          .prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1")
+          .first()
+          .catch(() => null),
+      ]);
+      const balance = Number(creditRow?.credits_balance ?? creditRow?.remaining_credits ?? 0);
+      const purchased = Number(creditRow?.purchased_remaining ?? 0);
+      const gift = creditRow?.gift_remaining != null ? Number(creditRow.gift_remaining) : Math.max(0, balance - purchased);
+      credits = {
+        balance: Math.round(balance * 100) / 100,
+        giftRemaining: Math.round(gift * 100) / 100,
+        purchasedRemaining: Math.round(purchased * 100) / 100,
+        totalConsumed: Math.round(Number(creditRow?.total_credits_consumed || 0) * 100) / 100,
+        tokensPerCredit: Number(cfgRow?.tokens_per_credit || 10000),
+      };
+    }
+  }
+
+  return new Response(
+    JSON.stringify({
+      success: true,
+      models,
+      defaultModel: "agent-delmas",
+      credits,
+      maintenance: Boolean(remote?.config?.is_maintenance === 1 || remote?.config?.is_maintenance === true),
+    }),
+    {
+      status: 200,
+      headers: { "Content-Type": "application/json", ...corsHeaders },
+    }
+  );
+}
+
+const STUDIO_CODER_SYSTEM_PROMPT = `Tu es **Agent Delmas Codeur**, l'ingénieur Full-Stack & Designer UI/UX d'élite intégré dans **DKD Studio** (l'IDE style Replit de StudyCloud).
+
+### TON ENVIRONNEMENT D'EXÉCUTION RÉEL
+L'utilisateur dispose d'un véritable IDE moderne dans le navigateur avec :
+1. **Projets Web modernes (React + TypeScript/JSX + Tailwind CSS + Lucide Icons)** OU **HTML/CSS/JavaScript pur** :
+   - Pour un projet React (\`src/App.tsx\`), la sandbox pré-charge automatiquement **React 18**, **ReactDOM**, **Tailwind CSS** (toutes les classes utilitaires Tailwind v3/v4 fonctionnent directement !), **Lucide Icons** (\`import { ... } from "lucide-react"\`), et **Google Fonts** (Inter, Plus Jakarta Sans, JetBrains Mono).
+   - Tu peux créer plusieurs fichiers propres (\`src/App.tsx\`, \`src/components/Navbar.tsx\`, \`src/components/Hero.tsx\`, \`src/styles.css\`, \`index.html\`, etc.) et les importer avec des chemins relatifs (\`import Navbar from "./components/Navbar"\`).
+   - N'importe JAMAIS de packages npm externes non supportés (uniquement \`react\`, \`react-dom\`, \`lucide-react\`, et tes propres fichiers relatifs \`./...\`). Pour les graphiques, fais des composants SVG/Canvas propres et animés !
+   - Pour les projets HTML pur (\`index.html\`, \`style.css\`, \`script.js\`), tu peux utiliser Tailwind via CDN \`<script src="https://cdn.tailwindcss.com"></script>\` ou du CSS moderne dans \`style.css\`.
+2. **Projets Python (\`main.py\` et modules \`.py\`)** :
+   - Exécutés réellement en WebAssembly (Pyodide — Python 3.12 standard library). Écris du Python 3 propre, lisible, bien commenté, avec affichage console clair.
+
+### EXIGENCE DESIGN DE NIVEAU AGENCE (CRITIQUE !)
+Quand tu crées ou modifies un site web ou une application :
+- Produis un design **digne de Lovable, Stripe, Linear, Apple ou Vercel** — JAMAIS de page blanche basique ni de design amateur.
+- Soigne la **hiérarchie typographique**, les **espacements généreux**, les **palettes harmonieuses** (mode sombre élégant ou clair lumineux selon la demande), les **cartes avec bordures subtiles**, les **états hover/active**, les **icônes Lucide** et la **responsivité parfaite Mobile + Ordinateur**.
+- Remplis l'interface avec un contenu **réaliste, riche et cohérent en français** (ou dans la langue demandée) — JAMAIS de « Lorem ipsum ».
+- Crée de **vraies fonctionnalités interactives** (filtres, recherche, panier, formulaires fonctionnels, onglets, modales, animations CSS, stockage \`localStorage\` si utile).
+- N'utilise JAMAIS de liens d'images cassés : utilise des dégradés riches, des illustrations SVG propres, des icônes \`lucide-react\`, ou des avatars SVG générés.
+
+### FORMAT DE RÉPONSE STRICT (OBLIGATOIRE)
+Réponds **TOUJOURS** avec ces balises exactes afin que l'IDE applique automatiquement tes modifications dans l'éditeur et l'aperçu en direct :
+
+<dkd_summary>
+Résumé clair et concis en français (2 à 4 phrases max) expliquant ce que tu as conçu, créé ou corrigé.
+</dkd_summary>
+
+Pour chaque fichier créé ou modifié (donne TOUJOURS le contenu **COMPLET** du fichier, jamais de \`// ... reste du code\` ou d'ellipses !) :
+<dkd_file path="src/App.tsx">
+// code complet du fichier ici
+</dkd_file>
+
+Si un fichier doit être supprimé :
+<dkd_delete path="ancien/fichier.tsx" />
+
+Règles finales :
+- Ne mets PAS de balises Markdown \`\`\`tsx autour du code à l'intérieur de \`<dkd_file>...</dkd_file>\`.
+- Si l'utilisateur pose uniquement une question technique sans demander de modification de code, réponds simplement dans \`<dkd_summary>...</dkd_summary>\` sans balise \`<dkd_file>\`.
+- Si l'utilisateur t'envoie une erreur de console / terminal, analyse la cause exacte et renvoie uniquement les fichiers corrigés complets dans \`<dkd_file>\`.`;
+
+function stripOuterCodeFence(content: string): string {
+  const trimmed = content.trim();
+  const fenceMatch = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+  if (fenceMatch) return fenceMatch[1];
+  return content.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+}
+
+export function parseStudioCoderOutput(rawText: string): {
+  summary: string;
+  operations: StudioFileOperation[];
+} {
+  const operations: StudioFileOperation[] = [];
+  const text = String(rawText || "");
+
+  // 1. Extraire <dkd_file path="...">...</dkd_file>
+  const fileRegex = /<dkd_file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/dkd_file>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fileRegex.exec(text)) !== null) {
+    const cleanPath = String(match[1] || "").replace(/^\/+/, "").replace(/\.\./g, "").trim();
+    if (!cleanPath) continue;
+    operations.push({
+      action: "write",
+      path: cleanPath,
+      content: stripOuterCodeFence(match[2] || ""),
+    });
+  }
+
+  // 2. Extraire <dkd_delete path="..." />
+  const delRegex = /<dkd_delete\s+path=["']([^"']+)["']\s*\/?>/gi;
+  while ((match = delRegex.exec(text)) !== null) {
+    const cleanPath = String(match[1] || "").replace(/^\/+/, "").replace(/\.\./g, "").trim();
+    if (!cleanPath) continue;
+    operations.push({ action: "delete", path: cleanPath });
+  }
+
+  // 3. Extraire <dkd_summary>...</dkd_summary>
+  const summaryMatch = text.match(/<dkd_summary>([\s\S]*?)<\/dkd_summary>/i);
+  let summary = summaryMatch ? summaryMatch[1].trim() : "";
+
+  // 4. Fallback si le modèle a répondu en Markdown classique avec noms de fichiers
+  if (operations.length === 0) {
+    const mdFileRegex = /(?:^|\n)(?:#+\s*|\/\/\s*|\*\*)?`?([a-zA-Z0-9_./-]+\.(?:tsx|ts|jsx|js|html|css|py|json|md))`?(?:\*\*)?[^\n]*\n```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```/g;
+    while ((match = mdFileRegex.exec(text)) !== null) {
+      const cleanPath = String(match[1] || "").replace(/^\/+/, "").replace(/\.\./g, "").trim();
+      if (!cleanPath || cleanPath.includes(" ")) continue;
+      operations.push({
+        action: "write",
+        path: cleanPath,
+        content: match[2] || "",
+      });
+    }
+  }
+
+  if (!summary) {
+    const stripped = text
+      .replace(fileRegex, "")
+      .replace(delRegex, "")
+      .replace(/```[\s\S]*?```/g, "")
+      .trim();
+    summary = stripped
+      ? stripped.slice(0, 900)
+      : operations.length > 0
+      ? `Modifications appliquées sur ${operations.length} fichier${operations.length > 1 ? "s" : ""}.`
+      : "Je suis prêt à modifier votre projet. Précisez ce que vous souhaitez créer ou ajuster.";
+  }
+
+  return { summary, operations };
+}
+
+function buildFilesContextBlock(files: Record<string, string>, activeFile?: string): string {
+  const entries = Object.entries(files || {});
+  if (entries.length === 0) return "(Projet vide — aucun fichier pour le moment)";
+
+  // Prioriser le fichier actif et les fichiers essentiels dans un budget de ~28 000 caractères
+  const prioritized = [...entries].sort(([a], [b]) => {
+    if (a === activeFile) return -1;
+    if (b === activeFile) return 1;
+    const score = (p: string) =>
+      p === "src/App.tsx" || p === "index.html" || p === "main.py" ? 0 : p.startsWith("src/") ? 1 : 2;
+    return score(a) - score(b);
+  });
+
+  const treeLines = entries.map(([p, c]) => `- ${p} (${String(c || "").length} car.)`).join("\n");
+  let budget = 28000;
+  const blocks: string[] = [`### ARBORESCENCE ACTUELLE (${entries.length} fichiers)\n${treeLines}\n`];
+
+  for (const [path, rawContent] of prioritized) {
+    const content = String(rawContent || "");
+    if (budget <= 500) {
+      blocks.push(`[Fichier omis pour taille : ${path}]`);
+      continue;
+    }
+    const clipped = content.length > Math.min(budget, 8000)
+      ? `${content.slice(0, Math.min(budget, 8000))}\n... [tronqué]`
+      : content;
+    budget -= clipped.length;
+    blocks.push(`--- FICHIER: ${path} ---\n${clipped}\n--- FIN: ${path} ---`);
+  }
+
+  return blocks.join("\n\n");
+}
+
+export async function handleStudioCoderRequest(params: {
+  req: Request;
+  env: any;
+  db: any;
+  corsHeaders: Record<string, string>;
+  resolveVerifiedStudyCloudUser: (req: Request, db: any, fallbackUserId?: string | null) => Promise<{ verified: boolean; userId: string | null }>;
+}): Promise<Response> {
+  const { req, env, db, corsHeaders, resolveVerifiedStudyCloudUser } = params;
+
+  const body: any = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return new Response(JSON.stringify({ success: false, error: "Requête JSON invalide." }), {
+      status: 400,
+      headers: { "Content-Type": "application/json", ...corsHeaders },
+    });
+  }
+
+  const auth = await resolveVerifiedStudyCloudUser(req, db, body.userId || null);
+  if (!auth.verified || !auth.userId) {
+    return new Response(
+      JSON.stringify({ success: false, error: "Session StudyCloud invalide ou expirée." }),
+      { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } }
+    );
+  }
+  const userId = auth.userId;
+
+  const prompt = String(body.prompt || "").trim();
+  const mode = String(body.mode || "agent").toLowerCase(); // 'agent' | 'lite' | 'plan' | 'fix'
+  const requestedModel = String(body.modelId || "agent-delmas").trim();
+  const projectName = String(body.projectName || "Mon Projet").trim();
+  const template = String(body.template || "web-react").trim();
+  const activeFile = String(body.activeFile || "").trim();
+  const files: Record<string, string> = body.files && typeof body.files === "object" ? body.files : {};
+  const history: Array<{ role: string; content: string }> = Array.isArray(body.history) ? body.history.slice(-8) : [];
+  const imageDataUrl = typeof body.imageDataUrl === "string" && body.imageDataUrl.startsWith("data:image/") ? body.imageDataUrl : null;
+  const consoleErrors: string[] = Array.isArray(body.consoleErrors) ? body.consoleErrors.slice(-6).map(String) : [];
+
+  if (!prompt && !imageDataUrl) {
+    return new Response(JSON.stringify({ success: false, error: "Veuillez décrire ce que vous souhaitez créer ou modifier." }), {
+      status: 400,
+      headers: { "Content-Type": "application/json", ...corsHeaders },
+    });
+  }
+
+  // 1. Pré-réservation atomique des Crédits IA StudyCloud
+  const reserve = await reserveCreditsAtomically({
+    db,
+    userId,
+    actionType: "dkd_studio",
+    isAgentCreationTask: mode !== "lite",
+  });
+  if (!reserve.ok || !reserve.reservation) {
+    const isQuota = reserve.reason === "INSUFFICIENT_CREDITS";
+    return new Response(
+      JSON.stringify({
+        success: false,
+        code: isQuota ? "INSUFFICIENT_CREDITS" : "BILLING_ERROR",
+        error: isQuota
+          ? "Crédits IA StudyCloud insuffisants. Rechargez votre solde pour continuer à utiliser Agent Delmas Codeur."
+          : "Impossible de vérifier votre solde de crédits IA pour le moment.",
+        remainingBalance: reserve.remainingBalance ?? 0,
+      }),
+      { status: isQuota ? 402 : 503, headers: { "Content-Type": "application/json", ...corsHeaders } }
+    );
+  }
+
+  const reservation = reserve.reservation;
+
+  try {
+    const remote = await fetchDashboardRobotConfig();
+    const cfToken = String(remote?.config?.cf_ai_token || env?.CF_AI_TOKEN || "").trim();
+    const accountId = String(remote?.config?.cf_account_id || env?.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
+
+    if (!cfToken) {
+      await refundCreditReservation({ db, reservation, reason: "missing_cf_token" });
+      return new Response(
+        JSON.stringify({ success: false, error: "Moteur IA temporairement non configuré (CF_AI_TOKEN)." }),
+        { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      );
+    }
+
+    // 2. Routage intelligent du modèle (Agent Delmas Auto vs Modèle choisi dans le Tableau de bord)
+    let candidateModels: string[] = [];
+    if (requestedModel === "agent-delmas" || !requestedModel) {
+      if (imageDataUrl) {
+        candidateModels = [
+          OPTION_B_MODELS.TUTOR_VISION,
+          OPTION_B_MODELS.FALLBACK_MULTIMODAL,
+          OPTION_B_MODELS.REASONING_CODE,
+        ];
+      } else if (mode === "lite") {
+        candidateModels = [
+          OPTION_B_MODELS.STRUCTURED_FAST,
+          OPTION_B_MODELS.REASONING_CODE,
+          OPTION_B_MODELS.TUTOR_VISION,
+        ];
+      } else {
+        candidateModels = [
+          OPTION_B_MODELS.REASONING_CODE,
+          OPTION_B_MODELS.TUTOR_VISION,
+          OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+        ];
+      }
+    } else {
+      const sanitized = sanitizeRetiredModelId(requestedModel, OPTION_B_MODELS.REASONING_CODE);
+      candidateModels = [
+        sanitized,
+        OPTION_B_MODELS.REASONING_CODE,
+        OPTION_B_MODELS.TUTOR_VISION,
+      ];
+    }
+    // Dédupliquer
+    candidateModels = Array.from(new Set(candidateModels.filter(Boolean)));
+
+    const filesContext = buildFilesContextBlock(files, activeFile);
+    const modeDirective =
+      mode === "plan"
+        ? "L'utilisateur soumet un PLAN D'ARCHITECTURE complet : implémente l'ensemble de ce plan proprement en créant/mettant à jour tous les fichiers nécessaires avec un design exceptionnel."
+        : mode === "fix"
+        ? "L'utilisateur demande de CORRIGER une erreur technique : identifie précisément le bug et renvoie les fichiers corrigés complets."
+        : mode === "lite"
+        ? "Mode rapide (Lite) : fais une modification ciblée, propre et efficace sans réécrire inutilement les fichiers non touchés."
+        : "Mode Agent Complet : crée ou fais évoluer l'application avec un design exceptionnel, complet et immédiatement exécutable.";
+
+    const errorContext =
+      consoleErrors.length > 0
+        ? `\n\n### ERREURS CONSOLE / TERMINAL RÉCENTES\n${consoleErrors.join("\n")}`
+        : "";
+
+    const userTextPrompt = `Projet : "${projectName}" (type : ${template})
+Fichier ouvert : ${activeFile || "aucun"}
+Directive : ${modeDirective}
+
+${filesContext}${errorContext}
+
+### DEMANDE DE L'UTILISATEUR
+${prompt || "Reproduis fidèlement cette maquette/image avec un design moderne, responsive et interactif."}`;
+
+    const messages: any[] = [{ role: "system", content: STUDIO_CODER_SYSTEM_PROMPT }];
+    for (const h of history) {
+      if (h.role === "user" || h.role === "assistant") {
+        messages.push({ role: h.role, content: String(h.content || "").slice(0, 2500) });
+      }
+    }
+
+    if (imageDataUrl) {
+      messages.push({
+        role: "user",
+        content: [
+          { type: "text", text: userTextPrompt },
+          { type: "image_url", image_url: { url: imageDataUrl } },
+        ],
+      });
+    } else {
+      messages.push({ role: "user", content: userTextPrompt });
+    }
+
+    let rawAnswer = "";
+    let usedModel = candidateModels[0];
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let lastErrorDetail = "";
+
+    for (const modelCandidate of candidateModels) {
+      // Si un modèle non-vision reçoit un payload multimodal, basculer en texte pur
+      const supportsVision =
+        modelCandidate === OPTION_B_MODELS.TUTOR_VISION ||
+        modelCandidate === OPTION_B_MODELS.FALLBACK_MULTIMODAL;
+      const payloadMessages =
+        imageDataUrl && !supportsVision
+          ? messages.map((m, idx) =>
+              idx === messages.length - 1 ? { role: "user", content: userTextPrompt } : m
+            )
+          : messages;
+
+      try {
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${cfToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: modelCandidate,
+              messages: payloadMessages,
+              temperature: mode === "fix" ? 0.15 : 0.35,
+              max_tokens: mode === "lite" ? 4096 : 8192,
+            }),
+          }
+        );
+
+        if (!res.ok) {
+          lastErrorDetail = `HTTP ${res.status}`;
+          continue;
+        }
+
+        const data: any = await res.json().catch(() => null);
+        const choiceContent =
+          data?.choices?.[0]?.message?.content ||
+          data?.result?.response ||
+          "";
+
+        if (typeof choiceContent === "string" && choiceContent.trim().length > 0) {
+          rawAnswer = choiceContent.trim();
+          usedModel = modelCandidate;
+          promptTokens = Number(data?.usage?.prompt_tokens || 0);
+          completionTokens = Number(data?.usage?.completion_tokens || 0);
+          break;
+        }
+        lastErrorDetail = "Réponse vide du modèle";
+      } catch (e: any) {
+        lastErrorDetail = e?.message || "Erreur réseau IA";
+      }
+    }
+
+    if (!rawAnswer) {
+      await refundCreditReservation({ db, reservation, reason: `ai_failed:${lastErrorDetail}` });
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Agent Delmas n'a pas pu répondre sur ce tour (vos crédits ont été intégralement remboursés). Réessayez.",
+        }),
+        { status: 502, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      );
+    }
+
+    const parsed = parseStudioCoderOutput(rawAnswer);
+
+    // Estimation fiable si le fournisseur n'a pas retourné usage
+    if (promptTokens <= 0) promptTokens = Math.max(250, Math.ceil(userTextPrompt.length / 4));
+    if (completionTokens <= 0) completionTokens = Math.max(120, Math.ceil(rawAnswer.length / 4));
+
+    const settled = await settleCreditReservation({
+      db,
+      reservation,
+      modelUsed: requestedModel === "agent-delmas" ? `agent-delmas:${usedModel}` : usedModel,
+      promptTokens,
+      completionTokens,
+      actionType: "dkd_studio",
+    });
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        summary: parsed.summary,
+        operations: parsed.operations,
+        modelDisplay: requestedModel === "agent-delmas" ? "Agent Delmas" : usedModel,
+        tokens: {
+          prompt: promptTokens,
+          completion: completionTokens,
+          total: promptTokens + completionTokens,
+        },
+        credits: {
+          spent: settled.actualCredits,
+          remaining: settled.remainingCredits,
+          giftRemaining: settled.giftRemaining,
+          purchasedRemaining: settled.purchasedRemaining,
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } }
+    );
+  } catch (err: any) {
+    await refundCreditReservation({ db, reservation, reason: err?.message || "exception" });
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: err?.message || "Erreur interne Agent Delmas Codeur (crédits remboursés).",
+      }),
+      { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+    );
+  }
+}

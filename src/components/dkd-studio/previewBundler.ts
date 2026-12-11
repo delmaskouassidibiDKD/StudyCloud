@@ -1,0 +1,460 @@
+/**
+ * ============================================================================
+ * DKD STUDIO — MOTEUR DE COMPILATION & APERÇU TEMPS RÉEL (WEB / REACT / TAILWIND)
+ * ============================================================================
+ * Produit un document HTML autonome exécutable aussi bien :
+ *  - dans l'iframe de prévisualisation temps réel (avec pont Console/Erreurs)
+ *  - qu'en publication publique 1 clic sur Cloudflare R2 (sans pont interne)
+ * ============================================================================
+ */
+
+export interface BundlePreviewOptions {
+  files: Record<string, string>;
+  projectName?: string;
+  includeConsoleBridge?: boolean;
+}
+
+function escapeScriptClose(str: string): string {
+  return str.replace(/<\/script>/gi, '<\\/script>');
+}
+
+function isReactProject(files: Record<string, string>): boolean {
+  const keys = Object.keys(files);
+  return keys.some((k) =>
+    /^(src\/)?(App|main|index)\.(tsx|jsx)$/i.test(k) ||
+    /\.tsx$/i.test(k) ||
+    /\.jsx$/i.test(k)
+  );
+}
+
+function isPythonOnlyProject(files: Record<string, string>): boolean {
+  const keys = Object.keys(files);
+  const hasPy = keys.some((k) => k.endsWith('.py'));
+  const hasWeb = keys.some((k) =>
+    /\.(html|tsx|jsx)$/i.test(k) || k === 'index.html' || k === 'src/App.tsx'
+  );
+  return hasPy && !hasWeb;
+}
+
+function buildConsoleBridgeScript(): string {
+  return `<script>
+(function() {
+  function serializeArg(arg) {
+    if (typeof arg === 'string') return arg;
+    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    try { return JSON.stringify(arg, null, 2); } catch (e) { return String(arg); }
+  }
+  function send(level, args, source) {
+    try {
+      var text = Array.prototype.map.call(args, serializeArg).join(' ');
+      window.parent.postMessage({
+        type: 'DKD_PREVIEW_CONSOLE',
+        level: level,
+        text: text.slice(0, 4000),
+        source: source || 'preview'
+      }, '*');
+    } catch (e) {}
+  }
+  ['log', 'info', 'warn', 'error'].forEach(function(lvl) {
+    var orig = console[lvl];
+    console[lvl] = function() {
+      send(lvl, arguments, 'console');
+      if (orig) orig.apply(console, arguments);
+    };
+  });
+  window.addEventListener('error', function(e) {
+    var msg = (e && e.message) ? e.message : 'Erreur JavaScript';
+    if (e && e.lineno) msg += ' (ligne ' + e.lineno + ')';
+    send('error', [msg], 'runtime');
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    var reason = e && e.reason ? (e.reason.stack || e.reason.message || String(e.reason)) : 'Promesse rejetée';
+    send('error', ['UnhandledRejection: ' + reason], 'promise');
+  });
+})();
+</script>`;
+}
+
+function buildPythonPlaceholderHtml(projectName: string, files: Record<string, string>): string {
+  const pyFiles = Object.keys(files).filter((f) => f.endsWith('.py'));
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${projectName.replace(/</g, '&lt;')} — Python</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at top, #182034 0%, #0b0e17 70%);
+      color: #f1f5f9; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: 24px;
+    }
+    .card {
+      max-width: 460px; width: 100%; background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; padding: 28px; text-align: center;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc; font-size: 12px; font-weight: 700; margin-bottom: 14px;
+    }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    p { font-size: 13px; color: #94a3b8; line-height: 1.6; }
+    .files { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+    .file {
+      font-family: ui-monospace, monospace; font-size: 11px; padding: 4px 10px; border-radius: 8px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); color: #e2e8f0;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="pill">🐍 Python 3 (Pyodide WebAssembly)</div>
+    <h1>${projectName.replace(/</g, '&lt;')}</h1>
+    <p>Ce projet contient du code Python exécutable directement dans le navigateur. Cliquez sur le bouton vert <strong>Exécuter ▶</strong> dans la barre supérieure pour voir la sortie dans le Terminal.</p>
+    <div class="files">${pyFiles.map((f) => `<span class="file">${f.replace(/</g, '&lt;')}</span>`).join('')}</div>
+  </div>
+</body>
+</html>`;
+}
+
+function buildHtmlProjectBundle(
+  files: Record<string, string>,
+  projectName: string,
+  includeConsoleBridge: boolean
+): string {
+  const htmlKey = Object.keys(files).find((k) => /(^|\/)index\.html$/i.test(k))
+    || Object.keys(files).find((k) => /\.html$/i.test(k));
+  let html = htmlKey ? String(files[htmlKey] || '') : '';
+
+  if (!html.trim()) {
+    html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${projectName.replace(/</g, '&lt;')}</title></head><body></body></html>`;
+  }
+
+  // Résoudre les <link rel="stylesheet" href="..."> locaux
+  html = html.replace(
+    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
+    (fullMatch, href) => {
+      if (/^https?:\/\//i.test(href)) return fullMatch;
+      const clean = href.replace(/^\.?\//, '');
+      const matched = files[clean] ?? files[`src/${clean}`];
+      if (matched !== undefined) {
+        return `<style data-source="${clean}">\n${matched}\n</style>`;
+      }
+      return fullMatch;
+    }
+  );
+
+  // Résoudre les <script src="..."></script> locaux
+  html = html.replace(
+    /<script\b[^>]*src=["']([^"']+)["'][^>]*><\/script>/gi,
+    (fullMatch, src) => {
+      if (/^https?:\/\//i.test(src)) return fullMatch;
+      const clean = src.replace(/^\.?\//, '');
+      const matched = files[clean] ?? files[`src/${clean}`];
+      if (matched !== undefined) {
+        return `<script data-source="${clean}">\n${escapeScriptClose(matched)}\n</script>`;
+      }
+      return fullMatch;
+    }
+  );
+
+  // Injecter les fichiers .css orphelins s'ils n'étaient pas déjà inclus
+  const extraCss = Object.entries(files)
+    .filter(([k]) => k.endsWith('.css') && !html.includes(`data-source="${k}"`) && !html.includes(k))
+    .map(([k, v]) => `<style data-source="${k}">\n${v}\n</style>`)
+    .join('\n');
+
+  const bridge = includeConsoleBridge ? buildConsoleBridgeScript() : '';
+  const headInsert = `${bridge}\n${extraCss}`;
+
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${headInsert}`);
+  } else {
+    html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headInsert}</head><body>${html}</body></html>`;
+  }
+
+  return html;
+}
+
+function buildReactProjectBundle(
+  files: Record<string, string>,
+  projectName: string,
+  includeConsoleBridge: boolean
+): string {
+  const allCss = Object.entries(files)
+    .filter(([k]) => k.endsWith('.css'))
+    .map(([, v]) => v)
+    .join('\n\n');
+
+  const codeFiles: Record<string, string> = {};
+  for (const [k, v] of Object.entries(files)) {
+    if (/\.(tsx|ts|jsx|js|json)$/i.test(k)) {
+      codeFiles[k.replace(/^\/+/, '')] = v;
+    }
+  }
+
+  // Identifier le point d'entrée
+  const entryCandidates = [
+    'src/App.tsx',
+    'src/App.jsx',
+    'App.tsx',
+    'App.jsx',
+    'src/index.tsx',
+    'src/main.tsx',
+  ];
+  const entryFile =
+    entryCandidates.find((c) => codeFiles[c] !== undefined) ||
+    Object.keys(codeFiles).find((k) => /\.(tsx|jsx)$/i.test(k)) ||
+    Object.keys(codeFiles)[0] ||
+    'src/App.tsx';
+
+  const serializedFiles = escapeScriptClose(JSON.stringify(codeFiles));
+  const serializedEntry = JSON.stringify(entryFile);
+  const safeTitle = String(projectName || 'DKD Studio App').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const bridge = includeConsoleBridge ? buildConsoleBridgeScript() : '';
+
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  ${bridge}
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <style>
+    html, body, #root { min-height: 100%; margin: 0; }
+    body { font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+    ${allCss}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+  (function() {
+    var VFS = ${serializedFiles};
+    var ENTRY = ${serializedEntry};
+
+    function showFatalError(title, detail) {
+      console.error(title + ': ' + detail);
+      var root = document.getElementById('root');
+      if (!root) return;
+      root.innerHTML = '<div style="min-height:100vh;background:#0b0e17;color:#f8fafc;padding:24px;font-family:Inter,sans-serif;display:flex;align-items:center;justify-content:center;">'
+        + '<div style="max-width:560px;width:100%;background:#151925;border:1px solid rgba(244,63,94,0.4);border-radius:16px;padding:20px;">'
+        + '<div style="font-size:13px;font-weight:700;color:#fb7185;margin-bottom:8px;">⚠️ ' + String(title).replace(/</g,'&lt;') + '</div>'
+        + '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;color:#e2e8f0;background:#0c101b;padding:12px;border-radius:10px;overflow:auto;max-height:300px;">' + String(detail).replace(/</g,'&lt;') + '</pre>'
+        + '</div></div>';
+    }
+
+    if (!window.React || !window.ReactDOM || !window.Babel) {
+      showFatalError('Moteur de prévisualisation indisponible', 'Vérifiez votre connexion Internet pour charger React/Tailwind/Babel.');
+      return;
+    }
+
+    // Proxy React automatique pour lucide-react basé sur window.lucide.icons
+    var lucideProxy = new Proxy({}, {
+      get: function(_target, prop) {
+        if (prop === '__esModule') return true;
+        if (typeof prop !== 'string') return undefined;
+        return function LucideReactShim(props) {
+          var p = props || {};
+          var size = p.size || 20;
+          var color = p.color || 'currentColor';
+          var strokeWidth = p.strokeWidth || 2;
+          var className = p.className || '';
+          var style = p.style;
+          var lucideLib = window.lucide && window.lucide.icons ? window.lucide.icons : {};
+          var cleanName = prop.replace(/Icon$/, '');
+          var iconNode = lucideLib[cleanName] || lucideLib[prop];
+          if (!iconNode) {
+            // Fallback discret cercle/étoile si icône inconnue
+            return React.createElement('svg', {
+              xmlns: 'http://www.w3.org/2000/svg', width: size, height: size, viewBox: '0 0 24 24',
+              fill: 'none', stroke: color, strokeWidth: strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round',
+              className: className, style: style
+            }, React.createElement('circle', { cx: 12, cy: 12, r: 9 }));
+          }
+          // Format Lucide v0.4+: tableau de [tag, attrs]
+          var children = Array.isArray(iconNode)
+            ? iconNode.map(function(entry, idx) {
+                if (Array.isArray(entry) && typeof entry[0] === 'string') {
+                  return React.createElement(entry[0], Object.assign({ key: idx }, entry[1] || {}));
+                }
+                return null;
+              })
+            : null;
+          return React.createElement('svg', {
+            xmlns: 'http://www.w3.org/2000/svg', width: size, height: size, viewBox: '0 0 24 24',
+            fill: 'none', stroke: color, strokeWidth: strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round',
+            className: className, style: style
+          }, children);
+        };
+      }
+    });
+
+    // Shim léger pour motion/react ou framer-motion afin d'éviter tout crash
+    var motionTagProxy = new Proxy({}, {
+      get: function(_t, tag) {
+        return React.forwardRef(function MotionShim(props, ref) {
+          var clean = {};
+          for (var k in props) {
+            if (['initial','animate','exit','transition','whileHover','whileTap','layout','variants'].indexOf(k) === -1) {
+              clean[k] = props[k];
+            }
+          }
+          clean.ref = ref;
+          return React.createElement(typeof tag === 'string' ? tag : 'div', clean);
+        });
+      }
+    });
+    var motionShimModule = {
+      __esModule: true,
+      motion: motionTagProxy,
+      AnimatePresence: function(props) { return props.children || null; }
+    };
+
+    var moduleCache = {};
+
+    function normalizePath(basePath, relPath) {
+      var baseParts = basePath.split('/').slice(0, -1);
+      var relParts = relPath.split('/');
+      for (var i = 0; i < relParts.length; i++) {
+        var part = relParts[i];
+        if (!part || part === '.') continue;
+        if (part === '..') baseParts.pop();
+        else baseParts.push(part);
+      }
+      return baseParts.join('/');
+    }
+
+    function resolveVirtualFile(specifier, fromPath) {
+      if (specifier.startsWith('@/')) {
+        specifier = 'src/' + specifier.slice(2);
+      }
+      var base = specifier.startsWith('.') ? normalizePath(fromPath, specifier) : specifier.replace(/^\\/+/, '');
+      var tries = [
+        base,
+        base + '.tsx',
+        base + '.ts',
+        base + '.jsx',
+        base + '.js',
+        base + '.json',
+        base + '/index.tsx',
+        base + '/index.ts',
+        base + '/index.jsx',
+        base + '/index.js'
+      ];
+      for (var i = 0; i < tries.length; i++) {
+        if (Object.prototype.hasOwnProperty.call(VFS, tries[i])) {
+          return tries[i];
+        }
+      }
+      return null;
+    }
+
+    function requireModule(specifier, fromPath) {
+      if (specifier === 'react') return window.React;
+      if (specifier === 'react-dom') return window.ReactDOM;
+      if (specifier === 'react-dom/client') return window.ReactDOM;
+      if (specifier === 'lucide-react') return lucideProxy;
+      if (specifier === 'framer-motion' || specifier === 'motion/react') return motionShimModule;
+      if (/\\.css$/i.test(specifier)) return {};
+
+      var resolved = resolveVirtualFile(specifier, fromPath || ENTRY);
+      if (!resolved) {
+        throw new Error('Module introuvable : "' + specifier + '" (depuis ' + fromPath + ')');
+      }
+      if (moduleCache[resolved]) return moduleCache[resolved].exports;
+
+      var source = VFS[resolved];
+      var mod = { exports: {} };
+      moduleCache[resolved] = mod;
+
+      if (/\\.json$/i.test(resolved)) {
+        mod.exports = JSON.parse(source || '{}');
+        return mod.exports;
+      }
+
+      var compiled = window.Babel.transform(source, {
+        filename: resolved,
+        presets: [
+          ['typescript', { isTSX: /\\.(tsx|jsx)$/i.test(resolved), allExtensions: true }],
+          ['react', { runtime: 'classic' }]
+        ],
+        plugins: ['transform-modules-commonjs']
+      }).code;
+
+      var localRequire = function(reqSpec) { return requireModule(reqSpec, resolved); };
+      var fn = new Function('require', 'module', 'exports', 'React', 'ReactDOM', compiled);
+      fn(localRequire, mod, mod.exports, window.React, window.ReactDOM);
+      return mod.exports;
+    }
+
+    class PreviewErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { error: null };
+      }
+      static getDerivedStateFromError(error) {
+        return { error: error };
+      }
+      componentDidCatch(error) {
+        console.error('Erreur React:', error && (error.stack || error.message) || String(error));
+      }
+      render() {
+        if (this.state.error) {
+          return React.createElement('div', {
+            style: { minHeight: '100vh', background: '#0b0e17', color: '#f8fafc', padding: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }
+          }, React.createElement('div', {
+            style: { maxWidth: '520px', width: '100%', background: '#151925', border: '1px solid rgba(244,63,94,0.4)', borderRadius: '16px', padding: '20px' }
+          },
+            React.createElement('div', { style: { fontSize: '13px', fontWeight: 700, color: '#fb7185', marginBottom: '8px' } }, 'Erreur d’exécution React'),
+            React.createElement('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', color: '#e2e8f0', background: '#0c101b', padding: '12px', borderRadius: '10px', overflow: 'auto' } }, String(this.state.error.message || this.state.error))
+          ));
+        }
+        return this.props.children;
+      }
+    }
+
+    try {
+      var entryMod = requireModule('./' + ENTRY, '');
+      var RootComponent = entryMod.default || entryMod.App || Object.values(entryMod).find(function(v) { return typeof v === 'function'; });
+      if (!RootComponent) {
+        // Si le point d'entrée a monté lui-même via createRoot
+        return;
+      }
+      var container = document.getElementById('root');
+      var root = ReactDOM.createRoot(container);
+      root.render(React.createElement(PreviewErrorBoundary, null, React.createElement(RootComponent)));
+    } catch (err) {
+      showFatalError('Erreur de compilation / exécution', (err && (err.stack || err.message)) || String(err));
+    }
+  })();
+  </script>
+</body>
+</html>`;
+}
+
+export function bundleProjectToHtml(options: BundlePreviewOptions): string {
+  const { files, projectName = 'Mon Projet DKD', includeConsoleBridge = true } = options;
+
+  if (isPythonOnlyProject(files)) {
+    return buildPythonPlaceholderHtml(projectName, files);
+  }
+
+  if (isReactProject(files)) {
+    return buildReactProjectBundle(files, projectName, includeConsoleBridge);
+  }
+
+  return buildHtmlProjectBundle(files, projectName, includeConsoleBridge);
+}

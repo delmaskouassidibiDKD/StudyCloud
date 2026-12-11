@@ -28,6 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
+import { handleDkdStudioRoutes } from './dkdStudioRoutes';
 import { computeStudyMarketStorageUsage } from './studyMarketStorage';
 import {
   rankMarketplaceProducts,
@@ -6496,6 +6497,8 @@ a:hover{transform:translateY(-2px)}
           { sql: 'DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM dkd_studio_users WHERE studycloud_user_id = ?', params: [userId] },
+          { sql: 'DELETE FROM dkd_studio_published_sites WHERE user_id = ?', params: [userId] },
+          { sql: 'DELETE FROM dkd_studio_projects WHERE user_id = ?', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
@@ -6827,6 +6830,30 @@ a:hover{transform:translateY(-2px)}
           errorResponse,
         });
         if (modRes) return modRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE DKD STUDIO (IDE REPLIT : PROJETS CLOUD & PUBLICATION 1 CLIC)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/studio/') || path.startsWith('/sites/')) {
+        const studioRes = await handleDkdStudioRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          getAuthUser,
+          extractUserId: extractRequestUserId,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+          waitUntil: (p: Promise<any>) => {
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          },
+        });
+        if (studioRes) return studioRes;
       }
 
       // ----------------------------------------------------------------------

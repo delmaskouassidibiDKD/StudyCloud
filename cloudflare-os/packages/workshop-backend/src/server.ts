@@ -29,6 +29,7 @@ import { ExternalMessageGateway } from "./external-message-gateway";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
 import { handleClientErrorRequest } from "./client-errors.js";
+import { handleStudioModelsRequest, handleStudioCoderRequest } from "./studioCoder";
 import { verifyCfAccessJwt } from "./access.js";
 import { resolveUiFeatureFlags } from "./feature-flags";
 import { serveSiteLogo, SITE_LOGO_PATH } from "./site-logo.js";
@@ -1705,95 +1706,33 @@ export default {
       await db.prepare("CREATE INDEX IF NOT EXISTS idx_dkd_studio_users_sc_uid ON dkd_studio_users(studycloud_user_id)").run().catch(() => {});
     };
 
-    // 1. Échange d'un vrai jeton de session StudyCloud (D1 auth_sessions) contre une session DKD Studio
-    if (url.pathname === "/api/auth/studycloud-sso" && req.method === "POST") {
-      try {
-        const body: any = await req.json().catch(() => ({}));
-        const db = getD1Database();
-        const authHeader = req.headers.get("Authorization") || "";
-        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : String(body.authToken || "").trim();
-        if (!bearer || !db) {
-          return new Response(JSON.stringify({ success: false, error: "Session StudyCloud requise. Veuillez ouvrir DKD Studio depuis StudyCloud." }), {
-            status: 401,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer));
-        const tokenHash = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
-        const sess: any = await db
-          .prepare("SELECT user_id, expires_at FROM auth_sessions WHERE token_hash = ? LIMIT 1")
-          .bind(tokenHash)
-          .first()
-          .catch(() => null);
-        if (!sess?.user_id || (sess.expires_at && new Date(sess.expires_at).getTime() <= Date.now())) {
-          return new Response(JSON.stringify({ success: false, error: "Session StudyCloud expirée ou invalide." }), {
-            status: 401,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const scUserId = String(sess.user_id);
-        const uRow: any = await db
-          .prepare("SELECT id, name, email, role, is_blocked FROM users WHERE id = ? LIMIT 1")
-          .bind(scUserId)
-          .first()
-          .catch(() => null);
-        if (!uRow || Number(uRow.is_blocked) === 1) {
-          return new Response(JSON.stringify({ success: false, error: "Compte StudyCloud suspendu ou introuvable." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
+    // 1. Ancien SSO Cloudflare OS désactivé définitivement (remplacé par DKD Studio natif dans StudyCloud)
+    if (url.pathname === "/api/auth/studycloud-sso") {
+      return new Response(JSON.stringify({ success: false, error: "Not Found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
 
-        const studioUsername = sanitizeStudioUsername(scUserId);
-        const displayName = String(uRow.name || body.displayName || "Étudiant StudyCloud").trim();
-        const usersNs = ctx.exports.UserDurableObject;
-        const userDoId = usersNs.idFromName(studioUsername);
-        const userStub = usersNs.get(userDoId);
-        const sessionSecret = await userStub.loginOrCreateViaStudyCloud(studioUsername, displayName, scUserId);
-        const stats = await userStub.getStorageStats().catch(() => ({ workspacesCount: 0, blueprintsCount: 0, outputsCount: 0, approxBytes: 0 }));
+    // 1b. Nouveau DKD Studio (IDE Replit) : Catalogue de modèles actifs + crédits live
+    if (url.pathname === "/api/ai/studio-models" && req.method === "GET") {
+      return handleStudioModelsRequest({
+        req,
+        db: getD1Database(),
+        corsHeaders,
+        resolveVerifiedStudyCloudUser,
+      });
+    }
 
-        await ensureDkdStudioUsersTable(db);
-        await db.prepare(`
-          INSERT INTO dkd_studio_users (studio_username, studycloud_user_id, display_name, email, workspaces_count, blueprints_count, outputs_count, approx_storage_bytes, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-          ON CONFLICT(studio_username) DO UPDATE SET
-            studycloud_user_id = excluded.studycloud_user_id,
-            display_name = excluded.display_name,
-            email = excluded.email,
-            workspaces_count = excluded.workspaces_count,
-            blueprints_count = excluded.blueprints_count,
-            outputs_count = excluded.outputs_count,
-            approx_storage_bytes = excluded.approx_storage_bytes,
-            updated_at = CURRENT_TIMESTAMP
-        `).bind(
-          studioUsername, scUserId, displayName, String(uRow.email || ""),
-          stats.workspacesCount, stats.blueprintsCount, stats.outputsCount, stats.approxBytes
-        ).run().catch(() => {});
-
-        const role = String(uRow.role || "").toLowerCase();
-        const isAdmin = role === "admin" || role === "superadmin" || role === "owner" || String(uRow.email || "").toLowerCase() === "delmaskouassidibi@gmail.com";
-
-        return new Response(JSON.stringify({
-          success: true,
-          token: `${studioUsername}:${sessionSecret}`,
-          user: {
-            studioUsername,
-            studycloudUserId: scUserId,
-            name: displayName,
-            email: String(uRow.email || ""),
-            isAdmin,
-          },
-        }), {
-          status: 200,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
-      } catch (err: any) {
-        logger.error("Erreur POST /api/auth/studycloud-sso", { event: "studycloud_sso_error", error: err });
-        return new Response(JSON.stringify({ success: false, error: err?.message || "Erreur SSO StudyCloud" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
-      }
+    // 1c. Nouveau DKD Studio (IDE Replit) : Agent Delmas Codeur multi-fichiers (facturé en Crédits IA StudyCloud)
+    if (url.pathname === "/api/ai/studio-coder" && req.method === "POST") {
+      return handleStudioCoderRequest({
+        req,
+        env,
+        db: getD1Database(),
+        corsHeaders,
+        resolveVerifiedStudyCloudUser,
+      });
     }
 
     // 2. Lecture en direct du solde Crédits IA StudyCloud + stockage DKD Studio pour les Paramètres
@@ -5088,59 +5027,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       return handleClientErrorRequest(req, env, ctx);
     }
 
+    // Ancien RPC Cloudflare OS (/api) désactivé : seul le cerveau IA StudyCloud (/api/ai/*) reste exposé
     if (url.pathname === "/api") {
-      // Make sure the bundled blueprints are installed. The AdminSettings DO doesn't wake
-      // merely because someone deployed, so the install needs a trigger; hanging it off API
-      // traffic means a fresh deployment is provisioned by its first visitor. Fire-and-forget,
-      // and the DO is idempotent.
-      if (!bundledBlueprintInstallStarted) {
-        bundledBlueprintInstallStarted = true;
-        ctx.waitUntil(ctx.exports.AdminSettings.getByName("").ensureBundledBlueprintsInstalled()
-          .then((complete: boolean) => {
-            // A partial install resolves rather than throwing, and nothing else will call the DO
-            // from here, so clearing this is the whole retry: one bad archive would otherwise
-            // leave the deployment half-provisioned for as long as the isolate lives.
-            if (!complete) bundledBlueprintInstallStarted = false;
-          })
-          .catch((err: unknown) => {
-            // Likewise let the next request try again. The DO coalesces concurrent callers, so a
-            // retry costs one comparison once it succeeds.
-            bundledBlueprintInstallStarted = false;
-            logger.warn("failed to install bundled blueprints", {
-              event: "formats.install.trigger.failed", error: err,
-            });
-          }));
-      }
-
-      let accessPayload: JWTPayload | undefined;
-
-      if (env.CF_ACCESS_AUD) {
-        if (req.headers.get("Origin") !== url.origin) {
-          return new Response("Cross-origin API access not allowed.", { status: 403 });
-        }
-
-        const payload = await verifyCfAccessJwt(req, env);
-        if (!payload) return new Response("Invalid CF access JWT.", { status: 403 });
-
-        if (!payload.email) {
-          return new Response("Access JWT didn't specify email address.", { status: 403 });
-        }
-
-        accessPayload = payload;
-      }
-
-      // HACK: Implement `abortSession` callback by closing the websocket.
-      // TODO: When ctx.abort() becomes non-experimental, consider using that instead.
-      let abortController = new AbortController();
-      let abortSession = (reason: Error) => {
-        // Closing the socket fails no invocation, so nothing else logs this.
-        logger.warn("aborting api session", { event: "session.abort", error: reason });
-        abortController.abort(reason);
-      };
-
-      return await newWorkersRpcResponse(req,
-        new PublicApiImpl(ctx, env, abortSession, accessPayload),
-        { abortSignal: abortController.signal });
+      return new Response("Not Found", { status: 404 });
     }
 
     return new Response("Not Found", { status: 404 });

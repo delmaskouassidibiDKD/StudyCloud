@@ -1,0 +1,98 @@
+export type StudioTemplateId = 'web-react' | 'web-html' | 'python' | 'dashboard';
+
+export interface StudioPublishHistoryEntry {
+  id: string;
+  slug: string;
+  url: string;
+  title: string;
+  accessType: 'public' | 'private' | 'offline';
+  sizeBytes: number;
+  publishedAt: string;
+  status: 'live' | 'removed';
+}
+
+export interface StudioFileOperation {
+  action: 'write' | 'delete';
+  path: string;
+  content?: string;
+}
+
+export interface StudioChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  mode?: 'agent' | 'lite' | 'plan' | 'fix';
+  modelDisplay?: string;
+  operations?: Array<{ action: 'write' | 'delete'; path: string }>;
+  creditsSpent?: number;
+  imagePreview?: string;
+  snapshotBefore?: Record<string, string>;
+}
+
+export interface StudioProjectSummary {
+  id: string;
+  name: string;
+  description: string;
+  template: StudioTemplateId | string;
+  sizeBytes: number;
+  filesCount: number;
+  publishedSlug: string | null;
+  publishedUrl: string | null;
+  isPublished: boolean;
+  accessType: 'public' | 'private';
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioProjectFull {
+  id: string;
+  name: string;
+  description: string;
+  template: StudioTemplateId | string;
+  files: Record<string, string>;
+  sizeBytes: number;
+  publishedSlug: string | null;
+  publishedUrl: string | null;
+  isPublished: boolean;
+  accessType: 'public' | 'private';
+  accessKey: string;
+  publishedAt: string | null;
+  publishHistory: StudioPublishHistoryEntry[];
+  chatHistory: StudioChatMessage[];
+  plannerHtml: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioModelOption {
+  id: string;
+  name: string;
+  badge?: string;
+  description?: string;
+}
+
+export interface StudioCreditsState {
+  balance: number;
+  giftRemaining: number;
+  purchasedRemaining: number;
+  totalConsumed: number;
+  tokensPerCredit: number;
+}
+
+export interface StudioConsoleEntry {
+  id: string;
+  level: 'log' | 'info' | 'warn' | 'error' | 'system' | 'python';
+  text: string;
+  timestamp: string;
+  source?: string;
+}
+
+export interface SecurityFinding {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  file: string;
+  title: string;
+  detail: string;
+}
