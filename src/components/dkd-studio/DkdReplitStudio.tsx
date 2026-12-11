@@ -676,6 +676,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               setPreviewNonce((n) => n + 1);
               setDesktopRightPanel('preview');
             },
+            onQaReport: (qa) => {
+              updateLive((s) => ({ ...s, latestQa: qa }));
+            },
             onDone: (ev) => {
               receivedDone = true;
               setTypingFile(null);
@@ -701,6 +704,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 planTitle: recordedPlanTitle,
                 planSteps: recordedPlanSteps.map((s) => ({ ...s, status: 'done' })),
                 activities: [...recordedActivities],
+                qaReport: ev.qaReport || null,
                 stepsExecuted: ev.stepsExecuted,
                 creditsSpent: ev.credits?.spent,
                 snapshotBefore: uniqueOps.length > 0 ? snapshotBefore : undefined,

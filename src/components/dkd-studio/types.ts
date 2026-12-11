@@ -33,6 +33,20 @@ export interface StudioActivityItem {
   command?: string;
 }
 
+export interface StudioQaReport {
+  ok: boolean;
+  consoleErrorsCount: number;
+  brokenImagesCount?: number;
+  isBlankPage?: boolean;
+  mobileOverflow?: boolean;
+  buttonsTested: number;
+  buttonsReacted: number;
+  visualScore: number | null;
+  visualCritique: string;
+  visualFixes?: string[];
+  screenshotDataUrl?: string;
+}
+
 export interface StudioLiveAgentState {
   phase: string;
   statusMessage: string;
@@ -40,6 +54,7 @@ export interface StudioLiveAgentState {
   planSteps: StudioPlanStep[];
   activities: StudioActivityItem[];
   lastThought: string;
+  latestQa?: StudioQaReport | null;
 }
 
 export interface StudioChatMessage {
@@ -54,6 +69,7 @@ export interface StudioChatMessage {
   planTitle?: string;
   planSteps?: StudioPlanStep[];
   activities?: StudioActivityItem[];
+  qaReport?: StudioQaReport | null;
   stepsExecuted?: number;
   creditsSpent?: number;
   imagePreview?: string;

@@ -1,0 +1,313 @@
+import puppeteer from "@cloudflare/puppeteer";
+import { Env } from "./types";
+import { WORKERS_AI_MODELS } from "./llmProvider";
+
+export interface BrowserQaReport {
+  ok: boolean;
+  url: string;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  brokenImages: string[];
+  isBlankPage: boolean;
+  desktopOverflow: boolean;
+  mobileOverflow: boolean;
+  buttonsTested: number;
+  buttonsReacted: number;
+  buttonDetails: Array<{ label: string; reacted: boolean; error?: string }>;
+  visualScore: number | null;
+  visualCritique: string;
+  visualFixes: string[];
+  screenshotDataUrl?: string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/**
+ * Inspecte visuellement la capture réelle avec Gemma 4 26B Vision (Workers AI)
+ * pour détecter tout problème esthétique, de contraste, d'alignement ou de page vide.
+ */
+async function runVisualCritique(
+  env: Env,
+  screenshotBase64: string,
+  userGoal: string
+): Promise<{ score: number | null; critique: string; fixes: string[] }> {
+  if (!env.AI || !screenshotBase64) {
+    return { score: null, critique: "", fixes: [] };
+  }
+
+  const prompt = `Tu es un directeur artistique et ingénieur QA senior. Inspecte cette capture d'écran réelle d'une application web développée pour la demande : "${userGoal.slice(0, 260)}".
+Évalue honnêtement :
+1. Le rendu est-il riche, structuré, lisible et professionnel (ou au contraire vide, cassé, mal aligné, sans style Tailwind) ?
+2. Y a-t-il des textes illisibles, débordements, images manquantes, cartes vides ou un design trop pauvre ?
+
+Réponds STRICTEMENT en JSON valide (sans markdown) :
+{
+  "score": 8,
+  "critique": "Résumé en 1-2 phrases en français de la qualité visuelle réelle.",
+  "fixes": ["Correction concrète 1 si score < 8", "Correction concrète 2"]
+}`;
+
+  try {
+    const res: any = await env.AI.run(WORKERS_AI_MODELS.TUTOR_VISION, {
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            {
+              type: "image_url",
+              image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` },
+            },
+          ],
+        },
+      ],
+      temperature: 0.15,
+      max_tokens: 700,
+    });
+
+    const raw = String(res?.response || res?.choices?.[0]?.message?.content || "").trim();
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      const parsed = JSON.parse(raw.slice(start, end + 1));
+      return {
+        score: typeof parsed.score === "number" ? Math.max(1, Math.min(10, Math.round(parsed.score))) : null,
+        critique: String(parsed.critique || "").trim(),
+        fixes: Array.isArray(parsed.fixes) ? parsed.fixes.map(String).filter(Boolean).slice(0, 5) : [],
+      };
+    }
+  } catch {
+    // Non-bloquant
+  }
+  return { score: null, critique: "", fixes: [] };
+}
+
+/**
+ * Ouvre réellement l'application live dans Cloudflare Browser Rendering (Chromium),
+ * capture les erreurs console/pageerror/réseau, clique réellement sur les boutons et onglets,
+ * vérifie le responsive mobile ET effectue un audit visuel par capture d'écran !
+ */
+export async function inspectAndTestPreviewInBrowser(params: {
+  env: Env;
+  previewUrl: string;
+  userGoal: string;
+}): Promise<BrowserQaReport> {
+  const { env, previewUrl, userGoal } = params;
+
+  if (!env.BROWSER) {
+    return {
+      ok: false,
+      url: previewUrl,
+      consoleErrors: ["Binding Cloudflare Browser Rendering non activé."],
+      pageErrors: [],
+      failedRequests: [],
+      brokenImages: [],
+      isBlankPage: false,
+      desktopOverflow: false,
+      mobileOverflow: false,
+      buttonsTested: 0,
+      buttonsReacted: 0,
+      buttonDetails: [],
+      visualScore: null,
+      visualCritique: "",
+      visualFixes: [],
+    };
+  }
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const failedRequests: string[] = [];
+  let browser: any = null;
+
+  try {
+    browser = await puppeteer.launch(env.BROWSER);
+    const page = await browser.newPage();
+
+    await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
+
+    page.on("console", (msg: any) => {
+      try {
+        if (msg.type() === "error") {
+          const txt = String(msg.text() || "").trim();
+          if (txt && !txt.includes("favicon.ico") && consoleErrors.length < 15) {
+            consoleErrors.push(txt.slice(0, 350));
+          }
+        }
+      } catch {}
+    });
+
+    page.on("pageerror", (err: any) => {
+      const txt = String(err?.message || err || "").trim();
+      if (txt && pageErrors.length < 10) pageErrors.push(txt.slice(0, 350));
+    });
+
+    page.on("response", (res: any) => {
+      try {
+        const status = Number(res.status());
+        const rUrl = String(res.url() || "");
+        if (status >= 400 && !rUrl.includes("favicon.ico") && failedRequests.length < 10) {
+          failedRequests.push(`HTTP ${status} ${rUrl.slice(0, 140)}`);
+        }
+      } catch {}
+    });
+
+    await page.goto(previewUrl, { waitUntil: "networkidle2", timeout: 20_000 }).catch(async () => {
+      await page.goto(previewUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    });
+
+    // Laisser React hydrater et animations initiales se poser
+    await new Promise((r) => setTimeout(r, 900));
+
+    // 1. Audit DOM initial (page blanche, images cassées, débordement horizontal)
+    const domAudit: {
+      textLen: number;
+      brokenImages: string[];
+      desktopOverflow: boolean;
+      hasErrorBoundary: boolean;
+    } = await page.evaluate(() => {
+      const root = document.getElementById("root") || document.body;
+      const text = (root?.innerText || "").trim();
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const broken = imgs
+        .filter((img) => !img.complete || img.naturalWidth === 0)
+        .map((img) => img.getAttribute("src") || "(sans src)")
+        .slice(0, 8);
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 12;
+      const hasErrBoundary = text.includes("Erreur d'exécution détectée");
+      return {
+        textLen: text.length,
+        brokenImages: broken,
+        desktopOverflow: overflow,
+        hasErrorBoundary: hasErrBoundary,
+      };
+    });
+
+    // 2. Capture d'écran Desktop AVANT clics pour l'audit visuel + miniature dans le chat
+    const rawShot = await page.screenshot({ type: "jpeg", quality: 72, fullPage: false });
+    const shotBytes = rawShot instanceof Uint8Array ? rawShot : new Uint8Array(rawShot);
+    const shotBase64 = uint8ToBase64(shotBytes);
+
+    // 3. Test RÉEL des boutons et onglets visibles (clics réels + détection crash/réaction)
+    const buttonDetails: Array<{ label: string; reacted: boolean; error?: string }> = [];
+    const candidatesCount: number = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[];
+      return els.filter((el) => {
+        const r = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        const disabled = (el as HTMLButtonElement).disabled;
+        const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+        const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
+        return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
+      }).length;
+    });
+
+    const maxClicks = Math.min(candidatesCount, 5);
+    for (let idx = 0; idx < maxClicks; idx++) {
+      const errorsBefore = consoleErrors.length + pageErrors.length;
+      const clickResult: { label: string; beforeSnap: string; clicked: boolean } = await page.evaluate((targetIndex: number) => {
+        const els = (Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[]).filter((el) => {
+          const r = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          const disabled = (el as HTMLButtonElement).disabled;
+          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+          const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
+          return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
+        });
+        const target = els[targetIndex];
+        if (!target) return { label: "", beforeSnap: "", clicked: false };
+        const label = (target.innerText || target.getAttribute("aria-label") || `Bouton #${targetIndex + 1}`).trim().slice(0, 40);
+        const beforeSnap = `${document.body.innerHTML.length}:${(document.body.innerText || "").slice(0, 300)}:${target.className}`;
+        target.click();
+        return { label, beforeSnap, clicked: true };
+      }, idx);
+
+      if (!clickResult.clicked) continue;
+      await new Promise((r) => setTimeout(r, 260));
+
+      const afterSnap: string = await page.evaluate(() => {
+        return `${document.body.innerHTML.length}:${(document.body.innerText || "").slice(0, 300)}`;
+      });
+
+      const errorsAfter = consoleErrors.length + pageErrors.length;
+      const newErr = errorsAfter > errorsBefore ? (pageErrors[pageErrors.length - 1] || consoleErrors[consoleErrors.length - 1]) : undefined;
+      const reacted = !clickResult.beforeSnap.startsWith(afterSnap);
+
+      buttonDetails.push({
+        label: clickResult.label || `Bouton ${idx + 1}`,
+        reacted,
+        error: newErr,
+      });
+
+      // Fermer une éventuelle modale ouverte avec Échap pour continuer les tests
+      await page.keyboard.press("Escape").catch(() => {});
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    // 4. Test rapide responsive Mobile (390x844)
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await new Promise((r) => setTimeout(r, 250));
+    const mobileOverflow: boolean = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 12
+    );
+
+    // 5. Audit visuel par Vision LLM (Gemma 4 26B)
+    const vision = await runVisualCritique(env, shotBase64, userGoal);
+
+    const isBlankPage = domAudit.textLen < 25 || domAudit.hasErrorBoundary;
+    const hasFatalErrors =
+      isBlankPage ||
+      pageErrors.length > 0 ||
+      consoleErrors.length > 0 ||
+      domAudit.brokenImages.length > 0 ||
+      (vision.score !== null && vision.score <= 5);
+
+    return {
+      ok: !hasFatalErrors,
+      url: previewUrl,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      brokenImages: domAudit.brokenImages,
+      isBlankPage,
+      desktopOverflow: domAudit.desktopOverflow,
+      mobileOverflow,
+      buttonsTested: buttonDetails.length,
+      buttonsReacted: buttonDetails.filter((b) => b.reacted).length,
+      buttonDetails,
+      visualScore: vision.score,
+      visualCritique: vision.critique,
+      visualFixes: vision.fixes,
+      screenshotDataUrl: `data:image/jpeg;base64,${shotBase64}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      url: previewUrl,
+      consoleErrors: [...consoleErrors, `Browser QA exception: ${err?.message || "erreur"}`],
+      pageErrors,
+      failedRequests,
+      brokenImages: [],
+      isBlankPage: false,
+      desktopOverflow: false,
+      mobileOverflow: false,
+      buttonsTested: 0,
+      buttonsReacted: 0,
+      buttonDetails: [],
+      visualScore: null,
+      visualCritique: "",
+      visualFixes: [],
+    };
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
+}

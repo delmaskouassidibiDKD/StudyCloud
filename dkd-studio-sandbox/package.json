@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1",
     "@cloudflare/sandbox": "1.0.3"
   },
   "devDependencies": {

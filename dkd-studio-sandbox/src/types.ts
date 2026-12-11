@@ -5,6 +5,7 @@ export interface Env {
   DB: D1Database;
   BUCKET: R2Bucket;
   AI: any;
+  BROWSER?: any;
   CF_ACCOUNT_ID?: string;
   CF_AI_TOKEN?: string;
   OPENROUTER_API_KEY?: string;
@@ -53,5 +54,6 @@ export type SseEventType =
   | "file_write"
   | "terminal"
   | "preview_ready"
+  | "qa_report"
   | "done"
   | "error";

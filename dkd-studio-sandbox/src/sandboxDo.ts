@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Env } from "./types";
+import { getGoldenReactTemplateFiles } from "./goldenTemplate";
 
 const WORKSPACE_ROOT = "/workspace";
 const IDLE_TIMEOUT_MS = 8 * 60 * 1000; // Auto-sommeil après 8 min d'inactivité (coût $0 au repos)
@@ -283,6 +284,116 @@ export class ProjectSandbox extends DurableObject<Env> {
     `;
     await this.runNodeHelper(script, undefined, projectId);
     return { ok: true, path: clean };
+  }
+
+  /**
+   * Écrit un fichier binaire (ex: image générée par Flux dans `public/images/...`) depuis base64.
+   */
+  async writeBinaryFile(
+    relPath: string,
+    base64Content: string,
+    projectId?: string
+  ): Promise<{ ok: boolean; path: string; size: number }> {
+    const clean = sanitizeRelPath(relPath);
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const full = path.resolve('/workspace', ${JSON.stringify(clean)});
+      if (!full.startsWith('/workspace/')) throw new Error('Forbidden path');
+      const b64 = fs.readFileSync(0, 'utf8').trim();
+      const buf = Buffer.from(b64, 'base64');
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, buf);
+      process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, size: buf.length }));
+    `;
+    const res = await this.runNodeHelper(script, base64Content, projectId);
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr || `Impossible d'écrire le binaire ${clean}`);
+    }
+    return JSON.parse(res.stdout);
+  }
+
+  /**
+   * Recherche rapide (`grep`) dans le code source de `/workspace` (hors node_modules/dist/.git).
+   */
+  async searchCode(
+    query: string,
+    subDir = "",
+    projectId?: string
+  ): Promise<{ matches: Array<{ path: string; line: number; text: string }>; total: number }> {
+    const cleanSub = subDir ? sanitizeRelPath(subDir) : "";
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '__pycache__']);
+      const q = JSON.parse(fs.readFileSync(0, 'utf8')).query.toLowerCase();
+      const root = path.resolve('/workspace', ${JSON.stringify(cleanSub)});
+      const matches = [];
+      let total = 0;
+      function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (IGNORED.has(it.name)) continue;
+          const full = path.join(dir, it.name);
+          if (it.isDirectory()) walk(full);
+          else if (it.isFile()) {
+            const st = fs.statSync(full);
+            if (st.size > 200000) continue;
+            const buf = fs.readFileSync(full);
+            if (buf.includes(0)) continue;
+            const rel = path.relative('/workspace', full).replace(/\\\\/g, '/');
+            const lines = buf.toString('utf8').split(/\\r?\\n/);
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].toLowerCase().includes(q)) {
+                total++;
+                if (matches.length < 40) {
+                  matches.push({ path: rel, line: i + 1, text: lines[i].trim().slice(0, 180) });
+                }
+              }
+            }
+          }
+        }
+      }
+      if (q) walk(root);
+      process.stdout.write(JSON.stringify({ matches, total }));
+    `;
+    const res = await this.runNodeHelper(script, JSON.stringify({ query: String(query || "") }), projectId);
+    try {
+      return JSON.parse(res.stdout || '{"matches":[],"total":0}');
+    } catch {
+      return { matches: [], total: 0 };
+    }
+  }
+
+  /**
+   * Retourne les 50 dernières lignes de logs du serveur de développement (`/tmp/dkd-dev.log`).
+   */
+  async getServerLogs(projectId?: string): Promise<string> {
+    const res = await this.execCommand("cat /tmp/dkd-dev.log 2>/dev/null | tail -n 50", projectId, 6000);
+    return (res.stdout || res.stderr || "").trim();
+  }
+
+  /**
+   * Injecte automatiquement le Template Doré « Zéro Erreur » (Vite + React + TS + Tailwind + UI Kit)
+   * si le projet web est vide, puis installe les dépendances npm une seule fois.
+   */
+  async bootstrapGoldenWebTemplate(
+    projectId: string,
+    projectName: string
+  ): Promise<{ bootstrapped: boolean; installed: boolean; installLog: string; files: Record<string, string> }> {
+    const existing = await this.listFiles(projectId);
+    if (existing.length > 0) {
+      return { bootstrapped: false, installed: false, installLog: "", files: {} };
+    }
+    const goldenFiles = getGoldenReactTemplateFiles(projectName);
+    await this.hydrateFiles(projectId, goldenFiles, true);
+    const inst = await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
+    return {
+      bootstrapped: true,
+      installed: inst.ok,
+      installLog: (inst.stdout + "\n" + inst.stderr).trim().slice(-2000),
+      files: goldenFiles,
+    };
   }
 
   /**

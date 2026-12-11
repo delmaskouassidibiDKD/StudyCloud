@@ -1,6 +1,6 @@
 import { getAuthHeaders } from '../../services/cloudStorageService';
 import { getCurrentUserId } from '../../services/userSync';
-import { StudioCreditsState, StudioModelOption, StudioPlanStep } from './types';
+import { StudioCreditsState, StudioModelOption, StudioPlanStep, StudioQaReport } from './types';
 
 export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
 
@@ -184,6 +184,7 @@ export interface AgentSseCallbacks {
   onFileWrite?: (ev: { path: string; content: string; action: 'create' | 'edit' | 'delete'; size?: number }) => void;
   onTerminal?: (ev: { stream: 'cmd' | 'stdout' | 'stderr'; text: string }) => void;
   onPreviewReady?: (ev: { url: string; port: number; command?: string }) => void;
+  onQaReport?: (report: StudioQaReport) => void;
   onDone?: (ev: {
     summary: string;
     filesCount: number;
@@ -193,6 +194,7 @@ export interface AgentSseCallbacks {
     previewUrl: string | null;
     previewPort: number | null;
     files: Record<string, string>;
+    qaReport?: StudioQaReport | null;
     credits: {
       spent: number;
       remaining: number;
@@ -294,6 +296,9 @@ export async function streamSandboxAgent(
         break;
       case 'preview_ready':
         callbacks.onPreviewReady?.(payload);
+        break;
+      case 'qa_report':
+        callbacks.onQaReport?.(payload as StudioQaReport);
         break;
       case 'done':
         callbacks.onDone?.(payload);

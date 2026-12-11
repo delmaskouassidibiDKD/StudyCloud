@@ -42,5 +42,8 @@
   ],
   "ai": {
     "binding": "AI"
+  },
+  "browser": {
+    "binding": "BROWSER"
   }
 }
