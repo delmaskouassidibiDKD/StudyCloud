@@ -10,16 +10,13 @@ import {
   GitBranch,
   Home,
   Loader2,
-  Maximize2,
   Menu,
-  Minimize2,
   Play,
   RotateCcw,
   ShieldAlert,
   Square,
   Terminal as TerminalIcon,
   Wrench,
-  X,
 } from 'lucide-react';
 import {
   useViewerExpandLevel,
@@ -27,6 +24,7 @@ import {
   resetViewerExpand,
 } from '../../utils/viewerExpandManager';
 import { PublishGlobeIcon, TvMonitorIcon } from './UserOriginalIcons';
+import { StudioExpandControls } from './StudioExpandControls';
 import {
   StudioChatMessage,
   StudioConsoleEntry,
@@ -192,11 +190,34 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && viewerExpandLevel >= 1) resetViewerExpand();
+      if (e.key !== 'Escape') return;
+      if (toolsOpen) {
+        setToolsOpen(false);
+        return;
+      }
+      if (publishOpen) {
+        setPublishOpen(false);
+        return;
+      }
+      if (plannerOpen) {
+        setPlannerOpen(false);
+        return;
+      }
+      if (workspaceMenuOpen) {
+        setWorkspaceMenuOpen(false);
+        return;
+      }
+      if (viewerExpandLevel >= 3) {
+        resetViewerExpand();
+      } else if (viewerExpandLevel >= 2) {
+        setViewerExpandLevel(1);
+      } else if (viewerExpandLevel === 1) {
+        resetViewerExpand();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewerExpandLevel]);
+  }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -789,17 +810,25 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     [consoleEntries]
   );
 
+  const isFullViewportMode = viewerExpandLevel >= 2;
   const openPanel = (panel: WorkspaceRightPanel) => {
     setDesktopRightPanel(panel);
-    if (window.innerWidth < 1024) {
+    const splitBreakpoint = isFullViewportMode ? 768 : 1024;
+    if (window.innerWidth < splitBreakpoint) {
       setMobileOverlayPanel((cur) => (cur === panel ? null : panel));
     }
   };
 
-  const isSuperExpanded = viewerExpandLevel >= 1;
-  const containerClasses = isSuperExpanded
-    ? 'fixed inset-0 z-[9990] flex flex-col w-screen h-screen bg-[#121212] overflow-hidden'
-    : 'absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] flex flex-col bg-[#121212] overflow-hidden';
+  // Calibrage exact dans StudyCloud selon les 4 niveaux (0=Normal, 1=Agrandir central, 2=Plein écran sans barre latérale gauche, 3=Plein écran total mobile)
+  // Aucun z-30 aux niveaux 0/1 : évite tout stacking-context qui piégeait les tiroirs derrière la barre latérale gauche (z-40) de StudyCloud.
+  const containerClasses =
+    viewerExpandLevel >= 3
+      ? 'fixed inset-0 z-[100000] w-screen h-dvh flex flex-col bg-[#121212] overflow-hidden'
+      : viewerExpandLevel >= 2
+        ? 'fixed inset-0 z-[60] w-screen h-dvh flex flex-col bg-[#121212] overflow-hidden'
+        : viewerExpandLevel === 1
+          ? 'relative w-full flex-1 min-h-0 h-[calc(100dvh-62px-env(safe-area-inset-bottom,0px))] md:h-dvh flex flex-col bg-[#121212] overflow-hidden'
+          : 'relative w-full flex-1 min-h-0 h-[calc(100dvh-64px-62px-env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-68px)] flex flex-col bg-[#121212] overflow-hidden';
 
   const renderRightContent = (panel: WorkspaceRightPanel) => {
     if (!project) return null;
@@ -829,7 +858,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     if (panel === 'code') {
       return (
         <div className="flex flex-col sm:flex-row h-full w-full min-h-0 overflow-hidden bg-[#0b0b0f]">
-          <div className="h-44 sm:h-full sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-neutral-800 overflow-hidden">
+          <div className="h-44 sm:h-full sm:w-44 xl:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-neutral-800 overflow-hidden">
             <FileExplorer
               projectName={project.name}
               files={project.files}
@@ -934,9 +963,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   return (
     <div className={containerClasses}>
-      {/* Bannière toast globale fidèle à App.tsx */}
+      {/* Bannière toast globale cadrée dans DKD Studio */}
       {banner && (
-        <div className="fixed top-3 left-0 right-0 z-[10000] flex justify-center px-4 pointer-events-none">
+        <div className="absolute top-3 left-0 right-0 z-[60] flex justify-center px-4 pointer-events-none">
           <div
             className={`pointer-events-auto bg-[#1a1b1e] border ${
               banner.type === 'success' ? 'border-emerald-500/40' : 'border-rose-500/40'
@@ -984,11 +1013,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         /* ÉCRAN 2 : IDE COMPLET — DESIGN & BOUTONS ORIGINAUX page-blanche    */
         /* ================================================================== */
         <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100 relative">
-          {/* Tiroir Menu latéral gauche du workspace */}
+          {/* Tiroir Menu latéral gauche du workspace (cadré dans DKD Studio — jamais caché derrière la barre latérale StudyCloud) */}
           {workspaceMenuOpen && (
-            <div className="fixed inset-0 z-[9995] flex">
-              <div className="fixed inset-0 bg-black/60" onClick={() => setWorkspaceMenuOpen(false)} />
-              <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-[#18181b] border-r border-neutral-800 flex flex-col p-3 gap-2 shadow-2xl">
+            <div className="absolute inset-0 z-50 flex">
+              <div className="absolute inset-0 bg-black/60" onClick={() => setWorkspaceMenuOpen(false)} />
+              <aside className="relative z-10 w-72 max-w-[85%] h-full bg-[#18181b] border-r border-neutral-800 flex flex-col p-3 gap-2 shadow-2xl">
                 <div className="flex items-center justify-between px-2 py-2 border-b border-neutral-800 mb-1">
                   <span className="text-sm font-bold text-white">Menu</span>
                   <button
@@ -1092,13 +1121,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 )}
               </button>
 
-              <span className="hidden md:inline-block text-xs font-semibold text-neutral-300 truncate max-w-[180px] pl-1">
+              <span className="hidden xl:inline-block text-xs font-semibold text-neutral-300 truncate max-w-[150px] pl-1">
                 {project.name}
               </span>
             </div>
 
-            {/* Droite : Exécuter + Cloud + PublishGlobeIcon + TvMonitorIcon + Bell + Wrench + Plein écran */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Droite : Exécuter + Cloud + PublishGlobeIcon + TvMonitorIcon + Bell + Wrench + Zoom & Plein écran */}
+            <div className="flex items-center gap-1.5 shrink-0">
               {isPythonRunning ? (
                 <button
                   type="button"
@@ -1109,7 +1138,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  <span className="hidden sm:inline">Stop</span>
+                  <span className="hidden xl:inline">Stop</span>
                 </button>
               ) : (
                 <button
@@ -1119,14 +1148,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   title="Exécuter"
                 >
                   <Play className="w-3 h-3 fill-current" />
-                  <span className="hidden sm:inline">Exécuter</span>
+                  <span className="hidden xl:inline">Exécuter</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => persistProjectNow(project)}
-                className="hidden sm:flex h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 items-center justify-center cursor-pointer"
+                className="hidden xl:flex h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 items-center justify-center cursor-pointer"
                 title={syncState === 'saved' ? 'Synchronisé sur D1' : syncState === 'saving' ? 'Sauvegarde…' : 'Cliquer pour synchroniser'}
               >
                 {syncState === 'saving' ? (
@@ -1209,20 +1238,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 <Wrench className="h-4 w-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setViewerExpandLevel(isSuperExpanded ? 0 : 1)}
-                className="hidden sm:flex h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 items-center justify-center cursor-pointer"
-                title={isSuperExpanded ? 'Réduire' : 'Plein écran'}
-              >
-                {isSuperExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-              </button>
+              {/* Boutons Zoom progressif & Plein écran (masquer barre supérieure / barre latérale gauche) */}
+              <StudioExpandControls />
             </div>
           </header>
 
-          {/* DESKTOP (>= 1024px) : Chat Agent + SA ChatInput à gauche | Panneau actif à droite */}
-          <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
-            <aside className="w-[360px] xl:w-[390px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
+          {/* DESKTOP : Chat Agent + SA ChatInput à gauche | Panneau actif à droite */}
+          <div className={`${isFullViewportMode ? 'hidden md:flex' : 'hidden lg:flex'} flex-1 min-h-0 w-full overflow-hidden`}>
+            <aside className="w-[300px] xl:w-[350px] 2xl:w-[380px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
               <AgentChatPane
                 messages={project.chatHistory}
                 isRunning={isAgentRunning}
@@ -1255,8 +1278,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             </main>
           </div>
 
-          {/* MOBILE (< 1024px) : Exact page-blanche (Chat + ChatInput + Tiroirs plein écran avec bouton ✕) */}
-          <div className="flex lg:hidden flex-1 min-h-0 w-full relative overflow-hidden">
+          {/* MOBILE / COMPACT : Exact page-blanche (Chat + ChatInput + Tiroirs plein écran avec bouton ✕) */}
+          <div className={`${isFullViewportMode ? 'flex md:hidden' : 'flex lg:hidden'} flex-1 min-h-0 w-full relative overflow-hidden`}>
             <div className="w-full h-full min-h-0">
               <AgentChatPane
                 messages={project.chatHistory}

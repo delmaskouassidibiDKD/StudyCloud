@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Copy,
@@ -119,8 +120,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     } catch {}
   };
 
-  return (
-    <div className="fixed inset-0 z-[9998] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+  const modalNode = (
+    <div className="fixed inset-0 z-[100010] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100">
         <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between sticky top-0 bg-[#18181b] z-10">
           <div className="flex items-center gap-2.5">
@@ -333,4 +334,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Download,
   ShieldAlert,
@@ -51,8 +52,8 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
   const [subView, setSubView] = useState<'menu' | 'security' | 'guide'>('menu');
   const findings = useMemo(() => scanProjectSecurity(files), [files]);
 
-  return (
-    <div className="fixed inset-0 z-[9998] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+  const modalNode = (
+    <div className="fixed inset-0 z-[100010] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
       <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100">
         {/* En-tête fidèle à WrenchDrawer.tsx */}
         <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between sticky top-0 bg-[#18181b] z-10">
@@ -270,4 +271,6 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };

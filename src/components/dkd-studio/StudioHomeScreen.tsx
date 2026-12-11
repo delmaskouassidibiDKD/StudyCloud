@@ -30,6 +30,7 @@ import {
   StudioProjectSummary,
   StudioTemplateId,
 } from './types';
+import { StudioExpandControls } from './StudioExpandControls';
 
 interface StudioHomeScreenProps {
   projects: StudioProjectSummary[];
@@ -186,14 +187,14 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
 
   return (
     <div className="flex flex-col h-full w-full bg-[#121212] text-neutral-100 relative overflow-hidden">
-      {/* Tiroir latéral gauche (fidèle à Google AI Studio + MenuDrawer) */}
+      {/* Tiroir latéral gauche (cadré dans DKD Studio — jamais caché derrière la barre latérale StudyCloud) */}
       {sidebarOpen && (
-        <div className="fixed inset-0 z-[9995] flex">
+        <div className="absolute inset-0 z-50 flex">
           <div
-            className="fixed inset-0 bg-black/60"
+            className="absolute inset-0 bg-black/60"
             onClick={() => setSidebarOpen(false)}
           />
-          <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-[#18181b] border-r border-neutral-800 flex flex-col text-neutral-200 shadow-2xl">
+          <aside className="relative z-10 w-72 max-w-[85%] h-full bg-[#18181b] border-r border-neutral-800 flex flex-col text-neutral-200 shadow-2xl">
             <div className="px-4 py-3.5 border-b border-neutral-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-7 h-7 rounded-lg bg-neutral-800 border border-neutral-700 flex items-center justify-center text-xs font-black text-white">
@@ -326,42 +327,44 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
         </div>
       )}
 
-      {/* Barre supérieure épurée (exacte à Image 2) */}
-      <header className="px-3 sm:px-5 py-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
+      {/* Barre supérieure épurée + boutons de zoom / plein écran StudyCloud toujours visibles */}
+      <header className="px-3 sm:px-5 py-2.5 border-b border-neutral-800/70 bg-[#121212] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            className="h-9 w-9 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center justify-center text-neutral-200 cursor-pointer transition-colors"
-            title="Menu"
+            className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center justify-center text-neutral-200 cursor-pointer transition-colors shrink-0"
+            title="Menu DKD Studio"
           >
             <Menu className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={onBackToStudyCloud}
-            className="h-9 px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-white cursor-pointer transition-colors"
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-white cursor-pointer transition-colors shrink-0"
+            title="Retour à StudyCloud"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">StudyCloud</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {projects.length > 0 && activeSection === 'new' && (
             <button
               type="button"
               onClick={() => setActiveSection('apps')}
-              className="h-9 px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-white cursor-pointer"
+              className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-white cursor-pointer shrink-0"
             >
               <FolderKanban className="w-3.5 h-3.5" />
-              <span>Mes apps ({projects.length})</span>
+              <span className="hidden sm:inline">Mes apps ({projects.length})</span>
+              <span className="sm:hidden">{projects.length}</span>
             </button>
           )}
           <button
             type="button"
             onClick={onOpenCredits}
-            className="h-9 px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] text-xs font-semibold text-neutral-300 hover:text-white cursor-pointer"
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] text-xs font-semibold text-neutral-300 hover:text-white cursor-pointer shrink-0"
             title="Crédits IA StudyCloud"
           >
             {credits ? `${credits.balance.toFixed(1)} cr.` : 'Crédits'}
@@ -369,11 +372,14 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
           <button
             type="button"
             onClick={onOpenTools}
-            className="h-9 w-9 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center justify-center text-neutral-300 hover:text-white cursor-pointer"
+            className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-[#1c1c1e] hover:bg-[#27272a] border border-[#2d2d35] flex items-center justify-center text-neutral-300 hover:text-white cursor-pointer shrink-0"
             title="Paramètres & Outils"
           >
             <Settings className="w-4 h-4" />
           </button>
+
+          {/* Boutons Zoom progressif & Plein écran (masquer barre supérieure / barre latérale gauche) */}
+          <StudioExpandControls />
         </div>
       </header>
 

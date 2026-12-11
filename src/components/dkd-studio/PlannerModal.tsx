@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Bold,
@@ -66,8 +67,8 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
     onClose();
   };
 
-  return (
-    <div className="fixed inset-0 z-[9999] bg-white text-neutral-900 flex flex-col overflow-hidden">
+  const modalNode = (
+    <div className="fixed inset-0 z-[100010] bg-white text-neutral-900 flex flex-col overflow-hidden">
       {/* En-tête */}
       <div className="border-b border-neutral-200 bg-[#f8f9fa] px-4 py-3 flex items-center justify-between shrink-0 gap-3">
         <button
@@ -170,4 +171,6 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };
