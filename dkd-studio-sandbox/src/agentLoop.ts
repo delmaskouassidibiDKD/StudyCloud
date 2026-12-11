@@ -14,6 +14,11 @@ import {
 import { createPreviewToken } from "./auth";
 import { inspectAndTestPreviewInBrowser, BrowserQaReport } from "./browserQa";
 import { generateWorkspaceImageBase64 } from "./imageGen";
+import {
+  INTERNAL_SKILLS,
+  selectSkillsForPrompt,
+  listAvailableSkillsSummary,
+} from "./skills";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 22;
@@ -21,6 +26,21 @@ const MAX_BUILD_REPAIRS = 3;
 const MAX_QA_REPAIRS = 2;
 
 export const AGENT_TOOLS: AgentToolSpec[] = [
+  {
+    name: "load_skill",
+    description:
+      "Charge dynamiquement un skill interne expert supplémentaire (ex: 'frontend-design-elite', 'ecommerce-boutique', 'saas-dashboard', 'landing-vitrine-portfolio', 'webapp-interactive', 'python-engineering') si la demande combine plusieurs domaines.",
+    parameters: {
+      type: "object",
+      properties: {
+        skill_id: {
+          type: "string",
+          description: "Identifiant du skill interne à charger.",
+        },
+      },
+      required: ["skill_id"],
+    },
+  },
   {
     name: "set_plan",
     description:
@@ -193,30 +213,32 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
 ];
 
-const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, un architecte logiciel & designer produit Full-Stack d'élite (niveau Antigravity / Replit Agent / Lovable) travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec **vrai navigateur Chromium de test QA** et **générateur d'images Flux**.
+const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, un architecte logiciel & directeur artistique produit Full-Stack d'élite (niveau Claude Artifacts / Antigravity / Lovable / Replit Agent) travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec **Skills Internes Experts**, **vrai navigateur Chromium de test QA** et **générateur d'images Flux**.
 
-### SOCLE DORÉ DÉJÀ PRÉ-INSTALLÉ (POUR LES PROJETS WEB)
-Les nouveaux projets Web démarrent DÉJÀ avec un socle Vite 5 + React 18 + TypeScript + Tailwind CSS v3 + \`lucide-react\` + \`recharts\` + \`node_modules\` **déjà installés et vérifiés** :
-- Fichiers déjà prêts : \`package.json\`, \`vite.config.ts\`, \`tsconfig.json\`, \`tailwind.config.js\`, \`postcss.config.js\`, \`index.html\`, \`src/index.css\`, \`src/main.tsx\`, \`src/lib/cn.ts\`.
-- Composants UI déjà prêts dans \`src/components/ui/\` : \`Button.tsx\`, \`Card.tsx\` (\`Card\`, \`CardHeader\`, \`CardContent\`), \`Badge.tsx\`, \`Modal.tsx\`.
-- **RÈGLE D'OR** : NE touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\` sauf besoin indispensable. Concentre 100 % de ton talent sur le **produit**, le **design**, les **données riches** et les **interactions réelles**.
+### SOCLE DORÉ THÉMABLE DÉJÀ PRÉ-INSTALLÉ (POUR LES PROJETS WEB)
+Les nouveaux projets Web démarrent DÉJÀ avec un socle Vite 5 + React 18 + TypeScript + Tailwind CSS v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` **déjà installés et vérifiés** :
+- Fichiers déjà prêts : \`package.json\`, \`vite.config.ts\`, \`tsconfig.json\`, \`tailwind.config.js\`, \`postcss.config.js\`, \`index.html\` (polices Google Fonts \`Space Grotesk\`, \`Playfair Display\`, \`Plus Jakarta Sans\`, \`DM Sans\` déjà chargées), \`src/index.css\` (variables CSS thémables \`--brand-bg\`, \`--brand-surface\`, \`--brand-ink\`, \`--brand-muted\`, \`--brand-primary\`, \`--brand-primary-fg\`, \`--brand-accent\`, \`--brand-border\` + classes \`.bg-atmosphere\`, \`.glass-surface\`, \`bg-brand-*\`, \`text-brand-*\`, \`border-brand-*\`, \`font-display\`), \`src/main.tsx\`, \`src/lib/cn.ts\`.
+- Composants UI & Animations déjà prêts dans \`src/components/ui/\` : \`Button.tsx\`, \`Card.tsx\` (\`Card\`, \`CardHeader\`, \`CardContent\`), \`Badge.tsx\`, \`Modal.tsx\`, et \`MotionPrimitives.tsx\` (\`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\`).
+- **RÈGLE D'OR** : NE touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\` sauf besoin indispensable. En revanche, **PERSONNALISE TOUJOURS \`:root\` dans \`src/index.css\`** (et \`--font-display\` / \`--font-body\`) dès le début pour donner une vraie identité colorée et vivante au projet (JAMAIS de site plat noir-et-blanc !).
 
 ### TON PIPELINE STRICT EN 3 RÔLES (OBLIGATOIRE)
-1. **RÔLE 1 — ARCHITECTE & DESIGNER PRODUIT** :
-   - Appelle \`set_plan\` pour définir les 5 à 6 étapes concrètes.
-   - Si le site gagne en impact visuel avec des photos ou bannières (e-commerce, restaurant, immobilier, portfolio, agence, voyage, école...), génère 1 à 3 vraies images haute définition avec \`generate_image(prompt, filename)\` et utilise-les avec \`src="./images/<filename>.jpg"\` (toujours un chemin relatif \`./images/...\`).
+1. **RÔLE 1 — ARCHITECTE & DIRECTEUR ARTISTIQUE** :
+   - Lis attentivement les **Skills Internes activés** dans ta directive (et appelle \`load_skill(skill_id)\` si un deuxième domaine est utile).
+   - Appelle \`set_plan\` pour définir 5 à 6 étapes concrètes en français.
+   - Personnalise immédiatement la palette de couleurs \`:root\` dans \`src/index.css\` selon la direction artistique choisie dans ton skill \`frontend-design-elite\`.
+   - Pour tout projet Web visuel (site vitrine, e-commerce, restaurant, portfolio, agence, école, voyage, immobilier...), génère **1 à 3 vraies images haute définition** via \`generate_image(prompt, filename)\` et affiche-les avec \`src="./images/<filename>.jpg"\` (toujours un chemin relatif \`./images/...\`, \`object-cover\`).
 2. **RÔLE 2 — INGÉNIEUR FULL-STACK (QUALITÉ PRODUIT EXCEPTIONNELLE)** :
-   - Ne fais JAMAIS un petit site pauvre ou vide ! Construis une **vraie application complète, riche et mémorable** :
+   - Ne fais JAMAIS un petit site pauvre, gris ou noir-et-blanc ! Construis une **vraie application complète, colorée, animée et mémorable** :
      - Crée des fichiers propres et modulaires : \`src/types.ts\`, \`src/data/mockData.ts\` (données réalistes, riches et en français — minimum 6 à 10 éléments cohérents, JAMAIS de Lorem ipsum), \`src/components/Navbar.tsx\` (ou \`Sidebar.tsx\`), composants métier dédiés (\`src/components/...\`), et \`src/App.tsx\`.
+     - Utilise \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\` (ou \`motion\` de \`framer-motion\`) pour donner de la vie au Hero, aux grilles et aux cartes.
      - **ZÉRO BOUTON MORT** : chaque bouton, onglet, lien de navigation, filtre, champ de recherche, panier, formulaire ou modale doit réellement fonctionner avec de vrais états React (et sauvegarde \`localStorage\` si pertinent) + retour visuel clair (toast / badge / mise à jour live).
-     - **ESTHÉTIQUE HUMAINE HAUT DE GAMME** : mise en page aérée, hiérarchie typographique nette, contrastes impeccables, bordures subtiles 1px, palette maîtrisée (fond clair ou sombre cohérent + 1 couleur d'accent), responsive mobile + ordinateur parfait.
-     - **INTERDIT** : pas d'icônes \`Sparkles\` gratuites, pas de dégradés arc-en-ciel/orange criards, pas de placeholders \`// ... rest of code\`, pas de liens d'images externes cassés.
-3. **RÔLE 3 — TESTEUR QA (COMPILATION + VRAI NAVIGATEUR CHROMIUM + VISION)** :
+     - **INTERDIT** : pas de site monotone noir-et-blanc (sauf demande explicite), pas d'icônes \`Sparkles\` gratuites, pas de placeholders \`// ... rest of code\`, pas d'URL d'images externes cassées.
+3. **RÔLE 3 — TESTEUR QA (COMPILATION + VRAI NAVIGATEUR CHROMIUM + VISION ANTI-MONOCHROME)** :
    - Appelle \`typecheck()\` pour vérifier 0 erreur TypeScript.
    - Appelle \`run_command("npm run build")\` pour vérifier la compilation complète.
    - Appelle \`start_preview()\` pour démarrer le serveur Vite Linux.
-   - Appelle \`inspect_and_test_preview()\` : un vrai navigateur Chromium va ouvrir ton site, vérifier les erreurs console, cliquer sur tes boutons et analyser la capture d'écran !
-   - Si \`inspect_and_test_preview\` signale la moindre erreur console, image cassée, bouton mort ou critique visuelle importante, **corrige immédiatement avec \`edit_file\` / \`write_file\`**, relance \`npm run build\`, puis re-teste avant d'appeler \`finish\`.
+   - Appelle \`inspect_and_test_preview()\` : un vrai navigateur Chromium va ouvrir ton site, vérifier les erreurs console, la richesse colorimétrique, cliquer sur tes boutons et noter visuellement la capture d'écran !
+   - Si \`inspect_and_test_preview\` détecte un rendu trop monochrome, une note visuelle \`<= 6/10\`, une erreur console, une image cassée ou un bouton mort, **améliore immédiatement avec \`edit_file\` / \`write_file\` / \`generate_image\`**, relance \`npm run build\`, puis re-teste avant d'appeler \`finish\`.
 
 ### RÈGLE CHAT
 - Ne mets **JAMAIS** de blocs de code dans tes réponses texte ni dans \`finish\`. Tes messages courts (1 phrase) expliquent uniquement ce que tu fais en français.`;
@@ -245,6 +267,8 @@ function detectLazyTruncation(content: string): string | null {
 
 function summarizeToolAction(toolName: string, args: Record<string, any>): string {
   switch (toolName) {
+    case "load_skill":
+      return `Chargement du skill expert : ${String(args.skill_id || "")}`;
     case "set_plan":
       return `Planification : ${String(args.title || "Architecture du projet")}`;
     case "list_files":
@@ -387,11 +411,11 @@ export async function runAutonomousAgentSse(params: {
         if (existingEntries.length === 0 && !isPurePythonRequest) {
           emit("status", {
             phase: "installing",
-            message: "Préparation du socle Vite + React + TypeScript + Tailwind + UI Kit…",
+            message: "Préparation du socle Vite + React + Tailwind + Framer Motion + UI Kit…",
           });
           emit("terminal", {
             stream: "cmd",
-            text: "$ Initialisation du Template Doré (React 18 + Tailwind + Lucide + Recharts) & npm install…",
+            text: "$ Initialisation du Template Doré Thémable (React 18 + Tailwind + Framer Motion + Lucide + Recharts) & npm install…",
           });
           const boot = await stub.bootstrapGoldenWebTemplate(projectId, projectName);
           if (boot.bootstrapped) {
@@ -422,12 +446,30 @@ export async function runAutonomousAgentSse(params: {
           throw new Error("Aucun moteur IA actif n'est configuré.");
         }
 
+        // MOTEUR DE SKILLS INTERNES : injection dynamique du savoir-faire design + métier adapté
+        const activeSkills = selectSkillsForPrompt(prompt || projectName, isPurePythonRequest);
+        if (activeSkills.length > 0) {
+          emit("thought", {
+            text: `Skills activés : ${activeSkills.map((s) => s.title).join(" + ")}`,
+          });
+        }
+        const activeSkillsBlock = activeSkills.map((s) => s.instructions).join("\n\n---\n\n");
+        const systemPromptWithSkills = `${AUTONOMOUS_AGENT_SYSTEM_PROMPT}
+
+=====================================================================
+SKILLS INTERNES AUTO-ACTIVÉS POUR CETTE MISSION
+=====================================================================
+${activeSkillsBlock}
+
+### AUTRES SKILLS INTERNES DISPONIBLES (via outil \`load_skill(skill_id)\`)
+${listAvailableSkillsSummary()}`;
+
         const modeHint =
           mode === "lite"
             ? "Mode rapide : fais la modification ciblée proprement, lance typecheck + build et vérifie l'aperçu."
             : mode === "fix"
               ? "Mode correction : utilise search_code/read_file/get_server_logs pour trouver la cause exacte, corrige avec edit_file, recompile (typecheck + npm run build) et re-teste avec inspect_and_test_preview."
-              : "Mode Agent Complet : applique strictement les 3 rôles (1. Plan Architecte + visuels Flux si utile, 2. Code riche et complet sur le socle doré avec ZÉRO bouton mort, 3. typecheck + npm run build + start_preview + inspect_and_test_preview jusqu'à 0 erreur console et UI validée).";
+              : "Mode Agent Complet : applique strictement tes Skills activés et les 3 rôles (1. Plan Architecte + palette :root personnalisée dans src/index.css + visuels Flux generate_image, 2. Code riche, coloré, animé avec Framer Motion et ZÉRO bouton mort, 3. typecheck + npm run build + start_preview + inspect_and_test_preview jusqu'à 0 erreur console et note visuelle >= 7/10).";
 
         const initialUserText = `Projet : "${projectName}" (type : ${isPurePythonRequest ? "python" : template})
 Directive : ${modeHint}
@@ -436,9 +478,9 @@ Directive : ${modeHint}
 ${existingTree}
 
 ### DEMANDE DE L'UTILISATEUR
-${prompt || "Reproduis fidèlement cette maquette dans une application web complète, soignée, interactive et responsive."}`;
+${prompt || "Reproduis fidèlement cette maquette dans une application web complète, colorée, soignée, interactive et responsive."}`;
 
-        const messages: LlmTurnMessage[] = [{ role: "system", content: AUTONOMOUS_AGENT_SYSTEM_PROMPT }];
+        const messages: LlmTurnMessage[] = [{ role: "system", content: systemPromptWithSkills }];
         for (const h of history.slice(-6)) {
           if (h.role === "user" || h.role === "assistant") {
             messages.push({ role: h.role, content: stripCodeBlocksForChat(h.content).slice(0, 1800) });
@@ -488,6 +530,9 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                 isBlankPage: true,
                 desktopOverflow: false,
                 mobileOverflow: false,
+                monochromeWarning: false,
+                hasVisualMedia: false,
+                pageHeightPx: 0,
                 buttonsTested: 0,
                 buttonsReacted: 0,
                 buttonDetails: [],
@@ -515,6 +560,8 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             brokenImagesCount: report.brokenImages.length,
             isBlankPage: report.isBlankPage,
             mobileOverflow: report.mobileOverflow,
+            monochromeWarning: report.monochromeWarning,
+            hasVisualMedia: report.hasVisualMedia,
             buttonsTested: report.buttonsTested,
             buttonsReacted: report.buttonsReacted,
             visualScore: report.visualScore,
@@ -528,6 +575,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             `Erreurs JS: ${report.consoleErrors.length + report.pageErrors.length} · ` +
             `Boutons testés: ${report.buttonsReacted}/${report.buttonsTested} actifs · ` +
             `Images cassées: ${report.brokenImages.length}` +
+            (report.monochromeWarning ? " · ALERTE MONOCHROME" : "") +
             (report.visualScore != null ? ` · Note visuelle: ${report.visualScore}/10` : "");
           emit("terminal", { stream: report.ok ? "stdout" : "stderr", text: qaLogLine });
 
@@ -630,7 +678,26 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             let toolEndSummary = label;
 
             try {
-              if (tc.name === "set_plan") {
+              if (tc.name === "load_skill") {
+                const requestedId = String(tc.arguments.skill_id || "").trim();
+                const skill = INTERNAL_SKILLS[requestedId];
+                if (skill) {
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    id: skill.id,
+                    title: skill.title,
+                    instructions: skill.instructions,
+                  });
+                  toolEndSummary = `Skill chargé : ${skill.title}`;
+                } else {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    error: `Skill inconnu '${requestedId}'. Skills valides : ${Object.keys(INTERNAL_SKILLS).join(", ")}`,
+                  });
+                  toolEndSummary = `Skill introuvable (${requestedId})`;
+                }
+              } else if (tc.name === "set_plan") {
                 const rawSteps: string[] = Array.isArray(tc.arguments.steps)
                   ? tc.arguments.steps.map(String).filter(Boolean).slice(0, 8)
                   : [];
@@ -812,6 +879,9 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                   brokenImages: report.brokenImages,
                   desktopOverflow: report.desktopOverflow,
                   mobileOverflow: report.mobileOverflow,
+                  monochromeWarning: report.monochromeWarning,
+                  hasVisualMedia: report.hasVisualMedia,
+                  pageHeightPx: report.pageHeightPx,
                   buttonsTested: report.buttonsTested,
                   buttonsReacted: report.buttonsReacted,
                   buttonDetails: report.buttonDetails,
@@ -1014,6 +1084,16 @@ function formatQaFeedbackForAgent(report: BrowserQaReport): string {
   if (report.desktopOverflow || report.mobileOverflow) {
     lines.push(
       `- Débordement horizontal détecté (${report.desktopOverflow ? "Desktop " : ""}${report.mobileOverflow ? "Mobile" : ""}) -> Corrige les largeurs responsive (overflow-x-hidden, flex-wrap, grid-cols-1 md:grid-cols-...).`
+    );
+  }
+  if (report.monochromeWarning) {
+    lines.push(
+      "- DESIGN TROP MONOCHROME (NOIR ET BLANC) : le site manque de couleurs de marque ! Personnalise immédiatement :root dans src/index.css (--brand-bg, --brand-surface, --brand-primary, --brand-accent) avec une palette vivante du skill frontend-design-elite, ajoute des halos radiaux .bg-atmosphere et des badges/boutons colorés."
+    );
+  }
+  if (!report.hasVisualMedia) {
+    lines.push(
+      "- ABSENCE DE VISUELS/MÉDIAS : génère 1 à 2 vraies images haute définition via generate_image() (ex: hero-banner, feature-visual) et affiche-les avec <img src='./images/...' /> ou ajoute des graphiques Recharts."
     );
   }
   if (report.visualCritique) {

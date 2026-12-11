@@ -12,6 +12,9 @@ export interface BrowserQaReport {
   isBlankPage: boolean;
   desktopOverflow: boolean;
   mobileOverflow: boolean;
+  monochromeWarning: boolean;
+  hasVisualMedia: boolean;
+  pageHeightPx: number;
   buttonsTested: number;
   buttonsReacted: number;
   buttonDetails: Array<{ label: string; reacted: boolean; error?: string }>;
@@ -43,16 +46,25 @@ async function runVisualCritique(
     return { score: null, critique: "", fixes: [] };
   }
 
-  const prompt = `Tu es un directeur artistique et ingénieur QA senior. Inspecte cette capture d'écran réelle d'une application web développée pour la demande : "${userGoal.slice(0, 260)}".
-Évalue honnêtement :
-1. Le rendu est-il riche, structuré, lisible et professionnel (ou au contraire vide, cassé, mal aligné, sans style Tailwind) ?
-2. Y a-t-il des textes illisibles, débordements, images manquantes, cartes vides ou un design trop pauvre ?
+  const prompt = `Tu es un directeur artistique et ingénieur QA produit ultra-exigeant (niveau Stripe / Linear / Airbnb / Claude Artifacts).
+Inspecte cette capture d'écran réelle d'une application web développée pour la demande : "${userGoal.slice(0, 280)}".
+
+Évalue SÉVÈREMENT selon ces 4 critères :
+1. **Identité colorée & modernité** : le site a-t-il une vraie palette de marque vivante (fond soigné, boutons/accents colorés cohérents, profondeur visuelle) ? Si le site est plat, strictement noir-et-blanc ou gris terne (sans que l'utilisateur ait demandé "noir et blanc"), attribue OBLIGATOIREMENT un score <= 5 !
+2. **Richesse visuelle & médias** : présence de vraies images nettes, graphiques ou visuels travaillés (pas un mur de texte vide ni de boîtes grises) ?
+3. **Hiérarchie typographique & composition** : titres expressifs, espacements aérés, contrastes lisibles, mise en page asymétrique/bento ou structurée (pas une pauvre page vide de 2 cartes).
+4. **Absence de bugs visuels** : zéro texte illisible, zéro débordement, zéro image cassée, zéro style CSS manquant.
+
+Barème strict :
+- 8 à 10 : magnifique, coloré, moderne, riche et prêt pour un client.
+- 7 : bon et propre, quelques détails perfectibles.
+- 1 à 6 : trop terne, noir-et-blanc, plat, pauvre en contenu ou cassé -> nécessite une amélioration immédiate.
 
 Réponds STRICTEMENT en JSON valide (sans markdown) :
 {
   "score": 8,
-  "critique": "Résumé en 1-2 phrases en français de la qualité visuelle réelle.",
-  "fixes": ["Correction concrète 1 si score < 8", "Correction concrète 2"]
+  "critique": "Résumé honnête en 1-2 phrases en français de la qualité visuelle et esthétique réelle.",
+  "fixes": ["Amélioration concrète 1 (palette, image Flux, section, contraste...) si score < 8", "Amélioration concrète 2"]
 }`;
 
   try {
@@ -113,6 +125,9 @@ export async function inspectAndTestPreviewInBrowser(params: {
       isBlankPage: false,
       desktopOverflow: false,
       mobileOverflow: false,
+      monochromeWarning: false,
+      hasVisualMedia: false,
+      pageHeightPx: 0,
       buttonsTested: 0,
       buttonsReacted: 0,
       buttonDetails: [],
@@ -166,12 +181,15 @@ export async function inspectAndTestPreviewInBrowser(params: {
     // Laisser React hydrater et animations initiales se poser
     await new Promise((r) => setTimeout(r, 900));
 
-    // 1. Audit DOM initial (page blanche, images cassées, débordement horizontal)
+    // 1. Audit DOM initial (page blanche, images cassées, débordement, richesse chromatique & médias)
     const domAudit: {
       textLen: number;
       brokenImages: string[];
       desktopOverflow: boolean;
       hasErrorBoundary: boolean;
+      chromaticElements: number;
+      hasVisualMedia: boolean;
+      pageHeightPx: number;
     } = await page.evaluate(() => {
       const root = document.getElementById("root") || document.body;
       const text = (root?.innerText || "").trim();
@@ -180,6 +198,46 @@ export async function inspectAndTestPreviewInBrowser(params: {
         .filter((img) => !img.complete || img.naturalWidth === 0)
         .map((img) => img.getAttribute("src") || "(sans src)")
         .slice(0, 8);
+      const validImgsCount = imgs.filter((img) => img.complete && img.naturalWidth > 40).length;
+      const largeSvgsCount = Array.from(document.querySelectorAll("svg")).filter((svg) => {
+        const r = svg.getBoundingClientRect();
+        return r.width >= 120 && r.height >= 80;
+      }).length;
+
+      // Détection anti-noir-et-blanc : vérifie la présence réelle de couleurs chromatiques (hors gris/slate/noir/blanc)
+      const isChromatic = (cssColor: string): boolean => {
+        const m = String(cssColor || "").match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return false;
+        const r = Number(m[1]);
+        const g = Number(m[2]);
+        const b = Number(m[3]);
+        const a = m[4] !== undefined ? Number(m[4]) : 1;
+        if (a < 0.18) return false;
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const chroma = max - min;
+        const sat = max > 0 ? chroma / max : 0;
+        // Exclut les neutres / slate Tailwind (chroma <= 39), accepte les vraies couleurs de marque
+        return chroma >= 55 && sat >= 0.42;
+      };
+
+      const sampleEls = Array.from(
+        document.querySelectorAll("body, header, nav, main, section, button, a, h1, h2, span, div")
+      ).slice(0, 180);
+      let chromaticElements = 0;
+      for (const el of sampleEls) {
+        const st = window.getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden") continue;
+        if (
+          isChromatic(st.backgroundColor) ||
+          isChromatic(st.color) ||
+          isChromatic(st.borderColor) ||
+          (st.backgroundImage && st.backgroundImage.includes("gradient"))
+        ) {
+          chromaticElements++;
+        }
+      }
+
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 12;
       const hasErrBoundary = text.includes("Erreur d'exécution détectée");
       return {
@@ -187,6 +245,9 @@ export async function inspectAndTestPreviewInBrowser(params: {
         brokenImages: broken,
         desktopOverflow: overflow,
         hasErrorBoundary: hasErrBoundary,
+        chromaticElements,
+        hasVisualMedia: validImgsCount > 0 || largeSvgsCount > 0,
+        pageHeightPx: Math.round(document.documentElement.scrollHeight || 0),
       };
     });
 
@@ -262,12 +323,25 @@ export async function inspectAndTestPreviewInBrowser(params: {
     const vision = await runVisualCritique(env, shotBase64, userGoal);
 
     const isBlankPage = domAudit.textLen < 25 || domAudit.hasErrorBoundary;
+    const userExplicitlyWantsMonochrome = /\b(noir et blanc|black and white|monochrome|n&b|grayscale)\b/i.test(
+      userGoal
+    );
+    const monochromeWarning = !isBlankPage && !userExplicitlyWantsMonochrome && domAudit.chromaticElements < 2;
+
     const hasFatalErrors =
       isBlankPage ||
       pageErrors.length > 0 ||
       consoleErrors.length > 0 ||
       domAudit.brokenImages.length > 0 ||
-      (vision.score !== null && vision.score <= 5);
+      monochromeWarning ||
+      (vision.score !== null && vision.score <= 6);
+
+    const visualFixes = [...vision.fixes];
+    if (monochromeWarning) {
+      visualFixes.unshift(
+        "Le site est trop monochrome (noir/blanc/gris). Personnalise immédiatement les variables :root dans src/index.css avec une palette colorée du skill frontend-design-elite (--brand-bg, --brand-primary, --brand-accent) et ajoute des halos visuels."
+      );
+    }
 
     return {
       ok: !hasFatalErrors,
@@ -279,12 +353,15 @@ export async function inspectAndTestPreviewInBrowser(params: {
       isBlankPage,
       desktopOverflow: domAudit.desktopOverflow,
       mobileOverflow,
+      monochromeWarning,
+      hasVisualMedia: domAudit.hasVisualMedia,
+      pageHeightPx: domAudit.pageHeightPx,
       buttonsTested: buttonDetails.length,
       buttonsReacted: buttonDetails.filter((b) => b.reacted).length,
       buttonDetails,
       visualScore: vision.score,
       visualCritique: vision.critique,
-      visualFixes: vision.fixes,
+      visualFixes: visualFixes.slice(0, 6),
       screenshotDataUrl: `data:image/jpeg;base64,${shotBase64}`,
     };
   } catch (err: any) {
@@ -298,6 +375,9 @@ export async function inspectAndTestPreviewInBrowser(params: {
       isBlankPage: false,
       desktopOverflow: false,
       mobileOverflow: false,
+      monochromeWarning: false,
+      hasVisualMedia: false,
+      pageHeightPx: 0,
       buttonsTested: 0,
       buttonsReacted: 0,
       buttonDetails: [],
