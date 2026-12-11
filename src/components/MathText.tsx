@@ -197,9 +197,18 @@ export function convertAsciiMathToLatex(text: string): string {
   });
 
   // 9. Fractions simples sans parenthèses: R2/R1, L\omega_0/R1, 1/Q_0, p/\omega_0
-  // Ne JAMAIS convertir des mots ordinaires comme series/parallel, input/output, and/or
+  // Ne JAMAIS convertir des mots ordinaires, sigles techniques (IP/IK, AC/DC, BT/HT, V/F, ON/OFF), valeurs électriques (220V/380V) ou unités (km/h, m/s)
+  const nonFractionSlashPairs = /^(?:IP\/IK|IK\/IP|AC\/DC|DC\/AC|BT\/HT|HT\/BT|MT\/BT|HTA\/BT|HTB\/HTA|ON\/OFF|OFF\/ON|UI\/UX|UX\/UI|BF\/HF|HF\/BF|CA\/CC|CC\/CA|TT\/TN|TN\/TT|V\/F|F\/V|E\/S|S\/E|I\/O|O\/I|Q\/R|N\/A|H\/F|M\/F|A\/B|O\/N|R\/W|km\/h|m\/s|m\/min|tr\/min|rad\/s|Wh\/kg|kWh\/an|L\/min|g\/mol|mol\/L|J\/kg|N\/m|V\/m|A\/m|dB\/dec|dB\/oct)$/i;
+  const valueWithUnitRe = /^\d+(?:[.,]\d+)?(?:V|kV|mV|A|mA|W|kW|MW|Hz|kHz|MHz|VA|kVA|Ah|mAh|mm|cm|km|kg|ms|min|Go|Mo|Ko|To|dB)$/i;
   res = res.replace(/([0-9a-zA-Z_\\^]+)\s*\/\s*([0-9a-zA-Z_\\^]+)/g, (match, n, d) => {
-    if (match.includes('http') || (/\d{2,4}\/\d{1,2}/.test(match) && !/[a-zA-Z_\\]/.test(match))) {
+    const compact = `${n}/${d}`;
+    if (
+      match.includes('http') ||
+      nonFractionSlashPairs.test(compact) ||
+      (/^[A-Z]{2,4}$/.test(n) && /^[A-Z]{2,4}$/.test(d)) ||
+      (valueWithUnitRe.test(n) && valueWithUnitRe.test(d)) ||
+      (/\d{2,4}\/\d{1,2}/.test(match) && !/[a-zA-Z_\\]/.test(match))
+    ) {
       return match;
     }
     if (!isMathToken(n) || !isMathToken(d)) {

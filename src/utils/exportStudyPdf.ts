@@ -206,11 +206,17 @@ function prepareClonedDocFast(
         width: 0 !important;
         height: 0 !important;
       }
-      .katex .mfrac .frac-line {
-        border-bottom-style: solid !important;
-        border-bottom-width: 1.5px !important;
-        min-height: 1.5px !important;
-        box-sizing: border-box !important;
+      .katex-mathml {
+        display: none !important;
+      }
+      .katex .mfrac .frac-line,
+      .katex .katex-overline .overline-line,
+      .katex .katex-underline .underline-line {
+        border-bottom-width: 1.15px !important;
+        min-height: 1.15px !important;
+      }
+      .katex .hide-tail {
+        overflow: hidden !important;
       }
       .katex-display {
         overflow: visible !important;
@@ -309,8 +315,31 @@ function prepareClonedDocFast(
     });
   } catch {}
 
-  // 5. Adapter les formules KaTeX trop larges par font-size proportionnel (sans transform:scale)
+  // 5. Stabiliser les formules KaTeX pour html2canvas (supprimer .katex-mathml, colorer les SVG \sqrt/flèches, adapter la largeur)
   try {
+    clonedTarget.querySelectorAll('.katex-mathml').forEach((n) => n.remove());
+
+    const view = clonedDoc.defaultView;
+    clonedTarget.querySelectorAll<SVGElement>('.katex svg').forEach((svg) => {
+      const katexHost = (svg.closest('.katex') as HTMLElement | null) || svg.parentElement;
+      const computedColor =
+        (katexHost && view?.getComputedStyle(katexHost)?.color) ||
+        view?.getComputedStyle(svg)?.color ||
+        '';
+      if (computedColor && computedColor !== 'rgba(0, 0, 0, 0)') {
+        svg.setAttribute('fill', computedColor);
+        svg.setAttribute('color', computedColor);
+        (svg as unknown as HTMLElement).style.fill = computedColor;
+        (svg as unknown as HTMLElement).style.color = computedColor;
+        svg.querySelectorAll('path').forEach((p) => {
+          const curFill = p.getAttribute('fill');
+          if (!curFill || curFill === 'currentColor') {
+            p.setAttribute('fill', computedColor);
+          }
+        });
+      }
+    });
+
     const maxMathW = captureWidthPx - 80;
     clonedTarget.querySelectorAll<HTMLElement>('.katex-display').forEach((m) => {
       m.style.overflow = 'visible';

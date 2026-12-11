@@ -16,9 +16,11 @@ const targetFiles = [
   path.join(__dirname, 'node_modules', 'html2canvas', 'dist', 'lib', 'css', 'types', 'color.js'),
   path.join(__dirname, 'node_modules', 'html2canvas', 'dist', 'lib', 'css', 'types', 'angle.js'),
   path.join(__dirname, 'node_modules', 'html2canvas', 'dist', 'lib', 'css', 'types', 'functions', 'linear-gradient.js'),
+  path.join(__dirname, 'node_modules', 'html2canvas', 'dist', 'lib', 'render', 'font-metrics.js'),
 ];
 
 const COLOR_PATCH_MARKER = '/* STUDYCLOUD_H2C_V2_COLOR */';
+const FONT_METRICS_MARKER = '/* STUDYCLOUD_H2C_V3_FONT_METRICS */';
 
 const colorFallbackBlock = `if (typeof colorFunction === 'undefined') { ${COLOR_PATCH_MARKER}
                 try {
@@ -96,10 +98,69 @@ const linearGradReplacement = `if (firstToken.type === 20 /* IDENT_TOKEN */ && f
                 return;
             }`;
 
+// Patch FontMetrics.parseMetrics to defeat Tailwind v4 Preflight (`img { display: block }` + `html { line-height: 1.5 }`)
+// Without `img.style.display = 'inline'`, html2canvas shifts ALL text (including KaTeX numerators/denominators)
+// downward by 8-12px so fraction bars slice straight through the middle of numerators!
+const fontMetricsPattern = /FontMetrics\.prototype\.parseMetrics\s*=\s*function\s*\(fontFamily,\s*fontSize\)\s*\{[\s\S]*?img\.src\s*=\s*([A-Za-z0-9_$.]+);[\s\S]*?return\s*\{\s*baseline:\s*baseline,\s*middle:\s*middle\s*\};\s*\};/g;
+const buildFontMetricsReplacement = (smallImgIdent) => `FontMetrics.prototype.parseMetrics = function (fontFamily, fontSize) { ${FONT_METRICS_MARKER}
+        var container = this._document.createElement('div');
+        var img = this._document.createElement('img');
+        var span = this._document.createElement('span');
+        var body = this._document.body;
+        container.style.cssText = 'position:fixed;top:-9999px;left:-9999px;visibility:hidden;margin:0;padding:0;border:0;white-space:nowrap;line-height:normal;display:block;pointer-events:none;';
+        container.style.fontFamily = fontFamily;
+        container.style.fontSize = fontSize;
+        body.appendChild(container);
+        img.src = ${smallImgIdent};
+        img.width = 1;
+        img.height = 1;
+        img.style.cssText = 'display:inline !important;width:1px !important;height:1px !important;max-width:none !important;min-width:0 !important;min-height:0 !important;margin:0 !important;padding:0 !important;border:0 !important;vertical-align:baseline !important;';
+        span.style.cssText = 'display:inline !important;margin:0 !important;padding:0 !important;border:0 !important;line-height:normal !important;';
+        span.style.fontFamily = fontFamily;
+        span.style.fontSize = fontSize;
+        var textNode = this._document.createTextNode(SAMPLE_TEXT);
+        span.appendChild(textNode);
+        container.appendChild(span);
+        container.appendChild(img);
+        var baseline = 0;
+        try {
+            var range = this._document.createRange();
+            range.selectNodeContents(textNode);
+            var textRect = range.getBoundingClientRect();
+            var spanRect = span.getBoundingClientRect();
+            var imgRect = img.getBoundingClientRect();
+            var refTop = textRect && textRect.height > 0 ? textRect.top : spanRect.top;
+            if (imgRect && imgRect.height > 0 && isFinite(refTop)) {
+                baseline = imgRect.bottom - refTop;
+            }
+        } catch (e) {}
+        if (!(baseline > 0 && baseline < 500)) {
+            baseline = img.offsetTop - span.offsetTop + 1;
+        }
+        var middle = baseline * 0.65;
+        try {
+            img.style.setProperty('vertical-align', 'middle', 'important');
+            var spanRect2 = span.getBoundingClientRect();
+            var imgMidRect = img.getBoundingClientRect();
+            if (imgMidRect && spanRect2 && imgMidRect.bottom > spanRect2.top) {
+                middle = imgMidRect.bottom - spanRect2.top;
+            }
+        } catch (e) {}
+        body.removeChild(container);
+        return { baseline: baseline, middle: middle };
+    };`;
+
 for (const filePath of targetFiles) {
   if (!fs.existsSync(filePath)) continue;
   let content = fs.readFileSync(filePath, 'utf8');
   let changed = false;
+
+  v2ColorPattern.lastIndex = 0;
+  v1ColorPattern.lastIndex = 0;
+  origColorPattern.lastIndex = 0;
+  namedSidePattern.lastIndex = 0;
+  linearGradFirstTokenPattern.lastIndex = 0;
+  fontMetricsPattern.lastIndex = 0;
 
   if (v2ColorPattern.test(content)) {
     content = content.replace(v2ColorPattern, colorFallbackBlock);
@@ -134,9 +195,14 @@ for (const filePath of targetFiles) {
     }
   }
 
+  if (fontMetricsPattern.test(content)) {
+    content = content.replace(fontMetricsPattern, (_m, smallImgIdent) => buildFontMetricsReplacement(smallImgIdent));
+    changed = true;
+  }
+
   if (changed) {
     fs.writeFileSync(filePath, content, 'utf8');
-    console.log('[patch-html2canvas] Patched v2 Tailwind Color 4/5:', filePath);
+    console.log('[patch-html2canvas] Patched v3 (Tailwind Color 4/5 + FontMetrics baseline):', filePath);
   } else {
     console.log('[patch-html2canvas] Up to date or not applicable:', filePath);
   }
