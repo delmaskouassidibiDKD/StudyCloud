@@ -45,5 +45,12 @@
   },
   "browser": {
     "binding": "BROWSER"
-  }
+  },
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["**/*.md"],
+      "fallthrough": true
+    }
+  ]
 }

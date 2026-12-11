@@ -339,7 +339,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
     const visualFixes = [...vision.fixes];
     if (monochromeWarning) {
       visualFixes.unshift(
-        "Le site est trop monochrome (noir/blanc/gris). Personnalise immédiatement les variables :root dans src/index.css avec une palette colorée du skill frontend-design-elite (--brand-bg, --brand-primary, --brand-accent) et ajoute des halos visuels."
+        "Le site est trop monochrome (noir/blanc/gris). Personnalise immédiatement les variables :root dans src/index.css avec une palette colorée du skill ui-ux-pro-max (--brand-bg, --brand-primary, --brand-accent) et ajoute des halos visuels."
       );
     }
 

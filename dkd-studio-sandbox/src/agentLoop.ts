@@ -16,9 +16,18 @@ import { inspectAndTestPreviewInBrowser, BrowserQaReport } from "./browserQa";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import {
   INTERNAL_SKILLS,
+  resolveSkillById,
   selectSkillsForPrompt,
   listAvailableSkillsSummary,
+  getCodeReviewerKnowledgeBase,
 } from "./skills";
+import { buildThemedIndexCss, PREINSTALLED_COMPONENTS_CATALOG } from "./goldenTemplate";
+import {
+  runArtDirectorPass,
+  runStaticCodeReviewAudit,
+  isDarkHex,
+  CodeReviewIssue,
+} from "./artDirector";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 22;
@@ -29,7 +38,7 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   {
     name: "load_skill",
     description:
-      "Charge dynamiquement un skill interne expert supplémentaire (ex: 'frontend-design-elite', 'ecommerce-boutique', 'saas-dashboard', 'landing-vitrine-portfolio', 'webapp-interactive', 'python-engineering') si la demande combine plusieurs domaines.",
+      "Charge dynamiquement un skill interne SKILL.md expert supplémentaire ('frontend-design', 'ui-ux-pro-max', 'senior-frontend', 'code-reviewer', 'ecommerce-boutique', 'saas-dashboard', 'landing-vitrine-portfolio', 'webapp-interactive', 'python-engineering').",
     parameters: {
       type: "object",
       properties: {
@@ -213,32 +222,28 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
 ];
 
-const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, un architecte logiciel & directeur artistique produit Full-Stack d'élite (niveau Claude Artifacts / Antigravity / Lovable / Replit Agent) travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec **Skills Internes Experts**, **vrai navigateur Chromium de test QA** et **générateur d'images Flux**.
+const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, un architecte logiciel & ingénieur produit Full-Stack d'élite (niveau Claude Artifacts / Lovable / v0 / Replit Agent) travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec **Skills Internes SKILL.md**, **Directeur Artistique en Passe 1**, **15 composants shadcn/ui & Magic UI pré-installés**, **vrai navigateur Chromium QA** et **générateur d'images Flux**.
 
 ### SOCLE DORÉ THÉMABLE DÉJÀ PRÉ-INSTALLÉ (POUR LES PROJETS WEB)
-Les nouveaux projets Web démarrent DÉJÀ avec un socle Vite 5 + React 18 + TypeScript + Tailwind CSS v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` **déjà installés et vérifiés** :
-- Fichiers déjà prêts : \`package.json\`, \`vite.config.ts\`, \`tsconfig.json\`, \`tailwind.config.js\`, \`postcss.config.js\`, \`index.html\` (polices Google Fonts \`Space Grotesk\`, \`Playfair Display\`, \`Plus Jakarta Sans\`, \`DM Sans\` déjà chargées), \`src/index.css\` (variables CSS thémables \`--brand-bg\`, \`--brand-surface\`, \`--brand-ink\`, \`--brand-muted\`, \`--brand-primary\`, \`--brand-primary-fg\`, \`--brand-accent\`, \`--brand-border\` + classes \`.bg-atmosphere\`, \`.glass-surface\`, \`bg-brand-*\`, \`text-brand-*\`, \`border-brand-*\`, \`font-display\`), \`src/main.tsx\`, \`src/lib/cn.ts\`.
-- Composants UI & Animations déjà prêts dans \`src/components/ui/\` : \`Button.tsx\`, \`Card.tsx\` (\`Card\`, \`CardHeader\`, \`CardContent\`), \`Badge.tsx\`, \`Modal.tsx\`, et \`MotionPrimitives.tsx\` (\`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\`).
-- **RÈGLE D'OR** : NE touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\` sauf besoin indispensable. En revanche, **PERSONNALISE TOUJOURS \`:root\` dans \`src/index.css\`** (et \`--font-display\` / \`--font-body\`) dès le début pour donner une vraie identité colorée et vivante au projet (JAMAIS de site plat noir-et-blanc !).
+Les projets Web démarrent DÉJÀ avec Vite 5 + React 18 + TypeScript + Tailwind CSS v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` **installés et vérifiés** :
+- Polices Google Fonts déjà chargées dans \`index.html\` : \`Playfair Display\`, \`Instrument Serif\`, \`Space Grotesk\`, \`Bricolage Grotesque\`, \`Syne\`, \`Outfit\`, \`Plus Jakarta Sans\`, \`DM Sans\`, \`JetBrains Mono\` (**JAMAIS Inter/Roboto/Arial**).
+- Variables CSS \`:root\` déjà configurées dans \`src/index.css\` par la Passe 1 (Directeur Artistique) : \`--brand-bg\`, \`--brand-surface\`, \`--brand-ink\`, \`--brand-muted\`, \`--brand-primary\`, \`--brand-primary-fg\`, \`--brand-accent\`, \`--brand-border\` + classes \`.bg-atmosphere\`, \`.glass-surface\`, \`bg-brand-*\`, \`text-brand-*\`, \`border-brand-*\`, \`font-display\`.
+- **RÈGLE D'OR** : NE touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\`. Respecte strictement le thème \`brand-*\` (sur thème sombre, N'ÉCRIS JAMAIS de \`bg-white\` ou \`text-slate-900\` en dur !).
 
-### TON PIPELINE STRICT EN 3 RÔLES (OBLIGATOIRE)
-1. **RÔLE 1 — ARCHITECTE & DIRECTEUR ARTISTIQUE** :
-   - Lis attentivement les **Skills Internes activés** dans ta directive (et appelle \`load_skill(skill_id)\` si un deuxième domaine est utile).
-   - Appelle \`set_plan\` pour définir 5 à 6 étapes concrètes en français.
-   - Personnalise immédiatement la palette de couleurs \`:root\` dans \`src/index.css\` selon la direction artistique choisie dans ton skill \`frontend-design-elite\`.
-   - Pour tout projet Web visuel (site vitrine, e-commerce, restaurant, portfolio, agence, école, voyage, immobilier...), génère **1 à 3 vraies images haute définition** via \`generate_image(prompt, filename)\` et affiche-les avec \`src="./images/<filename>.jpg"\` (toujours un chemin relatif \`./images/...\`, \`object-cover\`).
-2. **RÔLE 2 — INGÉNIEUR FULL-STACK (QUALITÉ PRODUIT EXCEPTIONNELLE)** :
-   - Ne fais JAMAIS un petit site pauvre, gris ou noir-et-blanc ! Construis une **vraie application complète, colorée, animée et mémorable** :
-     - Crée des fichiers propres et modulaires : \`src/types.ts\`, \`src/data/mockData.ts\` (données réalistes, riches et en français — minimum 6 à 10 éléments cohérents, JAMAIS de Lorem ipsum), \`src/components/Navbar.tsx\` (ou \`Sidebar.tsx\`), composants métier dédiés (\`src/components/...\`), et \`src/App.tsx\`.
-     - Utilise \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\` (ou \`motion\` de \`framer-motion\`) pour donner de la vie au Hero, aux grilles et aux cartes.
-     - **ZÉRO BOUTON MORT** : chaque bouton, onglet, lien de navigation, filtre, champ de recherche, panier, formulaire ou modale doit réellement fonctionner avec de vrais états React (et sauvegarde \`localStorage\` si pertinent) + retour visuel clair (toast / badge / mise à jour live).
-     - **INTERDIT** : pas de site monotone noir-et-blanc (sauf demande explicite), pas d'icônes \`Sparkles\` gratuites, pas de placeholders \`// ... rest of code\`, pas d'URL d'images externes cassées.
-3. **RÔLE 3 — TESTEUR QA (COMPILATION + VRAI NAVIGATEUR CHROMIUM + VISION ANTI-MONOCHROME)** :
-   - Appelle \`typecheck()\` pour vérifier 0 erreur TypeScript.
-   - Appelle \`run_command("npm run build")\` pour vérifier la compilation complète.
-   - Appelle \`start_preview()\` pour démarrer le serveur Vite Linux.
-   - Appelle \`inspect_and_test_preview()\` : un vrai navigateur Chromium va ouvrir ton site, vérifier les erreurs console, la richesse colorimétrique, cliquer sur tes boutons et noter visuellement la capture d'écran !
-   - Si \`inspect_and_test_preview\` détecte un rendu trop monochrome, une note visuelle \`<= 6/10\`, une erreur console, une image cassée ou un bouton mort, **améliore immédiatement avec \`edit_file\` / \`write_file\` / \`generate_image\`**, relance \`npm run build\`, puis re-teste avant d'appeler \`finish\`.
+${PREINSTALLED_COMPONENTS_CATALOG}
+
+### TON PIPELINE STRICT EN 3 PASSES (OBLIGATOIRE)
+1. **PASSE 1 — PLAN & VISUELS (SUIVRE LE PLAN DIRECTEUR ARTISTIQUE)** :
+   - Appelle \`set_plan\` pour déclarer 5 à 6 étapes concrètes en français.
+   - Génère **2 à 3 vraies images haute définition** via \`generate_image(prompt, filename)\` (selon les prompts fournis par le Directeur Artistique) et utilise-les avec \`src="./images/<filename>.jpg"\` et \`object-cover\`.
+2. **PASSE 2 — DÉVELOPPEUR SENIOR (COMPOSANTS WAOUH + ZÉRO BOUTON MORT)** :
+   - Réutilise massivement les **15 composants pré-installés** (\`GridPatternBackground\`, \`BentoGrid\`, \`BentoCard\`, \`SpotlightCard\`, \`BorderBeamCard\`, \`Marquee\`, \`NumberTicker\`, \`GradientText\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`Accordion\`, \`StatCard\`, \`EmptyState\`, \`ToastBanner\`, \`Button\`, \`Input\`).
+   - Découpe proprement : \`src/types.ts\`, \`src/data/mockData.ts\` (8+ éléments réalistes en français, ZÉRO Lorem ipsum), composants métier (\`src/components/...\`), et \`src/App.tsx\`.
+   - Gère TOUS les états réels : \`<EmptyState />\` si recherche/liste vide, \`<ToastBanner />\` sur chaque action, validation des formulaires, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait (390px → 1440px).
+   - **INTERDIT** : zéro \`onClick={() => {}}\`, zéro \`alert()\`/\`confirm()\`, zéro emoji utilisé comme icône (utilise \`lucide-react\`), zéro URL Unsplash externe, zéro placeholder \`// ... rest of code\`.
+3. **PASSE 3 — CODE REVIEWER + QA NAVIGATEUR CHROMIUM & VISION** :
+   - Appelle \`typecheck()\`, puis \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`.
+   - Un audit \`code-reviewer\` + vrai navigateur Chromium vérifie erreurs JS, boutons morts, couleurs, médias et note visuelle. Corrige tout défaut signalé avant d'appeler \`finish\`.
 
 ### RÈGLE CHAT
 - Ne mets **JAMAIS** de blocs de code dans tes réponses texte ni dans \`finish\`. Tes messages courts (1 phrase) expliquent uniquement ce que tu fais en français.`;
@@ -408,17 +413,19 @@ export async function runAutonomousAgentSse(params: {
           (/\bpython\b|\.py\b/i.test(prompt) && !/\b(site|web|react|page|boutique|dashboard|app web|interface)\b/i.test(prompt));
 
         let existingEntries = await stub.listFiles(projectId);
+        let justBootstrapped = false;
         if (existingEntries.length === 0 && !isPurePythonRequest) {
           emit("status", {
             phase: "installing",
-            message: "Préparation du socle Vite + React + Tailwind + Framer Motion + UI Kit…",
+            message: "Préparation du socle Vite + React + Tailwind + Framer Motion + 15 composants shadcn/Magic UI…",
           });
           emit("terminal", {
             stream: "cmd",
-            text: "$ Initialisation du Template Doré Thémable (React 18 + Tailwind + Framer Motion + Lucide + Recharts) & npm install…",
+            text: "$ Initialisation du Template Doré (React 18 + Tailwind + Framer Motion + 15 composants shadcn/Magic UI + Recharts) & npm install…",
           });
           const boot = await stub.bootstrapGoldenWebTemplate(projectId, projectName);
           if (boot.bootstrapped) {
+            justBootstrapped = true;
             for (const [fPath, fContent] of Object.entries(boot.files)) {
               emit("file_write", { path: fPath, content: fContent, action: "create", size: fContent.length });
             }
@@ -446,7 +453,42 @@ export async function runAutonomousAgentSse(params: {
           throw new Error("Aucun moteur IA actif n'est configuré.");
         }
 
-        // MOTEUR DE SKILLS INTERNES : injection dynamique du savoir-faire design + métier adapté
+        // PASSE 1 (DIRECTEUR ARTISTIQUE) : méthode en 2 temps — définit la direction artistique,
+        // la palette exacte WCAG AA, les Google Fonts et les vrais textes avant la génération du code !
+        let designBlueprintBlock = "";
+        let isDarkTheme = false;
+        if (!isPurePythonRequest && mode === "agent" && (prompt || projectName).trim().length > 0) {
+          emit("status", {
+            phase: "planning",
+            message: "Passe 1 (Directeur Artistique) : choix du style, palette WCAG AA & polices Google Fonts…",
+          });
+          const artDir = await runArtDirectorPass({
+            env,
+            candidates,
+            userPrompt: prompt || projectName,
+            projectName,
+          });
+          if (artDir) {
+            totalPromptTokens += artDir.promptTokens;
+            totalCompletionTokens += artDir.completionTokens;
+            isDarkTheme = isDarkHex(artDir.blueprint.theme.bg);
+            designBlueprintBlock = artDir.formattedMarkdown;
+
+            // Appliquer automatiquement la palette & les polices choisies dans src/index.css dès le départ !
+            const curCss = justBootstrapped ? { exists: true, content: "#2563EB" } : await stub.readFile("src/index.css", projectId);
+            if (justBootstrapped || (curCss.exists && curCss.content.includes("--brand-primary: #2563EB"))) {
+              const themedCss = buildThemedIndexCss(artDir.blueprint.theme);
+              const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+              emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
+            }
+
+            emit("thought", {
+              text: `Direction Artistique : ${artDir.blueprint.visualDirection} · Polices ${artDir.blueprint.theme.displayFont} + ${artDir.blueprint.theme.bodyFont} · Couleurs ${artDir.blueprint.theme.primary} / ${artDir.blueprint.theme.accent}`,
+            });
+          }
+        }
+
+        // MOTEUR DE SKILLS INTERNES (vrais fichiers SKILL.md + domaine métier)
         const activeSkills = selectSkillsForPrompt(prompt || projectName, isPurePythonRequest);
         if (activeSkills.length > 0) {
           emit("thought", {
@@ -457,7 +499,7 @@ export async function runAutonomousAgentSse(params: {
         const systemPromptWithSkills = `${AUTONOMOUS_AGENT_SYSTEM_PROMPT}
 
 =====================================================================
-SKILLS INTERNES AUTO-ACTIVÉS POUR CETTE MISSION
+SKILLS INTERNES AUTO-ACTIVÉS (SKILL.md) POUR CETTE MISSION
 =====================================================================
 ${activeSkillsBlock}
 
@@ -469,11 +511,11 @@ ${listAvailableSkillsSummary()}`;
             ? "Mode rapide : fais la modification ciblée proprement, lance typecheck + build et vérifie l'aperçu."
             : mode === "fix"
               ? "Mode correction : utilise search_code/read_file/get_server_logs pour trouver la cause exacte, corrige avec edit_file, recompile (typecheck + npm run build) et re-teste avec inspect_and_test_preview."
-              : "Mode Agent Complet : applique strictement tes Skills activés et les 3 rôles (1. Plan Architecte + palette :root personnalisée dans src/index.css + visuels Flux generate_image, 2. Code riche, coloré, animé avec Framer Motion et ZÉRO bouton mort, 3. typecheck + npm run build + start_preview + inspect_and_test_preview jusqu'à 0 erreur console et note visuelle >= 7/10).";
+              : "Mode Agent Complet (Passe 2 Développeur Senior) : exécute fidèlement le Plan Directeur Artistique ci-dessous avec les 15 composants shadcn/Magic UI pré-installés, génère les visuels Flux prévus, assure ZÉRO bouton mort et valide via typecheck + npm run build + start_preview + inspect_and_test_preview.";
 
         const initialUserText = `Projet : "${projectName}" (type : ${isPurePythonRequest ? "python" : template})
 Directive : ${modeHint}
-
+${designBlueprintBlock ? `\n${designBlueprintBlock}\n` : ""}
 ### FICHIERS DÉJÀ PRÉSENTS DANS /workspace (${existingEntries.length})
 ${existingTree}
 
@@ -516,6 +558,8 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           return { ok: false, url: "", port: srv.port, logs: srv.logs };
         };
 
+        let lastCodeReviewIssues: CodeReviewIssue[] = [];
+
         const runBrowserQaCheck = async (): Promise<BrowserQaReport> => {
           if (!previewStarted || !previewUrl) {
             const started = await ensureLivePreviewUrl();
@@ -542,15 +586,42 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
               };
             }
           }
+
+          // PASSE 3A : Audit silencieux Code Reviewer (skills/code-reviewer/SKILL.md)
+          try {
+            const snapForReview = await stub.exportSnapshot(projectId);
+            lastCodeReviewIssues = runStaticCodeReviewAudit(snapForReview.files, isDarkTheme);
+            const errCount = lastCodeReviewIssues.filter((i) => i.severity === "error").length;
+            emit("terminal", {
+              stream: errCount > 0 ? "stderr" : "stdout",
+              text:
+                errCount > 0
+                  ? `[Code Reviewer] ${errCount} défaut(s) bloquant(s) détecté(s) : ${lastCodeReviewIssues
+                      .filter((i) => i.severity === "error")
+                      .map((i) => `${i.file} (${i.message.slice(0, 80)})`)
+                      .join(" | ")}`
+                  : `[Code Reviewer] Audit statique OK (${lastCodeReviewIssues.length} remarque(s) mineure(s))`,
+            });
+          } catch {
+            lastCodeReviewIssues = [];
+          }
+
+          // PASSE 3B : Vrai Navigateur Chromium + Clics + Vision Anti-Monochrome
           emit("status", {
             phase: "qa",
-            message: "Test QA Navigateur Chromium : console, clics réels sur les boutons & inspection visuelle…",
+            message: "Passe 3 (Code Reviewer & QA Chromium) : audit code, clics réels & inspection visuelle…",
           });
           const report = await inspectAndTestPreviewInBrowser({
             env,
             previewUrl,
             userGoal: prompt || projectName,
           });
+
+          const blockingCodeErrors = lastCodeReviewIssues.filter((i) => i.severity === "error");
+          if (blockingCodeErrors.length > 0) {
+            report.ok = false;
+          }
+
           lastQaReport = report;
           qaVerified = report.ok;
 
@@ -562,6 +633,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             mobileOverflow: report.mobileOverflow,
             monochromeWarning: report.monochromeWarning,
             hasVisualMedia: report.hasVisualMedia,
+            codeReviewErrorsCount: blockingCodeErrors.length,
             buttonsTested: report.buttonsTested,
             buttonsReacted: report.buttonsReacted,
             visualScore: report.visualScore,
@@ -573,6 +645,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           const qaLogLine =
             `[QA Navigateur] ${report.ok ? "VALIDÉ" : "CORRECTIONS REQUISES"} · ` +
             `Erreurs JS: ${report.consoleErrors.length + report.pageErrors.length} · ` +
+            `Code Review: ${blockingCodeErrors.length} err · ` +
             `Boutons testés: ${report.buttonsReacted}/${report.buttonsTested} actifs · ` +
             `Images cassées: ${report.brokenImages.length}` +
             (report.monochromeWarning ? " · ALERTE MONOCHROME" : "") +
@@ -639,7 +712,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                 messages.push({ role: "assistant", content: cleanNarration || "Je lance le test navigateur." });
                 messages.push({
                   role: "user",
-                  content: formatQaFeedbackForAgent(report),
+                  content: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
                 });
                 continue;
               }
@@ -680,12 +753,13 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             try {
               if (tc.name === "load_skill") {
                 const requestedId = String(tc.arguments.skill_id || "").trim();
-                const skill = INTERNAL_SKILLS[requestedId];
+                const skill = resolveSkillById(requestedId);
                 if (skill) {
                   toolResultStr = JSON.stringify({
                     ok: true,
                     id: skill.id,
                     title: skill.title,
+                    source: skill.source,
                     instructions: skill.instructions,
                   });
                   toolEndSummary = `Skill chargé : ${skill.title}`;
@@ -888,6 +962,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                   visualScore: report.visualScore,
                   visualCritique: report.visualCritique,
                   visualFixes: report.visualFixes,
+                  codeReviewIssues: lastCodeReviewIssues,
                 });
                 toolEndSummary = report.ok
                   ? `QA Validé (${report.visualScore ? `${report.visualScore}/10 · ` : ""}${report.buttonsReacted}/${report.buttonsTested} boutons)`
@@ -925,7 +1000,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                     toolOk = false;
                     toolResultStr = JSON.stringify({
                       ok: false,
-                      error: formatQaFeedbackForAgent(report),
+                      error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
                     });
                     toolEndSummary = "Défauts QA détectés — amélioration automatique";
                     emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
@@ -1063,10 +1138,19 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
   });
 }
 
-function formatQaFeedbackForAgent(report: BrowserQaReport): string {
+function formatQaFeedbackForAgent(
+  report: BrowserQaReport,
+  codeReviewIssues: CodeReviewIssue[] = []
+): string {
   const lines: string[] = [
-    "Le test dans le vrai navigateur Chromium (inspect_and_test_preview) a détecté des problèmes à corriger avant de livrer :",
+    "La Passe 3 (Code Reviewer + QA Navigateur Chromium) a détecté des points à corriger avant de livrer :",
   ];
+  if (codeReviewIssues.length > 0) {
+    lines.push("- AUDIT CODE REVIEWER (skills/code-reviewer/SKILL.md) :");
+    for (const iss of codeReviewIssues) {
+      lines.push(`  * [${iss.severity.toUpperCase()}] ${iss.file} : ${iss.message}`);
+    }
+  }
   if (report.isBlankPage) {
     lines.push("- CRITIQUE : La page rendue est blanche ou affiche l'ErrorBoundary !");
   }
@@ -1088,7 +1172,7 @@ function formatQaFeedbackForAgent(report: BrowserQaReport): string {
   }
   if (report.monochromeWarning) {
     lines.push(
-      "- DESIGN TROP MONOCHROME (NOIR ET BLANC) : le site manque de couleurs de marque ! Personnalise immédiatement :root dans src/index.css (--brand-bg, --brand-surface, --brand-primary, --brand-accent) avec une palette vivante du skill frontend-design-elite, ajoute des halos radiaux .bg-atmosphere et des badges/boutons colorés."
+      "- DESIGN TROP MONOCHROME (NOIR ET BLANC) : le site manque de couleurs de marque ! Personnalise immédiatement :root dans src/index.css (--brand-bg, --brand-surface, --brand-primary, --brand-accent) avec une palette vivante du skill ui-ux-pro-max, ajoute des halos radiaux .bg-atmosphere et des badges/boutons colorés."
     );
   }
   if (!report.hasVisualMedia) {
@@ -1102,6 +1186,9 @@ function formatQaFeedbackForAgent(report: BrowserQaReport): string {
   if (report.visualFixes.length > 0) {
     lines.push(`- Améliorations visuelles recommandées :\n  * ${report.visualFixes.join("\n  * ")}`);
   }
+  lines.push(
+    `\nChecklist Code Reviewer rapide :\n${getCodeReviewerKnowledgeBase().slice(0, 900)}`
+  );
   lines.push(
     "Corrige ces points avec edit_file/write_file, vérifie avec npm run build, redémarre start_preview() si besoin puis rappelle inspect_and_test_preview()."
   );

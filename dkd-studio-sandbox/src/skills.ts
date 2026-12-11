@@ -1,121 +1,145 @@
 /**
  * ============================================================================
- * DKD STUDIO — MOTEUR DE SKILLS INTERNES (NIVEAU CLAUDE FRONTEND-DESIGN)
+ * DKD STUDIO — MOTEUR DE SKILLS INTERNES (ECOSYSTEME SKILL.md OFFICIEL)
  * ============================================================================
- * Injecte dynamiquement le savoir-faire d'agence design & d'ingénierie métier
- * selon la demande utilisateur (sans alourdir inutilement le contexte).
+ * Charge les vrais fichiers Markdown SKILL.md stockés dans `skills/` :
+ *  1. frontend-design (Anthropic anti-AI-slop, direction artistique, micro-copy)
+ *  2. ui-ux-pro-max   (styles visuels, 12 palettes WCAG AA, paires de polices)
+ *  3. senior-frontend (états loading/empty/error, a11y clavier, responsive)
+ *  4. code-reviewer   (seconde passe d'audit qualité, bugs, cohérence design)
+ * + 5 skills métiers ciblés (e-commerce, SaaS, vitrine, webapp, Python).
  * ============================================================================
  */
+
+import frontendDesignMd from "../skills/frontend-design/SKILL.md";
+import uiUxProMaxMd from "../skills/ui-ux-pro-max/SKILL.md";
+import seniorFrontendMd from "../skills/senior-frontend/SKILL.md";
+import codeReviewerMd from "../skills/code-reviewer/SKILL.md";
 
 export interface InternalSkill {
   id: string;
   title: string;
-  category: "design" | "domain" | "engineering";
+  category: "design" | "engineering" | "review" | "domain";
+  source: string;
   instructions: string;
 }
 
+function stripFrontmatter(md: string): string {
+  return String(md || "")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/m, "")
+    .trim();
+}
+
 export const INTERNAL_SKILLS: Record<string, InternalSkill> = {
-  "frontend-design-elite": {
-    id: "frontend-design-elite",
-    title: "Direction Artistique Moderne & Design UI (Anti Noir-et-Blanc)",
+  "frontend-design": {
+    id: "frontend-design",
+    title: "Frontend Design (Anti AI-Slop & Direction Artistique)",
     category: "design",
-    instructions: `### SKILL ACTIF : DIRECTION ARTISTIQUE MODERNE (STYLE CLAUDE / LINEAR / STRIPE / AIRBNB)
+    source: "skills/frontend-design/SKILL.md",
+    instructions: stripFrontmatter(frontendDesignMd),
+  },
 
-**RÈGLE ABSOLUE ANTI NOIR-ET-BLANC** :
-Ne livre JAMAIS un site plat, gris ou strictement noir et blanc (sauf si l'utilisateur demande explicitement "noir et blanc"). Dès la première étape de code, tu DOIS personnaliser les variables CSS \`:root\` dans \`src/index.css\` en choisissant UNE des 8 directions artistiques curatées ci-dessous (ou une harmonie sur mesure adaptée au métier) :
+  "ui-ux-pro-max": {
+    id: "ui-ux-pro-max",
+    title: "UI/UX Pro Max (Styles, Palettes WCAG AA & Typographies)",
+    category: "design",
+    source: "skills/ui-ux-pro-max/SKILL.md",
+    instructions: stripFrontmatter(uiUxProMaxMd),
+  },
 
-1. **Émeraude & Crème Éditorial** *(Food, Bio, Santé, Hôtellerie, Éducation)* :
-   \`--brand-bg: #FBF9F4; --brand-surface: #FFFFFF; --brand-ink: #102A23; --brand-muted: #4B635C; --brand-primary: #0F766E; --brand-primary-fg: #FFFFFF; --brand-accent: #D97706; --brand-border: #E2E8E4;\` — Police titres : \`Playfair Display\` + corps \`Plus Jakarta Sans\`.
-2. **Indigo Nuit & Cyan Lumineux** *(SaaS, Tech, Fintech, IA, Agence Digitale)* :
-   \`--brand-bg: #070B14; --brand-surface: #0F172A; --brand-ink: #F8FAFC; --brand-muted: #94A3B8; --brand-primary: #3B82F6; --brand-primary-fg: #FFFFFF; --brand-accent: #06B6D4; --brand-border: #1E293B;\` — Police titres : \`Space Grotesk\` + corps \`DM Sans\`.
-3. **Terre Cuite & Sable Chaleureux** *(Restaurant, Artisanat, Architecture, Immobilier, Mode)* :
-   \`--brand-bg: #FAF6F0; --brand-surface: #FFFFFF; --brand-ink: #291D16; --brand-muted: #6E5A4F; --brand-primary: #C2410C; --brand-primary-fg: #FFFFFF; --brand-accent: #0D9488; --brand-border: #E8DFD5;\` — Police titres : \`Playfair Display\` + corps \`Plus Jakarta Sans\`.
-4. **Bleu Saphir & Corail Dynamique** *(E-Commerce, Marketplace, Sport, Voyage, Jeunesse)* :
-   \`--brand-bg: #F6F8FC; --brand-surface: #FFFFFF; --brand-ink: #0F172A; --brand-muted: #475569; --brand-primary: #1D4ED8; --brand-primary-fg: #FFFFFF; --brand-accent: #F43F5E; --brand-border: #E2E8F0;\` — Police titres : \`Space Grotesk\` + corps \`Plus Jakarta Sans\`.
-5. **Bordeaux Luxe & Or Doux** *(Mode, Bijouterie, Beauté, Événementiel, Vin)* :
-   \`--brand-bg: #140D10; --brand-surface: #1F1519; --brand-ink: #FDF8F6; --brand-muted: #BCA8AE; --brand-primary: #BE123C; --brand-primary-fg: #FFFFFF; --brand-accent: #EAB308; --brand-border: #36242B;\` — Police titres : \`Playfair Display\` + corps \`DM Sans\`.
-6. **Forêt Moderne & Menthe Tech** *(Finance personnelle, Écologie, Agriculture, Énergie)* :
-   \`--brand-bg: #06130E; --brand-surface: #0C2119; --brand-ink: #ECFDF5; --brand-muted: #86B3A0; --brand-primary: #10B981; --brand-primary-fg: #042F2E; --brand-accent: #F59E0B; --brand-border: #1B3B2E;\` — Police titres : \`Space Grotesk\` + corps \`DM Sans\`.
-7. **Bleu Cobalt & Ambre Chaleureux** *(École, Université, Formation, Coaching, Bibliothèque)* :
-   \`--brand-bg: #F8FAFF; --brand-surface: #FFFFFF; --brand-ink: #0B1933; --brand-muted: #475569; --brand-primary: #2563EB; --brand-primary-fg: #FFFFFF; --brand-accent: #F59E0B; --brand-border: #DCE5F5;\` — Police titres : \`Plus Jakarta Sans\` + corps \`DM Sans\`.
-8. **Ardoise Profonde & Violet Électrique** *(Musique, Gaming, Créateurs, Studio Vidéo)* :
-   \`--brand-bg: #0A0914; --brand-surface: #131126; --brand-ink: #F5F3FF; --brand-muted: #A5A1C2; --brand-primary: #7C3AED; --brand-primary-fg: #FFFFFF; --brand-accent: #EC4899; --brand-border: #262246;\` — Police titres : \`Space Grotesk\` + corps \`DM Sans\`.
+  "senior-frontend": {
+    id: "senior-frontend",
+    title: "Senior Frontend (États Réels, Accessibilité & Responsive)",
+    category: "engineering",
+    source: "skills/senior-frontend/SKILL.md",
+    instructions: stripFrontmatter(seniorFrontendMd),
+  },
 
-**ARCHITECTURE VISUELLE OBLIGATOIRE (POUR QUE LE SITE SOIT BLUFFANT)** :
-1. **Profondeur atmosphérique** : ajoute des halos radiaux subtils en fond de hero (\`bg-[radial-gradient(...)]\`), des surfaces vitrées (\`backdrop-blur-md\`), des ombres douces colorées, et alterne le rythme des sections (Hero immersif → Bandeau chiffres clés coloré → Bento Grid asymétrique → Section mise en avant contrastée → Footer riche).
-2. **Vrais visuels obligatoires** : utilise \`generate_image\` pour créer **2 à 3 vraies images haute définition** (\`hero-banner\`, \`card-1\`, \`card-2\`) et intègre-les avec \`src="./images/<nom>.jpg"\` et \`object-cover\`. Ne mets JAMAIS de boîtes vides grises ni d'URL Unsplash cassées !
-3. **Animations fluides \`framer-motion\`** : importe \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\` depuis \`./components/ui/MotionPrimitives\` (ou \`motion\` de \`framer-motion\`) pour animer l'entrée du Hero, des cartes et des transitions d'onglets.
-4. **Typographie expressive** : applique \`font-display\` (\`Space Grotesk\` ou \`Playfair Display\`) sur les \`h1\`/\`h2\` avec de vraies échelles (\`text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08]\`) et un contraste parfait sur chaque surface.
-5. **Interdit** : zéro icône \`Sparkles\` générique, zéro « Lorem ipsum », zéro bouton non câblé.`,
+  "code-reviewer": {
+    id: "code-reviewer",
+    title: "Code Reviewer (Seconde Passe Audit & Zéro Bug)",
+    category: "review",
+    source: "skills/code-reviewer/SKILL.md",
+    instructions: stripFrontmatter(codeReviewerMd),
   },
 
   "ecommerce-boutique": {
     id: "ecommerce-boutique",
     title: "E-Commerce, Boutique, Restaurant & Réservation",
     category: "domain",
-    instructions: `### SKILL MÉTIER : E-COMMERCE & BOUTIQUE MODERNE
-Structure attendue d'une vraie boutique professionnelle :
-1. **Navbar sticky vitrée** : logo marque + liens catégories + barre de recherche live + badge favoris + bouton **Panier avec compteur animé**.
-2. **Hero éditorial immersif** : mise en page 2 colonnes ou plein écran avec **vraie photo générée par \`generate_image\`**, accroche forte, 2 boutons CTA fonctionnels (*Découvrir la collection* qui scroll/filtre + *Offres du moment*), et bandeau de réassurance (Livraison rapide, Paiement sécurisé, Retour 30j).
+    source: "builtin:domain",
+    instructions: `### SKILL MÉTIER : E-COMMERCE & BOUTIQUE HAUTE CONVERSION
+1. **Navbar sticky vitrée** (\`.glass-surface\`) : logo marque + liens catégories + barre de recherche live (\`<Input />\`) + compteur favoris + bouton **Panier animé** qui ouvre le \`<Drawer />\`.
+2. **Hero éditorial immersif** : mise en page asymétrique avec **vraie photo générée par \`generate_image\`**, \`<GradientText />\`, 2 boutons CTA fonctionnels (*Découvrir la collection* + *Offres du moment*), et bandeau \`<Marquee />\` de réassurance (Livraison express, Paiement sécurisé, Retour 30j).
 3. **Catalogue complet (8+ produits réalistes)** dans \`src/data/products.ts\` :
-   - Catégories cliquables (pills colorées avec compteur), tri (Populaire, Prix croissant/décroissant, Nouveautés), recherche en temps réel.
-   - Cartes produits élégantes : photo \`aspect-[4/3] object-cover\`, badge promo/nouveau, note clients, prix barré si promo, bouton cœur Favori, bouton **Ajouter au panier** + clic pour ouvrir la **Modale Détail Produit** (choix taille/couleur/quantité + avis).
-4. **Tiroir Panier coulissant latéral (Drawer)** : ajout/retrait/quantité \`+\`/\`-\`, calcul sous-total + livraison + code promo fonctionnel (ex: \`BIENVENUE10\` -10 %), bouton **Valider la commande** avec formulaire client + écran de confirmation + persistance \`localStorage\`.
-5. **Section Avis clients + Newsletter fonctionnelle (avec Toast) + Footer complet multi-colonnes**.`,
+   - Onglets/pills catégories (\`<Tabs />\`), tri (Populaire, Prix croissant/décroissant, Nouveautés), recherche live et \`<EmptyState />\` avec bouton *Réinitialiser* si 0 résultat.
+   - Cartes produits (\`<HoverLiftCard />\`) : photo \`aspect-[4/3] object-cover\`, \`<Badge />\`, note clients, prix barré si promo, bouton cœur Favori, bouton **Ajouter au panier** + clic pour ouvrir la \`<Modal />\` Détail Produit (taille/couleur/quantité + avis).
+4. **Tiroir Panier latéral (\`<Drawer />\`)** : ajout/retrait/quantité \`+\`/\`-\`, sous-total + livraison + code promo fonctionnel (\`BIENVENUE10\` -10 %), formulaire commande avec validation, \`<ToastBanner />\` et persistance \`localStorage\`.
+5. **Avis clients + Newsletter fonctionnelle + Footer multi-colonnes**.`,
   },
 
   "saas-dashboard": {
     id: "saas-dashboard",
     title: "Tableau de Bord SaaS, Analytics, Finance & Gestion",
     category: "domain",
-    instructions: `### SKILL MÉTIER : TABLEAU DE BORD & APPLICATION DE GESTION PRO
-Structure attendue d'un vrai SaaS moderne :
-1. **Layout App Shell complet** :
-   - **Sidebar gauche** (repliable sur mobile) avec logo, 4 à 5 vues réelles cliquables (ex: *Vue d'ensemble*, *Transactions/Projets*, *Analytiques*, *Clients/Équipe*, *Paramètres*), profil utilisateur en bas.
-   - **Topbar** : titre dynamique de la vue, recherche globale live, sélecteur de période (*7j / 30j / 12 mois*) qui met réellement à jour les KPIs et graphiques, bouton **+ Nouveau** (ouvre une vraie Modale de création), et bascule **Clair / Sombre** fonctionnelle.
-2. **Cartes KPI expressives (4 cartes)** : valeur formatée, badge de variation coloré (\`+18.4 %\`, \`-2.1 %\`), icône colorée dans un conteneur teinté, sous-texte comparatif.
-3. **Vrais graphiques interactifs \`Recharts\`** (\`ResponsiveContainer\`) :
-   - Au moins **2 graphiques riches** (ex. \`AreaChart\` dégradé avec tooltip personnalisé + \`BarChart\` ou \`PieChart\` de répartition par catégorie) qui réagissent au filtre de période !
-4. **Table métier interactive** : recherche, filtre par statut (badges colorés), tri par colonne, action Voir détail / Changer statut / Supprimer, et création réelle persistée dans \`localStorage\`.`,
+    source: "builtin:domain",
+    instructions: `### SKILL MÉTIER : TABLEAU DE BORD SAAS PRO (STYLE LINEAR / STRIPE)
+1. **App Shell complet** :
+   - **Sidebar gauche** (accessible en \`<Drawer />\` sur mobile) avec logo, 4 à 5 vues cliquables réelles (*Vue d'ensemble*, *Opérations/Projets*, *Analytiques*, *Clients/Équipe*, *Paramètres*), profil en bas.
+   - **Topbar** : titre dynamique de la vue, recherche globale live (\`<Input />\`), sélecteur de période (\`<Tabs />\` *7j / 30j / 12 mois*) qui recalcule réellement KPIs et graphiques, bouton **+ Nouveau** ouvrant une \`<Modal />\` de création.
+2. **4 Cartes KPI (\`<StatCard />\` + \`<NumberTicker />\`)** : valeur animée, badge de variation coloré (\`+18.4 %\`), icône teintée, sous-texte comparatif.
+3. **2 Vrais Graphiques interactifs \`Recharts\`** (\`ResponsiveContainer\`) dans des \`<SpotlightCard />\` : \`AreaChart\` dégradé aux couleurs \`var(--brand-primary)\` + \`BarChart\`/\`PieChart\` qui réagissent au filtre de période.
+4. **Table métier interactive** : recherche, filtre par statut (\`<Badge />\`), tri par colonne, action Voir détail / Changer statut / Supprimer, \`<EmptyState />\` si 0 résultat, création réelle avec \`<ToastBanner />\` et persistance \`localStorage\`.`,
   },
 
   "landing-vitrine-portfolio": {
     id: "landing-vitrine-portfolio",
     title: "Site Vitrine, Agence, Portfolio & Marque",
     category: "domain",
-    instructions: `### SKILL MÉTIER : SITE VITRINE & PORTFOLIO HAUT DE GAMME
-Structure éditoriale complète (minimum 6 sections riches au rythme visuel alterné) :
-1. **Navbar sticky translucide** : marque, liens d'ancrage fluides, CTA principal coloré et menu mobile fonctionnel.
-2. **Hero cinématique asymétrique** : badge contexte subtil, titre \`h1\` impactant en \`font-display\`, sous-titre clair, 2 CTA fonctionnels, métriques chiffrées (ex: *98 % satisfaction · 120+ projets*), et **vrai visuel généré via \`generate_image\`** mis en scène dans un cadre élégant avec carte flottante.
-3. **Bento Grid Services / Réalisations** : grille asymétrique (\`md:grid-cols-12\` avec grandes et petites cartes variées, PAS 3 boîtes identiques ennuyeuses !) avec visuels Flux, tags et détails au clic dans une Modale.
-4. **Section Processus / Méthodologie** en étapes numérotées + **Témoignages clients crédibles** (avec noms réalistes, postes et entreprises).
-5. **Grille Tarifs ou Offres interactive** avec toggle **Mensuel / Annuel (-20 %)** qui recalcule les prix en direct + bouton qui pré-remplit le formulaire de contact.
-6. **FAQ Accordéon interactive** + **Formulaire de Contact / Devis fonctionnel** (validation, confirmation visuelle Toast) + **Footer complet**.`,
+    source: "builtin:domain",
+    instructions: `### SKILL MÉTIER : SITE VITRINE & PORTFOLIO D'AGENCE
+Minimum 6 sections riches au rythme visuel alterné :
+1. **Navbar sticky vitrée** (\`.glass-surface\`) : marque, liens d'ancrage fluides, CTA principal coloré et menu mobile \`<Drawer />\`.
+2. **Hero cinématique asymétrique** sur \`<GridPatternBackground />\` : \`<Badge />\`, titre \`h1\` impactant en \`font-display\` avec \`<GradientText />\`, 2 CTA fonctionnels, chiffres clés (\`<NumberTicker />\`), et **vrai visuel Flux** dans une \`<BorderBeamCard />\`.
+3. **Bandeau \`<Marquee />\`** de partenaires, domaines d'expertise ou réalisations.
+4. **\`<BentoGrid />\` Services / Portfolio** : grille asymétrique (\`md:grid-cols-12\` avec \`<BentoCard colSpan={7} />\` et \`<BentoCard colSpan={5} />\`, jamais 3 boîtes identiques !) avec visuels Flux et détail au clic en \`<Modal />\`.
+5. **Grille Tarifs / Offres interactive** avec \`<Tabs />\` **Mensuel / Annuel (-20 %)** qui recalcule les prix en direct + bouton qui pré-remplit la section contact.
+6. **FAQ interactive (\`<Accordion />\`)** + **Formulaire de Contact / Devis validé avec \`<ToastBanner />\`** + **Footer complet**.`,
   },
 
   "webapp-interactive": {
     id: "webapp-interactive",
     title: "Application Web Interactive (Productivité, Tâches, Quiz, Outils)",
     category: "domain",
+    source: "builtin:domain",
     instructions: `### SKILL MÉTIER : APPLICATION WEB INTERACTIVE PRODUIT
-Architecture fluide et réactive (style Linear / Notion / Trello) :
-1. **Workspace épuré et coloré** : barre latérale de filtres/catégories avec badges colorés et compteurs en temps réel + barre d'outils rapide (recherche, tri, sélecteur de vue **Liste / Kanban / Statistiques**).
-2. **Interactions complètes 100 % câblées** :
-   - Création via modale ou saisie rapide (avec priorité, catégorie, échéance, tags).
-   - Changement d'état en 1 clic (À faire → En cours → Terminé), édition, suppression avec confirmation/undo Toast.
-   - Barre de progression visuelle et mini-graphique \`Recharts\` d'avancement.
-   - Sauvegarde automatique dans \`localStorage\` + données de démonstration réalistes pré-remplies dès l'ouverture (6–8 éléments) pour que l'app soit immédiatement vivante et convaincante.`,
+1. **Workspace fluide** : barre latérale de filtres/catégories avec compteurs live + barre d'outils (\`<Input />\` recherche, tri, \`<Tabs />\` de vue **Liste / Kanban / Statistiques**).
+2. **Interactions 100 % câblées** :
+   - Création via \`<Modal />\` ou saisie rapide (priorité, catégorie, échéance, tags).
+   - Changement d'état en 1 clic, édition, suppression avec \`<ToastBanner />\` de confirmation, et \`<EmptyState />\` si un filtre ne retourne rien.
+   - Cartes \`<StatCard />\` + graphique \`Recharts\` d'avancement.
+   - Persistance \`localStorage\` (protégée \`try/catch\`) + 6 à 8 éléments réalistes pré-remplis dès le démarrage.`,
   },
 
   "python-engineering": {
     id: "python-engineering",
     title: "Ingénierie Python 3 Propre & Exécutable",
     category: "engineering",
+    source: "builtin:domain",
     instructions: `### SKILL PYTHON 3
-- Écris un code Python 3 propre, typé, modulaire (\`main.py\` + modules si utile), sans dépendances externes non installées (ou installe via \`pip install\`).
+- Écris un code Python 3 propre, typé, modulaire (\`main.py\` + modules dédiés), sans dépendances externes manquantes (ou installe via \`pip install\`).
 - Formate clairement la sortie console (tableaux alignés, résumés lisibles) et exécute \`python3 main.py\` via \`run_command\` pour vérifier \`exitCode: 0\`.`,
   },
 };
+
+/**
+ * Résout un skill par son identifiant (gère aussi l'alias historique 'frontend-design-elite').
+ */
+export function resolveSkillById(skillId: string): InternalSkill | null {
+  const clean = String(skillId || "").trim().toLowerCase();
+  if (clean === "frontend-design-elite") return INTERNAL_SKILLS["frontend-design"];
+  return INTERNAL_SKILLS[clean] || null;
+}
 
 /**
  * Sélectionne automatiquement les skills internes adaptés à la demande utilisateur.
@@ -126,7 +150,10 @@ export function selectSkillsForPrompt(prompt: string, isPurePython: boolean): In
   }
 
   const p = String(prompt || "").toLowerCase();
-  const selected: InternalSkill[] = [INTERNAL_SKILLS["frontend-design-elite"]];
+  const selected: InternalSkill[] = [
+    INTERNAL_SKILLS["frontend-design"],
+    INTERNAL_SKILLS["senior-frontend"],
+  ];
 
   if (
     /\b(boutique|e-?commerce|shop|magasin|panier|produit|vendre|vente|restaurant|menu|plat|livraison|h[oô]tel|r[eé]servation|mode|v[eê]tement|bijou|immobilier|voiture)\b/i.test(
@@ -153,8 +180,25 @@ export function selectSkillsForPrompt(prompt: string, isPurePython: boolean): In
   return selected;
 }
 
+/**
+ * Base de connaissances complète pour la Passe 1 (Directeur Artistique).
+ */
+export function getArtDirectorKnowledgeBase(): string {
+  return [
+    INTERNAL_SKILLS["frontend-design"].instructions,
+    INTERNAL_SKILLS["ui-ux-pro-max"].instructions,
+  ].join("\n\n---\n\n");
+}
+
+/**
+ * Manuel complet pour la Passe 3 silencieuse (Code Reviewer).
+ */
+export function getCodeReviewerKnowledgeBase(): string {
+  return INTERNAL_SKILLS["code-reviewer"].instructions;
+}
+
 export function listAvailableSkillsSummary(): string {
   return Object.values(INTERNAL_SKILLS)
-    .map((s) => `- ${s.id} : ${s.title}`)
+    .map((s) => `- \`${s.id}\` (${s.source}) : ${s.title}`)
     .join("\n");
 }

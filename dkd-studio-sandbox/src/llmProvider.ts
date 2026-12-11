@@ -471,6 +471,21 @@ async function callAnthropicMessages(params: {
     }
   }
 
+  const anthBody: Record<string, any> = {
+    model: model.modelId,
+    max_tokens: Math.min(model.outputLimit || 8192, 16384),
+    temperature,
+    system: systemText,
+    messages: anthMessages,
+  };
+  if (tools.length > 0) {
+    anthBody.tools = tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.parameters,
+    }));
+  }
+
   const res = await fetch(model.apiUrl, {
     method: "POST",
     headers: {
@@ -478,18 +493,7 @@ async function callAnthropicMessages(params: {
       "x-api-key": model.apiToken,
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify({
-      model: model.modelId,
-      max_tokens: Math.min(model.outputLimit || 8192, 16384),
-      temperature,
-      system: systemText,
-      messages: anthMessages,
-      tools: tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.parameters,
-      })),
-    }),
+    body: JSON.stringify(anthBody),
   });
 
   if (!res.ok) {
@@ -567,12 +571,15 @@ export async function runLlmAgentTurn(params: {
 
       // Voie 1 : Binding natif Workers AI (`env.AI.run`) si pas de CF_AI_TOKEN REST
       if (model.provider === "cloudflare" && !model.apiToken && env.AI) {
-        const aiRes: any = await env.AI.run(model.modelId, {
+        const cfPayload: Record<string, any> = {
           messages: payloadMessages,
-          tools: openAiTools,
           temperature,
           max_tokens: Math.min(model.outputLimit || 8192, 12288),
-        });
+        };
+        if (openAiTools.length > 0) {
+          cfPayload.tools = openAiTools;
+        }
+        const aiRes: any = await env.AI.run(model.modelId, cfPayload);
         const rawText = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
         const rawTcs: any[] = aiRes?.tool_calls || aiRes?.choices?.[0]?.message?.tool_calls || [];
         let toolCalls: AgentToolCall[] = rawTcs.map((tc: any, i: number) => ({
@@ -614,17 +621,21 @@ export async function runLlmAgentTurn(params: {
         headers["X-Title"] = "DKD Studio — StudyCloud";
       }
 
+      const restPayload: Record<string, any> = {
+        model: model.modelId,
+        messages: payloadMessages,
+        temperature,
+        max_tokens: Math.min(model.outputLimit || 8192, 16384),
+      };
+      if (openAiTools.length > 0) {
+        restPayload.tools = openAiTools;
+        restPayload.tool_choice = "auto";
+      }
+
       const res = await fetch(model.apiUrl, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          model: model.modelId,
-          messages: payloadMessages,
-          tools: openAiTools,
-          tool_choice: "auto",
-          temperature,
-          max_tokens: Math.min(model.outputLimit || 8192, 16384),
-        }),
+        body: JSON.stringify(restPayload),
       });
 
       if (!res.ok) {
