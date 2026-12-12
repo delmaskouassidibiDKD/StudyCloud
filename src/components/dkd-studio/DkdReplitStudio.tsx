@@ -689,10 +689,17 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         const exists = prev.some((p) => p.id === target.id);
         return exists ? prev.map((p) => (p.id === target.id ? summary : p)) : [summary, ...prev];
       });
-    } catch {
+    } catch (err: any) {
       setSyncState('offline');
+      if (err?.code === 'STORAGE_QUOTA_EXCEEDED' || err?.status === 413) {
+        notify(
+          'error',
+          err?.message ||
+            'Espace de stockage StudyCloud insuffisant. Augmentez votre stockage dans Mon stockage pour sauvegarder ce projet.'
+        );
+      }
     }
-  }, []);
+  }, [notify]);
 
   // Auto-save D1 dès que le projet actif change (hors exécution agent)
   useEffect(() => {
@@ -1154,7 +1161,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
         const isCreditsErr = err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402;
-        if (!isCreditsErr) {
+        const isStorageQuotaErr = err?.code === 'STORAGE_QUOTA_EXCEEDED' || err?.status === 413;
+        if (!isCreditsErr && !isStorageQuotaErr) {
           // Vérifier si le job tourne toujours en arrière-plan sur le serveur avant d'afficher une erreur
           const liveCheck = await fetchSandboxAgentStatus(targetProj.id, false).catch(() => ({ job: null, files: null }));
           if (liveCheck.job && liveCheck.job.status === 'running') {
@@ -1165,7 +1173,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }
         const text = isCreditsErr
           ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
-          : err?.message || 'Erreur de connexion au serveur Sandbox Linux.';
+          : isStorageQuotaErr
+            ? err?.message || 'Espace de stockage StudyCloud saturé. Ouvrez Mon stockage pour augmenter votre capacité.'
+            : err?.message || 'Erreur de connexion au serveur Sandbox Linux.';
         const errMsg: StudioChatMessage = {
           id: `e_${Date.now()}`,
           role: 'assistant',

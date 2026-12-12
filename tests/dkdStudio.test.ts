@@ -178,3 +178,114 @@ export default function App() {
   assert.equal(babelCalls.length, 1, 'Babel 7 doit compiler src/App.tsx');
   assert.equal(resV7.rendered.length, 1, 'Le composant React doit être monté sans erreur sous Babel 7');
 });
+
+test('security PoC: verifyPreviewToken rejette tout jeton forgé, expiré, cross-project ou cross-user', async () => {
+  const { createPreviewToken, verifyPreviewToken, constantTimeEqual } = await import('../dkd-studio-sandbox/src/auth');
+  const mockEnv: any = { PREVIEW_SIGNING_SECRET: 'test-ephemeral-secret-for-unit-tests-only-987654321' };
+
+  const validToken = await createPreviewToken(mockEnv, 'proj_alpha', 'user_alice');
+  const ok = await verifyPreviewToken(mockEnv, 'proj_alpha', validToken);
+  assert.equal(ok.valid, true, 'Un jeton HMAC authentique doit être accepté');
+  assert.equal(ok.userId, 'user_alice', 'Le userId authentifié doit être extrait du jeton');
+
+  // Ancien vecteur d'attaque CRITIQUE : jeton forgé "9999999999.anything"
+  const forged2Part = await verifyPreviewToken(mockEnv, 'proj_alpha', '9999999999.forgedsig');
+  assert.equal(forged2Part.valid, false, 'Un jeton forgé à 2 segments doit être rejeté');
+
+  const forged3Part = await verifyPreviewToken(mockEnv, 'proj_alpha', '9999999999.dXNlcl9hbGljZQ.forgedsig');
+  assert.equal(forged3Part.valid, false, 'Un jeton avec fausse signature HMAC doit être rejeté');
+
+  // Cross-project replay attack : jeton de proj_alpha rejoué sur proj_beta
+  const crossProject = await verifyPreviewToken(mockEnv, 'proj_beta', validToken);
+  assert.equal(crossProject.valid, false, 'Un jeton ne doit jamais fonctionner sur un autre projet');
+
+  // Cross-user mismatch
+  const crossUser = await verifyPreviewToken(mockEnv, 'proj_alpha', validToken, 'user_bob');
+  assert.equal(crossUser.valid, false, 'Un jeton ne doit jamais valider un autre utilisateur');
+
+  // Constant-time compare
+  assert.equal(constantTimeEqual('abc123', 'abc123'), true);
+  assert.equal(constantTimeEqual('abc123', 'abc124'), false);
+  assert.equal(constantTimeEqual('abc', 'abcdef'), false);
+});
+
+test('storageStore: cloisonnement strict des clés R2 par utilisateur et projet (anti path-traversal)', async () => {
+  const { buildUserWorkspaceR2Keys } = await import('../dkd-studio-sandbox/src/storageStore');
+  const keys = buildUserWorkspaceR2Keys('user_123/../../admin', 'proj_456/../other');
+  assert.ok(keys.workspaceKey.startsWith('dkd-studio-workspaces/'), 'Doit rester dans le préfixe workspaces');
+  assert.ok(!keys.workspaceKey.includes('..'), 'Ne doit jamais contenir de traversée de dossier');
+  assert.ok(keys.workspaceKey.endsWith('/files.json'));
+  assert.ok(keys.chatKey.endsWith('/chat.json'));
+  assert.ok(keys.plannerKey.endsWith('/planner.html'));
+  assert.ok(keys.binariesPrefix.endsWith('/binaries/'));
+});
+
+test('storageStore: un projet > 2,5 Mo est intégralement préservé sans troncature et comptabilisé', async () => {
+  const bigFiles: Record<string, string> = {};
+  const chunk = 'x'.repeat(260_000); // 260 Ko par fichier
+  for (let i = 1; i <= 11; i++) {
+    bigFiles[`src/data/catalog_${i}.ts`] = `export const data${i} = "${chunk}";`;
+  }
+  const totalBytes = new TextEncoder().encode(JSON.stringify(bigFiles)).byteLength;
+  assert.ok(totalBytes > 2_500_000, 'Le jeu de test doit dépasser 2,5 Mo (> limite D1 1 Mo)');
+
+  const merged = mergeSyncedFiles(bigFiles, { 'src/App.tsx': 'export default () => null;' });
+  assert.equal(Object.keys(merged).length, 12, 'Les 11 gros fichiers + App.tsx doivent tous survivre sans troncature');
+  assert.equal(merged['src/data/catalog_11.ts'].length, bigFiles['src/data/catalog_11.ts'].length);
+});
+
+test('computeDkdStudioStorageUsage: comptabilise 100 % des octets R2 (projets, chats IA, sites publiés) et D1', async () => {
+  const { computeDkdStudioStorageUsage } = await import('../worker/src/dkdStudioRoutes');
+  const mockDb = {
+    prepare: (sql: string) => ({
+      bind: () => ({
+        first: async () => {
+          if (sql.includes('FROM dkd_studio_projects')) {
+            return { cnt: 2, r2Bytes: 3_200_000, chatBytes: 420_000, filesCount: 44, d1TextBytes: 1200 };
+          }
+          if (sql.includes('FROM dkd_studio_published_sites')) {
+            return { cnt: 1, r2Bytes: 850_000, d1TextBytes: 200 };
+          }
+          if (sql.includes('FROM dkd_studio_agent_jobs')) {
+            return { cnt: 3, d1TextBytes: 18_500 };
+          }
+          return null;
+        },
+      }),
+    }),
+  };
+  const mockBucket = {
+    list: async ({ prefix }: { prefix: string }) => {
+      if (prefix.includes('dkd-studio-workspaces/')) {
+        return {
+          truncated: false,
+          objects: [
+            { key: `${prefix}p1/files.json`, size: 2_500_000 },
+            { key: `${prefix}p1/chat.json`, size: 420_000 },
+            { key: `${prefix}p1/binaries/public/images/hero.jpg`, size: 580_000 },
+          ],
+        };
+      }
+      if (prefix.includes('dkd-studio-sites/')) {
+        return {
+          truncated: false,
+          objects: [{ key: `${prefix}mon-site/index.html`, size: 850_000 }],
+        };
+      }
+      return { truncated: false, objects: [] };
+    },
+  };
+
+  const usage = await computeDkdStudioStorageUsage(mockDb, 'user_delmas', { BUCKET: mockBucket });
+  assert.equal(usage.projectsCount, 2);
+  assert.equal(usage.publishedSitesCount, 1);
+  assert.equal(usage.agentJobsCount, 3);
+  assert.equal(usage.workspacesR2Bytes, 3_500_000, 'Doit prendre la mesure R2 réelle incluant binaires + chats');
+  assert.equal(usage.publishedSitesR2Bytes, 850_000);
+  assert.equal(usage.r2Bytes, 4_350_000);
+  assert.equal(usage.chatBytes, 420_000);
+  assert.equal(usage.d1RowsCount, 6);
+  assert.ok(usage.d1EstimatedBytes > 19_900, 'Doit inclure les lignes D1 projets + sites + agent jobs');
+  assert.equal(usage.totalBytes, usage.r2Bytes + usage.d1EstimatedBytes);
+});
+

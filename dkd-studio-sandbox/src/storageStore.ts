@@ -1,0 +1,275 @@
+/**
+ * ============================================================================
+ * DKD STUDIO — STOCKAGE ENTREPRISE R2 + INDEX D1 + QUOTA UTILISATEUR
+ * ============================================================================
+ * Architecture type Replit / Vercel / Lovable :
+ *  - Cloudflare R2 stocke 100 % des fichiers de code, assets binaires (images),
+ *    historique COMPLET des conversations IA et documents Planner — SANS AUCUNE
+ *    limite artificielle à 1 Mo et SANS JAMAIS tronquer ni supprimer de fichiers.
+ *  - Cloudflare D1 stocke l'index léger (métadonnées + pointeurs R2 + tailles
+ *    exactes) pour des requêtes instantanées et une facturation stockage exacte.
+ *  - Tous les octets (R2 + D1) sont vérifiés contre le quota du compte StudyCloud
+ *    de l'utilisateur et comptabilisés dans « Mon stockage ».
+ * ============================================================================
+ */
+
+export interface WorkspaceR2Keys {
+  workspaceKey: string;
+  chatKey: string;
+  plannerKey: string;
+  binariesPrefix: string;
+}
+
+export function buildUserWorkspaceR2Keys(userId: string, projectId: string): WorkspaceR2Keys {
+  const safeUser = String(userId || "").replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "user";
+  const safeProj = String(projectId || "").replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "project";
+  const root = `dkd-studio-workspaces/${safeUser}/${safeProj}`;
+  return {
+    workspaceKey: `${root}/files.json`,
+    chatKey: `${root}/chat.json`,
+    plannerKey: `${root}/planner.html`,
+    binariesPrefix: `${root}/binaries/`,
+  };
+}
+
+let _schemaMigrated = false;
+
+export async function ensureEnterpriseStudioSchema(db: D1Database): Promise<void> {
+  if (_schemaMigrated) return;
+  try {
+    await db
+      .prepare(`
+        CREATE TABLE IF NOT EXISTS dkd_studio_projects (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT DEFAULT '',
+          template TEXT DEFAULT 'web-react',
+          files_json TEXT NOT NULL DEFAULT '{}',
+          size_bytes INTEGER DEFAULT 0,
+          published_slug TEXT,
+          published_url TEXT,
+          is_published INTEGER DEFAULT 0,
+          access_type TEXT DEFAULT 'public',
+          access_key TEXT DEFAULT '',
+          published_at TEXT,
+          publish_history_json TEXT DEFAULT '[]',
+          chat_history_json TEXT DEFAULT '[]',
+          planner_html TEXT DEFAULT '',
+          r2_workspace_key TEXT DEFAULT '',
+          r2_chat_key TEXT DEFAULT '',
+          r2_planner_key TEXT DEFAULT '',
+          files_count INTEGER DEFAULT 0,
+          r2_bytes INTEGER DEFAULT 0,
+          d1_bytes INTEGER DEFAULT 0,
+          chat_bytes INTEGER DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `)
+      .run();
+
+    const alterCols = [
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_workspace_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_chat_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_planner_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN files_count INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN d1_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN chat_bytes INTEGER DEFAULT 0",
+    ];
+    for (const sql of alterCols) {
+      await db.prepare(sql).run().catch(() => {});
+    }
+    _schemaMigrated = true;
+  } catch {
+    // Non-bloquant si déjà migré
+  }
+}
+
+/**
+ * Vérifie en temps réel que le compte StudyCloud de l'utilisateur dispose d'assez
+ * d'espace dans son forfait stockage avant d'écrire de nouveaux octets R2/D1.
+ */
+export async function checkUserStudyCloudStorageQuota(
+  db: D1Database,
+  userId: string,
+  incomingDeltaBytes: number
+): Promise<{ allowed: boolean; usedBytes: number; limitBytes: number; error?: string }> {
+  if (!db || !userId || incomingDeltaBytes <= 0) {
+    return { allowed: true, usedBytes: 0, limitBytes: 0 };
+  }
+  try {
+    const userRow: any = await db
+      .prepare("SELECT storage_used_bytes, storage_limit_bytes, plan, role FROM users WHERE id = ? LIMIT 1")
+      .bind(userId)
+      .first()
+      .catch(() => null);
+    if (!userRow) return { allowed: true, usedBytes: 0, limitBytes: 0 };
+
+    const usedBytes = Number(userRow.storage_used_bytes || 0);
+    // Par défaut 200 Mo si aucune limite spécifique n'est renseignée sur l'utilisateur
+    const limitBytes = Number(userRow.storage_limit_bytes || 200 * 1024 * 1024);
+    if (limitBytes <= 0) return { allowed: true, usedBytes, limitBytes };
+
+    if (usedBytes + incomingDeltaBytes > limitBytes) {
+      const remainingMb = Math.max(0, Math.round(((limitBytes - usedBytes) / (1024 * 1024)) * 10) / 10);
+      return {
+        allowed: false,
+        usedBytes,
+        limitBytes,
+        error: `Espace de stockage StudyCloud insuffisant (reste ${remainingMb} Mo). Augmentez votre stockage dans Mon stockage pour sauvegarder ce projet.`,
+      };
+    }
+    return { allowed: true, usedBytes, limitBytes };
+  } catch {
+    return { allowed: true, usedBytes: 0, limitBytes: 0 };
+  }
+}
+
+/**
+ * Charge 100 % des fichiers d'un projet (R2 prioritaire sans limite 1 Mo, fallback D1 legacy).
+ */
+export async function loadProjectFilesFromR2OrD1(
+  bucket: R2Bucket | undefined,
+  row: any | null
+): Promise<Record<string, string>> {
+  if (!row) return {};
+  if (bucket && row.r2_workspace_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_workspace_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  if (row.files_json) {
+    try {
+      const parsed = JSON.parse(String(row.files_json));
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {}
+  }
+  return {};
+}
+
+/**
+ * Charge 100 % des conversations IA d'un projet (R2 prioritaire sans troncature, fallback D1 legacy).
+ */
+export async function loadProjectChatFromR2OrD1(
+  bucket: R2Bucket | undefined,
+  row: any | null
+): Promise<any[]> {
+  if (!row) return [];
+  if (bucket && row.r2_chat_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_chat_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+  }
+  if (row.chat_history_json) {
+    try {
+      const parsed = JSON.parse(String(row.chat_history_json));
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return [];
+}
+
+/**
+ * Compte la taille réelle en octets des assets binaires stockés sur R2 pour ce projet.
+ */
+export async function measureProjectBinariesBytesInR2(
+  bucket: R2Bucket | undefined,
+  binariesPrefix: string
+): Promise<number> {
+  if (!bucket || !binariesPrefix) return 0;
+  let total = 0;
+  let cursor: string | undefined;
+  try {
+    do {
+      const listed = await bucket.list({ prefix: binariesPrefix, cursor, limit: 500 });
+      for (const obj of listed.objects || []) {
+        total += Number(obj.size || 0);
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+  } catch {}
+  return total;
+}
+
+/**
+ * Met à jour le résumé unifié dans `dkd_studio_users` (clé unique `sc_ide_<userId>`)
+ * et incrémente `users.storage_used_bytes` de façon cohérente avec `worker/src/index.ts`.
+ */
+export async function syncUnifiedStudioStorageSummary(db: D1Database, userId: string): Promise<void> {
+  if (!db || !userId) return;
+  try {
+    const [projStats, siteStats, jobStats]: any[] = await Promise.all([
+      db
+        .prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(r2_bytes, 0) + COALESCE(d1_bytes, 0)), 0) AS totalTracked,
+            COALESCE(SUM(size_bytes), 0) AS legacyTotal
+          FROM dkd_studio_projects
+          WHERE user_id = ?
+        `)
+        .bind(userId)
+        .first()
+        .catch(() => ({ cnt: 0, totalTracked: 0, legacyTotal: 0 })),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS totalBytes FROM dkd_studio_published_sites WHERE user_id = ? AND is_active = 1`)
+        .bind(userId)
+        .first()
+        .catch(() => ({ cnt: 0, totalBytes: 0 })),
+      db
+        .prepare(`
+          SELECT COALESCE(SUM(
+            LENGTH(COALESCE(prompt, '')) + LENGTH(COALESCE(plan_json, '')) +
+            LENGTH(COALESCE(activities_json, '')) + LENGTH(COALESCE(terminal_json, '')) +
+            LENGTH(COALESCE(summary, ''))
+          ), 0) AS jobBytes
+          FROM dkd_studio_agent_jobs
+          WHERE user_id = ?
+        `)
+        .bind(userId)
+        .first()
+        .catch(() => ({ jobBytes: 0 })),
+    ]);
+
+    const projBytes = Math.max(Number(projStats?.totalTracked || 0), Number(projStats?.legacyTotal || 0));
+    const totalBytes = projBytes + Number(siteStats?.totalBytes || 0) + Number(jobStats?.jobBytes || 0);
+    const studioKey = `sc_ide_${userId}`;
+
+    // Nettoyer l'ancienne clé dupliquée `sc_<userId>` si présente pour éviter tout double comptage
+    const legacyKey = `sc_${userId.toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 20)}`;
+    if (legacyKey !== studioKey) {
+      await db
+        .prepare("DELETE FROM dkd_studio_users WHERE studio_username = ? AND studycloud_user_id = ?")
+        .bind(legacyKey, userId)
+        .run()
+        .catch(() => {});
+    }
+
+    await db
+      .prepare(`
+        INSERT INTO dkd_studio_users (studio_username, studycloud_user_id, display_name, workspaces_count, blueprints_count, outputs_count, approx_storage_bytes, updated_at)
+        VALUES (?, ?, 'DKD Studio IDE', ?, 0, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(studio_username) DO UPDATE SET
+          studycloud_user_id = excluded.studycloud_user_id,
+          workspaces_count = excluded.workspaces_count,
+          outputs_count = excluded.outputs_count,
+          approx_storage_bytes = excluded.approx_storage_bytes,
+          updated_at = CURRENT_TIMESTAMP
+      `)
+      .bind(studioKey, userId, Number(projStats?.cnt || 0), Number(siteStats?.cnt || 0), totalBytes)
+      .run()
+      .catch(() => {});
+  } catch {}
+}

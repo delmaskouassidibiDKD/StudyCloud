@@ -28,7 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
-import { handleDkdStudioRoutes } from './dkdStudioRoutes';
+import { handleDkdStudioRoutes, computeDkdStudioStorageUsage } from './dkdStudioRoutes';
 import { computeStudyMarketStorageUsage } from './studyMarketStorage';
 import {
   rankMarketplaceProducts,
@@ -4716,7 +4716,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       aiBlueprintStats,
       aiCreationRunStats,
       aiReactionStats,
-      dkdStudioStats,
+      dkdStudioStorage,
       teacherStorage,
       studyMarketStorage
     ] = await Promise.all([
@@ -4790,7 +4790,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(blueprint_json, '')) + LENGTH(COALESCE(model_used, ''))), 0) as textBytes FROM ai_document_blueprints WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(surgical_repairs_json, ''))), 0) as textBytes FROM ai_creation_runs WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content_id, '')) + LENGTH(COALESCE(reaction, '')) + LENGTH(COALESCE(comment, ''))), 0) as textBytes FROM ai_reactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(workspaces_count), 0) as workspacesCount, COALESCE(SUM(blueprints_count), 0) as blueprintsCount, COALESCE(SUM(outputs_count), 0) as outputsCount, COALESCE(SUM(approx_storage_bytes), 0) as studioBytes FROM dkd_studio_users WHERE studycloud_user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, workspacesCount: 0, blueprintsCount: 0, outputsCount: 0, studioBytes: 0 })),
+      // 10c. DKD Studio (R2 workspaces + binaires images + conversations IA + sites publiés + D1 index & agent jobs)
+      computeDkdStudioStorageUsage(db, userId, rawEnv),
 
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
@@ -4801,6 +4802,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
     const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
+    const studioR2Bytes = Number(dkdStudioStorage?.r2Bytes || 0);
+    const studioR2FilesCount = Number(dkdStudioStorage?.r2FilesCount || 0);
     const smProductMediaBytes =
       Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
       Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
@@ -4813,7 +4816,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount;
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -4825,7 +4828,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes;
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes;
 
     const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
@@ -4842,11 +4845,11 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
                              Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) +
                              Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
-                             Number(dkdStudioStats?.studioBytes || 0) +
+                             Number(dkdStudioStorage?.d1TextBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0);
 
-    const totalD1Rows = (totalFiles - smR2FilesCount) + Number(folderCount?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -4861,6 +4864,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
                         Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) +
                         Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) +
+                        Number(dkdStudioStorage?.d1RowsCount || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0);
 
@@ -4914,7 +4918,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
@@ -4962,6 +4966,18 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           bytes: Number(teacherStorage?.delmasFilesBytes || 0),
           originalBytes: Number(teacherStorage?.delmasFilesBytes || 0),
           compressedBytes: Number(teacherStorage?.delmasFilesCompressedBytes || teacherStorage?.delmasFilesBytes || 0)
+        },
+        dkd_studio_workspaces: {
+          count: Number(dkdStudioStorage?.projectsCount || 0),
+          bytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0),
+          originalBytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0),
+          compressedBytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0)
+        },
+        dkd_studio_published_sites: {
+          count: Number(dkdStudioStorage?.publishedSitesCount || 0),
+          bytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
+          originalBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
+          compressedBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0)
         }
       },
       boutique: {
@@ -5015,6 +5031,17 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           files: Number(teacherStorage?.delmasFilesMetaCount || 0),
           bytes: Number(teacherStorage?.delmasD1EstimatedBytes || 0),
           textBytes: Number(teacherStorage?.delmasD1TextBytes || 0)
+        },
+        dkd_studio_all: {
+          count: Number(dkdStudioStorage?.d1RowsCount || 0),
+          projects: Number(dkdStudioStorage?.projectsCount || 0),
+          publishedSites: Number(dkdStudioStorage?.publishedSitesCount || 0),
+          agentJobs: Number(dkdStudioStorage?.agentJobsCount || 0),
+          chatBytes: Number(dkdStudioStorage?.chatBytes || 0),
+          r2Bytes: Number(dkdStudioStorage?.r2Bytes || 0),
+          bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(dkdStudioStorage?.d1TextBytes || 0),
+          totalBytes: Number(dkdStudioStorage?.totalBytes || 0)
         }
       }
     };
@@ -5066,10 +5093,13 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       studyMarketStorage,
       creationStudioStorage,
       dkdStudioStorage: {
-        workspacesCount: Number(dkdStudioStats?.workspacesCount || 0),
-        blueprintsCount: Number(dkdStudioStats?.blueprintsCount || 0),
-        outputsCount: Number(dkdStudioStats?.outputsCount || 0),
-        totalBytes: Number(dkdStudioStats?.studioBytes || 0),
+        workspacesCount: Number(dkdStudioStorage?.projectsCount || 0),
+        blueprintsCount: Number(dkdStudioStorage?.agentJobsCount || 0),
+        outputsCount: Number(dkdStudioStorage?.publishedSitesCount || 0),
+        r2Bytes: Number(dkdStudioStorage?.r2Bytes || 0),
+        d1Bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
+        chatBytes: Number(dkdStudioStorage?.chatBytes || 0),
+        totalBytes: Number(dkdStudioStorage?.totalBytes || 0),
       },
       breakdown
     };

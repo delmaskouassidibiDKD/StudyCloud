@@ -37,7 +37,7 @@ export async function ensureDkdStudioTables(db: any): Promise<void> {
           name TEXT NOT NULL,
           description TEXT DEFAULT '',
           template TEXT DEFAULT 'web-react',
-          files_json TEXT NOT NULL,
+          files_json TEXT NOT NULL DEFAULT '{}',
           size_bytes INTEGER DEFAULT 0,
           published_slug TEXT,
           published_url TEXT,
@@ -48,11 +48,31 @@ export async function ensureDkdStudioTables(db: any): Promise<void> {
           publish_history_json TEXT DEFAULT '[]',
           chat_history_json TEXT DEFAULT '[]',
           planner_html TEXT DEFAULT '',
+          r2_workspace_key TEXT DEFAULT '',
+          r2_chat_key TEXT DEFAULT '',
+          r2_planner_key TEXT DEFAULT '',
+          files_count INTEGER DEFAULT 0,
+          r2_bytes INTEGER DEFAULT 0,
+          d1_bytes INTEGER DEFAULT 0,
+          chat_bytes INTEGER DEFAULT 0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         )
       `)
       .run();
+
+    const alterCols = [
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_workspace_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_chat_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_planner_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN files_count INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN d1_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN chat_bytes INTEGER DEFAULT 0",
+    ];
+    for (const sql of alterCols) {
+      await db.prepare(sql).run().catch(() => {});
+    }
 
     await db
       .prepare(`CREATE INDEX IF NOT EXISTS idx_dkd_studio_projects_user ON dkd_studio_projects(user_id, updated_at)`)
@@ -135,26 +155,250 @@ function byteLengthUtf8(str: string): number {
   return new TextEncoder().encode(str || '').byteLength;
 }
 
-async function syncUserDkdStudioStorageSummary(db: any, userId: string): Promise<void> {
-  if (!db || !userId) return;
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(String(a || ''));
+  const bb = enc.encode(String(b || ''));
+  const maxLen = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function buildWorkspaceR2Keys(userId: string, projectId: string) {
+  const safeUser = String(userId || '').replace(/\.\./g, '_').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'user';
+  const safeProj = String(projectId || '').replace(/\.\./g, '_').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'project';
+  const root = `dkd-studio-workspaces/${safeUser}/${safeProj}`;
+  return {
+    rootPrefix: `${root}/`,
+    workspaceKey: `${root}/files.json`,
+    chatKey: `${root}/chat.json`,
+    plannerKey: `${root}/planner.html`,
+    binariesPrefix: `${root}/binaries/`,
+  };
+}
+
+async function measureR2PrefixBytes(bucket: any, prefix: string): Promise<{ count: number; bytes: number }> {
+  if (!bucket || !prefix) return { count: 0, bytes: 0 };
+  let count = 0;
+  let bytes = 0;
+  let cursor: string | undefined;
   try {
-    const [projStats, siteStats]: any[] = await Promise.all([
+    do {
+      const listed = await bucket.list({ prefix, cursor, limit: 500 });
+      for (const obj of listed.objects || []) {
+        count++;
+        bytes += Number(obj.size || 0);
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+  } catch {}
+  return { count, bytes };
+}
+
+async function deleteR2Prefix(bucket: any, prefix: string): Promise<void> {
+  if (!bucket || !prefix) return;
+  let cursor: string | undefined;
+  try {
+    do {
+      const listed = await bucket.list({ prefix, cursor, limit: 500 });
+      const keys = (listed.objects || []).map((o: any) => o.key).filter(Boolean);
+      if (keys.length > 0) {
+        await bucket.delete(keys).catch(() => {});
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+  } catch {}
+}
+
+async function loadProjectFilesFromR2OrD1(bucket: any, row: any): Promise<Record<string, string>> {
+  if (!row) return {};
+  if (bucket && row.r2_workspace_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_workspace_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+  }
+  try {
+    const parsed = JSON.parse(row.files_json || '{}');
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {}
+  return {};
+}
+
+async function loadProjectChatFromR2OrD1(bucket: any, row: any): Promise<any[]> {
+  if (!row) return [];
+  if (bucket && row.r2_chat_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_chat_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+  }
+  try {
+    const parsed = JSON.parse(row.chat_history_json || '[]');
+    if (Array.isArray(parsed)) return parsed;
+  } catch {}
+  return [];
+}
+
+async function loadProjectPlannerFromR2OrD1(bucket: any, row: any): Promise<string> {
+  if (!row) return '';
+  if (bucket && row.r2_planner_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_planner_key));
+      if (obj) return await obj.text();
+    } catch {}
+  }
+  return String(row.planner_html || '');
+}
+
+/**
+ * Calcule l'empreinte stockage RÉELLE (R2 + D1) de DKD Studio pour un utilisateur :
+ * - R2 : fichiers projets (files.json), images/assets binaires (binaries/*), conversations IA (chat.json),
+ *        documents Planner (planner.html) et sites web publiés (dkd-studio-sites/*).
+ * - D1 : métadonnées de projets (`dkd_studio_projects`), sites publiés (`dkd_studio_published_sites`),
+ *        et journaux d'exécution Agent Delmas (`dkd_studio_agent_jobs`).
+ */
+export async function computeDkdStudioStorageUsage(db: any, userId: string, rawEnv?: any) {
+  const empty = {
+    r2FilesCount: 0,
+    r2Bytes: 0,
+    d1RowsCount: 0,
+    d1TextBytes: 0,
+    d1EstimatedBytes: 0,
+    projectsCount: 0,
+    publishedSitesCount: 0,
+    agentJobsCount: 0,
+    chatBytes: 0,
+    workspacesR2Bytes: 0,
+    publishedSitesR2Bytes: 0,
+    totalBytes: 0,
+  };
+  if (!db || !userId) return empty;
+
+  try {
+    const [projAgg, siteAgg, jobAgg]: any[] = await Promise.all([
       db
-        .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as totalBytes FROM dkd_studio_projects WHERE user_id = ?`)
+        .prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(r2_bytes, 0)), 0) AS r2Bytes,
+            COALESCE(SUM(COALESCE(chat_bytes, 0)), 0) AS chatBytes,
+            COALESCE(SUM(COALESCE(files_count, 0)), 0) AS filesCount,
+            COALESCE(SUM(
+              CASE
+                WHEN COALESCE(r2_workspace_key, '') != '' THEN COALESCE(d1_bytes, 256)
+                ELSE LENGTH(COALESCE(files_json, '')) + LENGTH(COALESCE(chat_history_json, '')) +
+                     LENGTH(COALESCE(planner_html, '')) + LENGTH(COALESCE(name, '')) +
+                     LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(publish_history_json, ''))
+              END
+            ), 0) AS d1TextBytes
+          FROM dkd_studio_projects
+          WHERE user_id = ?
+        `)
         .bind(userId)
         .first()
-        .catch(() => ({ cnt: 0, totalBytes: 0 })),
+        .catch(() => ({ cnt: 0, r2Bytes: 0, chatBytes: 0, filesCount: 0, d1TextBytes: 0 })),
       db
-        .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as totalBytes FROM dkd_studio_published_sites WHERE user_id = ? AND is_active = 1`)
+        .prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(size_bytes, 0)), 0) AS r2Bytes,
+            COALESCE(SUM(LENGTH(COALESCE(slug, '')) + LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(r2_key, ''))), 0) AS d1TextBytes
+          FROM dkd_studio_published_sites
+          WHERE user_id = ? AND is_active = 1
+        `)
         .bind(userId)
         .first()
-        .catch(() => ({ cnt: 0, totalBytes: 0 })),
+        .catch(() => ({ cnt: 0, r2Bytes: 0, d1TextBytes: 0 })),
+      db
+        .prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(
+              LENGTH(COALESCE(prompt, '')) + LENGTH(COALESCE(plan_json, '')) +
+              LENGTH(COALESCE(activities_json, '')) + LENGTH(COALESCE(terminal_json, '')) +
+              LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(qa_report_json, ''))
+            ), 0) AS d1TextBytes
+          FROM dkd_studio_agent_jobs
+          WHERE user_id = ?
+        `)
+        .bind(userId)
+        .first()
+        .catch(() => ({ cnt: 0, d1TextBytes: 0 })),
     ]);
 
-    const projectsCount = Number(projStats?.cnt || 0);
-    const publishedCount = Number(siteStats?.cnt || 0);
-    const totalBytes = Number(projStats?.totalBytes || 0) + Number(siteStats?.totalBytes || 0);
+    const bucket = rawEnv?.BUCKET || rawEnv?.STUDYCLOUD_BUCKET || rawEnv?.R2_BUCKET || null;
+    const safeUser = String(userId).replace(/\.\./g, '_').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'user';
+
+    // Mesure directe R2 des workspaces et sites publiés pour garantir 100 % d'exactitude (incl. binaires & chats)
+    let liveWorkspaceR2 = { count: 0, bytes: 0 };
+    let liveSitesR2 = { count: 0, bytes: 0 };
+    if (bucket) {
+      [liveWorkspaceR2, liveSitesR2] = await Promise.all([
+        measureR2PrefixBytes(bucket, `dkd-studio-workspaces/${safeUser}/`),
+        measureR2PrefixBytes(bucket, `dkd-studio-sites/${safeUser}/`),
+      ]);
+    }
+
+    const workspacesR2Bytes = Math.max(Number(projAgg?.r2Bytes || 0), liveWorkspaceR2.bytes);
+    const publishedSitesR2Bytes = Math.max(Number(siteAgg?.r2Bytes || 0), liveSitesR2.bytes);
+    const r2Bytes = workspacesR2Bytes + publishedSitesR2Bytes;
+    const r2FilesCount = Math.max(
+      liveWorkspaceR2.count + liveSitesR2.count,
+      Number(projAgg?.cnt || 0) + Number(siteAgg?.cnt || 0)
+    );
+
+    const d1RowsCount = Number(projAgg?.cnt || 0) + Number(siteAgg?.cnt || 0) + Number(jobAgg?.cnt || 0);
+    const d1TextBytes =
+      Number(projAgg?.d1TextBytes || 0) +
+      Number(siteAgg?.d1TextBytes || 0) +
+      Number(jobAgg?.d1TextBytes || 0);
+    const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
+
+    return {
+      r2FilesCount,
+      r2Bytes,
+      d1RowsCount,
+      d1TextBytes,
+      d1EstimatedBytes,
+      projectsCount: Number(projAgg?.cnt || 0),
+      publishedSitesCount: Number(siteAgg?.cnt || 0),
+      agentJobsCount: Number(jobAgg?.cnt || 0),
+      chatBytes: Number(projAgg?.chatBytes || 0),
+      workspacesR2Bytes,
+      publishedSitesR2Bytes,
+      totalBytes: r2Bytes + d1EstimatedBytes,
+    };
+  } catch (err) {
+    console.warn('[DKD Studio] computeDkdStudioStorageUsage warning:', err);
+    return empty;
+  }
+}
+
+async function syncUserDkdStudioStorageSummary(db: any, userId: string, rawEnv?: any): Promise<void> {
+  if (!db || !userId) return;
+  try {
+    const usage = await computeDkdStudioStorageUsage(db, userId, rawEnv);
     const studioKey = `sc_ide_${userId}`;
+
+    // Supprimer l'ancienne clé dupliquée `sc_<userId>` pour éviter tout double comptage
+    const legacyKey = `sc_${userId.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 20)}`;
+    if (legacyKey !== studioKey) {
+      await db
+        .prepare(`DELETE FROM dkd_studio_users WHERE studio_username = ? AND studycloud_user_id = ?`)
+        .bind(legacyKey, userId)
+        .run()
+        .catch(() => {});
+    }
 
     await db
       .prepare(`
@@ -167,7 +411,7 @@ async function syncUserDkdStudioStorageSummary(db: any, userId: string): Promise
           approx_storage_bytes = excluded.approx_storage_bytes,
           updated_at = CURRENT_TIMESTAMP
       `)
-      .bind(studioKey, userId, projectsCount, publishedCount, totalBytes)
+      .bind(studioKey, userId, usage.projectsCount, usage.publishedSitesCount, usage.totalBytes)
       .run()
       .catch(() => {});
   } catch (err) {
@@ -252,7 +496,7 @@ function renderPrivateKeyGateHtml(title: string, logo: string, wrongKey: boolean
   </style>
 </head>
 <body>
-  <form class="card" method="GET">
+  <form class="card" method="POST">
     <div class="head">
       <div class="logo">${escapeHtml(logo || '🔒')}</div>
       <div>
@@ -261,7 +505,7 @@ function renderPrivateKeyGateHtml(title: string, logo: string, wrongKey: boolean
       </div>
     </div>
     ${wrongKey ? '<div class="err">Clé d\'accès incorrecte. Veuillez réessayer.</div>' : ''}
-    <input type="password" name="key" placeholder="Entrez la clé d'accès..." required autofocus />
+    <input type="password" name="key" placeholder="Entrez la clé d'accès..." required autofocus autocomplete="current-password" />
     <button type="submit">Déverrouiller l'application</button>
   </form>
 </body>
@@ -288,9 +532,9 @@ export async function handleDkdStudioRoutes(
   } = deps;
 
   // ==========================================================================
-  // 1. PUBLIC SITE HOSTING : GET /sites/:slug
+  // 1. PUBLIC & PRIVATE SITE HOSTING : GET / POST /sites/:slug
   // ==========================================================================
-  if (method === 'GET' && path.startsWith('/sites/')) {
+  if ((method === 'GET' || method === 'POST') && path.startsWith('/sites/')) {
     await ensureDkdStudioTables(db);
     const rawSlug = decodeURIComponent(path.slice('/sites/'.length)).replace(/\/+$/, '');
     const slug = sanitizeSlug(rawSlug);
@@ -314,12 +558,27 @@ export async function handleDkdStudioRoutes(
       });
     }
 
-    if (site.access_type === 'private' && site.access_key) {
-      const providedKey = String(url.searchParams.get('key') || '').trim();
-      if (providedKey !== String(site.access_key)) {
+    const isPrivate = site.access_type === 'private' && Boolean(site.access_key);
+    if (isPrivate) {
+      let providedKey = '';
+      if (method === 'POST') {
+        try {
+          const fd = await request.formData();
+          providedKey = String(fd.get('key') || '').trim();
+        } catch {}
+      }
+      if (!providedKey) {
+        providedKey = String(url.searchParams.get('key') || '').trim();
+      }
+      if (!providedKey || !constantTimeEqual(providedKey, String(site.access_key))) {
         return new Response(renderPrivateKeyGateHtml(site.title || slug, site.logo || '🔒', providedKey.length > 0), {
           status: 401,
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'Cache-Control': 'private, no-store',
+          },
         });
       }
     }
@@ -350,7 +609,7 @@ export async function handleDkdStudioRoutes(
         'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Cache-Control': 'public, max-age=30',
+        'Cache-Control': isPrivate ? 'private, no-store' : 'public, max-age=30',
       },
     });
   }
@@ -375,29 +634,31 @@ export async function handleDkdStudioRoutes(
   if (path === '/api/studio/projects' && method === 'GET') {
     const rows = await db
       .prepare(`
-        SELECT id, name, description, template, size_bytes, published_slug, published_url,
-               is_published, access_type, published_at, created_at, updated_at, files_json
+        SELECT id, name, description, template, size_bytes, files_count, r2_bytes, d1_bytes, chat_bytes,
+               published_slug, published_url, is_published, access_type, published_at, created_at, updated_at, files_json
         FROM dkd_studio_projects
         WHERE user_id = ?
         ORDER BY updated_at DESC
-        LIMIT 50
+        LIMIT 100
       `)
       .bind(userId)
       .all()
       .catch(() => ({ results: [] }));
 
     const projects = (rows.results || []).map((r: any) => {
-      let filesCount = 0;
-      try {
-        const parsed = JSON.parse(r.files_json || '{}');
-        filesCount = Object.keys(parsed || {}).length;
-      } catch {}
+      let filesCount = Number(r.files_count || 0);
+      if (filesCount === 0 && r.files_json && r.files_json !== '{}') {
+        try {
+          const parsed = JSON.parse(r.files_json || '{}');
+          filesCount = Object.keys(parsed || {}).length;
+        } catch {}
+      }
       return {
         id: r.id,
         name: r.name,
         description: r.description || '',
         template: r.template || 'web-react',
-        sizeBytes: Number(r.size_bytes || 0),
+        sizeBytes: Math.max(Number(r.size_bytes || 0), Number(r.r2_bytes || 0) + Number(r.d1_bytes || 0)),
         filesCount,
         publishedSlug: r.published_slug || null,
         publishedUrl: r.published_url || null,
@@ -413,7 +674,7 @@ export async function handleDkdStudioRoutes(
   }
 
   // ==========================================================================
-  // 3. GET /api/studio/projects/:id — Charger un projet complet
+  // 3. GET /api/studio/projects/:id — Charger un projet complet (R2 sans limite + fallback D1)
   // ==========================================================================
   if (path.startsWith('/api/studio/projects/') && method === 'GET') {
     const projectId = decodeURIComponent(path.slice('/api/studio/projects/'.length)).trim();
@@ -427,11 +688,12 @@ export async function handleDkdStudioRoutes(
       return errorResponse('Projet introuvable.', 404, origin);
     }
 
-    let files: Record<string, string> = {};
-    let chatHistory: any[] = [];
+    const [files, chatHistory, plannerHtml] = await Promise.all([
+      loadProjectFilesFromR2OrD1(bucket, row),
+      loadProjectChatFromR2OrD1(bucket, row),
+      loadProjectPlannerFromR2OrD1(bucket, row),
+    ]);
     let publishHistory: any[] = [];
-    try { files = JSON.parse(row.files_json || '{}'); } catch {}
-    try { chatHistory = JSON.parse(row.chat_history_json || '[]'); } catch {}
     try { publishHistory = JSON.parse(row.publish_history_json || '[]'); } catch {}
 
     return jsonResponse({
@@ -442,7 +704,7 @@ export async function handleDkdStudioRoutes(
         description: row.description || '',
         template: row.template || 'web-react',
         files,
-        sizeBytes: Number(row.size_bytes || 0),
+        sizeBytes: Math.max(Number(row.size_bytes || 0), Number(row.r2_bytes || 0) + Number(row.d1_bytes || 0)),
         publishedSlug: row.published_slug || null,
         publishedUrl: row.published_url || null,
         isPublished: Number(row.is_published || 0) === 1,
@@ -451,7 +713,7 @@ export async function handleDkdStudioRoutes(
         publishedAt: row.published_at || null,
         publishHistory,
         chatHistory,
-        plannerHtml: row.planner_html || '',
+        plannerHtml,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       },
@@ -459,7 +721,7 @@ export async function handleDkdStudioRoutes(
   }
 
   // ==========================================================================
-  // 4. POST /api/studio/projects — Créer / sauvegarder un projet
+  // 4. POST /api/studio/projects — Sauvegarde Entreprise R2 (SANS limite 1 Mo) + Index D1 + Quota Utilisateur
   // ==========================================================================
   if (path === '/api/studio/projects' && method === 'POST') {
     const body: any = await request.json().catch(() => null);
@@ -474,20 +736,20 @@ export async function handleDkdStudioRoutes(
     const filesObj = body.files && typeof body.files === 'object' ? body.files : {};
     const fileKeys = Object.keys(filesObj);
 
-    if (fileKeys.length > 150) {
-      return errorResponse('Un projet DKD Studio peut contenir au maximum 150 fichiers.', 400, origin);
-    }
-
     const cleanFiles: Record<string, string> = {};
     for (const k of fileKeys) {
-      const cleanPath = String(k).replace(/^\/+/, '').replace(/\.\./g, '').trim().slice(0, 180);
+      const cleanPath = String(k).replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\./g, '').trim().slice(0, 240);
       if (!cleanPath) continue;
       if (cleanPath === 'package-lock.json' || cleanPath === 'yarn.lock' || cleanPath === 'pnpm-lock.yaml') continue;
       cleanFiles[cleanPath] = String(filesObj[k] ?? '');
     }
 
     const existing: any = await db
-      .prepare(`SELECT id, user_id, files_json, size_bytes, created_at FROM dkd_studio_projects WHERE id = ? LIMIT 1`)
+      .prepare(`
+        SELECT id, user_id, files_json, chat_history_json, planner_html,
+               r2_workspace_key, r2_chat_key, r2_planner_key, r2_bytes, d1_bytes, size_bytes, created_at
+        FROM dkd_studio_projects WHERE id = ? LIMIT 1
+      `)
       .bind(projectId)
       .first()
       .catch(() => null);
@@ -496,44 +758,59 @@ export async function handleDkdStudioRoutes(
       return errorResponse('Accès refusé à ce projet.', 403, origin);
     }
 
-    // Garde-fou anti-perte D1 : ne JAMAIS écraser un projet contenant déjà des fichiers avec un objet vide `{}`
+    // Garde-fou anti-perte R2/D1 : ne JAMAIS écraser un projet contenant déjà des fichiers avec `{}`
     // sauf demande explicite (`allowEmptyOverwrite: true`).
     let effectiveFiles = cleanFiles;
-    if (existing?.files_json && !body.allowEmptyOverwrite) {
-      try {
-        const existingFiles = JSON.parse(existing.files_json || '{}');
-        if (existingFiles && typeof existingFiles === 'object') {
-          const existingCount = Object.keys(existingFiles).length;
-          const incomingCount = Object.keys(cleanFiles).length;
-          if (existingCount > 0 && incomingCount === 0) {
-            effectiveFiles = existingFiles;
-          }
-        }
-      } catch {}
+    if (existing && !body.allowEmptyOverwrite && Object.keys(cleanFiles).length === 0) {
+      const existingFiles = await loadProjectFilesFromR2OrD1(bucket, existing);
+      if (Object.keys(existingFiles).length > 0) {
+        effectiveFiles = existingFiles;
+      }
     }
 
-    const filesJson = JSON.stringify(effectiveFiles);
-    if (byteLengthUtf8(filesJson) > 1_800_000) {
-      return errorResponse('La taille maximale par projet est de 1,8 Mo.', 413, origin);
-    }
-
-    // Ne jamais stocker de grosses captures base64 dans chat_history_json D1 (risque SQLITE_TOOBIG > 1 Mo)
-    const chatHistory = Array.isArray(body.chatHistory)
-      ? body.chatHistory.slice(-40).map((m: any) => {
+    // Conserver 100 % des conversations IA (ZÉRO limite à 40 messages !)
+    // Seules les propriétés transitoires UI (`snapshotBefore` / duplicate base64 `imagePreview`) sont retirées.
+    const incomingChat = Array.isArray(body.chatHistory)
+      ? body.chatHistory.map((m: any) => {
           if (!m || typeof m !== 'object') return m;
-          const { imagePreview: _img, snapshotBefore: _snap, ...rest } = m;
+          const { snapshotBefore: _snap, ...rest } = m;
           if (rest.qaReport && typeof rest.qaReport === 'object' && rest.qaReport.screenshotDataUrl) {
             const { screenshotDataUrl: _ss, ...qaRest } = rest.qaReport;
             return { ...rest, qaReport: qaRest };
           }
           return rest;
         })
-      : [];
-    const chatHistoryJson = JSON.stringify(chatHistory);
-    const plannerHtml = String(body.plannerHtml || '').slice(0, 120_000);
-    const newSizeBytes = byteLengthUtf8(filesJson) + byteLengthUtf8(chatHistoryJson) + byteLengthUtf8(plannerHtml);
+      : null;
 
-    const prevBytes = Number(existing?.size_bytes || 0);
+    let effectiveChat = incomingChat;
+    if (existing && (!effectiveChat || effectiveChat.length === 0) && !body.allowEmptyOverwrite) {
+      const existingChat = await loadProjectChatFromR2OrD1(bucket, existing);
+      if (existingChat.length > 0) {
+        effectiveChat = existingChat;
+      }
+    }
+    const finalChat = effectiveChat || [];
+    const plannerHtml = String(body.plannerHtml ?? '');
+
+    const filesJson = JSON.stringify(effectiveFiles);
+    const chatHistoryJson = JSON.stringify(finalChat);
+    const filesBytes = byteLengthUtf8(filesJson);
+    const chatBytes = byteLengthUtf8(chatHistoryJson);
+    const plannerBytes = byteLengthUtf8(plannerHtml);
+    const filesCount = Object.keys(effectiveFiles).length;
+
+    const r2Keys = buildWorkspaceR2Keys(userId, projectId);
+    const binariesStats = await measureR2PrefixBytes(bucket, r2Keys.binariesPrefix);
+
+    const d1MetaBytes = byteLengthUtf8(name + description + template) + 256;
+    const newR2Bytes = bucket ? filesBytes + chatBytes + plannerBytes + binariesStats.bytes : 0;
+    const newD1Bytes = bucket ? d1MetaBytes : d1MetaBytes + filesBytes + chatBytes + plannerBytes;
+    const newSizeBytes = newR2Bytes + newD1Bytes;
+
+    const prevBytes = Math.max(
+      Number(existing?.size_bytes || 0),
+      Number(existing?.r2_bytes || 0) + Number(existing?.d1_bytes || 0)
+    );
     const deltaBytes = Math.max(0, newSizeBytes - prevBytes);
     if (deltaBytes > 0) {
       const quota = await checkStorageQuota(userId, deltaBytes);
@@ -542,41 +819,90 @@ export async function handleDkdStudioRoutes(
       }
     }
 
+    let r2WorkspaceKey = '';
+    let r2ChatKey = '';
+    let r2PlannerKey = '';
+    let d1FilesCol = '{}';
+    let d1ChatCol = '[]';
+    let d1PlannerCol = '';
+
+    if (bucket) {
+      // Stockage Entreprise illimité sur R2 (cloisonné strictement par userId)
+      await Promise.all([
+        bucket.put(r2Keys.workspaceKey, filesJson, {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' },
+        }),
+        bucket.put(r2Keys.chatKey, chatHistoryJson, {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' },
+        }),
+        plannerHtml
+          ? bucket.put(r2Keys.plannerKey, plannerHtml, {
+              httpMetadata: { contentType: 'text/html; charset=utf-8' },
+            })
+          : Promise.resolve(),
+      ]);
+      r2WorkspaceKey = r2Keys.workspaceKey;
+      r2ChatKey = r2Keys.chatKey;
+      r2PlannerKey = plannerHtml ? r2Keys.plannerKey : '';
+    } else {
+      d1FilesCol = filesJson;
+      d1ChatCol = chatHistoryJson;
+      d1PlannerCol = plannerHtml;
+    }
+
     const nowIso = new Date().toISOString();
     if (existing) {
       await db
         .prepare(`
           UPDATE dkd_studio_projects
-          SET name = ?, description = ?, template = ?, files_json = ?, size_bytes = ?,
-              chat_history_json = ?, planner_html = ?, updated_at = ?
+          SET name = ?, description = ?, template = ?,
+              files_json = ?, chat_history_json = ?, planner_html = ?,
+              r2_workspace_key = ?, r2_chat_key = ?, r2_planner_key = ?,
+              files_count = ?, r2_bytes = ?, d1_bytes = ?, chat_bytes = ?, size_bytes = ?,
+              updated_at = ?
           WHERE id = ? AND user_id = ?
         `)
-        .bind(name, description, template, filesJson, newSizeBytes, chatHistoryJson, plannerHtml, nowIso, projectId, userId)
+        .bind(
+          name, description, template,
+          d1FilesCol, d1ChatCol, d1PlannerCol,
+          r2WorkspaceKey, r2ChatKey, r2PlannerKey,
+          filesCount, newR2Bytes, newD1Bytes, chatBytes, newSizeBytes,
+          nowIso, projectId, userId
+        )
         .run();
     } else {
       await db
         .prepare(`
           INSERT INTO dkd_studio_projects
-            (id, user_id, name, description, template, files_json, size_bytes, chat_history_json, planner_html, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, user_id, name, description, template, files_json, chat_history_json, planner_html,
+             r2_workspace_key, r2_chat_key, r2_planner_key, files_count, r2_bytes, d1_bytes, chat_bytes, size_bytes,
+             created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
-        .bind(projectId, userId, name, description, template, filesJson, newSizeBytes, chatHistoryJson, plannerHtml, nowIso, nowIso)
+        .bind(
+          projectId, userId, name, description, template, d1FilesCol, d1ChatCol, d1PlannerCol,
+          r2WorkspaceKey, r2ChatKey, r2PlannerKey, filesCount, newR2Bytes, newD1Bytes, chatBytes, newSizeBytes,
+          nowIso, nowIso
+        )
         .run();
     }
 
-    await syncUserDkdStudioStorageSummary(db, userId);
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
     waitUntil(recalculateUserStorage(userId).catch(() => {}));
 
     return jsonResponse({
       success: true,
       projectId,
+      filesCount,
       sizeBytes: newSizeBytes,
+      r2Bytes: newR2Bytes,
+      d1Bytes: newD1Bytes,
       updatedAt: nowIso,
     }, 200, origin);
   }
 
   // ==========================================================================
-  // 5. DELETE /api/studio/projects/:id — Supprimer un projet + site R2 associé
+  // 5. DELETE /api/studio/projects/:id — Supprimer un projet + tout son R2 + jobs + recalcul stockage
   // ==========================================================================
   if (path.startsWith('/api/studio/projects/') && method === 'DELETE') {
     const projectId = decodeURIComponent(path.slice('/api/studio/projects/'.length)).trim();
@@ -590,6 +916,11 @@ export async function handleDkdStudioRoutes(
       return errorResponse('Projet introuvable.', 404, origin);
     }
 
+    // 1. Nettoyer tous les fichiers R2 du workspace (code, conversations IA, planner, images binaires)
+    const r2Keys = buildWorkspaceR2Keys(userId, projectId);
+    await deleteR2Prefix(bucket, r2Keys.rootPrefix);
+
+    // 2. Nettoyer le site publié R2 associé s'il existe
     if (row.published_slug) {
       const site: any = await db
         .prepare(`SELECT r2_key FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ? LIMIT 1`)
@@ -598,6 +929,8 @@ export async function handleDkdStudioRoutes(
         .catch(() => null);
       if (site?.r2_key && bucket) {
         await bucket.delete(site.r2_key).catch(() => {});
+        const safeUser = String(userId).replace(/\.\./g, '_').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'user';
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${safeUser}/${row.published_slug}/`);
       }
       await db
         .prepare(`DELETE FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ?`)
@@ -606,19 +939,26 @@ export async function handleDkdStudioRoutes(
         .catch(() => {});
     }
 
+    // 3. Nettoyer les jobs Agent Delmas liés à ce projet + le projet lui-même
+    await db
+      .prepare(`DELETE FROM dkd_studio_agent_jobs WHERE project_id = ? AND user_id = ?`)
+      .bind(projectId, userId)
+      .run()
+      .catch(() => {});
+
     await db
       .prepare(`DELETE FROM dkd_studio_projects WHERE id = ? AND user_id = ?`)
       .bind(projectId, userId)
       .run();
 
-    await syncUserDkdStudioStorageSummary(db, userId);
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
     waitUntil(recalculateUserStorage(userId).catch(() => {}));
 
     return jsonResponse({ success: true, deletedId: projectId }, 200, origin);
   }
 
   // ==========================================================================
-  // 6. POST /api/studio/publish — Publication réelle en 1 clic sur R2
+  // 6. POST /api/studio/publish — Publication réelle en 1 clic sur R2 (facturée dans le quota stockage)
   // ==========================================================================
   if (path === '/api/studio/publish' && method === 'POST') {
     const body: any = await request.json().catch(() => null);
@@ -648,9 +988,6 @@ export async function handleDkdStudioRoutes(
     }
 
     const htmlBytes = byteLengthUtf8(compiledHtml);
-    if (htmlBytes > 2_500_000) {
-      return errorResponse('Le site compilé dépasse la limite de 2,5 Mo.', 413, origin);
-    }
 
     const projectRow: any = await db
       .prepare(`SELECT id, published_slug, publish_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`)
@@ -750,7 +1087,7 @@ export async function handleDkdStudioRoutes(
       .bind(requestedSlug, publishedUrl, accessType, accessKey, nowIso, JSON.stringify(history), nowIso, projectId, userId)
       .run();
 
-    await syncUserDkdStudioStorageSummary(db, userId);
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
     waitUntil(recalculateUserStorage(userId).catch(() => {}));
 
     return jsonResponse({
@@ -822,7 +1159,7 @@ export async function handleDkdStudioRoutes(
       .bind(JSON.stringify(history.slice(0, 20)), new Date().toISOString(), projectId, userId)
       .run();
 
-    await syncUserDkdStudioStorageSummary(db, userId);
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
     waitUntil(recalculateUserStorage(userId).catch(() => {}));
 
     return jsonResponse({ success: true, publishHistory: history.slice(0, 20) }, 200, origin);

@@ -50,6 +50,15 @@ import {
   isAgentJobCancelled,
   updateAgentJobCheckpoint,
 } from "./agentJobs";
+import {
+  buildUserWorkspaceR2Keys,
+  checkUserStudyCloudStorageQuota,
+  ensureEnterpriseStudioSchema,
+  loadProjectChatFromR2OrD1,
+  loadProjectFilesFromR2OrD1,
+  measureProjectBinariesBytesInR2,
+  syncUnifiedStudioStorageSummary,
+} from "./storageStore";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 28;
@@ -345,6 +354,21 @@ export async function runAutonomousAgentSse(params: {
 
   const workerOrigin = new URL(request.url).origin;
 
+  // Vérifier d'abord le quota de stockage StudyCloud (R2 + D1) AVANT de réserver des crédits IA
+  const storageCheck = await checkUserStudyCloudStorageQuota(env.DB, userId, 64 * 1024);
+  if (!storageCheck.allowed) {
+    return new Response(
+      JSON.stringify({
+        success: false,
+        code: "STORAGE_QUOTA_EXCEEDED",
+        error:
+          storageCheck.error ||
+          "Espace de stockage StudyCloud saturé. Libérez de l'espace ou augmentez votre forfait dans Mon stockage.",
+      }),
+      { status: 413, headers: { "Content-Type": "application/json", ...corsHeaders } }
+    );
+  }
+
   const reserve = await reserveCreditsAtomically({
     db: env.DB,
     userId,
@@ -370,7 +394,7 @@ export async function runAutonomousAgentSse(params: {
   const reservation = reserve.reservation;
   const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-  // ÉTAPE 0 : Enregistrer IMMÉDIATEMENT le job ET le projet dans D1 pour qu'aucun rechargement
+  // ÉTAPE 0 : Enregistrer IMMÉDIATEMENT le job ET le projet dans R2 + D1 pour qu'aucun rechargement
   // ni aucune mise à jour ne puisse jamais faire disparaître la création en cours !
   await createAgentJobRecord(env.DB, {
     jobId,
@@ -379,7 +403,7 @@ export async function runAutonomousAgentSse(params: {
     projectName,
     prompt: prompt || "Création à partir d'une maquette",
   });
-  await persistProjectSnapshotToD1(env.DB, {
+  await persistProjectSnapshotToR2AndD1(env.DB, env.BUCKET, {
     projectId,
     userId,
     name: projectName,
@@ -1795,8 +1819,9 @@ export async function runAutonomousAgentSse(params: {
               ? "Certains fichiers ont été préparés ; relancez une courte instruction pour finaliser l'assemblage."
               : finalSummary || "Application construite, compilée et vérifiée.";
 
-        // Persister définitivement les fichiers ET la réponse finale dans D1 (même si l'utilisateur a fermé l'écran !)
-        await persistProjectSnapshotToD1(env.DB, {
+        // Persister définitivement 100 % des fichiers ET toute la conversation IA dans R2 + index D1
+        // (aucune limite 1 Mo, zéro troncature, comptabilisé dans le stockage StudyCloud de l'utilisateur)
+        await persistProjectSnapshotToR2AndD1(env.DB, env.BUCKET, {
           projectId,
           userId,
           name: projectName,
@@ -1814,7 +1839,7 @@ export async function runAutonomousAgentSse(params: {
               modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
               planTitle: currentPlanTitle,
               planSteps: currentPlan,
-              activities: jobActivities.slice(-40),
+              activities: jobActivities,
               qaReport: qaPayloadForD1,
               stepsExecuted,
               creditsSpent: creditsPayload.spent,
@@ -2053,8 +2078,16 @@ function advancePlanProgress(
   emit("plan", { title, steps: [...plan] });
 }
 
-async function persistProjectSnapshotToD1(
+/**
+ * Persistance Entreprise R2 + Index D1 (Architecture Replit / Lovable / Vercel) :
+ * - Stocke 100 % des fichiers source (`files.json`) et 100 % des conversations IA (`chat.json`) sur R2
+ *   sous le compte StudyCloud de l'utilisateur (`dkd-studio-workspaces/<userId>/<projectId>/...`).
+ * - ZÉRO limite artificielle à 1 Mo, ZÉRO troncature de fichiers, ZÉRO suppression d'historique IA.
+ * - D1 conserve uniquement l'index léger (métadonnées + clés R2 + compteurs exacts en octets pour la facturation).
+ */
+async function persistProjectSnapshotToR2AndD1(
   db: D1Database,
+  bucket: R2Bucket | undefined,
   params: {
     projectId: string;
     userId: string;
@@ -2067,86 +2100,42 @@ async function persistProjectSnapshotToD1(
   }
 ): Promise<void> {
   try {
+    await ensureEnterpriseStudioSchema(db);
     const now = new Date().toISOString();
     const enc = new TextEncoder();
     const deletedSet = new Set(params.deletedPaths || []);
+    const keys = buildUserWorkspaceR2Keys(params.userId, params.projectId);
 
     const existing: any = await db
-      .prepare("SELECT id, files_json, chat_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1")
+      .prepare(
+        `SELECT id, files_json, chat_history_json, planner_html, r2_workspace_key, r2_chat_key, r2_planner_key, r2_bytes, d1_bytes, size_bytes
+         FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`
+      )
       .bind(params.projectId, params.userId)
       .first()
       .catch(() => null);
 
-    // Fusion non-destructive avec les fichiers D1 existants pour éviter toute perte si le conteneur a redémarré
-    let existingFiles: Record<string, string> = {};
-    if (existing?.files_json) {
-      try {
-        const parsed = JSON.parse(existing.files_json);
-        if (parsed && typeof parsed === "object") existingFiles = parsed;
-      } catch {}
-    }
-
-    const incomingFiles: Record<string, string> = {};
-    for (const [k, v] of Object.entries(params.files || {})) {
-      if (!k || k === "package-lock.json" || k === "yarn.lock" || k === "pnpm-lock.yaml") continue;
-      incomingFiles[k] = String(v ?? "");
-    }
-
+    // 1. Fusion non-destructive avec les fichiers existants (R2 prioritaire, fallback D1 legacy)
+    const existingFiles = await loadProjectFilesFromR2OrD1(bucket, existing);
     const mergedFiles: Record<string, string> = {};
     for (const [k, v] of Object.entries(existingFiles)) {
       if (!deletedSet.has(k) && k !== "package-lock.json" && k !== "yarn.lock" && k !== "pnpm-lock.yaml") {
-        mergedFiles[k] = v;
+        mergedFiles[k] = String(v ?? "");
       }
     }
-    for (const [k, v] of Object.entries(incomingFiles)) {
-      if (!deletedSet.has(k)) {
-        mergedFiles[k] = v;
-      }
+    for (const [k, v] of Object.entries(params.files || {})) {
+      if (!k || deletedSet.has(k) || k === "package-lock.json" || k === "yarn.lock" || k === "pnpm-lock.yaml") continue;
+      mergedFiles[k] = String(v ?? "");
     }
 
-    // Limite stricte Cloudflare D1 (1 Mo max par ligne SQLite) :
-    // garantir que `files_json` + `chat_history_json` restent sous 820 Ko pour ne JAMAIS échouer silencieusement !
-    const MAX_D1_FILES_BYTES = 760_000;
-    let filesToSave: Record<string, string> = mergedFiles;
-    let filesJson = JSON.stringify(filesToSave);
-    if (enc.encode(filesJson).byteLength > MAX_D1_FILES_BYTES) {
-      const trimmed: Record<string, string> = {};
-      // Trier : garder en priorité package.json, index.html, src/* puis les plus petits fichiers
-      const ranked = Object.entries(mergedFiles).sort((a, b) => {
-        const prio = (p: string) =>
-          p === "package.json" || p === "index.html" || p === "src/App.tsx" || p === "src/main.tsx" || p === "src/index.css"
-            ? 0
-            : p.startsWith("src/")
-              ? 1
-              : 2;
-        const pa = prio(a[0]);
-        const pb = prio(b[0]);
-        if (pa !== pb) return pa - pb;
-        return a[1].length - b[1].length;
-      });
-      let budget = 2;
-      for (const [k, v] of ranked) {
-        const entrySize = enc.encode(JSON.stringify(k) + ":" + JSON.stringify(v) + ",").byteLength;
-        if (budget + entrySize > MAX_D1_FILES_BYTES) continue;
-        trimmed[k] = v;
-        budget += entrySize;
-      }
-      filesToSave = trimmed;
-      filesJson = JSON.stringify(filesToSave);
-    }
+    const filesCount = Object.keys(mergedFiles).length;
+    const filesJson = JSON.stringify(mergedFiles);
+    const filesBytes = enc.encode(filesJson).byteLength;
 
-    const hasFiles = Object.keys(filesToSave).length > 0;
-    const sizeBytes = Math.max(params.sizeBytes, enc.encode(filesJson).byteLength);
-
-    let mergedChatJson: string | null = null;
+    // 2. Fusion complète de TOUTE la conversation IA (ZÉRO limite à 40 messages !)
+    const curChat = await loadProjectChatFromR2OrD1(bucket, existing);
+    let chatUpdated = false;
     if (params.appendChatMessages && params.appendChatMessages.length > 0) {
-      let curChat: any[] = [];
-      if (existing?.chat_history_json) {
-        try {
-          const parsed = JSON.parse(existing.chat_history_json);
-          if (Array.isArray(parsed)) curChat = parsed;
-        } catch {}
-      }
       for (const msg of params.appendChatMessages) {
         const cleanMsg = { ...msg };
         if (cleanMsg.qaReport && typeof cleanMsg.qaReport === "object" && cleanMsg.qaReport.screenshotDataUrl) {
@@ -2159,70 +2148,115 @@ async function persistProjectSnapshotToD1(
           (last && last.role === cleanMsg.role && String(last.content || "").trim() === String(cleanMsg.content || "").trim());
         if (!isDup) {
           curChat.push(cleanMsg);
+          chatUpdated = true;
         }
       }
-      mergedChatJson = JSON.stringify(curChat.slice(-40));
+    }
+    const chatJson = JSON.stringify(curChat);
+    const chatBytes = enc.encode(chatJson).byteLength;
+
+    // 3. Mesurer aussi les assets binaires R2 (images Flux/stock dans public/images/*) + planner éventuel
+    const binariesBytes = await measureProjectBinariesBytesInR2(bucket, keys.binariesPrefix);
+    let plannerR2Bytes = 0;
+    if (bucket && existing?.r2_planner_key) {
+      try {
+        const pHead = await bucket.head(String(existing.r2_planner_key));
+        if (pHead) plannerR2Bytes = Number(pHead.size || 0);
+      } catch {}
     }
 
-    if (existing) {
-      if (hasFiles && mergedChatJson !== null) {
-        await db
-          .prepare("UPDATE dkd_studio_projects SET files_json = ?, chat_history_json = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
-          .bind(filesJson, mergedChatJson, sizeBytes, now, params.projectId, params.userId)
-          .run();
-      } else if (hasFiles) {
-        await db
-          .prepare("UPDATE dkd_studio_projects SET files_json = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
-          .bind(filesJson, sizeBytes, now, params.projectId, params.userId)
-          .run();
-      } else if (mergedChatJson !== null) {
-        await db
-          .prepare("UPDATE dkd_studio_projects SET chat_history_json = ?, updated_at = ? WHERE id = ? AND user_id = ?")
-          .bind(mergedChatJson, now, params.projectId, params.userId)
-          .run();
+    let r2WorkspaceKey = existing?.r2_workspace_key ? String(existing.r2_workspace_key) : "";
+    let r2ChatKey = existing?.r2_chat_key ? String(existing.r2_chat_key) : "";
+    let d1FilesCol = "{}";
+    let d1ChatCol = "[]";
+    let r2Bytes = binariesBytes + plannerR2Bytes;
+    let d1Bytes = enc.encode(params.name + params.template + String(existing?.planner_html || "")).byteLength + 256;
+
+    if (bucket) {
+      // Sauvegarde illimitée sur R2 (fichiers source + historique IA intégral)
+      if (filesCount > 0 || !existing) {
+        await bucket.put(keys.workspaceKey, filesJson, {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+        r2WorkspaceKey = keys.workspaceKey;
       }
+      if (chatUpdated || curChat.length > 0 || !existing) {
+        await bucket.put(keys.chatKey, chatJson, {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+        r2ChatKey = keys.chatKey;
+      }
+      r2Bytes += filesBytes + chatBytes;
+    } else {
+      // Secours sans bucket (tests locaux uniquement)
+      d1FilesCol = filesJson;
+      d1ChatCol = chatJson;
+      d1Bytes += filesBytes + chatBytes;
+    }
+
+    const totalSizeBytes = Math.max(params.sizeBytes, r2Bytes + d1Bytes);
+
+    if (existing) {
+      await db
+        .prepare(`
+          UPDATE dkd_studio_projects
+          SET files_json = ?,
+              chat_history_json = ?,
+              r2_workspace_key = ?,
+              r2_chat_key = ?,
+              files_count = ?,
+              r2_bytes = ?,
+              d1_bytes = ?,
+              chat_bytes = ?,
+              size_bytes = ?,
+              updated_at = ?
+          WHERE id = ? AND user_id = ?
+        `)
+        .bind(
+          d1FilesCol,
+          d1ChatCol,
+          r2WorkspaceKey,
+          r2ChatKey,
+          filesCount,
+          r2Bytes,
+          d1Bytes,
+          chatBytes,
+          totalSizeBytes,
+          now,
+          params.projectId,
+          params.userId
+        )
+        .run();
     } else {
       await db
         .prepare(`
           INSERT INTO dkd_studio_projects (
-            id, user_id, name, description, template, files_json, chat_history_json, size_bytes, created_at, updated_at
-          ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?)
+            id, user_id, name, description, template, files_json, chat_history_json,
+            r2_workspace_key, r2_chat_key, r2_planner_key,
+            files_count, r2_bytes, d1_bytes, chat_bytes, size_bytes, created_at, updated_at
+          ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
         `)
         .bind(
           params.projectId,
           params.userId,
           params.name,
           params.template,
-          filesJson,
-          mergedChatJson || "[]",
-          sizeBytes,
+          d1FilesCol,
+          d1ChatCol,
+          r2WorkspaceKey,
+          r2ChatKey,
+          filesCount,
+          r2Bytes,
+          d1Bytes,
+          chatBytes,
+          totalSizeBytes,
           now,
           now
         )
         .run();
     }
 
-    const agg: any = await db
-      .prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total FROM dkd_studio_projects WHERE user_id = ?")
-      .bind(params.userId)
-      .first()
-      .catch(() => null);
-    const totalBytes = Number(agg?.total || sizeBytes);
-    const cnt = Number(agg?.cnt || 1);
-    const uname = `sc_${params.userId.toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 20)}`;
-
-    await db
-      .prepare(`
-        INSERT INTO dkd_studio_users (studio_username, studycloud_user_id, workspaces_count, approx_storage_bytes, updated_at)
-        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(studio_username) DO UPDATE SET
-          workspaces_count = excluded.workspaces_count,
-          approx_storage_bytes = excluded.approx_storage_bytes,
-          updated_at = CURRENT_TIMESTAMP
-      `)
-      .bind(uname, params.userId, cnt, totalBytes)
-      .run()
-      .catch(() => {});
+    await syncUnifiedStudioStorageSummary(db, params.userId);
   } catch {
     // Non-bloquant
   }

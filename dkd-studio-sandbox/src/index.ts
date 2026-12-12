@@ -15,6 +15,12 @@ import {
   listUserActiveAgentJobs,
   requestCancelProjectAgentJobs,
 } from "./agentJobs";
+import {
+  checkUserStudyCloudStorageQuota,
+  ensureEnterpriseStudioSchema,
+  loadProjectFilesFromR2OrD1,
+  syncUnifiedStudioStorageSummary,
+} from "./storageStore";
 import type { ProjectSandbox } from "./sandboxDo";
 
 export { ProjectSandbox } from "./sandboxDo";
@@ -85,13 +91,22 @@ export default {
       const cookieKey = `dkd_pv_${projectId}`;
       const pt = queryPt || cookies[cookieKey] || "";
 
-      // Vérifier que le jeton HMAC n'est pas expiré (et déposer un cookie pour les sous-requêtes JS/CSS/HMR)
-      const valid = pt ? await verifyPreviewToken(env, projectId, pt) : false;
-      if (!valid) {
-        return new Response("Session d'aperçu expirée. Actualisez depuis DKD Studio.", { status: 401 });
+      // Vérifier cryptographiquement la signature HMAC + propriété réelle du projet par l'utilisateur
+      const verified = pt ? await verifyPreviewToken(env, projectId, pt) : { valid: false, userId: "" };
+      if (!verified.valid || !verified.userId) {
+        return new Response("Session d'aperçu invalide ou expirée. Actualisez depuis DKD Studio.", { status: 401 });
+      }
+      const previewOwnership = await verifyProjectOwnership(env.DB, projectId, verified.userId);
+      if (!previewOwnership.allowed) {
+        return new Response("Accès refusé à cet aperçu.", { status: 403 });
       }
 
-      const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId));
+      const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox;
+      try {
+        await stub.assertOwner(verified.userId, projectId);
+      } catch {
+        return new Response("Accès refusé à cet aperçu.", { status: 403 });
+      }
       const upstream = await stub.fetch(request);
 
       if (queryPt) {
@@ -111,24 +126,72 @@ export default {
 
     // ------------------------------------------------------------------------
     // 3. Sites publiés multi-fichiers depuis R2 : GET /sites/:slug/*
+    //    Isolation XSS stricte + confinement par propriétaire de slug
     // ------------------------------------------------------------------------
     const siteMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)(?:\/(.*))?$/i);
     if (siteMatch && request.method === "GET") {
       const slug = sanitizeSlug(siteMatch[1]);
-      const assetPath = (siteMatch[2] || "index.html").replace(/^\/+/, "") || "index.html";
-      const r2Key = `dkd-studio-sites/${slug}/${assetPath}`;
+      const rawAsset = (siteMatch[2] || "index.html").replace(/\\/g, "/").replace(/^\/+/, "") || "index.html";
+      if (!slug || rawAsset.includes("..") || rawAsset.includes("\0")) {
+        return new Response("Ressource invalide.", { status: 400 });
+      }
 
-      let obj = await env.BUCKET.get(r2Key);
-      if (!obj && !assetPath.includes(".")) {
-        // SPA fallback -> index.html
-        obj = await env.BUCKET.get(`dkd-studio-sites/${slug}/index.html`);
+      const siteRecord: any = await env.DB
+        .prepare("SELECT user_id, r2_key, is_active FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1")
+        .bind(slug)
+        .first()
+        .catch(() => null);
+
+      if (siteRecord && Number(siteRecord.is_active ?? 1) === 0) {
+        return new Response("Ce site a été retiré d'Internet par son auteur.", {
+          status: 404,
+          headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+        });
       }
+
+      const prefixes: string[] = [];
+      if (siteRecord?.user_id) {
+        const safeOwner = String(siteRecord.user_id).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+        prefixes.push(`dkd-studio-sites/${safeOwner}/${slug}/`);
+        prefixes.push(`dkd-studio-sites/${siteRecord.user_id}/${slug}/`);
+      }
+      // Compatibilité descendante avec d'anciens sites publiés avant le cloisonnement par user_id
+      prefixes.push(`dkd-studio-sites/${slug}/`);
+
+      let obj: R2ObjectBody | null = null;
+      let servedPath = rawAsset;
+      for (const prefix of prefixes) {
+        obj = await env.BUCKET.get(`${prefix}${rawAsset}`);
+        if (obj) break;
+        if (!rawAsset.includes(".")) {
+          obj = await env.BUCKET.get(`${prefix}index.html`);
+          if (obj) {
+            servedPath = "index.html";
+            break;
+          }
+        }
+      }
+
       if (!obj) {
-        return new Response("Site ou ressource introuvable.", { status: 404 });
+        return new Response("Site ou ressource introuvable.", {
+          status: 404,
+          headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+        });
       }
+
+      const contentType = obj.httpMetadata?.contentType || "text/html; charset=utf-8";
       const headers = new Headers();
-      headers.set("Content-Type", obj.httpMetadata?.contentType || "text/html; charset=utf-8");
-      headers.set("Cache-Control", assetPath === "index.html" ? "public, max-age=60" : "public, max-age=31536000, immutable");
+      headers.set("Content-Type", contentType);
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Referrer-Policy", "no-referrer");
+      headers.set("Cache-Control", servedPath === "index.html" ? "public, max-age=60" : "public, max-age=31536000, immutable");
+      if (contentType.toLowerCase().includes("text/html") || servedPath.endsWith(".html")) {
+        // Isolation XSS totale : place le site dans une origine opaque (impossible de lire les cookies /preview/*)
+        headers.set(
+          "Content-Security-Policy",
+          "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+        );
+      }
       return new Response(obj.body, { status: 200, headers });
     }
 
@@ -200,26 +263,29 @@ export default {
         return json({ success: false, error: "Identifiant de projet invalide." }, 400, cors);
       }
 
+      await ensureEnterpriseStudioSchema(env.DB);
+
       const ownership = await verifyProjectOwnership(env.DB, projectId, auth.userId);
       if (!ownership.allowed) {
         return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
       }
 
       const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox;
+      try {
+        await stub.assertOwner(auth.userId, projectId);
+      } catch (ownErr: any) {
+        return json({ success: false, error: ownErr?.message || "Accès refusé à cet espace." }, 403, cors);
+      }
 
-      // Helper pour hydrater depuis D1 si le conteneur démarre à froid
+      // Helper pour hydrater depuis R2 (sans limite 1 Mo) ou D1 legacy si le conteneur démarre à froid
       const hydrateFromDbIfNeeded = async (overrideFiles?: Record<string, string>) => {
         if (overrideFiles && Object.keys(overrideFiles).length > 0) {
           await stub.hydrateFiles(projectId, overrideFiles, false);
           return;
         }
-        if (ownership.row?.files_json) {
-          try {
-            const parsed = JSON.parse(ownership.row.files_json);
-            if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
-              await stub.hydrateFiles(projectId, parsed, false);
-            }
-          } catch {}
+        const storedFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
+        if (Object.keys(storedFiles).length > 0) {
+          await stub.hydrateFiles(projectId, storedFiles, false);
         }
       };
 
@@ -314,17 +380,11 @@ export default {
           }
         } catch {}
 
-        // Retourner les fichiers live fusionnés avec D1 (jamais de snapshot tronqué !)
+        // Retourner les fichiers live fusionnés avec R2/D1 (jamais de snapshot tronqué !)
         let files: Record<string, string> | undefined;
         const wantFiles = url.searchParams.get("includeFiles") === "1" || job.status === "done";
         if (wantFiles) {
-          let dbFiles: Record<string, string> = {};
-          if (ownership.row?.files_json) {
-            try {
-              const parsed = JSON.parse(ownership.row.files_json);
-              if (parsed && typeof parsed === "object") dbFiles = parsed;
-            } catch {}
-          }
+          const dbFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
           let snapFiles: Record<string, string> = {};
           try {
             const snap = await stub.exportSnapshot(projectId);
@@ -362,10 +422,11 @@ export default {
 
         let initialFiles: Record<string, string> | undefined =
           body.files && typeof body.files === "object" ? body.files : undefined;
-        if ((!initialFiles || Object.keys(initialFiles).length === 0) && ownership.row?.files_json) {
-          try {
-            initialFiles = JSON.parse(ownership.row.files_json);
-          } catch {}
+        if (!initialFiles || Object.keys(initialFiles).length === 0) {
+          const storedFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
+          if (Object.keys(storedFiles).length > 0) {
+            initialFiles = storedFiles;
+          }
         }
 
         return runAutonomousAgentSse({
@@ -386,28 +447,85 @@ export default {
         });
       }
 
-      // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 -> URL publique)
+      // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 cloisonné par compte -> URL publique)
       if (action === "publish" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
         await hydrateFromDbIfNeeded(body?.files);
 
         const slug = sanitizeSlug(body?.slug || ownership.row?.name || projectId) || `app-${projectId.slice(-6)}`;
+        if (slug.length < 3) {
+          return json({ success: false, error: "Le nom de lien doit contenir au moins 3 caractères." }, 400, cors);
+        }
+
+        // ANTI-VOL DE SLUG : vérifier que ce slug n'appartient pas déjà à un autre compte StudyCloud !
+        const existingSlugOwner: any = await env.DB
+          .prepare("SELECT user_id, size_bytes, r2_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1")
+          .bind(slug)
+          .first()
+          .catch(() => null);
+        if (existingSlugOwner && String(existingSlugOwner.user_id) !== auth.userId) {
+          return json(
+            {
+              success: false,
+              error: `Le lien « ${slug} » est déjà réservé par un autre utilisateur. Choisissez un autre nom.`,
+            },
+            409,
+            cors
+          );
+        }
+
         const built = await stub.buildForPublish(projectId);
         if (!built.ok) {
           return json({ success: false, error: built.error, buildLog: built.buildLog }, 400, cors);
         }
 
-        let totalSize = 0;
+        const totalSize = built.assets.reduce((acc, a) => acc + Number(a.size || 0), 0);
+        const prevSiteBytes = Number(existingSlugOwner?.size_bytes || 0);
+        const deltaBytes = Math.max(0, totalSize - prevSiteBytes);
+        const quota = await checkUserStudyCloudStorageQuota(env.DB, auth.userId, deltaBytes);
+        if (!quota.allowed) {
+          return json(
+            {
+              success: false,
+              code: "STORAGE_QUOTA_EXCEEDED",
+              error: quota.error || "Espace de stockage StudyCloud insuffisant pour publier cette application.",
+            },
+            413,
+            cors
+          );
+        }
+
+        const safeOwner = String(auth.userId).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
         for (const asset of built.assets) {
+          const cleanAssetPath = String(asset.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+          if (!cleanAssetPath || cleanAssetPath.includes("..")) continue;
           const bytes = base64ToUint8Array(asset.base64);
-          totalSize += bytes.byteLength;
-          await env.BUCKET.put(`dkd-studio-sites/${slug}/${asset.path}`, bytes, {
+          await env.BUCKET.put(`dkd-studio-sites/${safeOwner}/${slug}/${cleanAssetPath}`, bytes, {
             httpMetadata: { contentType: asset.contentType },
           });
         }
 
         const publishedUrl = `${url.origin}/sites/${slug}`;
         const now = new Date().toISOString();
+        const indexR2Key = `dkd-studio-sites/${safeOwner}/${slug}/index.html`;
+        const siteTitle = String(body?.title || ownership.row?.name || slug).slice(0, 80);
+
+        await env.DB
+          .prepare(`
+            INSERT INTO dkd_studio_published_sites
+              (slug, project_id, user_id, title, logo, r2_key, size_bytes, access_type, access_key, is_active, views_count, published_at, updated_at)
+            VALUES (?, ?, ?, ?, '🚀', ?, ?, 'public', '', 1, 0, ?, ?)
+            ON CONFLICT(slug) DO UPDATE SET
+              project_id = excluded.project_id,
+              title = excluded.title,
+              r2_key = excluded.r2_key,
+              size_bytes = excluded.size_bytes,
+              is_active = 1,
+              updated_at = excluded.updated_at
+          `)
+          .bind(slug, projectId, auth.userId, siteTitle, indexR2Key, totalSize, now, now)
+          .run()
+          .catch(() => {});
 
         await env.DB
           .prepare(`
@@ -418,6 +536,8 @@ export default {
           .bind(slug, publishedUrl, now, now, projectId, auth.userId)
           .run()
           .catch(() => {});
+
+        await syncUnifiedStudioStorageSummary(env.DB, auth.userId);
 
         return json(
           {

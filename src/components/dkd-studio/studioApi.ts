@@ -74,8 +74,8 @@ export async function saveStudioProject(payload: {
     headers: authHeaders(),
     body: JSON.stringify({
       ...payload,
-      // Ne jamais persister les gros snapshots ou images base64 dans le D1 chatHistory
-      chatHistory: (payload.chatHistory || []).slice(-30).map((m) => ({
+      // Conserver 100 % des conversations IA (stockées sur R2 sans troncature) — retirer uniquement snapshotBefore
+      chatHistory: (payload.chatHistory || []).map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
@@ -85,12 +85,19 @@ export async function saveStudioProject(payload: {
         operations: m.operations,
         commands: m.commands,
         creditsSpent: m.creditsSpent,
+        planTitle: m.planTitle,
+        planSteps: m.planSteps,
+        activities: m.activities,
+        stepsExecuted: m.stepsExecuted,
       })),
     }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Échec de sauvegarde du projet.');
+    const err: any = new Error(data?.error || 'Échec de sauvegarde du projet.');
+    err.code = data?.code || (res.status === 413 ? 'STORAGE_QUOTA_EXCEEDED' : 'SAVE_ERROR');
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

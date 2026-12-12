@@ -14,6 +14,7 @@ export interface Env {
   GEMINI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   PREVIEW_SIGNING_SECRET?: string;
+  JWT_SECRET?: string;
 }
 
 export interface VerifiedStudyCloudUser {

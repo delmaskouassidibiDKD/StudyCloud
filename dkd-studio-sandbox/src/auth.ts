@@ -9,15 +9,28 @@ const ALLOWED_ORIGINS = [
   "http://127.0.0.1:5173",
 ];
 
+// Clé éphémère en mémoire (jamais de secret codé en dur) si aucune variable d'env n'est encore définie en dev
+let _ephemeralPreviewSecret: string | null = null;
+function getEphemeralSecret(): string {
+  if (!_ephemeralPreviewSecret) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    _ephemeralPreviewSecret = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return _ephemeralPreviewSecret;
+}
+
 export function buildCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get("Origin") || "";
   const allowed =
-    !origin ||
-    ALLOWED_ORIGINS.includes(origin) ||
-    origin.endsWith(".delmaskouassidibi.workers.dev") ||
-    origin.endsWith(".dkd-technologies.com");
+    Boolean(origin) &&
+    (ALLOWED_ORIGINS.includes(origin) ||
+      origin.endsWith(".delmaskouassidibi.workers.dev") ||
+      origin.endsWith(".dkd-technologies.com"));
   return {
-    "Access-Control-Allow-Origin": allowed && origin ? origin : ALLOWED_ORIGINS[0],
+    "Access-Control-Allow-Origin": allowed ? origin : ALLOWED_ORIGINS[0],
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-StudyCloud-Token",
     "Access-Control-Allow-Credentials": "true",
@@ -33,18 +46,32 @@ export async function sha256Hex(input: string): Promise<string> {
 }
 
 /**
+ * Comparaison en temps constant pour résister aux attaques temporelles sur signatures HMAC / clés.
+ */
+export function constantTimeEqual(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(String(a || ""));
+  const bBytes = new TextEncoder().encode(String(b || ""));
+  if (aBytes.length !== bBytes.length || aBytes.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+/**
  * Vérification cryptographique de session StudyCloud via D1 `auth_sessions` (SHA-256 du Bearer token)
  * + contrôle `users.is_blocked`.
+ * SÉCURITÉ : refuse les jetons dans la query string (?token=...) pour éviter les fuites dans les logs/Referer.
  */
 export async function resolveVerifiedStudyCloudUser(
   request: Request,
   db: D1Database
 ): Promise<VerifiedStudyCloudUser> {
   const authHeader = request.headers.get("Authorization") || "";
-  const url = new URL(request.url);
   const bearer = authHeader.startsWith("Bearer ")
     ? authHeader.slice(7).trim()
-    : (request.headers.get("X-StudyCloud-Token") || url.searchParams.get("token") || "").trim();
+    : (request.headers.get("X-StudyCloud-Token") || "").trim();
 
   if (!bearer || !db) {
     return { userId: "", verified: false, blocked: false };
@@ -93,10 +120,19 @@ export async function verifyProjectOwnership(
   if (!cleanId) return { allowed: false, exists: false, row: null };
 
   const row: any = await db
-    .prepare("SELECT id, user_id, name, template, files_json, size_bytes FROM dkd_studio_projects WHERE id = ? LIMIT 1")
+    .prepare(
+      "SELECT id, user_id, name, template, files_json, size_bytes, r2_workspace_key, r2_chat_key, r2_planner_key FROM dkd_studio_projects WHERE id = ? LIMIT 1"
+    )
     .bind(cleanId)
     .first()
-    .catch(() => null);
+    .catch(async () => {
+      // Fallback si les nouvelles colonnes R2 ne sont pas encore migrées
+      return db
+        .prepare("SELECT id, user_id, name, template, files_json, size_bytes FROM dkd_studio_projects WHERE id = ? LIMIT 1")
+        .bind(cleanId)
+        .first()
+        .catch(() => null);
+    });
 
   if (!row) {
     return { allowed: true, exists: false, row: null };
@@ -116,7 +152,8 @@ export function sanitizeProjectId(raw: string): string {
 }
 
 /**
- * Jetons HMAC courts pour isoler et autoriser l'aperçu `<iframe>` sans exposer le Bearer token.
+ * Jetons HMAC-SHA256 signés et vérifiés cryptographiquement (jamais de contournement possible)
+ * pour isoler et autoriser l'aperçu `<iframe>` sans exposer le Bearer token.
  */
 async function hmacSign(secret: string, message: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -133,14 +170,37 @@ async function hmacSign(secret: string, message: string): Promise<string> {
 }
 
 function getPreviewSecret(env: Env): string {
-  return (env.PREVIEW_SIGNING_SECRET || "dkd-studio-preview-secret-2026-studycloud").trim();
+  const configured = (
+    env.PREVIEW_SIGNING_SECRET ||
+    env.JWT_SECRET ||
+    env.CF_AI_TOKEN ||
+    ""
+  ).trim();
+  return configured || getEphemeralSecret();
+}
+
+function encodeBase64Url(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeBase64Url(b64: string): string {
+  const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
 }
 
 export async function createPreviewToken(env: Env, projectId: string, userId: string): Promise<string> {
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6 heures
-  const payload = `${projectId}.${userId}.${exp}`;
+  const uidEnc = encodeBase64Url(String(userId || ""));
+  const payload = `${projectId}.${uidEnc}.${exp}`;
   const sig = await hmacSign(getPreviewSecret(env), payload);
-  return `${exp}.${sig.slice(0, 32)}`;
+  return `${exp}.${uidEnc}.${sig.slice(0, 40)}`;
 }
 
 export async function verifyPreviewToken(
@@ -148,14 +208,27 @@ export async function verifyPreviewToken(
   projectId: string,
   token: string,
   expectedUserId?: string
-): Promise<boolean> {
-  if (!token || !projectId) return false;
-  const parts = token.split(".");
-  if (parts.length !== 2) return false;
-  const exp = Number(parts[0]);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-  if (!expectedUserId) return true;
-  const payload = `${projectId}.${expectedUserId}.${exp}`;
-  const sig = await hmacSign(getPreviewSecret(env), payload);
-  return parts[1] === sig.slice(0, 32);
+): Promise<{ valid: boolean; userId: string }> {
+  if (!token || !projectId) return { valid: false, userId: "" };
+  const parts = String(token).split(".");
+  if (parts.length !== 3) return { valid: false, userId: "" };
+  const [expStr, uidEnc, providedSig] = parts;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return { valid: false, userId: "" };
+  }
+  let userId = "";
+  try {
+    userId = decodeBase64Url(uidEnc);
+  } catch {
+    return { valid: false, userId: "" };
+  }
+  if (!userId) return { valid: false, userId: "" };
+  if (expectedUserId && userId !== expectedUserId) {
+    return { valid: false, userId: "" };
+  }
+  const payload = `${projectId}.${uidEnc}.${expStr}`;
+  const expectedSig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
+  const sigMatches = constantTimeEqual(providedSig, expectedSig);
+  return { valid: sigMatches, userId: sigMatches ? userId : "" };
 }

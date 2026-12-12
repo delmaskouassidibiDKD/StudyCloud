@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { Env } from "./types";
 import { getGoldenReactTemplateFiles } from "./goldenTemplate";
+import { buildUserWorkspaceR2Keys } from "./storageStore";
 
 const WORKSPACE_ROOT = "/workspace";
-const IDLE_TIMEOUT_MS = 8 * 60 * 1000; // Auto-sommeil après 8 min d'inactivité (coût $0 au repos)
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'inactivité avant mise en veille (zéro coupure en cours de session)
 
 export interface SandboxFileEntry {
   path: string;
@@ -41,6 +42,35 @@ function sanitizeRelPath(raw: string): string {
   return parts.join("/");
 }
 
+function assertSafeShellCommand(command: string): void {
+  const cmd = String(command || "");
+  const blockedPatterns: Array<{ re: RegExp; reason: string }> = [
+    { re: /169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal|metadata\.azure\.com/i, reason: "Accès aux métadonnées cloud bloqué par sécurité." },
+    { re: /:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, reason: "Commande de déni de service (fork bomb) bloquée." },
+  ];
+  for (const rule of blockedPatterns) {
+    if (rule.re.test(cmd)) {
+      throw new Error(rule.reason);
+    }
+  }
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 /**
  * Durable Object propriétaire d'une vraie machine Linux isolée (Cloudflare Container Debian Trixie + Node.js 24)
  * dédiée à UN projet DKD Studio.
@@ -49,6 +79,7 @@ export class ProjectSandbox extends DurableObject<Env> {
   private devServerPort: number | null = null;
   private devServerCommand: string | null = null;
   private currentProjectId: string | null = null;
+  private ownerUserId: string | null = null;
   private workspaceInitialized = false;
   private fileStoreReady = false;
 
@@ -64,10 +95,61 @@ export class ProjectSandbox extends DurableObject<Env> {
           updated_at TEXT NOT NULL
         )
       `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS workspace_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      `);
       this.fileStoreReady = true;
     } catch {
       // Fallback non-bloquant si SQLite DO indisponible
     }
+  }
+
+  private getMetaValue(key: string): string | null {
+    try {
+      this.ensureFileStoreTable();
+      const rows = this.ctx.storage.sql.exec(`SELECT value FROM workspace_meta WHERE key = ? LIMIT 1`, key).toArray();
+      if (rows.length > 0 && rows[0]?.value != null) {
+        return String(rows[0].value);
+      }
+    } catch {}
+    return null;
+  }
+
+  private setMetaValue(key: string, value: string): void {
+    try {
+      this.ensureFileStoreTable();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        key,
+        value
+      );
+    } catch {}
+  }
+
+  /**
+   * Verrouille strictement ce Durable Object au compte utilisateur StudyCloud propriétaire.
+   * Empêche toute tentative d'accès cross-tenant même si un identifiant de projet était deviné.
+   */
+  async assertOwner(userId: string, projectId?: string): Promise<void> {
+    const cleanUid = String(userId || "").trim();
+    if (!cleanUid) {
+      throw new Error("Identifiant utilisateur manquant.");
+    }
+    if (projectId) {
+      this.currentProjectId = projectId;
+      this.setMetaValue("project_id", projectId);
+    }
+    const existingOwner = this.ownerUserId || this.getMetaValue("owner_user_id");
+    if (existingOwner && existingOwner !== cleanUid) {
+      throw new Error("Accès refusé : cet espace appartient à un autre compte StudyCloud.");
+    }
+    if (!existingOwner) {
+      this.setMetaValue("owner_user_id", cleanUid);
+    }
+    this.ownerUserId = cleanUid;
   }
 
   private isIgnoredMirrorPath(relPath: string): boolean {
@@ -87,8 +169,8 @@ export class ProjectSandbox extends DurableObject<Env> {
   private saveFileToMirror(relPath: string, content: string, isBinary = false): void {
     if (this.isIgnoredMirrorPath(relPath)) return;
     const size = new TextEncoder().encode(content).byteLength;
-    // Cap individuel à 320 Ko pour garder SQLite DO ultra-rapide
-    if (size > 320_000) return;
+    // Miroir rapide SQLite DO jusqu'à 1.8 Mo par fichier (les binaires plus lourds sont aussi sur R2)
+    if (size > 1_800_000) return;
     try {
       this.ensureFileStoreTable();
       this.ctx.storage.sql.exec(
@@ -223,12 +305,37 @@ export class ProjectSandbox extends DurableObject<Env> {
       this.workspaceInitialized = true;
     }
 
-    // ANTI-PERTE CRITIQUE : si le conteneur Linux vient de redémarrer à froid (veille, OOM ou recyclage),
-    // restaurer IMMÉDIATEMENT tous les fichiers depuis le miroir SQLite persistant du Durable Object !
+    // ANTI-PERTE CRITIQUE : si le conteneur Linux vient de redémarrer à froid (veille ou recyclage),
+    // restaurer IMMÉDIATEMENT tous les fichiers depuis le miroir SQLite du Durable Object ET les binaires R2 !
     if (coldStarted) {
       const mirrored = this.readAllMirrorFiles();
+      const restoredPaths = new Set(mirrored.map((m) => m.path));
       if (mirrored.length > 0) {
         await this.writeStoredFilesToContainer(container, mirrored).catch(() => {});
+      }
+      const uid = this.ownerUserId || this.getMetaValue("owner_user_id");
+      const pid = this.currentProjectId || this.getMetaValue("project_id");
+      if (uid && pid && this.env.BUCKET) {
+        try {
+          const { binariesPrefix } = buildUserWorkspaceR2Keys(uid, pid);
+          const listed = await this.env.BUCKET.list({ prefix: binariesPrefix, limit: 200 });
+          const r2Entries: Array<{ path: string; content: string; isBinary: boolean }> = [];
+          for (const objInfo of listed.objects || []) {
+            const rel = objInfo.key.slice(binariesPrefix.length);
+            if (!rel || restoredPaths.has(rel)) continue;
+            const obj = await this.env.BUCKET.get(objInfo.key);
+            if (!obj) continue;
+            const ab = await obj.arrayBuffer();
+            r2Entries.push({
+              path: rel,
+              content: uint8ToBase64(new Uint8Array(ab)),
+              isBinary: true,
+            });
+          }
+          if (r2Entries.length > 0) {
+            await this.writeStoredFilesToContainer(container, r2Entries).catch(() => {});
+          }
+        } catch {}
       }
     }
 
@@ -527,11 +634,18 @@ export class ProjectSandbox extends DurableObject<Env> {
     `;
     await this.runNodeHelper(script, undefined, projectId);
     this.deleteFileFromMirror(clean);
+    const uid = this.ownerUserId || this.getMetaValue("owner_user_id");
+    const pid = projectId || this.currentProjectId || this.getMetaValue("project_id");
+    if (uid && pid && this.env.BUCKET) {
+      const { binariesPrefix } = buildUserWorkspaceR2Keys(uid, pid);
+      await this.env.BUCKET.delete(`${binariesPrefix}${clean}`).catch(() => {});
+    }
     return { ok: true, path: clean };
   }
 
   /**
-   * Écrit un fichier binaire (ex: image générée par Flux dans `public/images/...`) depuis base64.
+   * Écrit un fichier binaire (ex: image générée par Flux ou téléchargée dans `public/images/...`) depuis base64,
+   * et le réplique immédiatement sur R2 sous le compte de l'utilisateur (sans limite 1 Mo).
    */
   async writeBinaryFile(
     relPath: string,
@@ -554,7 +668,36 @@ export class ProjectSandbox extends DurableObject<Env> {
     if (res.exitCode !== 0) {
       throw new Error(res.stderr || `Impossible d'écrire le binaire ${clean}`);
     }
-    this.saveFileToMirror(clean, base64Content.trim(), true);
+    const trimmedB64 = base64Content.trim();
+    this.saveFileToMirror(clean, trimmedB64, true);
+
+    const uid = this.ownerUserId || this.getMetaValue("owner_user_id");
+    const pid = projectId || this.currentProjectId || this.getMetaValue("project_id");
+    if (uid && pid && this.env.BUCKET) {
+      try {
+        const { binariesPrefix } = buildUserWorkspaceR2Keys(uid, pid);
+        const bytes = base64ToUint8(trimmedB64);
+        const ext = clean.split(".").pop()?.toLowerCase() || "";
+        const mimeMap: Record<string, string> = {
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          webp: "image/webp",
+          gif: "image/gif",
+          svg: "image/svg+xml",
+          ico: "image/x-icon",
+          woff2: "font/woff2",
+          mp3: "audio/mpeg",
+          mp4: "video/mp4",
+          pdf: "application/pdf",
+        };
+        await this.env.BUCKET.put(`${binariesPrefix}${clean}`, bytes, {
+          httpMetadata: { contentType: mimeMap[ext] || "application/octet-stream" },
+        });
+      } catch {
+        // Non-bloquant
+      }
+    }
     return JSON.parse(res.stdout);
   }
 
@@ -654,7 +797,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '.next', '__pycache__', '.cache', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml']);
       const files = {};
       let totalBytes = 0;
-      const MAX_TOTAL = 3500000;
+      const MAX_SINGLE_TEXT = 10 * 1024 * 1024;
       function walk(dir) {
         if (!fs.existsSync(dir)) return;
         for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -664,10 +807,10 @@ export class ProjectSandbox extends DurableObject<Env> {
             walk(full);
           } else if (it.isFile()) {
             const st = fs.statSync(full);
-            if (st.size > 200000 || totalBytes + st.size > MAX_TOTAL) continue;
+            if (st.size > MAX_SINGLE_TEXT) continue;
             const rel = path.relative('/workspace', full).replace(/\\\\/g, '/');
             const buf = fs.readFileSync(full);
-            if (buf.includes(0)) continue; // ignorer binaires
+            if (buf.includes(0)) continue; // ignorer binaires (stockés séparément dans R2 binaries/)
             files[rel] = buf.toString('utf8');
             totalBytes += st.size;
           }
@@ -715,6 +858,7 @@ export class ProjectSandbox extends DurableObject<Env> {
     projectId?: string,
     timeoutMs = 95_000
   ): Promise<ExecCommandResult> {
+    assertSafeShellCommand(command);
     const started = Date.now();
     const container = await this.ensureContainerReady(projectId);
     const proc = await container.exec(["bash", "-lc", command], {
@@ -803,6 +947,14 @@ export class ProjectSandbox extends DurableObject<Env> {
       } else if (!cmd) {
         port = preferredPort || 5173;
         cmd = `npx vite --host 0.0.0.0 --port ${port} --strictPort --base /preview/${projectId}/`;
+      }
+    }
+
+    if (pkgRes.exists) {
+      // Après un redémarrage à froid du conteneur, réinstaller automatiquement node_modules si absent
+      const nmCheck = await this.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
+      if (!nmCheck.stdout.includes("YES")) {
+        await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
       }
     }
 
@@ -957,7 +1109,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       };
       const assets = [];
       let total = 0;
-      const MAX_TOTAL = 8000000;
+      const MAX_TOTAL = 40 * 1024 * 1024;
       function walk(dir) {
         if (!fs.existsSync(dir)) return;
         for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1038,11 +1190,14 @@ export class ProjectSandbox extends DurableObject<Env> {
     });
 
     try {
+      await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
       const upstream = await container.getTcpPort(port).fetch(forwarded);
-      // Enlever X-Frame-Options restrictifs pour permettre l'iframe StudyCloud
+      // Enlever X-Frame-Options restrictifs pour permettre l'iframe StudyCloud, tout en renforçant la sécurité
       const outHeaders = new Headers(upstream.headers);
       outHeaders.delete("X-Frame-Options");
       outHeaders.delete("Content-Security-Policy");
+      outHeaders.set("X-Content-Type-Options", "nosniff");
+      outHeaders.set("Referrer-Policy", "no-referrer");
       return new Response(upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
