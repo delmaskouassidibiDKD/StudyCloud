@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RotateCw,
   ExternalLink,
@@ -13,10 +13,55 @@ import {
   ShieldCheck,
   Tablet,
   RotateCcw,
+  Paintbrush,
+  Sparkles,
+  Palette,
+  MousePointerClick,
+  Check,
+  X,
 } from 'lucide-react';
 import { BlueGlobeIcon, ComputerPhoneIcon, TvMonitorIcon } from './UserOriginalIcons';
 import { STUDIO_DEVICES, StudioDeviceConfig } from './deviceConfigs';
 import { StudioPlanStep } from './types';
+
+export interface VisualDesignElementInfo {
+  tagName: string;
+  text: string;
+  className: string;
+  color: string;
+  backgroundColor: string;
+  fontSize: string;
+  padding: string;
+  borderRadius: string;
+}
+
+export interface VisualThemeTokens {
+  primary: string;
+  accent: string;
+  bg: string;
+  surface: string;
+  ink: string;
+  displayFont: string;
+}
+
+const DESIGN_FONT_CHOICES = [
+  'Space Grotesk',
+  'Plus Jakarta Sans',
+  'Outfit',
+  'Bricolage Grotesque',
+  'Playfair Display',
+  'Syne',
+  'DM Sans',
+];
+
+function rgbToHexSafe(value: string, fallback = '#ffffff'): string {
+  const v = String(value || '').trim();
+  if (/^#[0-9a-f]{6}$/i.test(v)) return v;
+  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(v);
+  if (!m) return fallback;
+  const toHex = (n: string) => Math.max(0, Math.min(255, Number(n) || 0)).toString(16).padStart(2, '0');
+  return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
+}
 
 interface PreviewPaneProps {
   compiledHtml: string;
@@ -35,6 +80,19 @@ interface PreviewPaneProps {
   onRefresh: () => void;
   recentErrors: string[];
   onFixErrorsWithAi: (errText: string) => void;
+  themeTokens?: VisualThemeTokens;
+  selectedDesignElement?: VisualDesignElementInfo | null;
+  onClearSelectedElement?: () => void;
+  onApplyThemeTokens?: (tokens: VisualThemeTokens) => void;
+  onApplyElementEdit?: (edit: {
+    original: VisualDesignElementInfo;
+    newText?: string;
+    color?: string;
+    backgroundColor?: string;
+    padding?: string;
+    borderRadius?: string;
+    instruction?: string;
+  }) => void;
 }
 
 type ViewportMode = 'desktop' | 'tablet' | 'mobile';
@@ -56,6 +114,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onRefresh,
   recentErrors,
   onFixErrorsWithAi,
+  themeTokens,
+  selectedDesignElement = null,
+  onClearSelectedElement,
+  onApplyThemeTokens,
+  onApplyElementEdit,
 }) => {
   const [viewportMode, setViewportMode] = useState<ViewportMode>('desktop');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('iphone-16-pro');
@@ -63,6 +126,68 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [deviceDropdownOpen, setDeviceDropdownOpen] = useState(false);
   const [deviceSearch, setDeviceSearch] = useState('');
   const [zoomPercent, setZoomPercent] = useState<number>(75);
+
+  // Phase 9 — Mode Design Visuel (clic élément + éditeur de tokens CSS en direct)
+  const [designMode, setDesignMode] = useState(false);
+  const [designTab, setDesignTab] = useState<'element' | 'theme'>('theme');
+  const [draftTokens, setDraftTokens] = useState<VisualThemeTokens>(
+    themeTokens || {
+      primary: '#2563EB',
+      accent: '#0D9488',
+      bg: '#09090B',
+      surface: '#121216',
+      ink: '#FAFAFA',
+      displayFont: 'Space Grotesk',
+    }
+  );
+  const [draftElText, setDraftElText] = useState('');
+  const [draftElColor, setDraftElColor] = useState('#ffffff');
+  const [draftElBg, setDraftElBg] = useState('#18181b');
+  const [draftElPadding, setDraftElPadding] = useState('');
+  const [draftElRadius, setDraftElRadius] = useState('');
+  const [draftElPrompt, setDraftElPrompt] = useState('');
+  const [elBgTouched, setElBgTouched] = useState(false);
+  const [elColorTouched, setElColorTouched] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    if (themeTokens) setDraftTokens(themeTokens);
+  }, [themeTokens]);
+
+  useEffect(() => {
+    if (selectedDesignElement) {
+      setDesignTab('element');
+      setDraftElText(selectedDesignElement.text || '');
+      setDraftElColor(rgbToHexSafe(selectedDesignElement.color, '#ffffff'));
+      setDraftElBg(rgbToHexSafe(selectedDesignElement.backgroundColor, '#18181b'));
+      setDraftElPadding(selectedDesignElement.padding || '');
+      setDraftElRadius(selectedDesignElement.borderRadius || '');
+      setDraftElPrompt('');
+      setElBgTouched(false);
+      setElColorTouched(false);
+    }
+  }, [selectedDesignElement]);
+
+  const postToPreview = (msg: Record<string, unknown>) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(msg, '*');
+    } catch {}
+  };
+
+  useEffect(() => {
+    postToPreview({ type: 'DKD_DESIGN_MODE_SET', enabled: designMode });
+    if (!designMode) onClearSelectedElement?.();
+  }, [designMode]);
+
+  const handleThemeDraftChange = (patch: Partial<VisualThemeTokens>) => {
+    const next = { ...draftTokens, ...patch };
+    setDraftTokens(next);
+    postToPreview({ type: 'DKD_DESIGN_THEME_TOKENS', tokens: next });
+  };
+
+  const handleElementLivePatch = (patch: Record<string, string>) => {
+    postToPreview({ type: 'DKD_DESIGN_LIVE_STYLE', ...patch });
+  };
 
   const selectedDevice: StudioDeviceConfig = useMemo(() => {
     if (viewportMode === 'tablet') {
@@ -190,6 +315,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
           <button
             type="button"
+            onClick={() => setDesignMode((d) => !d)}
+            className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+              designMode
+                ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                : 'bg-[#1e1e22] hover:bg-[#27272c] border-[#2d2d35] text-neutral-300 hover:text-white'
+            }`}
+            title="Mode Design Visuel : cliquez sur un élément ou ajustez le thème en direct"
+          >
+            <Paintbrush className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Design</span>
+          </button>
+          <button
+            type="button"
             onClick={onRefresh}
             className="p-1.5 rounded-lg bg-[#1e1e22] hover:bg-[#27272c] border border-[#2d2d35] text-neutral-300 hover:text-white cursor-pointer"
             title="Recharger"
@@ -305,8 +443,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       )}
 
-      {/* Zone de rendu Iframe (Rideau de vérification tant que la construction n'est pas validée à 0 erreur) */}
-      <div className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center bg-[#0d0d0f]">
+      {/* Zone de rendu Iframe + Inspecteur Mode Design Visuel */}
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative bg-[#0d0d0f]">
+      <div className="flex-1 min-h-0 min-w-0 overflow-auto relative flex items-center justify-center bg-[#0d0d0f]">
         {isAgentBuilding && !effectiveLiveUrl ? (
           <div className="w-full h-full flex items-center justify-center p-6 bg-[#0d0d0f]">
             <div className="max-w-md w-full rounded-2xl border border-neutral-800 bg-[#141418] p-6 shadow-2xl space-y-5">
@@ -394,6 +533,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         ) : viewportMode === 'desktop' ? (
           <iframe
+            ref={iframeRef}
+            onLoad={() => {
+              if (designMode) postToPreview({ type: 'DKD_DESIGN_MODE_SET', enabled: true });
+            }}
             key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
             {...iframeProps}
             title="Aperçu en direct"
@@ -411,6 +554,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               className="relative bg-neutral-950 border-[8px] border-[#1f1f23] shadow-2xl overflow-hidden shrink-0"
             >
               <iframe
+                ref={iframeRef}
+                onLoad={() => {
+                  if (designMode) postToPreview({ type: 'DKD_DESIGN_MODE_SET', enabled: true });
+                }}
                 key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
                 {...iframeProps}
                 title={selectedDevice.label}
@@ -454,6 +601,220 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Inspecteur Mode Design Visuel (façon Lovable / v0) */}
+      {designMode && (
+        <aside className="w-full md:w-64 max-h-[46%] md:max-h-none border-t md:border-t-0 md:border-l border-neutral-800 bg-[#141418] flex flex-col shrink-0 overflow-hidden">
+          <div className="px-3 py-2 border-b border-neutral-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setDesignTab('theme')}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                  designTab === 'theme' ? 'bg-sky-500/20 text-sky-300' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Palette className="w-3 h-3" />
+                Thème
+              </button>
+              <button
+                type="button"
+                onClick={() => setDesignTab('element')}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                  designTab === 'element' ? 'bg-sky-500/20 text-sky-300' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <MousePointerClick className="w-3 h-3" />
+                Élément
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDesignMode(false)}
+              className="p-1 rounded text-neutral-400 hover:text-white cursor-pointer"
+              title="Fermer le mode Design"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+            {designTab === 'theme' ? (
+              <>
+                <p className="text-[11px] text-neutral-400 leading-relaxed">
+                  Ajustez les tokens du thème en direct puis enregistrez dans <code className="text-sky-300">src/index.css</code> (0 crédit IA).
+                </p>
+                {[
+                  { key: 'primary' as const, label: 'Couleur principale' },
+                  { key: 'accent' as const, label: 'Couleur accent' },
+                  { key: 'bg' as const, label: 'Fond principal' },
+                  { key: 'surface' as const, label: 'Surface cartes' },
+                  { key: 'ink' as const, label: 'Texte principal' },
+                ].map((item) => (
+                  <label key={item.key} className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-neutral-300">{item.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono text-neutral-500">{draftTokens[item.key]}</span>
+                      <input
+                        type="color"
+                        value={/^#[0-9a-f]{6}$/i.test(draftTokens[item.key]) ? draftTokens[item.key] : '#2563eb'}
+                        onChange={(e) => handleThemeDraftChange({ [item.key]: e.target.value })}
+                        className="w-6 h-6 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  </label>
+                ))}
+
+                <div className="space-y-1">
+                  <span className="text-[11px] text-neutral-300 block">Police des titres</span>
+                  <select
+                    value={draftTokens.displayFont}
+                    onChange={(e) => handleThemeDraftChange({ displayFont: e.target.value })}
+                    className="w-full rounded-lg bg-[#1d1d23] border border-neutral-700 px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                  >
+                    {DESIGN_FONT_CHOICES.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onApplyThemeTokens?.(draftTokens)}
+                  className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Appliquer dans le code
+                </button>
+              </>
+            ) : !selectedDesignElement ? (
+              <div className="py-6 text-center space-y-2 text-neutral-400">
+                <MousePointerClick className="w-6 h-6 mx-auto text-sky-400" />
+                <p className="text-xs font-medium text-neutral-200">Sélectionnez un élément</p>
+                <p className="text-[11px] leading-relaxed">
+                  Cliquez directement sur un titre, un bouton ou une carte dans l&apos;aperçu pour modifier son texte ou son style.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between bg-[#1b1b21] border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                  <span className="font-mono text-[11px] text-sky-300">&lt;{selectedDesignElement.tagName}&gt;</span>
+                  <button
+                    type="button"
+                    onClick={() => onClearSelectedElement?.()}
+                    className="text-[10px] text-neutral-400 hover:text-white cursor-pointer"
+                  >
+                    Désélectionner
+                  </button>
+                </div>
+
+                {selectedDesignElement.text && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-neutral-300 block">Texte</span>
+                    <textarea
+                      rows={2}
+                      value={draftElText}
+                      onChange={(e) => {
+                        setDraftElText(e.target.value);
+                        handleElementLivePatch({ text: e.target.value });
+                      }}
+                      className="w-full rounded-lg bg-[#1d1d23] border border-neutral-700 p-2 text-xs text-white focus:outline-none resize-none"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-neutral-400 block">Couleur texte</span>
+                    <input
+                      type="color"
+                      value={draftElColor}
+                      onChange={(e) => {
+                        setDraftElColor(e.target.value);
+                        setElColorTouched(true);
+                        handleElementLivePatch({ color: e.target.value });
+                      }}
+                      className="w-full h-7 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-neutral-400 block">Couleur fond</span>
+                    <input
+                      type="color"
+                      value={draftElBg}
+                      onChange={(e) => {
+                        setDraftElBg(e.target.value);
+                        setElBgTouched(true);
+                        handleElementLivePatch({ backgroundColor: e.target.value });
+                      }}
+                      className="w-full h-7 rounded border border-neutral-700 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-neutral-400 block">Padding</span>
+                    <input
+                      value={draftElPadding}
+                      onChange={(e) => {
+                        setDraftElPadding(e.target.value);
+                        handleElementLivePatch({ padding: e.target.value });
+                      }}
+                      placeholder="12px 20px"
+                      className="w-full rounded-lg bg-[#1d1d23] border border-neutral-700 px-2 py-1 text-[11px] text-white font-mono focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-neutral-400 block">Arrondi</span>
+                    <input
+                      value={draftElRadius}
+                      onChange={(e) => {
+                        setDraftElRadius(e.target.value);
+                        handleElementLivePatch({ borderRadius: e.target.value });
+                      }}
+                      placeholder="12px"
+                      className="w-full rounded-lg bg-[#1d1d23] border border-neutral-700 px-2 py-1 text-[11px] text-white font-mono focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[10px] text-neutral-400 block">Instruction rapide (optionnel)</span>
+                  <input
+                    value={draftElPrompt}
+                    onChange={(e) => setDraftElPrompt(e.target.value)}
+                    placeholder="Ex: Ajoute un effet glassmorphism..."
+                    className="w-full rounded-lg bg-[#1d1d23] border border-neutral-700 px-2.5 py-1.5 text-[11px] text-white focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onApplyElementEdit?.({
+                      original: selectedDesignElement,
+                      newText: draftElText !== selectedDesignElement.text ? draftElText : undefined,
+                      color: elColorTouched ? draftElColor : undefined,
+                      backgroundColor: elBgTouched ? draftElBg : undefined,
+                      padding: draftElPadding !== selectedDesignElement.padding ? draftElPadding : undefined,
+                      borderRadius: draftElRadius !== selectedDesignElement.borderRadius ? draftElRadius : undefined,
+                      instruction: draftElPrompt.trim() || undefined,
+                    })
+                  }
+                  className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Appliquer dans le code
+                </button>
+              </>
+            )}
+          </div>
+        </aside>
+      )}
       </div>
     </div>
   );

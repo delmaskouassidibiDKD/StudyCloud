@@ -105,6 +105,14 @@ import {
   discoverMcpToolsForServers,
   parseMcpConfigFromFile,
 } from "./phase7Mcp";
+import {
+  filterWorkspaceFilesByDkdIgnore,
+  isPathIgnoredByDkdIgnore,
+  isPathLockedByDkdIgnore,
+  parseDkdIgnoreRules,
+  runCompositeCodeAutofix,
+  selectDynamicCodeRecipes,
+} from "./phase9Composite";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -1030,8 +1038,29 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
+        // Phase 9 — Règles .dkd/ignore (ou .bolt/ignore) : filtrage contexte + verrouillage @lock
+        const dkdIgnoreRules = parseDkdIgnoreRules(
+          authoritativeFiles[".dkd/ignore"] || authoritativeFiles[".bolt/ignore"] || ""
+        );
+        const { visible: visibleAuthoritativeFiles, ignoredCount: dkdIgnoredCount } =
+          filterWorkspaceFilesByDkdIgnore(authoritativeFiles, dkdIgnoreRules);
+        const visibleExistingEntries = existingEntries.filter(
+          (e) => !isPathIgnoredByDkdIgnore(e.path, dkdIgnoreRules)
+        );
+        const installedPkgSet = new Set<string>();
+        try {
+          const pkgJsonRaw = authoritativeFiles["package.json"];
+          if (pkgJsonRaw) {
+            const parsedPkg = JSON.parse(pkgJsonRaw);
+            for (const dep of Object.keys(parsedPkg?.dependencies || {})) installedPkgSet.add(dep);
+            for (const dep of Object.keys(parsedPkg?.devDependencies || {})) installedPkgSet.add(dep);
+          }
+        } catch {}
+
         // Carte compacte des symboles exportés du projet existant (0 appel conteneur, 0 ms)
-        const existingSymbolsSummary = isExistingApp ? buildWorkspaceSymbolsMap(authoritativeFiles) : "";
+        const existingSymbolsSummary = isExistingApp
+          ? buildWorkspaceSymbolsMap(visibleAuthoritativeFiles)
+          : "";
 
         // Phase 7 — Mémoire persistante projet (STUDIO.md / CLAUDE.md)
         const projectMemoryMd = extractProjectMemoryFromFiles(authoritativeFiles);
@@ -1086,6 +1115,18 @@ export async function runAutonomousAgentSse(params: {
           .map((s) => s.instructions)
           .join("\n\n");
 
+        // Phase 9 — RAG dynamique de recettes de code vérifiées + résumé .dkd/ignore
+        const dynamicRecipes = isPurePythonRequest ? "" : selectDynamicCodeRecipes(prompt);
+        const ignoredSummaryParts: string[] = [];
+        if (dkdIgnoredCount > 0) {
+          ignoredSummaryParts.push(`${dkdIgnoredCount} fichier(s) masqué(s) du contexte par .dkd/ignore.`);
+        }
+        if (dkdIgnoreRules.lockedPatterns.length > 0) {
+          ignoredSummaryParts.push(
+            `Fichiers verrouillés en écriture (@lock) : ${dkdIgnoreRules.lockedPatterns.map((p) => p.pattern).join(", ")}`
+          );
+        }
+
         // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
         const composed = composeAgentPrompts({
           projectName,
@@ -1095,6 +1136,8 @@ export async function runAutonomousAgentSse(params: {
           permissionMode: activePermissionMode,
           mcpToolsSummary,
           activeSkillsInstructions,
+          dynamicRecipes,
+          ignoredSummary: ignoredSummaryParts.join(" "),
           isPurePython: isPurePythonRequest,
           isExistingApp,
           existingSymbolsSummary,
@@ -1102,7 +1145,7 @@ export async function runAutonomousAgentSse(params: {
           crewHandoffContext,
           hasFullStackBackend,
           designSystem: matchedDs,
-          existingEntries,
+          existingEntries: visibleExistingEntries,
           matchedPublicApis,
         });
 
@@ -1639,6 +1682,27 @@ export async function runAutonomousAgentSse(params: {
                 return { id: tc.id, name: tc.name, content: toolResultStr };
               }
 
+              // PHASE 9 — Protection @lock définie dans .dkd/ignore
+              if (
+                (tc.name === "write_file" ||
+                  tc.name === "edit_file" ||
+                  tc.name === "multi_edit" ||
+                  tc.name === "delete_file") &&
+                tc.arguments?.path &&
+                isPathLockedByDkdIgnore(String(tc.arguments.path), dkdIgnoreRules)
+              ) {
+                const lockedPath = String(tc.arguments.path);
+                toolOk = false;
+                toolResultStr = JSON.stringify({
+                  ok: false,
+                  lockedByIgnore: true,
+                  error: `Fichier verrouillé par '@lock' dans .dkd/ignore : ${lockedPath}`,
+                });
+                toolEndSummary = `Verrouillé (.dkd/ignore) : ${lockedPath}`;
+                emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                return { id: tc.id, name: tc.name, content: toolResultStr };
+              }
+
               if (tc.name === "load_skill") {
                 const requestedId = String(tc.arguments.skill_id || "").trim();
                 const skill = resolveSkillById(requestedId);
@@ -1818,7 +1882,8 @@ export async function runAutonomousAgentSse(params: {
                 toolResultStr = JSON.stringify({ ok: true, stepsCount: currentPlan.length });
                 toolEndSummary = `Plan validé (${currentPlan.length} étapes)`;
               } else if (tc.name === "list_files") {
-                const files = await stub.listFiles(projectId, String(tc.arguments.dir || ""));
+                const rawFiles = await stub.listFiles(projectId, String(tc.arguments.dir || ""));
+                const files = rawFiles.filter((f) => !isPathIgnoredByDkdIgnore(f.path, dkdIgnoreRules));
                 toolResultStr = JSON.stringify({ ok: true, count: files.length, files });
                 toolEndSummary = `${files.length} fichier(s)`;
               } else if (tc.name === "search_code") {
@@ -1832,7 +1897,8 @@ export async function runAutonomousAgentSse(params: {
                     Object.keys(authoritativeFiles).length > 0
                 );
                 if (useAdvancedSearch && Object.keys(authoritativeFiles).length > 0) {
-                  const found = searchWorkspaceFiles(authoritativeFiles, {
+                  const searchable = filterWorkspaceFilesByDkdIgnore(authoritativeFiles, dkdIgnoreRules).visible;
+                  const found = searchWorkspaceFiles(searchable, {
                     query: q,
                     dir,
                     regex: Boolean(tc.arguments.regex),
@@ -2009,8 +2075,9 @@ export async function runAutonomousAgentSse(params: {
                   toolResultStr = JSON.stringify({ ok: false, path, error: truncWarn });
                   toolEndSummary = `Code tronqué refusé : ${path}`;
                 } else {
-                  // Auto-correction déterministe des imports relatifs cassés (./ui/..., ../data/...) -> @/...
-                  const content = autoFixTypeScriptImports(path, rawContent);
+                  // Phase 9 — Autofixer composite ultra-rapide (< 5 ms) : imports @/, icônes Lucide, hooks React, déduplication
+                  const autofixed = runCompositeCodeAutofix(path, rawContent, installedPkgSet);
+                  const content = autofixed.content;
                   const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
                   const beforeContent = authoritativeFiles[cleanKey];
                   const fileAction: "create" | "edit" = beforeContent !== undefined ? "edit" : "create";
@@ -2039,14 +2106,20 @@ export async function runAutonomousAgentSse(params: {
                     path: wr.path,
                     size: wr.size,
                     ...(exportedTypes ? { exportedTypes } : {}),
+                    ...(autofixed.fixes.length > 0 ? { autoFixes: autofixed.fixes } : {}),
+                    ...(autofixed.missingPackages.length > 0
+                      ? {
+                          missingPackagesWarning: `Packages non installés détectés (${autofixed.missingPackages.join(", ")}). Installe-les via run_command("npm install ${autofixed.missingPackages.join(" ")}") ou remplace-les.`,
+                        }
+                      : {}),
                     ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
                   });
-                  toolEndSummary = `Écrit : ${wr.path} (+${diff.addedLines}${diff.removedLines ? ` -${diff.removedLines}` : ""})`;
+                  toolEndSummary = `Écrit : ${wr.path} (+${diff.addedLines}${diff.removedLines ? ` -${diff.removedLines}` : ""})${autofixed.fixes.length > 0 ? ` · ${autofixed.fixes.length} autofix` : ""}`;
                 }
               } else if (tc.name === "edit_file") {
                 const path = String(tc.arguments.path || "").trim();
                 const target = String(tc.arguments.target ?? "");
-                const replacement = autoFixTypeScriptImports(path, String(tc.arguments.replacement ?? ""));
+                const replacement = runCompositeCodeAutofix(path, String(tc.arguments.replacement ?? ""), installedPkgSet).content;
                 const replaceAll = Boolean(tc.arguments.replace_all);
                 if (tc.truncated && (!path || !target)) {
                   toolOk = false;
@@ -2122,7 +2195,7 @@ export async function runAutonomousAgentSse(params: {
                 const rawEdits = Array.isArray(tc.arguments.edits) ? tc.arguments.edits : [];
                 const normalizedEdits = rawEdits.map((e: any) => ({
                   target: String(e?.target ?? ""),
-                  replacement: autoFixTypeScriptImports(path, String(e?.replacement ?? "")),
+                  replacement: runCompositeCodeAutofix(path, String(e?.replacement ?? ""), installedPkgSet).content,
                   replace_all: Boolean(e?.replace_all),
                 }));
                 if (!path || normalizedEdits.length === 0) {
@@ -2841,7 +2914,7 @@ export async function runAutonomousAgentSse(params: {
               const ed = await stub.editFile(
                 p,
                 String(tc.arguments.target ?? ""),
-                autoFixTypeScriptImports(p, String(tc.arguments.replacement ?? "")),
+                runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet).content,
                 projectId
               );
               if (ed.ok) {
@@ -2853,7 +2926,7 @@ export async function runAutonomousAgentSse(params: {
               }
             } else if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
               const p = String(tc.arguments.path);
-              const c = autoFixTypeScriptImports(p, String(tc.arguments.content));
+              const c = runCompositeCodeAutofix(p, String(tc.arguments.content), installedPkgSet).content;
               if (!detectLazyTruncation(c)) {
                 const wr = await stub.writeFile(p, c, projectId);
                 patched = true;

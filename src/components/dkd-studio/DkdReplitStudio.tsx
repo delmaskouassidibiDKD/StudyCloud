@@ -95,7 +95,7 @@ import { StudioHomeScreen } from './StudioHomeScreen';
 import { CodeEditor } from './CodeEditor';
 import { FileExplorer } from './FileExplorer';
 import { TerminalConsole } from './TerminalConsole';
-import { PreviewPane } from './PreviewPane';
+import { PreviewPane, VisualDesignElementInfo, VisualThemeTokens } from './PreviewPane';
 import { AgentChatPane } from './AgentChatPane';
 import { PlannerModal } from './PlannerModal';
 import { PublishModal } from './PublishModal';
@@ -254,6 +254,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   // Console, Python & Preview
   const [consoleEntries, setConsoleEntries] = useState<StudioConsoleEntry[]>([]);
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [selectedDesignElement, setSelectedDesignElement] = useState<VisualDesignElementInfo | null>(null);
   const [isPythonRunning, setIsPythonRunning] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -524,6 +525,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         if (errText && autoFixFromPreviewRef.current) {
           autoFixFromPreviewRef.current(errText);
         }
+        return;
+      }
+
+      if (payload.type === 'DKD_DESIGN_ELEMENT_SELECTED' && payload.element && typeof payload.element === 'object') {
+        setSelectedDesignElement(payload.element as VisualDesignElementInfo);
         return;
       }
 
@@ -1879,6 +1885,139 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       .map((e) => e.text);
   }, [consoleEntries, isAgentRunning]);
 
+  const currentThemeTokens = useMemo<VisualThemeTokens>(() => {
+    const css = project?.files['src/index.css'] || '';
+    const pickHex = (name: string, fallback: string) => {
+      const m = new RegExp(`${name}\\s*:\\s*(#[0-9a-fA-F]{3,8})`, 'i').exec(css);
+      return m ? m[1] : fallback;
+    };
+    const fontMatch = /--font-display\s*:\s*["']?([^"';\n]+)["']?/i.exec(css);
+    return {
+      primary: pickHex('--brand-primary', '#2563EB'),
+      accent: pickHex('--brand-accent', '#0D9488'),
+      bg: pickHex('--brand-bg', '#F6F8FC'),
+      surface: pickHex('--brand-surface', '#FFFFFF'),
+      ink: pickHex('--brand-ink', '#0F172A'),
+      displayFont: fontMatch ? fontMatch[1].trim() : 'Space Grotesk',
+    };
+  }, [project?.files]);
+
+  const handleApplyThemeTokens = useCallback(
+    (tokens: VisualThemeTokens) => {
+      if (!project) return;
+      const cssPath = 'src/index.css';
+      const existingCss = project.files[cssPath] || '';
+      const safeFont = String(tokens.displayFont || 'Space Grotesk').replace(/["';\n]/g, '').trim();
+      const upsertVar = (src: string, varName: string, val: string): string => {
+        const re = new RegExp(`(${varName}\\s*:\\s*)([^;\\n]+)(;?)`, 'i');
+        if (re.test(src)) {
+          return src.replace(re, `$1${val}$3`);
+        }
+        if (/:root\s*\{/.test(src)) {
+          return src.replace(/:root\s*\{/, `:root {\n  ${varName}: ${val};`);
+        }
+        return `:root {\n  ${varName}: ${val};\n}\n\n${src}`;
+      };
+      let nextCss = existingCss;
+      nextCss = upsertVar(nextCss, '--font-display', `"${safeFont}"`);
+      nextCss = upsertVar(nextCss, '--brand-primary', tokens.primary);
+      nextCss = upsertVar(nextCss, '--brand-accent', tokens.accent);
+      nextCss = upsertVar(nextCss, '--brand-bg', tokens.bg);
+      nextCss = upsertVar(nextCss, '--brand-surface', tokens.surface);
+      nextCss = upsertVar(nextCss, '--brand-ink', tokens.ink);
+
+      const updatedFiles = { ...project.files, [cssPath]: nextCss };
+      setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
+      saveLocalProjectBackup(project.id, updatedFiles);
+      writeSandboxFile(project.id, cssPath, nextCss)
+        .then(() => {
+          if (isMountedRef.current) setPreviewNonce((n) => n + 1);
+        })
+        .catch(() => {});
+      notify('success', 'Tokens du thème enregistrés dans src/index.css (0 crédit IA)');
+    },
+    [project, notify]
+  );
+
+  const handleApplyElementEdit = useCallback(
+    (edit: {
+      original: VisualDesignElementInfo;
+      newText?: string;
+      color?: string;
+      backgroundColor?: string;
+      padding?: string;
+      borderRadius?: string;
+      instruction?: string;
+    }) => {
+      if (!project) return;
+      const origText = (edit.original.text || '').trim();
+      const nextText = typeof edit.newText === 'string' ? edit.newText.trim() : origText;
+      const hasStyleOrPromptChange = Boolean(
+        edit.color || edit.backgroundColor || edit.padding || edit.borderRadius || edit.instruction?.trim()
+      );
+
+      // Édition directe sans IA (0 token) si seul le texte a changé et apparaît de façon unique dans le code
+      if (!hasStyleOrPromptChange && origText.length >= 2 && nextText && nextText !== origText) {
+        const candidatePaths = Object.keys(project.files).filter((p) =>
+          /^(src\/App\.tsx|src\/data\/.*\.(ts|tsx)|src\/components\/.*\.(ts|tsx)|src\/pages\/.*\.(ts|tsx))$/.test(p)
+        );
+        const matches: { path: string; count: number }[] = [];
+        for (const p of candidatePaths) {
+          const content = project.files[p] || '';
+          const occurrences = content.split(origText).length - 1;
+          if (occurrences > 0) matches.push({ path: p, count: occurrences });
+        }
+        if (matches.length === 1 && matches[0].count === 1) {
+          const targetPath = matches[0].path;
+          const updatedContent = project.files[targetPath].replace(origText, nextText);
+          const updatedFiles = { ...project.files, [targetPath]: updatedContent };
+          setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
+          saveLocalProjectBackup(project.id, updatedFiles);
+          setSelectedDesignElement((prev) => (prev ? { ...prev, text: nextText } : prev));
+          writeSandboxFile(project.id, targetPath, updatedContent)
+            .then(() => {
+              if (isMountedRef.current) setPreviewNonce((n) => n + 1);
+            })
+            .catch(() => {});
+          notify('success', `Texte mis à jour directement dans ${targetPath} (0 crédit IA)`);
+          return;
+        }
+      }
+
+      // Édition chirurgicale via agent IA en mode lite pour styles / classes Tailwind / instructions personnalisées
+      const changes: string[] = [];
+      if (nextText && nextText !== origText) {
+        changes.push(`- Remplacer son texte par : "${nextText}"`);
+      }
+      if (edit.color) changes.push(`- Changer la couleur du texte en ${edit.color}`);
+      if (edit.backgroundColor) changes.push(`- Changer la couleur de fond en ${edit.backgroundColor}`);
+      if (edit.padding) changes.push(`- Appliquer un padding de ${edit.padding}`);
+      if (edit.borderRadius) changes.push(`- Appliquer un border-radius de ${edit.borderRadius}`);
+      if (edit.instruction?.trim()) changes.push(`- Consigne supplémentaire : ${edit.instruction.trim()}`);
+      if (changes.length === 0) return;
+
+      const surgicalPrompt = [
+        `Mode Design Visuel — Modification chirurgicale d'un élément dans l'aperçu :`,
+        `Élément ciblé : <${edit.original.tagName}>`,
+        origText ? `Texte actuel : "${origText.slice(0, 140)}"` : '',
+        edit.original.className ? `Classes actuelles : "${edit.original.className.slice(0, 140)}"` : '',
+        `Modifications exactes demandées :`,
+        ...changes,
+        `Modifie UNIQUEMENT cet élément (avec edit_file) sans casser le reste de la page ni le design system.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      setMobileOverlayPanel(null);
+      invokeAgentOnProject(project, {
+        prompt: surgicalPrompt,
+        mode: 'lite',
+        displayPrompt: `Mode Design : ajuster <${edit.original.tagName}>`,
+      });
+    },
+    [project, notify, invokeAgentOnProject]
+  );
+
   const isFullViewportMode = viewerExpandLevel >= 2;
   const openPanel = (panel: WorkspaceRightPanel) => {
     setDesktopRightPanel(panel);
@@ -1940,6 +2079,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
             });
           }}
+          themeTokens={currentThemeTokens}
+          selectedDesignElement={selectedDesignElement}
+          onClearSelectedElement={() => setSelectedDesignElement(null)}
+          onApplyThemeTokens={handleApplyThemeTokens}
+          onApplyElementEdit={handleApplyElementEdit}
         />
       );
     }

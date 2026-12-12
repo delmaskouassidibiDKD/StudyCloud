@@ -1861,6 +1861,107 @@ test('Phase 8 — Direction Artistique Studio-Grade (5 presets Dribbble/Figma, G
   assert.ok(auditIssues.some((i) => i.severity === 'warning' && i.message.includes('public/images/')));
 });
 
+test('Phase 9 — Ingénierie v0/Lovable/Bolt (Autofixer Composite Lucide/React, RAG Recettes, .dkd/ignore + @lock, Visual Design Mode)', async () => {
+  const {
+    repairLucideIconsInCode,
+    repairMissingReactHookImports,
+    runCompositeCodeAutofix,
+    selectDynamicCodeRecipes,
+    parseDkdIgnoreRules,
+    isPathIgnoredByDkdIgnore,
+    isPathLockedByDkdIgnore,
+    filterWorkspaceFilesByDkdIgnore,
+  } = await import('../dkd-studio-sandbox/src/phase9Composite');
+  const { composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+  const { getGoldenReactTemplateFiles } = await import('../dkd-studio-sandbox/src/goldenTemplate');
+
+  // 1. Réparation automatique d'icônes lucide-react hallucinées (alias transparent)
+  const brokenLucide = `import { CartIcon, DollarIcon, SparkleIcon, CheckmarkIcon, Heart, Heart } from "lucide-react";\nexport const Demo = () => <CartIcon />;`;
+  const lucideFixed = repairLucideIconsInCode(brokenLucide);
+  assert.ok(lucideFixed.repairs.length >= 4, 'Doit réparer les icônes Lucide inexistantes');
+  assert.ok(lucideFixed.code.includes('ShoppingCart as CartIcon'), 'CartIcon doit être aliasé vers ShoppingCart');
+  assert.ok(lucideFixed.code.includes('DollarSign as DollarIcon'), 'DollarIcon doit être aliasé vers DollarSign');
+  assert.ok(lucideFixed.code.includes('Sparkles as SparkleIcon'), 'SparkleIcon doit être aliasé vers Sparkles');
+  assert.ok(lucideFixed.code.includes('Check as CheckmarkIcon'), 'CheckmarkIcon doit être aliasé vers Check');
+
+  // 2. Injection automatique des hooks React manquants
+  const missingHooks = `export function Counter() {\n  const [n, setN] = useState(0);\n  const doubled = useMemo(() => n * 2, [n]);\n  return <button onClick={() => setN(n + 1)}>{doubled}</button>;\n}`;
+  const hooksFixed = repairMissingReactHookImports('src/Counter.tsx', missingHooks);
+  assert.ok(hooksFixed.code.includes('useState, useMemo') && hooksFixed.code.includes('from "react"'));
+  assert.equal(hooksFixed.addedHooks.length, 2);
+
+  // 3. Pipeline Composite complet + détection de package npm non installé
+  const compositeInput = [
+    `import { z } from "zod";`,
+    `import { ChartBarIcon } from "lucide-react";`,
+    `export function Widget() { const [open, setOpen] = useState(false); return <ChartBarIcon onClick={() => setOpen(!open)} />; }`,
+  ].join('\n');
+  const compositeRes = runCompositeCodeAutofix('src/components/Widget.tsx', compositeInput, new Set(['react', 'lucide-react', 'recharts']));
+  assert.ok(compositeRes.content.includes('BarChart3 as ChartBarIcon'), 'Doit réparer ChartBarIcon en BarChart3');
+  assert.ok(compositeRes.content.includes('useState'), 'Doit importer useState');
+  assert.ok(compositeRes.missingPackages.includes('zod'), 'Doit détecter zod comme package npm non installé');
+
+  // 4. RAG Dynamique des recettes vérifiées
+  const financeRecipes = selectDynamicCodeRecipes('Créer un dashboard personal finance avec graphiques de revenus et tableau filtrable');
+  assert.ok(financeRecipes.includes('ResponsiveContainer') && financeRecipes.includes('AreaChart'), 'Doit injecter la recette Recharts');
+  assert.ok(financeRecipes.includes('Table Métier Triable'), 'Doit injecter la recette Data Table');
+
+  const shopRecipes = selectDynamicCodeRecipes('Boutique e-commerce de sneakers avec panier et filtres');
+  assert.ok(shopRecipes.includes('Panier & Filtres'), 'Doit injecter la recette Panier e-commerce');
+
+  // 5. .dkd/ignore (exclusion contexte + négation + @lock protection écriture)
+  const rules = parseDkdIgnoreRules([
+    '# Commentaire',
+    'public/images/*',
+    'src/legacy/**',
+    '!src/legacy/keep.ts',
+    '@lock src/config/secrets.ts',
+    '@lock src/brand/*',
+  ].join('\n'));
+  assert.equal(isPathIgnoredByDkdIgnore('public/images/hero.png', rules), true);
+  assert.equal(isPathIgnoredByDkdIgnore('src/legacy/old.ts', rules), true);
+  assert.equal(isPathIgnoredByDkdIgnore('src/legacy/keep.ts', rules), false);
+  assert.equal(isPathLockedByDkdIgnore('src/config/secrets.ts', rules), true);
+  assert.equal(isPathLockedByDkdIgnore('src/brand/tokens.ts', rules), true);
+  assert.equal(isPathLockedByDkdIgnore('src/App.tsx', rules), false);
+
+  const filtered = filterWorkspaceFilesByDkdIgnore(
+    {
+      'src/App.tsx': 'ok',
+      'public/images/hero.png': 'bin',
+      'src/legacy/old.ts': 'old',
+      'src/legacy/keep.ts': 'keep',
+    },
+    rules
+  );
+  assert.deepEqual(Object.keys(filtered.visible).sort(), ['src/App.tsx', 'src/legacy/keep.ts']);
+  assert.equal(filtered.ignoredCount, 2);
+
+  // 6. Injection RAG & .dkd/ignore dans composeAgentPrompts
+  const composed = composeAgentPrompts({
+    projectName: 'FinPulse',
+    template: 'web-react',
+    prompt: 'Dashboard finance personnelle',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    designSystem: null,
+    existingEntries: [],
+    matchedPublicApis: [],
+    dynamicRecipes: financeRecipes,
+    ignoredSummary: '2 fichier(s) masqués par .dkd/ignore',
+  });
+  assert.ok(composed.userPrompt.includes('RECETTES DE CODE VÉRIFIÉES'), 'Le prompt doit injecter les recettes RAG');
+  assert.ok(composed.userPrompt.includes('RÈGLES .dkd/ignore ACTIVES'), 'Le prompt doit mentionner .dkd/ignore');
+
+  // 7. Pont Visual Design Mode intégré dans goldenTemplate (src/main.tsx)
+  const tplFiles = getGoldenReactTemplateFiles('Design Studio');
+  assert.ok(tplFiles['src/main.tsx'].includes('DKD_DESIGN_MODE_SET'));
+  assert.ok(tplFiles['src/main.tsx'].includes('DKD_DESIGN_ELEMENT_SELECTED'));
+  assert.ok(tplFiles['src/main.tsx'].includes('DKD_DESIGN_THEME_TOKENS'));
+});
+
+
 
 
 

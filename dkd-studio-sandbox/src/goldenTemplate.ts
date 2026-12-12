@@ -405,6 +405,134 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+// Phase 9 — Pont Mode Design Visuel (inactif par défaut, 0 surcharge au chargement)
+(function initDkdVisualDesignBridge() {
+  if (typeof window === "undefined" || window.parent === window) return;
+  let designEnabled = false;
+  let hoverEl: HTMLElement | null = null;
+  let selectedEl: HTMLElement | null = null;
+  let overlayBox: HTMLDivElement | null = null;
+  let overlayLabel: HTMLDivElement | null = null;
+
+  const ensureOverlay = () => {
+    if (overlayBox) return;
+    overlayBox = document.createElement("div");
+    overlayBox.setAttribute("data-dkd-design-overlay", "true");
+    overlayBox.style.cssText =
+      "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #38bdf8;background:rgba(56,189,248,0.10);border-radius:6px;display:none;transition:all 60ms ease;";
+    overlayLabel = document.createElement("div");
+    overlayLabel.style.cssText =
+      "position:absolute;top:-22px;left:0;background:#0284c7;color:#fff;font:600 10px/1.2 ui-monospace,monospace;padding:3px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.25);";
+    overlayBox.appendChild(overlayLabel);
+    document.body.appendChild(overlayBox);
+  };
+
+  const paintOverlay = (el: HTMLElement | null) => {
+    ensureOverlay();
+    if (!overlayBox || !overlayLabel) return;
+    if (!el || !designEnabled) {
+      overlayBox.style.display = "none";
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    overlayBox.style.display = "block";
+    overlayBox.style.top = r.top + "px";
+    overlayBox.style.left = r.left + "px";
+    overlayBox.style.width = r.width + "px";
+    overlayBox.style.height = r.height + "px";
+    overlayLabel.textContent = el.tagName.toLowerCase();
+  };
+
+  const getDirectText = (el: HTMLElement): string => {
+    const t = (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ");
+    return t.slice(0, 220);
+  };
+
+  const onMouseMove = (ev: MouseEvent) => {
+    if (!designEnabled) return;
+    const t = ev.target as HTMLElement | null;
+    if (!t || t.closest("[data-dkd-design-overlay]")) return;
+    hoverEl = t;
+    paintOverlay(t);
+  };
+
+  const onClick = (ev: MouseEvent) => {
+    if (!designEnabled) return;
+    const t = ev.target as HTMLElement | null;
+    if (!t || t.closest("[data-dkd-design-overlay]")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    selectedEl = t;
+    paintOverlay(t);
+    const cs = window.getComputedStyle(t);
+    try {
+      window.parent.postMessage(
+        {
+          type: "DKD_DESIGN_ELEMENT_SELECTED",
+          element: {
+            tagName: t.tagName.toLowerCase(),
+            text: getDirectText(t),
+            className: typeof t.className === "string" ? t.className.slice(0, 300) : "",
+            color: cs.color,
+            backgroundColor: cs.backgroundColor,
+            fontSize: cs.fontSize,
+            padding: cs.padding,
+            borderRadius: cs.borderRadius,
+          },
+        },
+        "*"
+      );
+    } catch {}
+  };
+
+  window.addEventListener("message", (ev) => {
+    const data: any = ev.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "DKD_DESIGN_MODE_SET") {
+      designEnabled = Boolean(data.enabled);
+      document.documentElement.style.cursor = designEnabled ? "crosshair" : "";
+      if (!designEnabled) {
+        hoverEl = null;
+        selectedEl = null;
+        paintOverlay(null);
+      }
+    } else if (data.type === "DKD_DESIGN_LIVE_STYLE" && selectedEl) {
+      if (typeof data.text === "string" && selectedEl.children.length === 0) {
+        selectedEl.textContent = data.text;
+      }
+      if (typeof data.color === "string" && data.color) selectedEl.style.color = data.color;
+      if (typeof data.backgroundColor === "string" && data.backgroundColor) {
+        selectedEl.style.backgroundColor = data.backgroundColor;
+      }
+      if (typeof data.padding === "string" && data.padding) selectedEl.style.padding = data.padding;
+      if (typeof data.borderRadius === "string" && data.borderRadius) {
+        selectedEl.style.borderRadius = data.borderRadius;
+      }
+      if (typeof data.fontSize === "string" && data.fontSize) {
+        selectedEl.style.fontSize = data.fontSize;
+      }
+      paintOverlay(selectedEl);
+    } else if (data.type === "DKD_DESIGN_THEME_TOKENS" && data.tokens) {
+      const root = document.documentElement;
+      const tk = data.tokens as Record<string, string>;
+      if (tk.bg) root.style.setProperty("--brand-bg", tk.bg);
+      if (tk.surface) root.style.setProperty("--brand-surface", tk.surface);
+      if (tk.ink) root.style.setProperty("--brand-ink", tk.ink);
+      if (tk.muted) root.style.setProperty("--brand-muted", tk.muted);
+      if (tk.primary) root.style.setProperty("--brand-primary", tk.primary);
+      if (tk.accent) root.style.setProperty("--brand-accent", tk.accent);
+      if (tk.displayFont) root.style.setProperty("--font-display", '"' + tk.displayFont + '"');
+      if (tk.bodyFont) root.style.setProperty("--font-body", '"' + tk.bodyFont + '"');
+    }
+  });
+
+  document.addEventListener("mousemove", onMouseMove, true);
+  document.addEventListener("click", onClick, true);
+  window.addEventListener("scroll", () => {
+    if (designEnabled && (selectedEl || hoverEl)) paintOverlay(selectedEl || hoverEl);
+  }, true);
+})();
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <AppErrorBoundary>

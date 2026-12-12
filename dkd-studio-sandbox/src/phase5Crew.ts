@@ -26,7 +26,8 @@ import { runLlmAgentTurn, selectCandidateModels } from "./llmProvider";
 import { DesignSystemPreset } from "./designSystems";
 import { fetchStockMediaAssets } from "./mediaProvider";
 import { generateWorkspaceImageBase64 } from "./imageGen";
-import { autoFixTypeScriptImports, extractExportedTypeSummary } from "./promptComposer";
+import { extractExportedTypeSummary } from "./promptComposer";
+import { runCompositeCodeAutofix } from "./phase9Composite";
 import { isAgentJobCancelled } from "./agentJobs";
 import type { ProjectSandbox } from "./sandboxDo";
 
@@ -1012,7 +1013,7 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
       actualSecondaryPath: mediaRes.secondaryImagePath,
       actualMediaPaths,
     });
-    const cleanCode = autoFixTypeScriptImports("src/data/mockData.ts", reconciled);
+    const cleanCode = runCompositeCodeAutofix("src/data/mockData.ts", reconciled).content;
     try {
       const wr = await stub.writeFile("src/data/mockData.ts", cleanCode, projectId);
       recordWrittenFile(wr.path, cleanCode);

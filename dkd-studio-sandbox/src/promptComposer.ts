@@ -154,6 +154,8 @@ export function composeAgentPrompts(params: {
   permissionMode?: "plan" | "ask" | "auto_edit" | "full_auto";
   mcpToolsSummary?: string;
   activeSkillsInstructions?: string;
+  dynamicRecipes?: string;
+  ignoredSummary?: string;
   isPurePython: boolean;
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
@@ -172,6 +174,8 @@ export function composeAgentPrompts(params: {
     permissionMode = "full_auto",
     mcpToolsSummary = "",
     activeSkillsInstructions = "",
+    dynamicRecipes = "",
+    ignoredSummary = "",
     isPurePython,
     isExistingApp = false,
     existingSymbolsSummary = "",
@@ -309,9 +313,17 @@ Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JA
       ? `\n## API LIVE GRATUITE DISPONIBLE (OPTIONNEL — TOUJOURS try/catch AVEC FALLBACK mockData)\n${formatPublicApisSummary(matchedPublicApis)}\n`
       : "";
 
+  const dynamicRecipesSection = dynamicRecipes.trim()
+    ? `\n## RECETTES DE CODE VÉRIFIÉES (RAG DYNAMIQUE — 0 ERREUR TYPESCRIPT)\n${dynamicRecipes.trim()}\n`
+    : "";
+
+  const ignoredSection = ignoredSummary.trim()
+    ? `\n## RÈGLES .dkd/ignore ACTIVES\n${ignoredSummary.trim()}\n`
+    : "";
+
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${activeSkillsSection}${memorySection}${mcpSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
+${dsSection}${activeSkillsSection}${dynamicRecipesSection}${memorySection}${mcpSection}${ignoredSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 
