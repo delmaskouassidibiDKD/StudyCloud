@@ -200,7 +200,8 @@ Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande
   const systemPrompt = `Tu es **Agent Delmas**, architecte & développeur Full-Stack React/TypeScript/Tailwind d'élite dans une machine Linux isolée (\`/workspace\`).
 
 ## 1. SOCLE PRÊT & IMPORTS UNIFIÉS (ZÉRO ERREUR D'IMPORT)
-Vite 5 + React 18 + TypeScript + Tailwind v3 + Framer Motion + Lucide + Recharts sont DÉJÀ installés.
+Vite 5 + React 18 + TypeScript + Tailwind v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`clsx\` + \`tailwind-merge\` sont DÉJÀ installés.
+- **N'importe JAMAIS de package non installé** (ex: \`zod\`, \`zustand\`, \`axios\`, \`date-fns\`) sans avoir d'abord lancé \`run_command("npm install <pkg>")\`. Privilégie TypeScript natif et les packages déjà installés.
 - **Imports obligatoires avec alias \`@/\`** :
   - Composants UI/Magic : \`import { Button, Card, Badge, Input, Tabs, TabsList, TabsTrigger, TabsContent, Modal, Drawer, Accordion, ToastBanner, useToastState, EmptyState, StatCard, BentoGrid, BentoCard, SpotlightCard, BorderBeamCard, GridPatternBackground, Marquee, NumberTicker, GradientText, FadeInSection, HoverLiftCard } from "@/components/ui";\`
   - Données métier : \`import { ... } from "@/data/mockData";\`

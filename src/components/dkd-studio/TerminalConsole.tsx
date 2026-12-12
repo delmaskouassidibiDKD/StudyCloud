@@ -45,7 +45,19 @@ export const TerminalConsole: React.FC<TerminalConsoleProps> = ({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const renderedIdsRef = useRef<Set<string>>(new Set());
 
-  const errorEntries = entries.filter((e) => e.level === 'error');
+  const lastCleanBuildIdx = entries.reduce(
+    (acc, e, idx) => (/✓\s*built in|\[QA Navigateur\]\s*VALIDÉ/i.test(String(e.text || '')) ? idx : acc),
+    -1
+  );
+  const errorEntries = entries
+    .slice(lastCleanBuildIdx + 1)
+    .filter(
+      (e) =>
+        e.level === 'error' ||
+        /Rollup failed to resolve|Failed to resolve import|Build failed|error TS\d{4}|Erreur non résolue/i.test(
+          String(e.text || '')
+        )
+    );
 
   // Initialisation du vrai terminal xterm.js (même moteur que Replit & VS Code)
   useEffect(() => {

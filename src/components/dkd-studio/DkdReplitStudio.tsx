@@ -59,6 +59,7 @@ import {
   fetchSandboxModelsAndCredits,
   hydrateSandboxProject,
   publishSandboxProductionSite,
+  SANDBOX_WORKER_URL,
   startSandboxPreview,
   stopSandboxPreview,
   streamSandboxAgent,
@@ -229,6 +230,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const isHydratingRef = useRef<boolean>(false);
   const highestFilesCountRef = useRef<Record<string, number>>({});
   const autoStartPreviewProjectRef = useRef<string | null>(null);
+  const autoFixFromPreviewRef = useRef<((errText: string) => void) | null>(null);
 
   const notify = useCallback((type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
@@ -332,10 +334,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
 
-  // Pont console & erreurs d'exécution en direct depuis l'aperçu (Vite Linux ou srcDoc)
+  // Pont console, erreurs d'exécution & auto-réparation 1 clic depuis l'aperçu (Vite Linux ou srcDoc)
   useEffect(() => {
     let lastMsgKey = '';
     let lastMsgTs = 0;
+
+    let sandboxOrigin: string | null = null;
+    try {
+      sandboxOrigin = new URL(SANDBOX_WORKER_URL).origin;
+    } catch {}
 
     let allowedPreviewOrigin: string | null = null;
     if (livePreviewUrl) {
@@ -346,12 +353,23 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
     const onPreviewMessage = (ev: MessageEvent) => {
       const payload = ev.data;
-      if (!payload || typeof payload !== 'object' || payload.type !== 'DKD_PREVIEW_CONSOLE') return;
+      if (!payload || typeof payload !== 'object') return;
       const originOk =
         ev.origin === 'null' ||
         ev.origin === window.location.origin ||
+        (sandboxOrigin !== null && ev.origin === sandboxOrigin) ||
         (allowedPreviewOrigin !== null && ev.origin === allowedPreviewOrigin);
       if (!originOk) return;
+
+      if (payload.type === 'DKD_PREVIEW_AUTOFIX') {
+        const errText = String(payload.error || "Erreur d'exécution dans l'aperçu").trim();
+        if (errText && autoFixFromPreviewRef.current) {
+          autoFixFromPreviewRef.current(errText);
+        }
+        return;
+      }
+
+      if (payload.type !== 'DKD_PREVIEW_CONSOLE') return;
 
       const text = String(payload.text || '').trim();
       if (!text) return;
@@ -1518,17 +1536,37 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     });
   }, [project]);
 
+  useEffect(() => {
+    autoFixFromPreviewRef.current = (errText: string) => {
+      if (!project || isAgentRunning) return;
+      setMobileOverlayPanel(null);
+      invokeAgentOnProject(project, {
+        prompt: `Corrige cette erreur détectée dans l'aperçu / la compilation :\n${errText}`,
+        mode: 'fix',
+        displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
+      });
+    };
+  }, [project, isAgentRunning, invokeAgentOnProject]);
+
   const recentErrorStrings = useMemo(() => {
     // Ne jamais afficher de bandeau d'erreur rouge tant que l'agent construit ou s'auto-corrige
     if (isAgentRunning) return [];
-    return consoleEntries
+    let lastCleanBuildIdx = -1;
+    for (let i = consoleEntries.length - 1; i >= 0; i--) {
+      if (/✓\s*built in|\[QA Navigateur\]\s*VALIDÉ/i.test(String(consoleEntries[i]?.text || ''))) {
+        lastCleanBuildIdx = i;
+        break;
+      }
+    }
+    const relevantEntries = lastCleanBuildIdx >= 0 ? consoleEntries.slice(lastCleanBuildIdx + 1) : consoleEntries;
+    return relevantEntries
       .filter((e) => {
-        if (e.level !== 'error') return false;
         const t = String(e.text || '').trim();
         if (!t) return false;
         if (/^\[(QA Navigateur|Code Reviewer|Agent IA)\]/i.test(t)) return false;
         if (/^npm\s+(warn|notice)/i.test(t)) return false;
-        return true;
+        if (e.level === 'error') return true;
+        return /Rollup failed to resolve|Failed to resolve import|Build failed|error TS\d{4}|Erreur non résolue/i.test(t);
       })
       .map((e) => e.text);
   }, [consoleEntries, isAgentRunning]);

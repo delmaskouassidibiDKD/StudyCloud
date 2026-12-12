@@ -64,6 +64,8 @@ import {
   compactAgentConversationHistory,
   estimateLiveCreditsSpent,
   resolveCreditBudgetCap,
+  extractMissingNpmPackages,
+  extractReferencedSrcFiles,
 } from "./phase2Optimizer";
 import type { ProjectSandbox } from "./sandboxDo";
 
@@ -573,6 +575,7 @@ export async function runAutonomousAgentSse(params: {
       let currentPlan: AgentPlanStep[] = [];
       let currentPlanTitle = projectName;
       let finalSummary = "";
+      let lastBuildErrorOutput = "";
       let lastQaReport: BrowserQaReport | null = null;
       // Miroir en mémoire de tous les fichiers créés/modifiés pendant ce run (filet de sécurité absolu anti-perte)
       const authoritativeFiles: Record<string, string> = {};
@@ -1591,10 +1594,15 @@ export async function runAutonomousAgentSse(params: {
                 }
 
                 if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
-                  const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
+                  const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
+                    recordWrittenFile("package.json", pkgJson);
+                    emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
+                  });
                   if (checkOut.ok) {
                     buildVerified = true;
+                    lastBuildErrorOutput = "";
                   } else {
+                    lastBuildErrorOutput = checkOut.output;
                     buildRepairCount++;
                     toolOk = true;
                     toolResultStr = JSON.stringify({
@@ -1708,56 +1716,78 @@ export async function runAutonomousAgentSse(params: {
               }
             }
           }
-          if (filesWrittenCount > 0 && !buildVerified) {
-            const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
-            buildVerified = checkOut.ok;
-          }
+        }
+
+        // Vérifier le build de façon systématique avant livraison (même si la boucle s'est arrêtée via plafond budget)
+        if (!cancelledByUser && !isPurePythonRequest && filesWrittenCount > 0 && !buildVerified) {
+          const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
+            recordWrittenFile("package.json", pkgJson);
+            emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
+          });
+          buildVerified = checkOut.ok;
+          lastBuildErrorOutput = checkOut.ok ? "" : checkOut.output;
         }
 
         // Garantir que le serveur interne tourne pour la vérification finale
-        if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted) {
+        if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted && buildVerified) {
           emit("status", { phase: "qa", message: "Démarrage interne & vérification navigateur…" });
           await ensureLivePreviewUrl(!env.BROWSER);
         }
 
-        // Si le QA navigateur n'a jamais tourné alors que src/App.tsx est prêt, le lancer maintenant
-        if (!cancelledByUser && !isPurePythonRequest && !qaVerified && previewStarted && env.BROWSER) {
+        // Si le QA navigateur n'a jamais tourné alors que src/App.tsx et le build sont prêts, le lancer maintenant
+        if (!cancelledByUser && !isPurePythonRequest && buildVerified && !qaVerified && previewStarted && env.BROWSER) {
           const readyForQa = await checkWorkspaceAppTsxReady();
           if (readyForQa.ready) {
             await runBrowserQaCheck();
           }
         }
 
-        // FILET DE SÉCURITÉ ANTI-CRASH : si un crash JS persiste après la boucle principale,
-        // lancer jusqu'à 2 passes d'auto-réparation chirurgicales silencieuses AVANT toute exposition !
+        // FILET DE SÉCURITÉ ANTI-CRASH & ANTI-ERREUR BUILD : jusqu'à 3 passes d'auto-réparation chirurgicales
+        // qui lisent les VRAIS fichiers fautifs (ex: src/data/mockData.ts + src/App.tsx) avant toute exposition !
         for (
           let emergencyPass = 1;
-          emergencyPass <= 2 &&
+          emergencyPass <= 3 &&
           !cancelledByUser &&
           !isPurePythonRequest &&
-          env.BROWSER &&
-          lastQaReport &&
-          lastQaReport.hasJsCrash;
+          filesWrittenCount > 0 &&
+          ((!buildVerified && Boolean(lastBuildErrorOutput)) || Boolean(lastQaReport && lastQaReport.hasJsCrash));
           emergencyPass++
         ) {
           if (await isAgentJobCancelled(env.DB, jobId)) {
             cancelledByUser = true;
             break;
           }
+          const isBuildFail = !buildVerified && Boolean(lastBuildErrorOutput);
           emit("status", {
             phase: "fixing",
-            message: `Finalisation & correction silencieuse (${emergencyPass}/2)…`,
+            message: isBuildFail
+              ? `Auto-réparation compilation (${emergencyPass}/3)…`
+              : `Auto-réparation exécution (${emergencyPass}/3)…`,
           });
           compactAgentConversationHistory(messages, 6);
-          const curApp = await stub.readFile("src/App.tsx", projectId);
+
+          const rawDiagnostic = isBuildFail
+            ? lastBuildErrorOutput.slice(0, 3200)
+            : formatQaFeedbackForAgent(lastQaReport!, lastCodeReviewIssues);
+          const refFiles = Array.from(new Set([...extractReferencedSrcFiles(rawDiagnostic), "src/App.tsx"])).slice(0, 3);
+          const fileSnippets: string[] = [];
+          for (const rf of refFiles) {
+            const loaded = await stub.readFile(rf, projectId);
+            if (loaded.exists && loaded.content) {
+              fileSnippets.push(`### ${rf}\n\`\`\`tsx\n${loaded.content.slice(0, 12000)}\n\`\`\``);
+            }
+          }
+
           messages.push({
             role: "user",
             content:
-              `${formatQaFeedbackForAgent(lastQaReport, lastCodeReviewIssues)}\n\n` +
-              `URGENT (passe finale ${emergencyPass}/2) : l'application ne peut PAS être affichée tant qu'il reste une erreur JS d'exécution. ` +
-              `Voici \`src/App.tsx\` actuel :\n\`\`\`tsx\n${curApp.content.slice(0, 18000)}\n\`\`\`\n` +
-              `Corrige immédiatement la cause racine avec \`edit_file\` ou \`write_file\`.`,
+              `${rawDiagnostic}\n\n` +
+              `URGENT (auto-réparation ${emergencyPass}/3) : l'application ne peut PAS être livrée tant qu'il reste cette erreur ` +
+              `${isBuildFail ? "de compilation TypeScript/Vite" : "JS d'exécution dans le navigateur"}.\n` +
+              `Voici les fichiers concernés :\n\n${fileSnippets.join("\n\n")}\n\n` +
+              `Corrige immédiatement la cause racine avec \`edit_file\` ou \`write_file\` (ne réimporte pas de packages non installés comme zod/zustand).`,
           });
+
           const fixTurn = await runLlmAgentTurn({
             env,
             candidates,
@@ -1795,12 +1825,22 @@ export async function runAutonomousAgentSse(params: {
             }
           }
           if (!patched) break;
-          const bCheck = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
+          const bCheck = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
+            recordWrittenFile("package.json", pkgJson);
+            emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
+          });
           buildVerified = bCheck.ok;
+          lastBuildErrorOutput = bCheck.ok ? "" : bCheck.output;
           if (bCheck.ok) {
             await ensureLivePreviewUrl(false);
-            await runBrowserQaCheck();
+            if (env.BROWSER) await runBrowserQaCheck();
           }
+        }
+
+        // Si le serveur n'a pas encore démarré (ex. build échoué même après auto-réparation), tenter quand même
+        // de laisser le projet inspectable sans jamais mentir sur la validation
+        if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted && buildVerified) {
+          await ensureLivePreviewUrl(!env.BROWSER);
         }
 
         const rawSnapshot = await stub.exportSnapshot(projectId).catch(() => ({ files: {}, totalBytes: 0 }));
@@ -1828,12 +1868,36 @@ export async function runAutonomousAgentSse(params: {
         const stillPlaceholder =
           !cancelledByUser && !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
         const finalQa = lastQaReport as BrowserQaReport | null;
+        const hasUnresolvedBuildError =
+          !cancelledByUser && !isPurePythonRequest && filesWrittenCount > 0 && !buildVerified && Boolean(lastBuildErrorOutput);
+        const hasUnresolvedRuntimeCrash =
+          !cancelledByUser && !isPurePythonRequest && Boolean(finalQa?.hasJsCrash);
+        const hasUnresolvedError = hasUnresolvedBuildError || hasUnresolvedRuntimeCrash;
+
+        if (hasUnresolvedError) {
+          const conciseErr = hasUnresolvedBuildError
+            ? lastBuildErrorOutput
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => /error|failed|cannot find|rollup|ts\d{4}/i.test(l))
+                .slice(0, 4)
+                .join(" | ") || lastBuildErrorOutput.slice(0, 400)
+            : finalQa?.runtimeErrorDetail ||
+              finalQa?.pageErrors?.[0] ||
+              finalQa?.consoleErrors?.[0] ||
+              "Erreur d'exécution détectée dans l'aperçu";
+          emit("terminal", {
+            stream: "stderr",
+            text: `Erreur non résolue : ${conciseErr.slice(0, 600)}`,
+          });
+        }
+
         const canExposePreview =
           !cancelledByUser &&
           !stillPlaceholder &&
           previewStarted &&
           Boolean(previewUrl) &&
-          !finalQa?.hasJsCrash;
+          !hasUnresolvedError;
 
         // Ouvrir le Preview Gate au moment final si l'application est propre et pas encore révélée
         if (canExposePreview && !previewExposedToUser) {
@@ -1917,7 +1981,11 @@ export async function runAutonomousAgentSse(params: {
             ? "Aucun fichier n'a pu être généré. Vos crédits ont été automatiquement remboursés."
             : stillPlaceholder
               ? "Certains fichiers ont été préparés ; relancez une courte instruction pour finaliser l'assemblage."
-              : finalSummary || "Application construite, compilée et vérifiée.";
+              : hasUnresolvedError
+                ? `Une erreur technique empêche encore l'affichage complet de l'aperçu (${
+                    hasUnresolvedBuildError ? "erreur de compilation" : "erreur d'exécution"
+                  }). Cliquez sur « Corriger » dans l'aperçu ou le Terminal pour lancer une réparation ciblée immédiate.`
+                : finalSummary || "Application construite, compilée et vérifiée.";
 
         // Persister définitivement 100 % des fichiers ET toute la conversation IA dans R2 + index D1
         // (aucune limite 1 Mo, zéro troncature, comptabilisé dans le stockage StudyCloud de l'utilisateur)
@@ -1954,7 +2022,9 @@ export async function runAutonomousAgentSse(params: {
             ? "Création interrompue par l’utilisateur."
             : stillPlaceholder
               ? "Génération incomplète : src/App.tsx à finaliser."
-              : "Application prête et vérifiée.",
+              : hasUnresolvedError
+                ? "Erreur détectée : cliquez sur Corriger pour finaliser l'aperçu."
+                : "Application prête et vérifiée.",
           planTitle: currentPlanTitle,
           planSteps: currentPlan,
           activities: jobActivities,
@@ -1977,7 +2047,9 @@ export async function runAutonomousAgentSse(params: {
             ? "Création interrompue."
             : stillPlaceholder
               ? "Génération incomplète : src/App.tsx à finaliser."
-              : "Application prête et vérifiée.",
+              : hasUnresolvedError
+                ? "Erreur détectée : cliquez sur Corriger pour finaliser l'aperçu."
+                : "Application prête et vérifiée.",
         });
         emit("done", {
           summary: finalSummaryText,
@@ -2111,7 +2183,8 @@ function formatQaFeedbackForAgent(
 async function verifyWorkspaceTypecheckAndBuild(
   stub: ProjectSandbox,
   projectId: string,
-  emit: (ev: SseEventType, data: Record<string, any>) => void
+  emit: (ev: SseEventType, data: Record<string, any>) => void,
+  onPackageJsonUpdated?: (content: string) => void
 ): Promise<{ ok: boolean; exitCode: number; output: string }> {
   const pkg = await stub.readFile("package.json", projectId);
   if (pkg.exists) {
@@ -2127,10 +2200,38 @@ async function verifyWorkspaceTypecheckAndBuild(
       }
     }
 
-    // 1. Vérification TypeScript propre (limitée aux 15 premières erreurs claires pour éviter toute boucle)
+    const tryAutoInstallMissingDeps = async (errText: string): Promise<boolean> => {
+      const missingPkgs = extractMissingNpmPackages(errText);
+      if (missingPkgs.length === 0) return false;
+      const installCmd = `npm install --no-audit --no-fund ${missingPkgs.join(" ")}`;
+      emit("status", {
+        phase: "installing",
+        message: `Installation automatique de ${missingPkgs.join(", ")}…`,
+      });
+      emit("terminal", { stream: "cmd", text: `$ ${installCmd}` });
+      const inst = await stub.execCommand(installCmd, projectId, 110_000);
+      if (inst.stdout.trim()) emit("terminal", { stream: "stdout", text: inst.stdout.slice(-1200) });
+      if (!inst.ok) {
+        if (inst.stderr.trim()) emit("terminal", { stream: "stdout", text: inst.stderr.slice(-800) });
+        return false;
+      }
+      const updatedPkg = await stub.readFile("package.json", projectId).catch(() => null);
+      if (updatedPkg?.exists && updatedPkg.content && onPackageJsonUpdated) {
+        onPackageJsonUpdated(updatedPkg.content);
+      }
+      return true;
+    };
+
+    // 1. Vérification TypeScript propre (avec auto-installation si module npm manquant)
     emit("status", { phase: "building", message: "Vérification TypeScript (tsc --noEmit)…" });
     emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
-    const tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
+    let tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
+    if (!tc.ok) {
+      const rawTc = `${tc.stdout}\n${tc.stderr}`;
+      if (await tryAutoInstallMissingDeps(rawTc)) {
+        tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
+      }
+    }
     if (!tc.ok) {
       const rawLines = `${tc.stdout}\n${tc.stderr}`
         .split(/\r?\n/)
@@ -2141,10 +2242,17 @@ async function verifyWorkspaceTypecheckAndBuild(
       return { ok: false, exitCode: tc.exitCode, output: compactErr };
     }
 
-    // 2. Build Vite complet
+    // 2. Build Vite complet (avec auto-installation si Rollup/Vite signale un import npm manquant comme "zod")
     emit("status", { phase: "building", message: "Compilation finale (npm run build)…" });
     emit("terminal", { stream: "cmd", text: "$ npm run build" });
-    const build = await stub.execCommand("npm run build", projectId, 110_000);
+    let build = await stub.execCommand("npm run build", projectId, 110_000);
+    if (!build.ok) {
+      const rawBuild = `${build.stdout}\n${build.stderr}`;
+      if (await tryAutoInstallMissingDeps(rawBuild)) {
+        emit("terminal", { stream: "cmd", text: "$ npm run build" });
+        build = await stub.execCommand("npm run build", projectId, 110_000);
+      }
+    }
     if (build.stdout.trim()) emit("terminal", { stream: "stdout", text: build.stdout });
     if (build.stderr.trim()) emit("terminal", { stream: "stdout", text: build.stderr });
     return { ok: build.ok, exitCode: build.exitCode, output: `${build.stdout}\n${build.stderr}` };

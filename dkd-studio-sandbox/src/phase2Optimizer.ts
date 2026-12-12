@@ -161,3 +161,102 @@ export function resolveCreditBudgetCap(mode: string, userBalance: number): numbe
   const safeBalance = Number.isFinite(userBalance) && userBalance > 0 ? userBalance : modeCap;
   return Number(Math.min(modeCap, Math.max(2, safeBalance)).toFixed(2));
 }
+
+const NODE_BUILTINS = new Set([
+  "fs",
+  "path",
+  "os",
+  "crypto",
+  "http",
+  "https",
+  "url",
+  "util",
+  "stream",
+  "events",
+  "buffer",
+  "child_process",
+  "net",
+  "tls",
+  "zlib",
+  "timers",
+  "process",
+  "node:fs",
+  "node:path",
+  "node:crypto",
+  "node:url",
+]);
+
+/**
+ * Extrait les noms de packages npm tiers manquants depuis une sortie d'erreur Vite/Rollup/TypeScript
+ * (ex: `Rollup failed to resolve import "zod"`, `Cannot find module 'zustand'`).
+ * Filtre strictement les chemins relatifs, alias `@/`, modules Node et caractères dangereux.
+ */
+export function extractMissingNpmPackages(errorOutput: string): string[] {
+  const text = String(errorOutput || "");
+  if (!text) return [];
+
+  const found = new Set<string>();
+  const patterns = [
+    /Rollup failed to resolve import ["']([^"']+)["']/gi,
+    /Failed to resolve import ["']([^"']+)["']/gi,
+    /Cannot find module ["']([^"']+)["']/gi,
+    /Cannot find package ["']([^"']+)["']/gi,
+  ];
+
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const raw = String(m[1] || "").trim();
+      if (!raw) continue;
+      if (
+        raw.startsWith(".") ||
+        raw.startsWith("/") ||
+        raw.startsWith("@/") ||
+        raw.startsWith("~/") ||
+        raw.startsWith("http://") ||
+        raw.startsWith("https://") ||
+        raw.startsWith("virtual:") ||
+        raw.startsWith("node:") ||
+        NODE_BUILTINS.has(raw)
+      ) {
+        continue;
+      }
+      // Normaliser les sous-chemins (ex: "date-fns/locale" -> "date-fns", "@radix-ui/react-dialog/foo" -> "@radix-ui/react-dialog")
+      let pkg = raw;
+      if (raw.startsWith("@")) {
+        const parts = raw.split("/");
+        if (parts.length < 2) continue;
+        pkg = `${parts[0]}/${parts[1]}`;
+      } else {
+        pkg = raw.split("/")[0];
+      }
+      if (/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(pkg) && !NODE_BUILTINS.has(pkg)) {
+        found.add(pkg);
+      }
+      if (found.size >= 5) break;
+    }
+  }
+
+  return Array.from(found);
+}
+
+/**
+ * Extrait les chemins de fichiers `src/...` mentionnés dans une erreur TypeScript/Vite/Runtime
+ * pour fournir les bons fichiers sources lors d'une passe d'auto-réparation.
+ */
+export function extractReferencedSrcFiles(errorOutput: string): string[] {
+  const text = String(errorOutput || "");
+  if (!text) return [];
+  const found = new Set<string>();
+  const re = /(?:\/workspace\/)?(src\/[A-Za-z0-9_./-]+\.(?:tsx|ts|jsx|js|css))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const rel = String(m[1] || "").replace(/^\/+/, "");
+    if (rel && !rel.includes("..") && !rel.startsWith("src/components/ui/")) {
+      found.add(rel);
+    }
+    if (found.size >= 4) break;
+  }
+  return Array.from(found);
+}
+

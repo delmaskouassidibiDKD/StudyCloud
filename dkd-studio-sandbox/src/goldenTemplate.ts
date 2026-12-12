@@ -342,26 +342,52 @@ class AppErrorBoundary extends React.Component<
       componentStack: String(info?.componentStack || "").slice(0, 900),
     };
     notifyStudioParentError("Erreur React: " + msg, "react-boundary");
+    setTimeout(() => notifyStudioParentError("Erreur React: " + msg, "react-boundary"), 450);
   }
   render() {
     if (this.state.error) {
+      const errMsg = String(this.state.error?.message || "Erreur d'exécution dans le composant").slice(0, 260);
+      const isEmbedded = typeof window !== "undefined" && window.parent && window.parent !== window;
       return (
         <div
           data-dkd-runtime-error="true"
           className="min-h-screen flex items-center justify-center bg-brand-bg text-brand-ink p-6"
         >
-          <div className="max-w-md w-full rounded-2xl border border-brand-border bg-brand-surface p-6 text-center space-y-3 shadow-lg">
-            <h2 className="text-base font-display font-bold">Actualisation de l&apos;interface requise</h2>
-            <p className="text-xs text-brand-muted">
-              Un ajustement technique est en cours. Rechargez la vue si besoin.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-brand-primary text-brand-primaryFg text-xs font-semibold cursor-pointer"
-            >
-              Recharger
-            </button>
+          <div className="max-w-lg w-full rounded-2xl border border-rose-500/30 bg-brand-surface p-6 text-left space-y-4 shadow-xl">
+            <div className="space-y-1">
+              <h2 className="text-base font-display font-bold">Erreur d&apos;affichage détectée</h2>
+              <p className="text-xs text-brand-muted">
+                Un composant a rencontré une erreur d&apos;exécution et empêche le rendu de cette vue.
+              </p>
+            </div>
+            <pre className="text-[11px] font-mono bg-black/10 border border-brand-border rounded-xl p-3 overflow-x-auto whitespace-pre-wrap break-words text-rose-500">
+              {errMsg}
+            </pre>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {isEmbedded && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      window.parent.postMessage(
+                        { type: "DKD_PREVIEW_AUTOFIX", error: "Erreur React: " + errMsg },
+                        "*"
+                      );
+                    } catch {}
+                  }}
+                  className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-brand-primary text-brand-primaryFg text-xs font-semibold cursor-pointer"
+                >
+                  Corriger avec Agent Delmas
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl border border-brand-border bg-transparent text-brand-ink text-xs font-semibold cursor-pointer"
+              >
+                Recharger
+              </button>
+            </div>
           </div>
         </div>
       );

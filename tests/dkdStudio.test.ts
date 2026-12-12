@@ -673,14 +673,48 @@ export const INITIAL_PRODUCTS: Product[] = [];`,
   );
 });
 
-test('Phase 3 — goldenTemplate src/main.tsx inclut le pont DKD_PREVIEW_CONSOLE pour remonter les erreurs Vite', async () => {
+test('Phase 3 — goldenTemplate src/main.tsx inclut le pont DKD_PREVIEW_CONSOLE et DKD_PREVIEW_AUTOFIX sans message flou', async () => {
   const { getGoldenReactTemplateFiles } = await import('../dkd-studio-sandbox/src/goldenTemplate');
   const tpl = getGoldenReactTemplateFiles('Test App');
   const mainTsx = tpl['src/main.tsx'] || '';
   assert.ok(mainTsx.includes('DKD_PREVIEW_CONSOLE'), 'src/main.tsx doit poster DKD_PREVIEW_CONSOLE vers le parent');
-  assert.ok(mainTsx.includes('notifyStudioParentError'), 'src/main.tsx doit utiliser notifyStudioParentError');
+  assert.ok(mainTsx.includes('DKD_PREVIEW_AUTOFIX'), 'src/main.tsx doit offrir le bouton 1 clic DKD_PREVIEW_AUTOFIX');
+  assert.ok(mainTsx.includes('Corriger avec Agent Delmas'), 'Le bouton de réparation doit être explicite');
+  assert.ok(!mainTsx.includes('Un ajustement technique est en cours'), 'Le message flou doit être supprimé');
   assert.ok(mainTsx.includes('AppErrorBoundary'), 'src/main.tsx doit garder AppErrorBoundary');
 });
+
+test('Phase 3+ — extractMissingNpmPackages & extractReferencedSrcFiles détectent zod/packages manquants et fichiers fautifs', async () => {
+  const { extractMissingNpmPackages, extractReferencedSrcFiles } = await import(
+    '../dkd-studio-sandbox/src/phase2Optimizer'
+  );
+
+  const rollupOutput = `
+✗ Build failed in 3.77s
+error during build:
+[vite]: Rollup failed to resolve import "zod" from "/workspace/src/data/mockData.ts".
+Cannot find module '@tanstack/react-table/build' in src/components/TableView.tsx
+Failed to resolve import "./localMissing"
+Failed to resolve import "@/components/ui/Button"
+Cannot find module 'zod; rm -rf /'
+Cannot find module 'node:fs'
+`;
+
+  const pkgs = extractMissingNpmPackages(rollupOutput);
+  assert.deepEqual(
+    pkgs,
+    ['zod', '@tanstack/react-table'],
+    'Seuls les vrais packages npm valides (sans relatifs, alias, node builtins ni injection) doivent être extraits'
+  );
+
+  const files = extractReferencedSrcFiles(rollupOutput);
+  assert.deepEqual(
+    files,
+    ['src/data/mockData.ts', 'src/components/TableView.tsx'],
+    'Les fichiers métier fautifs doivent être extraits pour les passes d auto-réparation'
+  );
+});
+
 
 
 
