@@ -400,6 +400,9 @@ function safeParseJsonArgs(raw: any): Record<string, any> {
 
 const KNOWN_AGENT_TOOL_NAMES = new Set([
   "load_skill",
+  "load_design_system",
+  "search_media",
+  "list_public_apis",
   "set_plan",
   "list_files",
   "search_code",

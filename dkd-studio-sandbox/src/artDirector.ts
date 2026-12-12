@@ -16,6 +16,7 @@
 import { Env, StudioModelConfig } from "./types";
 import { runLlmAgentTurn } from "./llmProvider";
 import { BrandThemeTokens, DEFAULT_BRAND_THEME } from "./goldenTemplate";
+import { DesignSystemPreset } from "./designSystems";
 import { getArtDirectorKnowledgeBase } from "./skills";
 
 export interface DesignSectionBrief {
@@ -168,8 +169,13 @@ function sanitizeFont(raw: unknown, fallback: string): string {
   return fallback;
 }
 
-function validateAndNormalizeTheme(rawPalette: any, rawTypo: any, prompt: string): BrandThemeTokens {
-  const fb = pickFallbackPaletteForPrompt(prompt);
+function validateAndNormalizeTheme(
+  rawPalette: any,
+  rawTypo: any,
+  prompt: string,
+  presetTheme?: BrandThemeTokens
+): BrandThemeTokens {
+  const fb = presetTheme || pickFallbackPaletteForPrompt(prompt);
   const userWantsMono = /\b(noir et blanc|black and white|monochrome|n&b)\b/i.test(prompt);
 
   const bg = isValidHex(rawPalette?.bg) ? rawPalette.bg.trim() : fb.bg;
@@ -254,14 +260,19 @@ export async function runArtDirectorPass(params: {
   candidates: StudioModelConfig[];
   userPrompt: string;
   projectName: string;
+  designSystem?: DesignSystemPreset;
 }): Promise<ArtDirectorResult | null> {
-  const { env, candidates, userPrompt, projectName } = params;
+  const { env, candidates, userPrompt, projectName, designSystem } = params;
   if (!candidates.length) return null;
 
   const knowledge = getArtDirectorKnowledgeBase();
-  const sysPrompt = `Tu es un **Directeur Artistique Senior (style Stripe / Linear / Airbnb / Claude Frontend-Design)**.
-Ta mission unique : concevoir le **Blueprint de Design** précis en JSON STRICT avant que l'ingénieur ne code l'application.
+  const dsAnchor = designSystem
+    ? `\n### DESIGN SYSTEM OPEN DESIGN VERROUILLÉ POUR CE PROJET (${designSystem.name} — inspiré de ${designSystem.inspiredBy})\n${designSystem.designMd}\nPalette de référence : ${JSON.stringify(designSystem.theme)}\nRespecte cette direction visuelle et ses tokens (tu peux affiner légèrement si pertinent, mais reste fidèle au style demandé par l'utilisateur).\n`
+    : "";
 
+  const sysPrompt = `Tu es un **Directeur Artistique Senior (style Open Design / Stripe / Linear / Airbnb / Claude Frontend-Design)**.
+Ta mission unique : concevoir le **Blueprint de Design** précis en JSON STRICT avant que l'ingénieur ne code l'application.
+${dsAnchor}
 ${knowledge}
 
 ### POLICES GOOGLE FONTS AUTORISÉES UNIQUEMENT (JAMAIS Inter, Roboto, Arial)
@@ -273,7 +284,7 @@ Button, Card, Badge, Input, Tabs, Modal, Drawer, Accordion, ToastBanner, EmptySt
 Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) respectant ce schéma exact :
 {
   "brandName": "Nom de marque crédible",
-  "visualDirection": "Nom du style + ambiance (ex: Éditorial Chaleureux Terre Cuite & Sable)",
+  "visualDirection": "Nom du style + ambiance (ex: Marketplace Haute Densité Orange & Encre)",
   "signatureElement": "Le point focal visuel mémorable (1 phrase)",
   "palette": {
     "bg": "#HEX6",
@@ -286,7 +297,7 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
     "border": "#HEX6"
   },
   "typography": {
-    "displayFont": "Playfair Display",
+    "displayFont": "Space Grotesk",
     "bodyFont": "Plus Jakarta Sans"
   },
   "sections": [
@@ -294,8 +305,7 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
   ],
   "microInteractions": ["Interaction réelle 1", "Interaction réelle 2", "Interaction réelle 3"],
   "imagesToGenerate": [
-    { "filename": "hero-main", "prompt": "Detailed editorial photography prompt in English, crisp lighting, ultra-clean composition" },
-    { "filename": "feature-showcase", "prompt": "Detailed visual prompt in English matching the exact color atmosphere" }
+    { "filename": "hero-main", "prompt": "Detailed editorial photography prompt in English, crisp lighting, ultra-clean composition" }
   ],
   "recommendedComponents": ["GridPatternBackground", "BentoGrid", "SpotlightCard", "Tabs", "Drawer", "NumberTicker", "ToastBanner"]
 }`;
@@ -327,7 +337,7 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
       }
     }
 
-    const theme = validateAndNormalizeTheme(parsed?.palette, parsed?.typography, userPrompt);
+    const theme = validateAndNormalizeTheme(parsed?.palette, parsed?.typography, userPrompt, designSystem?.theme);
     const sections: DesignSectionBrief[] = Array.isArray(parsed?.sections)
       ? parsed.sections
           .filter((s: any) => s && (s.name || s.headline))
@@ -365,13 +375,24 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
 
     const recommendedComponents: string[] = Array.isArray(parsed?.recommendedComponents)
       ? parsed.recommendedComponents.map(String).filter(Boolean).slice(0, 10)
-      : ["GridPatternBackground", "BentoGrid", "SpotlightCard", "Tabs", "Modal", "Drawer", "NumberTicker", "ToastBanner"];
+      : designSystem?.recommendedComponents || [
+          "GridPatternBackground",
+          "BentoGrid",
+          "SpotlightCard",
+          "Tabs",
+          "Modal",
+          "Drawer",
+          "NumberTicker",
+          "ToastBanner",
+        ];
 
     const blueprint: DesignBlueprint = {
       brandName: String(parsed?.brandName || projectName || "DKD Studio").slice(0, 60),
-      visualDirection: String(parsed?.visualDirection || "Direction Artistique Moderne & Colorée").slice(0, 120),
+      visualDirection: String(
+        parsed?.visualDirection || (designSystem ? `${designSystem.name} (${designSystem.inspiredBy})` : "Direction Artistique Moderne & Colorée")
+      ).slice(0, 120),
       signatureElement: String(
-        parsed?.signatureElement || "Hero asymétrique sur grille architecturale avec visuel Flux et Bento Grid animé"
+        parsed?.signatureElement || "Hero éditorial asymétrique avec visuel HD et composants interactifs animés"
       ).slice(0, 200),
       theme,
       sections,
@@ -389,12 +410,14 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
       tokensPerCredit: turn.tokensPerCredit || 1000,
     };
   } catch {
-    // Fallback déterministe non-bloquant : même si l'appel échoue, on applique une vraie palette colorée
-    const theme = pickFallbackPaletteForPrompt(userPrompt);
+    // Fallback déterministe non-bloquant : applique toujours la palette du Design System Open Design détecté
+    const theme = designSystem?.theme || pickFallbackPaletteForPrompt(userPrompt);
     const blueprint: DesignBlueprint = {
       brandName: projectName || "Studio App",
-      visualDirection: "Design Produit Moderne & Coloré",
-      signatureElement: "Hero éditorial asymétrique avec visuel Flux et Bento Grid animé",
+      visualDirection: designSystem
+        ? `${designSystem.name} (${designSystem.inspiredBy})`
+        : "Design Produit Moderne & Coloré",
+      signatureElement: "Hero immersif avec visuels HD, grille moderne et interactions complètes",
       theme,
       sections: [],
       microInteractions: [
@@ -403,7 +426,14 @@ Réponds UNIQUEMENT par un objet JSON valide (sans markdown, sans texte autour) 
         "Feedback immédiat via ToastBanner",
       ],
       imagesToGenerate: [],
-      recommendedComponents: ["GridPatternBackground", "BentoGrid", "SpotlightCard", "Tabs", "Drawer", "ToastBanner"],
+      recommendedComponents: designSystem?.recommendedComponents || [
+        "GridPatternBackground",
+        "BentoGrid",
+        "SpotlightCard",
+        "Tabs",
+        "Drawer",
+        "ToastBanner",
+      ],
     };
     return {
       blueprint,

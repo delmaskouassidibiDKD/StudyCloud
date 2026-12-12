@@ -28,6 +28,18 @@ import {
   isDarkHex,
   CodeReviewIssue,
 } from "./artDirector";
+import {
+  DESIGN_SYSTEMS,
+  matchDesignSystemForPrompt,
+  resolveDesignSystemById,
+  listDesignSystemsSummary,
+} from "./designSystems";
+import { fetchStockMediaAssets } from "./mediaProvider";
+import {
+  PUBLIC_APIS_CATALOG,
+  matchPublicApisForPrompt,
+  formatPublicApisSummary,
+} from "./publicApis";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 26;
@@ -176,6 +188,62 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: "load_design_system",
+    description:
+      "Charge et applique un des 16 Design Systems Open Design (DESIGN.md + tokens.css dans src/index.css) : 'marketplace-alibaba', 'shopify-boutique', 'saas-stripe', 'dark-linear', 'travel-airbnb', 'apple-minimal', 'luxury-editorial', 'gastronomy-warm', 'fintech-revolut', 'spotify-media', 'notion-workspace', 'edtech-university', 'health-wellness', 'real-estate-pro', 'gaming-creator', 'agency-portfolio'.",
+    parameters: {
+      type: "object",
+      properties: {
+        design_system_id: {
+          type: "string",
+          description: "Identifiant du Design System Open Design.",
+        },
+      },
+      required: ["design_system_id"],
+    },
+  },
+  {
+    name: "search_media",
+    description:
+      "Fournisseur de médias multi-sources (Openverse + DummyJSON + Wikimedia) : télécharge instantanément 1 à 6 vraies photos haute qualité vérifiées dans public/images/<prefix>-<n>.jpg et retourne les chemins locaux ['./images/...'] prêts pour <img src='./images/...' />. Idéal pour les catalogues produits (Alibaba/boutique), restaurants, hôtels, immobilier ou galeries !",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Mots-clés de recherche en anglais (ex: 'wireless headphones electronics', 'luxury hotel room', 'artisan pizza').",
+        },
+        prefix: {
+          type: "string",
+          description: "Préfixe court de fichier sans espaces (ex: 'prod-tech', 'hotel', 'dish').",
+        },
+        count: {
+          type: "number",
+          description: "Nombre d'images à télécharger (1 à 6, défaut 4).",
+        },
+        prefer_products: {
+          type: "boolean",
+          description: "Mettre true pour privilégier des photos studio produits e-commerce.",
+        },
+      },
+      required: ["query", "prefix"],
+    },
+  },
+  {
+    name: "list_public_apis",
+    description:
+      "Retourne la liste des API publiques gratuites sans clé (météo Open-Meteo, taux de change FX, crypto CoinGecko, pays REST Countries, recettes, livres...) compatibles fetch() navigateur pour connecter l'application à de vraies données live.",
+    parameters: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          description: "Filtre optionnel (ex: finance, meteo, crypto, voyage, cuisine, livres).",
+        },
+      },
+    },
+  },
+  {
     name: "generate_image",
     description:
       "Génère une vraie image haute définition (photo produit, bannière hero, illustration éditoriale) via Workers AI Flux et la sauvegarde dans public/images/<filename>.jpg. Retourne le chemin relatif './images/<filename>.jpg' prêt pour <img src='./images/...' />.",
@@ -270,9 +338,12 @@ ${PREINSTALLED_COMPONENTS_CATALOG}
 
 ### ORDRE D'EXÉCUTION STRICT (RAPIDE, EFFICACE, ZÉRO PLACEHOLDER)
 Tu DOIS terminer l'application complète en **5 à 7 fichiers métier propres** (ne fragmente JAMAIS en 15 petits fichiers avant d'avoir écrit \`src/App.tsx\` !) :
-1. **Plan & Visuels (Étapes 1–2)** : appelle \`set_plan\` + génère **2 vraies images Flux** via \`generate_image(prompt, filename)\` (utilisées avec \`src="./images/<filename>.jpg"\`).
-2. **Données & Composants (Étapes 3–5)** : écris \`src/data/mockData.ts\` (types + 8 à 12 éléments réalistes en français, ZÉRO Lorem ipsum) et **2 à 3 composants métier riches** (\`src/components/...\`) utilisant les 15 composants UI/Magic pré-installés (\`GridPatternBackground\`, \`BentoGrid\`, \`SpotlightCard\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`StatCard\`, \`Marquee\`, \`NumberTicker\`, \`EmptyState\`, \`ToastBanner\`).
-3. **\`src/App.tsx\` COMPLET (OBLIGATOIRE AVANT L'ÉTAPE 8 !)** : remplace INTÉGRALEMENT \`src/App.tsx\` pour assembler toute l'application (Navbar, Hero, sections interactives, modales/tiroirs, Footer, \`ToastBanner\`, persistance \`localStorage\`, ZÉRO bouton mort \`onClick={() => {}}\`, ZÉRO \`alert()\`, ZÉRO emoji en guise d'icône).
+1. **Plan & Médias Réels (Étapes 1–2)** :
+   - Appelle \`set_plan\`.
+   - Pour les catalogues produits, galeries, restaurants, hôtels ou immobilier : appelle \`search_media(query, prefix, count=6, prefer_products=true)\` (1 appel = jusqu'à 6 vraies photos locales \`./images/...\` en 1,5 s, ZÉRO image cassée !).
+   - Appelle \`generate_image(prompt, filename)\` pour 1 à 2 bannières Hero éditoriales sur mesure (\`./images/hero-main.jpg\`).
+2. **Données & Composants (Étapes 3–5)** : écris \`src/data/mockData.ts\` (types + 8 à 12 éléments réalistes en français utilisant les chemins \`./images/...\` récupérés, ZÉRO Lorem ipsum) et **2 à 3 composants métier riches** (\`src/components/...\`) utilisant les 15 composants UI/Magic pré-installés (\`GridPatternBackground\`, \`BentoGrid\`, \`SpotlightCard\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`StatCard\`, \`Marquee\`, \`NumberTicker\`, \`EmptyState\`, \`ToastBanner\`).
+3. **\`src/App.tsx\` COMPLET (OBLIGATOIRE AVANT L'ÉTAPE 8 !)** : remplace INTÉGRALEMENT \`src/App.tsx\` pour assembler toute l'application selon \`DESIGN.md\` (Navbar, Hero, sections interactives, modales/tiroirs, Footer, \`ToastBanner\`, persistance \`localStorage\`, ZÉRO bouton mort \`onClick={() => {}}\`, ZÉRO \`alert()\`, ZÉRO emoji en guise d'icône).
 4. **Vérification & Livraison** : appelle \`typecheck()\`, \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\`, corrige tout défaut détecté, puis appelle \`finish()\`.
 
 ### RÈGLE CHAT
@@ -304,6 +375,12 @@ function summarizeToolAction(toolName: string, args: Record<string, any>): strin
   switch (toolName) {
     case "load_skill":
       return `Chargement du skill expert : ${String(args.skill_id || "")}`;
+    case "load_design_system":
+      return `Design System Open Design : ${String(args.design_system_id || "")}`;
+    case "search_media":
+      return `Recherche médias HD : "${String(args.query || "").slice(0, 36)}"`;
+    case "list_public_apis":
+      return "Consultation du catalogue Public APIs";
     case "set_plan":
       return `Planification : ${String(args.title || "Architecture du projet")}`;
     case "list_files":
@@ -423,6 +500,7 @@ export async function runAutonomousAgentSse(params: {
       let buildRepairCount = 0;
       let qaRepairCount = 0;
       let imagesGeneratedCount = 0;
+      let stockMediaDownloadedCount = 0;
       let currentPlan: AgentPlanStep[] = [];
       let currentPlanTitle = projectName;
       let finalSummary = "";
@@ -483,20 +561,35 @@ export async function runAutonomousAgentSse(params: {
           throw new Error("Aucun moteur IA actif n'est configuré.");
         }
 
-        // PASSE 1 (DIRECTEUR ARTISTIQUE) : méthode en 2 temps — définit la direction artistique,
-        // la palette exacte WCAG AA, les Google Fonts et les vrais textes avant la génération du code !
+        // PASSE 1 (OPEN DESIGN + DIRECTEUR ARTISTIQUE) : sélectionne automatiquement le Design System
+        // (DESIGN.md + tokens.css) adapté à la marque/domaine, écrit DESIGN.md & src/index.css, et génère le Blueprint !
         let designBlueprintBlock = "";
+        let designSystemBlock = "";
         let isDarkTheme = false;
+        const matchedPublicApis = isPurePythonRequest ? [] : matchPublicApisForPrompt(prompt || projectName);
+
         if (!isPurePythonRequest && mode === "agent" && (prompt || projectName).trim().length > 0) {
+          const matchedDs = matchDesignSystemForPrompt(prompt || projectName);
+          designSystemBlock = matchedDs.designMd;
+
+          // Écrire DESIGN.md dans /workspace (standard Open Design)
+          try {
+            const dsWr = await stub.writeFile("DESIGN.md", matchedDs.designMd, projectId);
+            emit("file_write", { path: dsWr.path, content: matchedDs.designMd, action: "create", size: dsWr.size });
+          } catch {
+            // Non-bloquant
+          }
+
           emit("status", {
             phase: "planning",
-            message: "Passe 1 (Directeur Artistique) : choix du style, palette WCAG AA & polices Google Fonts…",
+            message: `Passe 1 (Open Design) : Design System « ${matchedDs.name} » & plan de design…`,
           });
           const artDir = await runArtDirectorPass({
             env,
             candidates,
             userPrompt: prompt || projectName,
             projectName,
+            designSystem: matchedDs,
           });
           if (artDir) {
             totalPromptTokens += artDir.promptTokens;
@@ -504,7 +597,7 @@ export async function runAutonomousAgentSse(params: {
             isDarkTheme = isDarkHex(artDir.blueprint.theme.bg);
             designBlueprintBlock = artDir.formattedMarkdown;
 
-            // Appliquer automatiquement la palette & les polices choisies dans src/index.css dès le départ !
+            // Appliquer automatiquement tokens.css (:root) dans src/index.css dès le départ !
             const curCss = justBootstrapped ? { exists: true, content: "#2563EB" } : await stub.readFile("src/index.css", projectId);
             if (justBootstrapped || (curCss.exists && curCss.content.includes("--brand-primary: #2563EB"))) {
               const themedCss = buildThemedIndexCss(artDir.blueprint.theme);
@@ -513,7 +606,7 @@ export async function runAutonomousAgentSse(params: {
             }
 
             emit("thought", {
-              text: `Direction Artistique : ${artDir.blueprint.visualDirection} · Polices ${artDir.blueprint.theme.displayFont} + ${artDir.blueprint.theme.bodyFont} · Couleurs ${artDir.blueprint.theme.primary} / ${artDir.blueprint.theme.accent}`,
+              text: `Open Design : ${matchedDs.name} (${matchedDs.inspiredBy}) · Polices ${artDir.blueprint.theme.displayFont} + ${artDir.blueprint.theme.bodyFont} · Couleurs ${artDir.blueprint.theme.primary} / ${artDir.blueprint.theme.accent}`,
             });
           }
         }
@@ -535,19 +628,25 @@ export async function runAutonomousAgentSse(params: {
 ### SKILLS ACTIFS POUR CETTE MISSION
 ${activeSkillsBlock}
 
-### AUTRES SKILLS DISPONIBLES (\`load_skill\`)
-${listAvailableSkillsSummary()}`;
+### AUTRES SKILLS (\`load_skill\`) & DESIGN SYSTEMS (\`load_design_system\`)
+${listAvailableSkillsSummary()}
+Design Systems disponibles : ${Object.keys(DESIGN_SYSTEMS).join(", ")}`;
 
         const modeHint =
           mode === "lite"
             ? "Mode rapide : fais la modification ciblée proprement, lance typecheck + build et vérifie l'aperçu."
             : mode === "fix"
               ? "Mode correction : utilise search_code/read_file/get_server_logs pour trouver la cause exacte, corrige avec edit_file, recompile (typecheck + npm run build) et re-teste avec inspect_and_test_preview."
-              : "Mode Agent Complet (Passe 2 Développeur Senior) : exécute fidèlement le Plan Directeur Artistique ci-dessous avec les 15 composants shadcn/Magic UI pré-installés, génère les visuels Flux prévus, assure ZÉRO bouton mort et valide via typecheck + npm run build + start_preview + inspect_and_test_preview.";
+              : "Mode Agent Complet (Passe 2 Développeur Senior) : exécute fidèlement le Design System (DESIGN.md) et le Plan Directeur Artistique ci-dessous avec les 15 composants shadcn/Magic UI, utilise search_media() pour les photos produits/galeries + generate_image() pour le Hero, assure ZÉRO bouton mort et valide via typecheck + npm run build + start_preview + inspect_and_test_preview.";
+
+        const publicApisHint =
+          matchedPublicApis.length > 0
+            ? `\n### API PUBLIQUES GRATUITES SANS CLÉ DÉTECTÉES (OPTIONNEL — TOUJOURS AVEC FALLBACK try/catch SUR mockData)\n${formatPublicApisSummary(matchedPublicApis)}\n`
+            : "";
 
         const initialUserText = `Projet : "${projectName}" (type : ${isPurePythonRequest ? "python" : template})
 Directive : ${modeHint}
-${designBlueprintBlock ? `\n${designBlueprintBlock}\n` : ""}
+${designSystemBlock ? `\n${designSystemBlock}\n` : ""}${designBlueprintBlock ? `\n${designBlueprintBlock}\n` : ""}${publicApisHint}
 ### FICHIERS DÉJÀ PRÉSENTS DANS /workspace (${existingEntries.length})
 ${existingTree}
 
@@ -851,6 +950,112 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                   });
                   toolEndSummary = `Skill introuvable (${requestedId})`;
                 }
+              } else if (tc.name === "load_design_system") {
+                const dsId = String(tc.arguments.design_system_id || "").trim();
+                const ds = resolveDesignSystemById(dsId);
+                if (ds) {
+                  isDarkTheme = isDarkHex(ds.theme.bg);
+                  const themedCss = buildThemedIndexCss(ds.theme);
+                  const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+                  emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
+                  const mdWr = await stub.writeFile("DESIGN.md", ds.designMd, projectId);
+                  emit("file_write", { path: mdWr.path, content: ds.designMd, action: "create", size: mdWr.size });
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    id: ds.id,
+                    name: ds.name,
+                    inspiredBy: ds.inspiredBy,
+                    themeAppliedToCss: ds.theme,
+                    designMd: ds.designMd,
+                  });
+                  toolEndSummary = `Design System appliqué : ${ds.name}`;
+                } else {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    error: `Design System inconnu '${dsId}'. Disponibles :\n${listDesignSystemsSummary()}`,
+                  });
+                  toolEndSummary = `Design System introuvable (${dsId})`;
+                }
+              } else if (tc.name === "search_media") {
+                if (stockMediaDownloadedCount >= 18) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    error: "Limite atteinte (18 photos stock déjà téléchargées). Réutilise les fichiers ./images/... existants.",
+                  });
+                  toolEndSummary = "Limite médias atteinte (18 max)";
+                } else {
+                  const q = String(tc.arguments.query || "").trim();
+                  const prefix =
+                    String(tc.arguments.prefix || "media")
+                      .toLowerCase()
+                      .replace(/[^a-z0-9-_]+/g, "-")
+                      .replace(/^-+|-+$/g, "")
+                      .slice(0, 28) || "media";
+                  const wantCount = Math.min(6, Math.max(1, Number(tc.arguments.count || 4)), 18 - stockMediaDownloadedCount);
+                  const preferProducts = Boolean(tc.arguments.prefer_products);
+                  emit("status", {
+                    phase: "coding",
+                    message: `Téléchargement de ${wantCount} photos HD vérifiées (« ${q.slice(0, 32)} »)…`,
+                  });
+                  const assets = await fetchStockMediaAssets({
+                    query: q,
+                    count: wantCount,
+                    preferProducts,
+                  });
+                  const saved: Array<{ src: string; alt: string; source: string }> = [];
+                  for (let i = 0; i < assets.length; i++) {
+                    const a = assets[i];
+                    const relFile = `public/images/${prefix}-${i + 1}.${a.ext}`;
+                    try {
+                      await stub.writeBinaryFile(relFile, a.base64, projectId);
+                      stockMediaDownloadedCount++;
+                      saved.push({
+                        src: `./images/${prefix}-${i + 1}.${a.ext}`,
+                        alt: a.title,
+                        source: a.source,
+                      });
+                    } catch {
+                      // skip single write error
+                    }
+                  }
+                  toolOk = saved.length > 0;
+                  toolResultStr = JSON.stringify({
+                    ok: saved.length > 0,
+                    count: saved.length,
+                    images: saved,
+                    usageHint:
+                      saved.length > 0
+                        ? `Utilise directement <img src="${saved[0].src}" alt="..." className="w-full h-full object-cover" />`
+                        : "Aucun résultat pour cette requête. Essaie un mot-clé anglais plus simple ou utilise generate_image().",
+                  });
+                  toolEndSummary =
+                    saved.length > 0
+                      ? `${saved.length} photo(s) HD prêtes (./images/${prefix}-*)`
+                      : "Aucune photo trouvée — réessaie en anglais";
+                }
+              } else if (tc.name === "list_public_apis") {
+                const cat = String(tc.arguments.category || "").toLowerCase().trim();
+                const filtered = cat
+                  ? PUBLIC_APIS_CATALOG.filter(
+                      (a) => a.category.toLowerCase().includes(cat) || a.name.toLowerCase().includes(cat) || a.id.includes(cat)
+                    )
+                  : PUBLIC_APIS_CATALOG;
+                toolResultStr = JSON.stringify({
+                  ok: true,
+                  count: filtered.length,
+                  apis: filtered.map((a) => ({
+                    id: a.id,
+                    category: a.category,
+                    name: a.name,
+                    endpoint: a.endpoint,
+                    description: a.description,
+                    exampleFields: a.exampleFields,
+                  })),
+                  rule: "Toujours encapsuler fetch() dans try/catch avec fallback immédiat sur mockData si hors-ligne.",
+                });
+                toolEndSummary = `${filtered.length} API publique(s) disponible(s)`;
               } else if (tc.name === "set_plan") {
                 const rawSteps: string[] = Array.isArray(tc.arguments.steps)
                   ? tc.arguments.steps.map(String).filter(Boolean).slice(0, 8)
