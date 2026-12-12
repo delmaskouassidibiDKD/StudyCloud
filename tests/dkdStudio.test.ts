@@ -1033,3 +1033,128 @@ test('Phase 5 — formatCrewHandoffContext & composeAgentPrompts transmettent le
   assert.ok(composed.userPrompt.includes('Mode Multi-Agents (Agent 4 — Intégrateur & QA)'));
   assert.ok(composed.userPrompt.includes('PASSATION MULTI-AGENTS'));
 });
+
+test('Phase 6 — computeDepsCacheKey calcule une empreinte SHA-256 déterministe indépendante de l’ordre des clés', async () => {
+  const { computeDepsCacheKey } = await import('../dkd-studio-sandbox/src/phase6Enterprise');
+
+  const pkgA = JSON.stringify({
+    name: 'app-a',
+    dependencies: { react: '^18.3.1', 'lucide-react': '^0.460.0' },
+    devDependencies: { vite: '^5.4.10', typescript: '^5.6.3' },
+  });
+  const pkgB = JSON.stringify({
+    name: 'app-b',
+    scripts: { server: 'node server/index.mjs' },
+    dependencies: { 'lucide-react': '^0.460.0', react: '^18.3.1' },
+    devDependencies: { typescript: '^5.6.3', vite: '^5.4.10' },
+  });
+  const pkgChanged = JSON.stringify({
+    name: 'app-c',
+    dependencies: { react: '^18.3.1', 'lucide-react': '^0.460.0', zod: '^3.23.0' },
+    devDependencies: { vite: '^5.4.10', typescript: '^5.6.3' },
+  });
+
+  const infoA = await computeDepsCacheKey(pkgA);
+  const infoB = await computeDepsCacheKey(pkgB);
+  const infoChanged = await computeDepsCacheKey(pkgChanged);
+
+  assert.ok(infoA && infoB && infoChanged);
+  assert.equal(infoA!.hash, infoB!.hash, 'L’ordre des clés et les scripts ne doivent pas invalider le cache node_modules');
+  assert.match(infoA!.hash, /^[0-9a-f]{24}$/, 'Le hash doit être exactement 24 caractères hexadécimaux');
+  assert.equal(infoA!.cacheKey, `dkd-studio-cache/node_modules-${infoA!.hash}.tar.gz`);
+  assert.equal(infoA!.depsCount, 4);
+  assert.notEqual(infoA!.hash, infoChanged!.hash, 'Ajouter une dépendance doit produire une nouvelle clé de cache');
+
+  assert.equal(await computeDepsCacheKey('not-json'), null);
+  assert.equal(await computeDepsCacheKey(JSON.stringify({ name: 'empty' })), null);
+});
+
+test('Phase 6 — needsFullStackBackend détecte comptes, authentification et SQLite sans faux positifs', async () => {
+  const { needsFullStackBackend } = await import('../dkd-studio-sandbox/src/phase6Enterprise');
+
+  assert.equal(needsFullStackBackend('Crée un SaaS avec création de compte, connexion et base de données SQLite'), true);
+  assert.equal(needsFullStackBackend('Application CRM full-stack avec rôles admin et API REST'), true);
+  assert.equal(needsFullStackBackend('Espace membre avec inscription et mot de passe'), true);
+  assert.equal(needsFullStackBackend('Site vitrine moderne pour un restaurant gastronomique'), false);
+  assert.equal(needsFullStackBackend('Portfolio photographe minimaliste avec galerie'), false);
+  assert.equal(needsFullStackBackend('Script de connexion à une base de données', 'Mon Script', 'python'), false);
+});
+
+test('Phase 6 — getFullStackSqliteBackendFiles génère un mini-backend Node 24 SQLite sécurisé et syntaxiquement valide', async () => {
+  const { getFullStackSqliteBackendFiles } = await import('../dkd-studio-sandbox/src/phase6Enterprise');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+
+  const files = getFullStackSqliteBackendFiles('StudyCloud CRM');
+  assert.deepEqual(
+    Object.keys(files).sort(),
+    ['server/auth.mjs', 'server/db.mjs', 'server/index.mjs', 'src/lib/apiClient.ts']
+  );
+
+  // Vérifications de sécurité structurelles
+  assert.ok(files['server/db.mjs'].includes('node:sqlite'), 'Doit utiliser node:sqlite natif sans compilation C++');
+  assert.ok(files['server/db.mjs'].includes('startsWith(WORKSPACE_DIR + path.sep)'), 'DB_PATH doit rester confiné au workspace');
+  assert.ok(files['server/auth.mjs'].includes('crypto.scryptSync'), 'Les mots de passe doivent être hachés avec scrypt');
+  assert.ok(files['server/auth.mjs'].includes('crypto.timingSafeEqual'), 'La vérification doit utiliser timingSafeEqual');
+  assert.ok(files['server/auth.mjs'].includes('createHash("sha256")'), 'Les jetons de session doivent être hachés en base');
+  assert.ok(files['server/index.mjs'].includes('X-Content-Type-Options'), 'Les réponses JSON doivent inclure nosniff');
+  assert.ok(files['server/index.mjs'].includes('user.role !== "admin"'), 'Les modifications doivent contrôler la propriété');
+  const apiClientCodeOnly = files['src/lib/apiClient.ts'].replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  assert.ok(!apiClientCodeOnly.includes('localStorage'), 'Le jeton Bearer ne doit jamais être écrit dans localStorage');
+  assert.ok(!apiClientCodeOnly.includes('sessionStorage'), 'Le jeton Bearer ne doit jamais être écrit dans sessionStorage');
+
+  // Vérification syntaxique réelle par `node --check` sur tous les modules serveur ESM
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dkd-p6-check-'));
+  try {
+    for (const rel of ['server/db.mjs', 'server/auth.mjs', 'server/index.mjs']) {
+      const full = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, files[rel], 'utf8');
+      execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 6 — composeAgentPrompts injecte le contexte backend SQLite uniquement quand hasFullStackBackend est actif', async () => {
+  const { composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+
+  const withBackend = composeAgentPrompts({
+    projectName: 'CRM Équipe',
+    template: 'web-react',
+    prompt: 'Crée un CRM avec comptes utilisateurs et base SQLite',
+    mode: 'agent',
+    isPurePython: false,
+    hasFullStackBackend: true,
+    designSystem: null,
+    existingEntries: [{ path: 'server/index.mjs', size: 8000 }],
+    matchedPublicApis: [],
+  });
+
+  assert.ok(
+    withBackend.userPrompt.includes('BACKEND FULL-STACK API REST + SQLITE DÉJÀ ACTIF'),
+    'Le contexte backend SQLite doit être injecté quand hasFullStackBackend est vrai'
+  );
+  assert.ok(withBackend.userPrompt.includes('@/lib/apiClient'));
+
+  const withoutBackend = composeAgentPrompts({
+    projectName: 'Vitrine Café',
+    template: 'web-react',
+    prompt: 'Crée un site vitrine pour un torréfacteur',
+    mode: 'agent',
+    isPurePython: false,
+    hasFullStackBackend: false,
+    designSystem: null,
+    existingEntries: [],
+    matchedPublicApis: [],
+  });
+
+  assert.ok(
+    !withoutBackend.userPrompt.includes('BACKEND FULL-STACK API REST + SQLITE DÉJÀ ACTIF'),
+    'Une app vitrine ne doit pas recevoir les instructions SQLite'
+  );
+});
+

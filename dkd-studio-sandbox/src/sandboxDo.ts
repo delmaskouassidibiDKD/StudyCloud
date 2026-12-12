@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Env } from "./types";
 import { getGoldenReactTemplateFiles } from "./goldenTemplate";
 import { buildUserWorkspaceR2Keys } from "./storageStore";
+import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Enterprise";
 
 const WORKSPACE_ROOT = "/workspace";
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'inactivité avant mise en veille (zéro coupure en cours de session)
@@ -78,6 +79,7 @@ function base64ToUint8(b64: string): Uint8Array {
 export class ProjectSandbox extends DurableObject<Env> {
   private devServerPort: number | null = null;
   private devServerCommand: string | null = null;
+  private apiServerPort: number | null = null;
   private currentProjectId: string | null = null;
   private ownerUserId: string | null = null;
   private workspaceInitialized = false;
@@ -162,7 +164,8 @@ export class ProjectSandbox extends DurableObject<Env> {
       clean.startsWith("node_modules/") ||
       clean.startsWith(".git/") ||
       clean.startsWith("dist/") ||
-      clean.startsWith(".vite/")
+      clean.startsWith(".vite/") ||
+      /\.(?:sqlite|sqlite3|sqlite-wal|sqlite-shm|db|db-wal|db-shm)$/i.test(clean)
     );
   }
 
@@ -294,6 +297,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       });
       this.workspaceInitialized = false;
       this.devServerPort = null;
+      this.apiServerPort = null;
       coldStarted = true;
     }
 
@@ -754,32 +758,203 @@ export class ProjectSandbox extends DurableObject<Env> {
   }
 
   /**
-   * Retourne les 50 dernières lignes de logs du serveur de développement (`/tmp/dkd-dev.log`).
+   * Retourne les 50 dernières lignes de logs du serveur de développement (`/tmp/dkd-dev.log`)
+   * et du mini-backend API SQLite (`/tmp/dkd-api.log`) si actif.
    */
   async getServerLogs(projectId?: string): Promise<string> {
-    const res = await this.execCommand("cat /tmp/dkd-dev.log 2>/dev/null | tail -n 50", projectId, 6000);
+    const res = await this.execCommand(
+      `cat /tmp/dkd-dev.log 2>/dev/null | tail -n 45; if [ -f /tmp/dkd-api.log ]; then echo "--- API SQLite ---"; cat /tmp/dkd-api.log 2>/dev/null | tail -n 30; fi`,
+      projectId,
+      6000
+    );
     return (res.stdout || res.stderr || "").trim();
   }
 
   /**
+   * Phase 6 — Démarrage ultra-rapide (< 2s) de `node_modules` :
+   *  1. Si déjà présent dans `/workspace/node_modules` -> 0 ms.
+   *  2. Si image conteneur pré-cuite (`/opt/dkd-base/node_modules` + même hash) -> copie instantanée (< 0,2s).
+   *  3. Sinon, vérifie le cache R2 chaud (`dkd-studio-cache/node_modules-<hash>.tar.gz`) et décompresse en flux (~1,5–2,5s).
+   *  4. Uniquement lors du 1er cache-miss absolu : exécute `npm install`, puis publie le tarball dans R2 pour tous les projets suivants.
+   */
+  async ensureNodeModulesFast(projectId: string): Promise<{
+    ok: boolean;
+    source: "existing" | "image-prebaked" | "r2-cache" | "npm-install";
+    durationMs: number;
+    log: string;
+    cacheSaved?: boolean;
+  }> {
+    const started = Date.now();
+    const nmCheck = await this.execCommand(
+      `[ -d /workspace/node_modules ] && [ -n "$(ls -A /workspace/node_modules 2>/dev/null)" ] && echo YES || echo NO`,
+      projectId,
+      8_000
+    );
+    if (nmCheck.stdout.includes("YES")) {
+      return { ok: true, source: "existing", durationMs: Date.now() - started, log: "" };
+    }
+
+    const pkg = await this.readFile("package.json", projectId);
+    if (!pkg.exists) {
+      return { ok: true, source: "existing", durationMs: Date.now() - started, log: "" };
+    }
+
+    const depsInfo = await computeDepsCacheKey(pkg.content);
+
+    // Voie 1 : Image conteneur pré-cuite (`/opt/dkd-base/node_modules`)
+    if (depsInfo) {
+      const prebaked = await this.execCommand(
+        `if [ -d /opt/dkd-base/node_modules ] && [ -f /opt/dkd-base/deps-hash.txt ] && [ "$(cat /opt/dkd-base/deps-hash.txt)" = "${depsInfo.hash}" ]; then cp -a /opt/dkd-base/node_modules /workspace/node_modules && echo PREBAKED_OK; fi`,
+        projectId,
+        15_000
+      );
+      if (prebaked.stdout.includes("PREBAKED_OK")) {
+        const ms = Date.now() - started;
+        return {
+          ok: true,
+          source: "image-prebaked",
+          durationMs: ms,
+          log: `[Boot Rapide] node_modules restauré depuis l'image conteneur pré-installée (${(ms / 1000).toFixed(2)}s).`,
+        };
+      }
+    }
+
+    // Voie 2 : Cache R2 chaud (`dkd-studio-cache/node_modules-<hash>.tar.gz`) en streaming direct
+    if (depsInfo && this.env.BUCKET) {
+      try {
+        const cachedObj = await this.env.BUCKET.get(depsInfo.cacheKey);
+        if (cachedObj && cachedObj.body) {
+          const container = await this.ensureContainerReady(projectId);
+          const proc = await container.exec(["tar", "-xzf", "-", "-C", WORKSPACE_ROOT], {
+            cwd: WORKSPACE_ROOT,
+            stdin: "pipe",
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          if (proc.stdin) {
+            await cachedObj.body.pipeTo(proc.stdin);
+          }
+          const out = await proc.output();
+          if (out.exitCode === 0) {
+            const verify = await this.execCommand("[ -d /workspace/node_modules ] && echo OK || echo NO", projectId, 6_000);
+            if (verify.stdout.includes("OK")) {
+              const ms = Date.now() - started;
+              return {
+                ok: true,
+                source: "r2-cache",
+                durationMs: ms,
+                log: `[Boot 2s] node_modules restauré depuis le cache R2 chaud (${depsInfo.depsCount} packages en ${(ms / 1000).toFixed(1)}s).`,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fallback transparent vers npm install
+      }
+    }
+
+    // Voie 3 : Premier `npm install` pour cette signature de dépendances, puis mise en cache R2
+    const inst = await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
+    let cacheSaved = false;
+
+    if (inst.ok && depsInfo && this.env.BUCKET) {
+      try {
+        const pack = await this.execCommand(
+          `tar -czf /tmp/dkd-nm-cache.tar.gz -C /workspace node_modules && stat -c%s /tmp/dkd-nm-cache.tar.gz`,
+          projectId,
+          35_000
+        );
+        const sizeBytes = Number(pack.stdout.trim().split(/\s+/).pop() || 0);
+        if (pack.ok && Number.isFinite(sizeBytes) && sizeBytes > 1024 && sizeBytes <= 45 * 1024 * 1024) {
+          const container = await this.ensureContainerReady(projectId);
+          const catProc = await container.exec(["cat", "/tmp/dkd-nm-cache.tar.gz"], {
+            cwd: WORKSPACE_ROOT,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          if (catProc.stdout) {
+            const fls = new FixedLengthStream(sizeBytes);
+            const pipePromise = catProc.stdout.pipeTo(fls.writable);
+            await this.env.BUCKET.put(depsInfo.cacheKey, fls.readable, {
+              httpMetadata: { contentType: "application/gzip" },
+            });
+            await pipePromise.catch(() => {});
+            await catProc.output().catch(() => {});
+            cacheSaved = true;
+          }
+        }
+      } catch {
+        // Mise en cache non-bloquante
+      } finally {
+        await this.execCommand("rm -f /tmp/dkd-nm-cache.tar.gz", projectId, 5_000).catch(() => {});
+      }
+    }
+
+    const ms = Date.now() - started;
+    const rawLog = (inst.stdout + "\n" + inst.stderr).trim().slice(-1800);
+    const suffix = cacheSaved ? "\n[Boot 2s] Cache R2 node_modules enregistré pour les prochains démarrages." : "";
+    return {
+      ok: inst.ok,
+      source: "npm-install",
+      durationMs: ms,
+      log: `${rawLog}${suffix}`.trim(),
+      cacheSaved,
+    };
+  }
+
+  /**
    * Injecte automatiquement le Template Doré « Zéro Erreur » (Vite + React + TS + Tailwind + UI Kit)
-   * si le projet web est vide, puis installe les dépendances npm une seule fois.
+   * + le mini-backend API REST / SQLite (Phase 6) si demandé, puis restaure `node_modules` en ~2s.
    */
   async bootstrapGoldenWebTemplate(
     projectId: string,
-    projectName: string
-  ): Promise<{ bootstrapped: boolean; installed: boolean; installLog: string; files: Record<string, string> }> {
+    projectName: string,
+    includeFullStackBackend = false
+  ): Promise<{
+    bootstrapped: boolean;
+    installed: boolean;
+    installSource: string;
+    installDurationMs: number;
+    installLog: string;
+    fullStackEnabled: boolean;
+    files: Record<string, string>;
+  }> {
     const existing = await this.listFiles(projectId);
     if (existing.length > 0) {
-      return { bootstrapped: false, installed: false, installLog: "", files: {} };
+      return {
+        bootstrapped: false,
+        installed: false,
+        installSource: "existing",
+        installDurationMs: 0,
+        installLog: "",
+        fullStackEnabled: false,
+        files: {},
+      };
     }
+
     const goldenFiles = getGoldenReactTemplateFiles(projectName);
+    if (includeFullStackBackend) {
+      const backendFiles = getFullStackSqliteBackendFiles(projectName);
+      Object.assign(goldenFiles, backendFiles);
+      try {
+        const pkgObj = JSON.parse(goldenFiles["package.json"]);
+        pkgObj.scripts = {
+          ...(pkgObj.scripts || {}),
+          server: "node server/index.mjs",
+        };
+        goldenFiles["package.json"] = JSON.stringify(pkgObj, null, 2);
+      } catch {}
+    }
+
     await this.hydrateFiles(projectId, goldenFiles, true);
-    const inst = await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
+    const fastInst = await this.ensureNodeModulesFast(projectId);
     return {
       bootstrapped: true,
-      installed: inst.ok,
-      installLog: (inst.stdout + "\n" + inst.stderr).trim().slice(-2000),
+      installed: fastInst.ok,
+      installSource: fastInst.source,
+      installDurationMs: fastInst.durationMs,
+      installLog: fastInst.log,
+      fullStackEnabled: includeFullStackBackend,
       files: goldenFiles,
     };
   }
@@ -951,11 +1126,44 @@ export class ProjectSandbox extends DurableObject<Env> {
     }
 
     if (pkgRes.exists) {
-      // Après un redémarrage à froid du conteneur, réinstaller automatiquement node_modules si absent
-      const nmCheck = await this.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
-      if (!nmCheck.stdout.includes("YES")) {
-        await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
+      // Phase 6 : restauration 2s depuis cache chaud R2 / image pré-cuite si node_modules absent après cold start
+      await this.ensureNodeModulesFast(projectId);
+    }
+
+    // Phase 6 : démarrer automatiquement le mini-backend API REST + SQLite si `server/index.mjs` existe
+    const hasSqliteApi = (await this.readFile("server/index.mjs", projectId)).exists;
+    if (hasSqliteApi) {
+      await this.execCommand(
+        `if [ -f /tmp/dkd-api.pid ]; then kill -9 $(cat /tmp/dkd-api.pid) 2>/dev/null || true; rm -f /tmp/dkd-api.pid; fi; pkill -f "server/index.mjs" 2>/dev/null || true; rm -f /tmp/dkd-api.log`,
+        projectId,
+        8_000
+      ).catch(() => {});
+
+      const apiLaunch = `API_PORT=3001 DB_PATH=/workspace/data/app.sqlite nohup node /workspace/server/index.mjs > /tmp/dkd-api.log 2>&1 < /dev/null & echo $! > /tmp/dkd-api.pid`;
+      const apiProc = await container.exec(["bash", "-lc", apiLaunch], {
+        cwd: WORKSPACE_ROOT,
+        env: { HOME: "/root", API_PORT: "3001", DB_PATH: "/workspace/data/app.sqlite" },
+      });
+      await apiProc.output();
+
+      let apiReady = false;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise((r) => setTimeout(r, 250));
+        try {
+          const apiProbe = await container
+            .getTcpPort(3001)
+            .fetch(new Request("http://127.0.0.1:3001/api/health", { method: "GET" }));
+          if (apiProbe.status >= 200 && apiProbe.status < 500) {
+            apiReady = true;
+            break;
+          }
+        } catch {
+          // wait for SQLite API boot
+        }
       }
+      this.apiServerPort = apiReady ? 3001 : null;
+    } else {
+      this.apiServerPort = null;
     }
 
     // Arrêter proprement un éventuel serveur précédent sur ce port
@@ -993,7 +1201,11 @@ export class ProjectSandbox extends DurableObject<Env> {
       }
     }
 
-    const logCheck = await this.execCommand("cat /tmp/dkd-dev.log 2>/dev/null | tail -n 40", projectId, 6000);
+    const logCheck = await this.execCommand(
+      `cat /tmp/dkd-dev.log 2>/dev/null | tail -n 35; if [ -f /tmp/dkd-api.log ]; then echo "--- API SQLite ---"; cat /tmp/dkd-api.log 2>/dev/null | tail -n 15; fi`,
+      projectId,
+      6000
+    );
 
     if (ready) {
       this.devServerPort = port;
@@ -1033,12 +1245,13 @@ export class ProjectSandbox extends DurableObject<Env> {
 
   async stopDevServer(projectId?: string): Promise<{ ok: boolean }> {
     await this.execCommand(
-      `if [ -f /tmp/dkd-dev.pid ]; then kill -9 $(cat /tmp/dkd-dev.pid) 2>/dev/null || true; rm -f /tmp/dkd-dev.pid; fi; pkill -f "vite --host" 2>/dev/null || true`,
+      `if [ -f /tmp/dkd-dev.pid ]; then kill -9 $(cat /tmp/dkd-dev.pid) 2>/dev/null || true; rm -f /tmp/dkd-dev.pid; fi; if [ -f /tmp/dkd-api.pid ]; then kill -9 $(cat /tmp/dkd-api.pid) 2>/dev/null || true; rm -f /tmp/dkd-api.pid; fi; pkill -f "vite --host" 2>/dev/null || true; pkill -f "server/index.mjs" 2>/dev/null || true`,
       projectId,
       8000
     ).catch(() => {});
     this.devServerPort = null;
     this.devServerCommand = null;
+    this.apiServerPort = null;
     return { ok: true };
   }
 
@@ -1068,14 +1281,11 @@ export class ProjectSandbox extends DurableObject<Env> {
     let outDir = "/workspace";
 
     if (pkg.exists) {
-      // Vérifier si node_modules existe sinon installer
-      const hasNm = await this.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
-      if (!hasNm.stdout.includes("YES")) {
-        const inst = await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
-        buildLog += inst.stdout + "\n" + inst.stderr;
-        if (!inst.ok) {
-          return { ok: false, error: "npm install a échoué.", buildLog, assets: [] };
-        }
+      // Phase 6 : restauration rapide depuis le cache chaud si node_modules absent
+      const fastNm = await this.ensureNodeModulesFast(projectId);
+      if (fastNm.log) buildLog += fastNm.log + "\n";
+      if (!fastNm.ok) {
+        return { ok: false, error: "L'installation des dépendances npm a échoué.", buildLog, assets: [] };
       }
       const buildCmd = pkg.content.includes("vite")
         ? "npx vite build --base=./"
@@ -1168,15 +1378,50 @@ export class ProjectSandbox extends DurableObject<Env> {
       }
     }
 
-    const port = this.devServerPort || 5173;
     const container = this.ctx.container!;
+    const subPath = projectIdMatch?.[2] || "/";
+
+    // Phase 6 — Routage direct des appels API Full-Stack `/preview/<projectId>/api/*` vers le serveur Node 24 + SQLite (port 3001)
+    if (this.apiServerPort && (subPath === "/api" || subPath.startsWith("/api/"))) {
+      const apiUrl = `http://127.0.0.1:${this.apiServerPort}${subPath}${url.search}`;
+      const apiHeaders = new Headers(request.headers);
+      apiHeaders.set("Host", `127.0.0.1:${this.apiServerPort}`);
+      const apiForwarded = new Request(apiUrl, {
+        method: request.method,
+        headers: apiHeaders,
+        body: request.method !== "GET" && request.method !== "HEAD" ? request.body : undefined,
+        redirect: "manual",
+      });
+      try {
+        await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
+        const apiRes = await container.getTcpPort(this.apiServerPort).fetch(apiForwarded);
+        const outApiHeaders = new Headers(apiRes.headers);
+        outApiHeaders.set("X-Content-Type-Options", "nosniff");
+        outApiHeaders.set("Cache-Control", "no-store");
+        return new Response(apiRes.body, {
+          status: apiRes.status,
+          statusText: apiRes.statusText,
+          headers: outApiHeaders,
+        });
+      } catch (apiErr: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: apiErr?.message || "Serveur API SQLite indisponible." }),
+          {
+            status: 503,
+            headers: { "Content-Type": "application/json; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+          }
+        );
+      }
+    }
+
+    const port = this.devServerPort || 5173;
 
     // Pour Vite lancé avec `--base /preview/<projectId>/`, on conserve le chemin complet `/preview/<projectId>/...`
     // Pour un autre serveur (Express / Python / serve), on retire le préfixe `/preview/<projectId>`
     const isVite = Boolean(this.devServerCommand?.includes("--base /preview/"));
     const targetPath = isVite
       ? url.pathname + url.search
-      : (projectIdMatch?.[2] || "/") + url.search;
+      : subPath + url.search;
 
     const targetUrl = `http://127.0.0.1:${port}${targetPath}`;
     const fwdHeaders = new Headers(request.headers);

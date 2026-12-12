@@ -74,6 +74,7 @@ import {
   runPhase5SpecializedCrew,
   shouldRunPhase5Crew,
 } from "./phase5Crew";
+import { getFullStackSqliteBackendFiles, needsFullStackBackend } from "./phase6Enterprise";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -621,18 +622,24 @@ export async function runAutonomousAgentSse(params: {
           template === "python" ||
           (/\bpython\b|\.py\b/i.test(prompt) && !/\b(site|web|react|page|boutique|dashboard|app web|interface)\b/i.test(prompt));
 
+        const isFullStackRequest = !isPurePythonRequest && needsFullStackBackend(prompt, projectName, template);
+
         let existingEntries = await stub.listFiles(projectId);
         let justBootstrapped = false;
         if (existingEntries.length === 0 && !isPurePythonRequest) {
           emit("status", {
             phase: "installing",
-            message: "Préparation du socle Vite + React + Tailwind + Framer Motion + 15 composants shadcn/Magic UI…",
+            message: isFullStackRequest
+              ? "Boot 2s : socle Vite + React + Tailwind + Mini-Backend API REST & SQLite…"
+              : "Boot 2s : socle Vite + React + Tailwind + Framer Motion + 15 composants UI…",
           });
           emit("terminal", {
             stream: "cmd",
-            text: "$ Initialisation du Template Doré (React 18 + Tailwind + Framer Motion + 15 composants shadcn/Magic UI + Recharts) & npm install…",
+            text: isFullStackRequest
+              ? "$ Initialisation Entreprise (Template Doré + Mini-Backend API REST / SQLite Node 24) & restauration rapide node_modules…"
+              : "$ Initialisation du Template Doré (React 18 + Tailwind + Framer Motion + 15 composants shadcn/Magic UI + Recharts) & restauration rapide node_modules…",
           });
-          const boot = await stub.bootstrapGoldenWebTemplate(projectId, projectName);
+          const boot = await stub.bootstrapGoldenWebTemplate(projectId, projectName, isFullStackRequest);
           if (boot.bootstrapped) {
             justBootstrapped = true;
             for (const [fPath, fContent] of Object.entries(boot.files)) {
@@ -644,6 +651,27 @@ export async function runAutonomousAgentSse(params: {
             }
             existingEntries = await stub.listFiles(projectId);
           }
+        }
+
+        // Phase 6 : si l'utilisateur ajoute comptes/base de données à un projet Web EXISTANT, injecter le mini-backend SQLite
+        if (
+          !isPurePythonRequest &&
+          !justBootstrapped &&
+          isFullStackRequest &&
+          existingEntries.length > 0 &&
+          !existingEntries.some((e) => e.path === "server/index.mjs")
+        ) {
+          emit("status", {
+            phase: "installing",
+            message: "Activation du mini-backend API REST + SQLite (comptes & persistance serveur)…",
+          });
+          const backendFiles = getFullStackSqliteBackendFiles(projectName);
+          for (const [fPath, fContent] of Object.entries(backendFiles)) {
+            await stub.writeFile(fPath, fContent, projectId).catch(() => {});
+            recordWrittenFile(fPath, fContent);
+            emit("file_write", { path: fPath, content: fContent, action: "create", size: fContent.length });
+          }
+          existingEntries = await stub.listFiles(projectId);
         }
 
         // Garantir que tout projet Web existant bénéficie aussi des composants UI blindés (anti-crash React),
@@ -820,6 +848,12 @@ export async function runAutonomousAgentSse(params: {
         // Carte compacte des symboles exportés du projet existant (0 appel conteneur, 0 ms)
         const existingSymbolsSummary = isExistingApp ? buildWorkspaceSymbolsMap(authoritativeFiles) : "";
 
+        // Détection du mini-backend Full-Stack SQLite actif dans le workspace
+        const hasFullStackBackend = Boolean(
+          !isPurePythonRequest &&
+            (isFullStackRequest || existingEntries.some((e) => e.path === "server/index.mjs"))
+        );
+
         // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
         const composed = composeAgentPrompts({
           projectName,
@@ -830,6 +864,7 @@ export async function runAutonomousAgentSse(params: {
           isExistingApp,
           existingSymbolsSummary,
           crewHandoffContext,
+          hasFullStackBackend,
           designSystem: matchedDs,
           existingEntries,
           matchedPublicApis,
@@ -2330,13 +2365,14 @@ async function verifyWorkspaceTypecheckAndBuild(
   if (pkg.exists) {
     const nmCheck = await stub.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
     if (!nmCheck.stdout.includes("YES")) {
-      emit("status", { phase: "installing", message: "Installation des packages npm…" });
-      emit("terminal", { stream: "cmd", text: "$ npm install --no-audit --no-fund" });
-      const inst = await stub.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
-      if (inst.stdout.trim()) emit("terminal", { stream: "stdout", text: inst.stdout });
-      if (inst.stderr.trim()) emit("terminal", { stream: "stderr", text: inst.stderr });
-      if (!inst.ok) {
-        return { ok: false, exitCode: inst.exitCode, output: `${inst.stdout}\n${inst.stderr}` };
+      emit("status", { phase: "installing", message: "Restauration rapide des packages npm…" });
+      emit("terminal", { stream: "cmd", text: "$ Restauration rapide node_modules (cache chaud / npm install)…" });
+      const fastInst = await stub.ensureNodeModulesFast(projectId);
+      if (fastInst.log.trim()) {
+        emit("terminal", { stream: fastInst.ok ? "stdout" : "stderr", text: fastInst.log });
+      }
+      if (!fastInst.ok) {
+        return { ok: false, exitCode: 1, output: fastInst.log };
       }
     }
 

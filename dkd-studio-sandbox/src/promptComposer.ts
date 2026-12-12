@@ -20,6 +20,7 @@
 import { DesignSystemPreset } from "./designSystems";
 import { PREINSTALLED_COMPONENTS_CATALOG } from "./goldenTemplate";
 import { PublicApiEntry, formatPublicApisSummary } from "./publicApis";
+import { buildFullStackBackendPromptContext } from "./phase6Enterprise";
 
 export interface WorkspaceFileSummaryItem {
   path: string;
@@ -154,6 +155,7 @@ export function composeAgentPrompts(params: {
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
   crewHandoffContext?: string;
+  hasFullStackBackend?: boolean;
   designSystem: DesignSystemPreset | null;
   existingEntries: WorkspaceFileSummaryItem[];
   matchedPublicApis: PublicApiEntry[];
@@ -167,6 +169,7 @@ export function composeAgentPrompts(params: {
     isExistingApp = false,
     existingSymbolsSummary = "",
     crewHandoffContext = "",
+    hasFullStackBackend = false,
     designSystem,
     existingEntries,
     matchedPublicApis,
@@ -245,6 +248,8 @@ ${pipelineSection}
 
   const crewSection = crewHandoffContext.trim() ? `\n${crewHandoffContext.trim()}\n` : "";
 
+  const backendSection = hasFullStackBackend ? `\n${buildFullStackBackendPromptContext()}\n` : "";
+
   const apiSection =
     matchedPublicApis.length > 0
       ? `\n## API LIVE GRATUITE DISPONIBLE (OPTIONNEL — TOUJOURS try/catch AVEC FALLBACK mockData)\n${formatPublicApisSummary(matchedPublicApis)}\n`
@@ -252,7 +257,7 @@ ${pipelineSection}
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${symbolsSection}${crewSection}${apiSection}
+${dsSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 
