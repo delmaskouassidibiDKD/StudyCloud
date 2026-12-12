@@ -1,8 +1,56 @@
 import { Env, StudioModelConfig } from "./types";
+import { normalizeAnthropicMessages, parseToolArgumentsWithTruncationCheck } from "./phase1Guards";
 
 const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 const DASHBOARD_CONFIG_URL =
   "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config";
+const LLM_CALL_TIMEOUT_MS = 85_000;
+
+async function fetchWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs = LLM_CALL_TIMEOUT_MS,
+  maxRetries = 2
+): Promise<Response> {
+  let lastErr: any = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      // Réessayer uniquement sur erreurs transitoires (rate-limit / passerelle)
+      if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
+        const delayMs = 1200 * (attempt + 1);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      return res;
+    } catch (err: any) {
+      lastErr = err;
+      if (attempt < maxRetries) {
+        const delayMs = 1200 * (attempt + 1);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+    }
+  }
+  throw lastErr || new Error("Délai dépassé lors de l'appel au modèle IA.");
+}
+
+async function runWithTimeout<T>(promise: Promise<T>, timeoutMs = LLM_CALL_TIMEOUT_MS, label = "Workers AI"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout ${label} (${Math.round(timeoutMs / 1000)}s)`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export const WORKERS_AI_MODELS = {
   REASONING_CODE: "@cf/openai/gpt-oss-120b",
@@ -22,6 +70,8 @@ export interface AgentToolCall {
   id: string;
   name: string;
   arguments: Record<string, any>;
+  truncated?: boolean;
+  parseError?: string | null;
 }
 
 export interface LlmTurnMessage {
@@ -514,21 +564,29 @@ function parseWorkersAiEnvelope(aiRes: any): {
   const toolCalls: AgentToolCall[] = [];
   const textParts: string[] = [];
 
-  const pushRawTc = (tc: any, idx: number) => {
+  const pushRawTc = (tc: any, idx: number, finishReason?: string | null) => {
     const name = String(tc?.function?.name || tc?.name || "").trim();
     if (!name) return;
+    const parsed = parseToolArgumentsWithTruncationCheck(
+      tc?.function?.arguments ?? tc?.arguments ?? tc?.input ?? {},
+      finishReason
+    );
     toolCalls.push({
       id: String(tc?.id || tc?.call_id || `tc_ai_${Date.now()}_${idx}`),
       name,
-      arguments: safeParseJsonArgs(tc?.function?.arguments ?? tc?.arguments ?? tc?.input ?? {}),
+      arguments: parsed.args,
+      ...(parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
     });
   };
+
+  const finishReason: string | null =
+    aiRes?.choices?.[0]?.finish_reason || aiRes?.stop_reason || null;
 
   // Format A : OpenAI Responses API (`output: [...]`, ex: @cf/openai/gpt-oss-120b)
   if (Array.isArray(aiRes?.output)) {
     for (const item of aiRes.output) {
       if (item?.type === "function_call" && item?.name) {
-        pushRawTc(item, toolCalls.length);
+        pushRawTc(item, toolCalls.length, finishReason);
       } else if (item?.type === "message" && Array.isArray(item.content)) {
         for (const part of item.content) {
           if ((part?.type === "output_text" || part?.type === "text") && typeof part?.text === "string") {
@@ -549,7 +607,7 @@ function parseWorkersAiEnvelope(aiRes: any): {
       textParts.push(choiceMsg.content);
     }
     if (Array.isArray(choiceMsg.tool_calls)) {
-      choiceMsg.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+      choiceMsg.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i, finishReason));
     }
   }
 
@@ -559,7 +617,7 @@ function parseWorkersAiEnvelope(aiRes: any): {
       textParts.push(aiRes.response.content);
     }
     if (Array.isArray(aiRes.response.tool_calls)) {
-      aiRes.response.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+      aiRes.response.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i, finishReason));
     }
   } else if (typeof aiRes?.response === "string" && aiRes.response.trim()) {
     textParts.push(aiRes.response);
@@ -567,7 +625,7 @@ function parseWorkersAiEnvelope(aiRes: any): {
 
   // Format D : `tool_calls` à la racine
   if (toolCalls.length === 0 && Array.isArray(aiRes?.tool_calls)) {
-    aiRes.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+    aiRes.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i, finishReason));
   }
 
   const promptTokens = Number(aiRes?.usage?.prompt_tokens || aiRes?.usage?.input_tokens || 0);
@@ -593,45 +651,12 @@ async function callAnthropicMessages(params: {
     .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
     .join("\n\n");
 
-  const anthMessages: any[] = [];
-  for (const m of messages) {
-    if (m.role === "system") continue;
-    if (m.role === "tool") {
-      anthMessages.push({
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: m.tool_call_id || "tool_0",
-            content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-          },
-        ],
-      });
-    } else if (m.role === "assistant" && m.tool_calls && m.tool_calls.length > 0) {
-      const blocks: any[] = [];
-      if (typeof m.content === "string" && m.content.trim()) {
-        blocks.push({ type: "text", text: m.content });
-      }
-      for (const tc of m.tool_calls) {
-        blocks.push({
-          type: "tool_use",
-          id: tc.id,
-          name: tc.function.name,
-          input: safeParseJsonArgs(tc.function.arguments),
-        });
-      }
-      anthMessages.push({ role: "assistant", content: blocks });
-    } else {
-      anthMessages.push({
-        role: m.role === "assistant" ? "assistant" : "user",
-        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-      });
-    }
-  }
+  // Fusion stricte des `tool_result` consécutifs dans un seul message `user` (évite HTTP 400 Anthropic)
+  const anthMessages = normalizeAnthropicMessages(messages, safeParseJsonArgs);
 
   const anthBody: Record<string, any> = {
     model: model.modelId,
-    max_tokens: Math.min(model.outputLimit || 8192, 16384),
+    max_tokens: Math.min(model.outputLimit || 16384, 16384),
     temperature,
     system: systemText,
     messages: anthMessages,
@@ -644,7 +669,7 @@ async function callAnthropicMessages(params: {
     }));
   }
 
-  const res = await fetch(model.apiUrl, {
+  const res = await fetchWithTimeoutAndRetry(model.apiUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -659,16 +684,19 @@ async function callAnthropicMessages(params: {
     throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 200)}`);
   }
   const data: any = await res.json();
+  const hitMaxTokens = data?.stop_reason === "max_tokens";
   const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
   const textParts: string[] = [];
   const toolCalls: AgentToolCall[] = [];
   for (const b of blocks) {
     if (b.type === "text" && b.text) textParts.push(b.text);
     if (b.type === "tool_use" && b.name) {
+      const parsed = parseToolArgumentsWithTruncationCheck(b.input, data?.stop_reason);
       toolCalls.push({
         id: b.id || `tc_${Date.now()}_${toolCalls.length}`,
         name: b.name,
-        arguments: safeParseJsonArgs(b.input),
+        arguments: parsed.args,
+        ...(hitMaxTokens || parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
       });
     }
   }
@@ -769,7 +797,7 @@ export async function runLlmAgentTurn(params: {
               parameters: t.parameters,
             }));
           }
-          aiRes = await env.AI.run(model.modelId, respPayload);
+          aiRes = await runWithTimeout(env.AI.run(model.modelId, respPayload), LLM_CALL_TIMEOUT_MS, model.modelId);
         } else {
           // Normaliser les messages multi-tours pour les templates Workers AI (Gemma 4 / GLM 4.7 / Llama)
           const normalizedMessages = payloadMessages.map((m) => {
@@ -790,7 +818,7 @@ export async function runLlmAgentTurn(params: {
             cfPayload.tools = openAiTools;
           }
           try {
-            aiRes = await env.AI.run(model.modelId, cfPayload);
+            aiRes = await runWithTimeout(env.AI.run(model.modelId, cfPayload), LLM_CALL_TIMEOUT_MS, model.modelId);
           } catch (nativeErr: any) {
             // Si le template Jinja d'un modèle Workers AI rejette `role: "tool"` / `tool_calls`,
             // réessayer immédiatement avec un historique aplati propre en assistant/user.
@@ -817,10 +845,14 @@ export async function runLlmAgentTurn(params: {
                 content: m.content ?? "",
               };
             });
-            aiRes = await env.AI.run(model.modelId, {
-              ...cfPayload,
-              messages: flatMessages,
-            });
+            aiRes = await runWithTimeout(
+              env.AI.run(model.modelId, {
+                ...cfPayload,
+                messages: flatMessages,
+              }),
+              LLM_CALL_TIMEOUT_MS,
+              model.modelId
+            );
           }
         }
 
@@ -864,14 +896,14 @@ export async function runLlmAgentTurn(params: {
         model: model.modelId,
         messages: payloadMessages,
         temperature,
-        max_tokens: Math.min(model.outputLimit || 8192, 16384),
+        max_tokens: Math.min(model.outputLimit || 16384, 16384),
       };
       if (openAiTools.length > 0) {
         restPayload.tools = openAiTools;
         restPayload.tool_choice = "auto";
       }
 
-      const res = await fetch(model.apiUrl, {
+      const res = await fetchWithTimeoutAndRetry(model.apiUrl, {
         method: "POST",
         headers,
         body: JSON.stringify(restPayload),
@@ -884,16 +916,25 @@ export async function runLlmAgentTurn(params: {
       }
 
       const data: any = await res.json().catch(() => null);
-      const msg = data?.choices?.[0]?.message || {};
+      const choice = data?.choices?.[0] || {};
+      const finishReason: string | null = choice?.finish_reason || null;
+      const msg = choice?.message || {};
       const rawText = typeof msg.content === "string" ? msg.content.trim() : String(data?.result?.response || "").trim();
       const rawToolCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
 
       let toolCalls: AgentToolCall[] = rawToolCalls
-        .map((tc: any, i: number) => ({
-          id: String(tc.id || `tc_${Date.now()}_${i}`),
-          name: String(tc.function?.name || tc.name || "").trim(),
-          arguments: safeParseJsonArgs(tc.function?.arguments ?? tc.arguments),
-        }))
+        .map((tc: any, i: number) => {
+          const parsed = parseToolArgumentsWithTruncationCheck(
+            tc.function?.arguments ?? tc.arguments,
+            finishReason
+          );
+          return {
+            id: String(tc.id || `tc_${Date.now()}_${i}`),
+            name: String(tc.function?.name || tc.name || "").trim(),
+            arguments: parsed.args,
+            ...(parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
+          };
+        })
         .filter((tc) => Boolean(tc.name));
 
       let finalText = rawText;

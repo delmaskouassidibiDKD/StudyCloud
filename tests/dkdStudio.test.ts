@@ -289,3 +289,399 @@ test('computeDkdStudioStorageUsage: comptabilise 100 % des octets R2 (projets, c
   assert.equal(usage.totalBytes, usage.r2Bytes + usage.d1EstimatedBytes);
 });
 
+test('Phase 1 — extractPreviewTokenFromReferer autorise uniquement le même origin + même projectId (Safari/Brave/Incognito)', async () => {
+  const { extractPreviewTokenFromReferer } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const origin = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
+
+  assert.equal(
+    extractPreviewTokenFromReferer(`${origin}/preview/proj_123/?pt=12345.abc.sig`, origin, 'proj_123'),
+    '12345.abc.sig',
+    'Doit extraire le jeton d’un Referer same-origin du même projet'
+  );
+  assert.equal(
+    extractPreviewTokenFromReferer('https://evil.example.com/preview/proj_123/?pt=12345.abc.sig', origin, 'proj_123'),
+    '',
+    'Doit rejeter tout Referer cross-origin'
+  );
+  assert.equal(
+    extractPreviewTokenFromReferer(`${origin}/preview/proj_other/?pt=12345.abc.sig`, origin, 'proj_123'),
+    '',
+    'Doit rejeter le Referer d’un autre projet'
+  );
+  assert.equal(extractPreviewTokenFromReferer('not-a-valid-url', origin, 'proj_123'), '');
+});
+
+test('Phase 1 — injectPublishedSiteShims protège localStorage/sessionStorage sous CSP sandbox sans double injection', async () => {
+  const { injectPublishedSiteShims } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const rawHtml = '<!DOCTYPE html><html><head><title>Test</title></head><body><div id="root"></div></body></html>';
+  const patched = injectPublishedSiteShims(rawHtml);
+
+  assert.ok(patched.includes('__dkd_t'), 'Le shim Storage doit être injecté dans <head>');
+  assert.equal(injectPublishedSiteShims(patched), patched, 'Ne doit jamais injecter deux fois le shim');
+
+  // Exécuter le shim dans un environnement où window.localStorage lève SecurityError (comme CSP sandbox)
+  const scriptMatch = patched.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch?.[1], 'Le script du shim doit être extractible');
+  const winObj: any = {};
+  Object.defineProperty(winObj, 'localStorage', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      throw new Error('SecurityError: Failed to read localStorage');
+    },
+  });
+  Object.defineProperty(winObj, 'sessionStorage', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      throw new Error('SecurityError: Failed to read sessionStorage');
+    },
+  });
+  vm.runInNewContext(scriptMatch[1], { window: winObj, Object });
+
+  assert.doesNotThrow(() => {
+    winObj.localStorage.setItem('cart', JSON.stringify([{ id: 1 }]));
+    assert.equal(winObj.localStorage.getItem('cart'), '[{"id":1}]');
+    winObj.localStorage.removeItem('cart');
+    assert.equal(winObj.localStorage.getItem('cart'), null);
+  });
+});
+
+test('Phase 1 — normalizeAnthropicMessages fusionne les tool_result consécutifs en un seul message user (zéro HTTP 400)', async () => {
+  const { normalizeAnthropicMessages } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const openAiHistory: any[] = [
+    { role: 'system', content: 'Tu es Agent Delmas.' },
+    { role: 'user', content: 'Crée un site e-commerce' },
+    {
+      role: 'assistant',
+      content: 'Je planifie et je télécharge les visuels.',
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'set_plan', arguments: '{"title":"Shop","steps":["A"]}' } },
+        { id: 'call_2', type: 'function', function: { name: 'search_media', arguments: '{"query":"shoes","prefix":"shoe"}' } },
+      ],
+    },
+    { role: 'tool', tool_call_id: 'call_1', name: 'set_plan', content: '{"ok":true}' },
+    { role: 'tool', tool_call_id: 'call_2', name: 'search_media', content: '{"ok":true,"images":["./images/shoe-1.jpg"]}' },
+    { role: 'user', content: 'Continue avec App.tsx' },
+  ];
+
+  const anth = normalizeAnthropicMessages(openAiHistory);
+  assert.equal(anth.length, 3, 'Doit produire exactement user -> assistant -> user fusionné');
+  assert.equal(anth[0].role, 'user');
+  assert.equal(anth[1].role, 'assistant');
+  assert.equal(anth[2].role, 'user');
+
+  // Vérifier l'alternance stricte exigée par Anthropic API (aucun rôle consécutif identique)
+  for (let i = 1; i < anth.length; i++) {
+    assert.notEqual(anth[i].role, anth[i - 1].role, 'Les rôles user/assistant doivent strictement alterner');
+  }
+
+  const toolResults = anth[2].content.filter((b: any) => b.type === 'tool_result');
+  assert.equal(toolResults.length, 2, 'Les 2 tool_result doivent être dans le même message user');
+  assert.equal(toolResults[0].tool_use_id, 'call_1');
+  assert.equal(toolResults[1].tool_use_id, 'call_2');
+});
+
+test('Phase 1 — parseToolArgumentsWithTruncationCheck détecte un JSON tronqué par max_tokens', async () => {
+  const { parseToolArgumentsWithTruncationCheck } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const cutOffJson = '{"path":"src/App.tsx","content":"import React from \'react\'; export default function App() { return <div>' + 'a'.repeat(500);
+
+  const res = parseToolArgumentsWithTruncationCheck(cutOffJson, 'length');
+  assert.equal(res.truncated, true, 'Un JSON coupé sous finish_reason=length doit être marqué truncated=true');
+  assert.ok(res.parseError, 'Une erreur de parsing doit être signalée');
+
+  const valid = parseToolArgumentsWithTruncationCheck('{"path":"src/App.tsx","content":"ok"}', 'tool_calls');
+  assert.equal(valid.truncated, false);
+  assert.equal(valid.args.path, 'src/App.tsx');
+});
+
+test('Phase 1 — clé Privée hachée (sha256) + jeton de déverrouillage HMAC + échappement XSS du portail', async () => {
+  const {
+    hashPrivateSiteKey,
+    verifyPrivateSiteKey,
+    createPrivateSiteUnlockToken,
+    verifyPrivateSiteUnlockToken,
+  } = await import('../dkd-studio-sandbox/src/auth');
+  const { renderPrivateSiteGateHtml } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const mockEnv: any = { PREVIEW_SIGNING_SECRET: 'test-private-site-secret-123456' };
+
+  const hashed = await hashPrivateSiteKey('mon-crm', 'Secret2026!');
+  assert.ok(hashed.startsWith('sha256:'), 'La clé privée doit être hachée avant stockage');
+  assert.equal(await verifyPrivateSiteKey('mon-crm', hashed, 'Secret2026!'), true);
+  assert.equal(await verifyPrivateSiteKey('mon-crm', hashed, 'WrongKey'), false);
+  assert.equal(await verifyPrivateSiteKey('autre-slug', hashed, 'Secret2026!'), false, 'Le sel par slug empêche la réutilisation');
+
+  const unlockToken = await createPrivateSiteUnlockToken(mockEnv, 'mon-crm', hashed);
+  assert.equal(await verifyPrivateSiteUnlockToken(mockEnv, 'mon-crm', hashed, unlockToken), true);
+  assert.equal(await verifyPrivateSiteUnlockToken(mockEnv, 'autre-slug', hashed, unlockToken), false);
+
+  const gateHtml = renderPrivateSiteGateHtml('<script>alert(1)</script>', 'mon-crm', true);
+  assert.ok(!gateHtml.includes('<script>alert(1)</script>'), 'Le titre doit être échappé contre les XSS');
+  assert.ok(gateHtml.includes('action="/sites/mon-crm/"'), 'Le formulaire doit cibler /sites/:slug/');
+});
+
+test('Phase 1 — AGENT_TOOLS expose tous les outils attendus par les prompts et handlers (typecheck, search_code, delete_file, get_server_logs)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'dkd-studio-sandbox/src/agentLoop.ts'), 'utf8');
+  const blockMatch = src.match(/export const AGENT_TOOLS:[\s\S]*?\n\];/);
+  assert.ok(blockMatch?.[0], 'Le bloc AGENT_TOOLS doit exister dans agentLoop.ts');
+  const block = blockMatch[0];
+  for (const requiredTool of [
+    'set_plan',
+    'search_media',
+    'generate_image',
+    'list_files',
+    'search_code',
+    'read_file',
+    'write_file',
+    'edit_file',
+    'delete_file',
+    'typecheck',
+    'run_command',
+    'get_server_logs',
+    'start_preview',
+    'inspect_and_test_preview',
+    'load_skill',
+    'finish',
+  ]) {
+    assert.ok(
+      block.includes(`name: "${requiredTool}"`),
+      `L'outil ${requiredTool} doit être déclaré dans AGENT_TOOLS`
+    );
+  }
+});
+
+test('Phase 2 — compactAgentConversationHistory compresse les anciens messages lourds et préserve les 6 derniers', async () => {
+  const { compactAgentConversationHistory } = await import('../dkd-studio-sandbox/src/phase2Optimizer');
+
+  const bigCode = 'export const x = "' + 'A'.repeat(2500) + '";';
+  const recentCode = 'export const recent = "' + 'B'.repeat(1800) + '";';
+  const messages: any[] = [
+    { role: 'system', content: 'Prompt système ' + 'S'.repeat(1500) },
+    { role: 'user', content: 'Crée mon site ' + 'U'.repeat(1200) },
+    // Old messages (will be compacted)
+    {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        {
+          id: 'tc_write_old',
+          type: 'function',
+          function: { name: 'write_file', arguments: JSON.stringify({ path: 'src/App.tsx', content: bigCode }) },
+        },
+      ],
+    },
+    {
+      role: 'tool',
+      name: 'read_file',
+      tool_call_id: 'tc_read_old',
+      content: JSON.stringify({ ok: true, path: 'src/App.tsx', content: bigCode }),
+    },
+    {
+      role: 'tool',
+      name: 'run_command',
+      tool_call_id: 'tc_cmd_old',
+      content: JSON.stringify({ ok: true, exitCode: 0, output: 'line\n'.repeat(300) }),
+    },
+    {
+      role: 'tool',
+      name: 'inspect_and_test_preview',
+      tool_call_id: 'tc_qa_old',
+      content: JSON.stringify({
+        ok: true,
+        hasJsCrash: false,
+        visualScore: 8,
+        brokenImages: [],
+        details: 'D'.repeat(1200),
+      }),
+    },
+    {
+      role: 'tool',
+      name: 'load_skill',
+      tool_call_id: 'tc_skill_old',
+      content: JSON.stringify({ ok: true, skillId: 'saas-dashboard', guide: 'G'.repeat(1600) }),
+    },
+    // Recent 6 messages (must NOT be compacted)
+    {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        {
+          id: 'tc_write_recent',
+          type: 'function',
+          function: { name: 'write_file', arguments: JSON.stringify({ path: 'src/Recent.tsx', content: recentCode }) },
+        },
+      ],
+    },
+    { role: 'tool', name: 'write_file', tool_call_id: 'tc_write_recent', content: '{"ok":true}' },
+    { role: 'assistant', content: 'Étape suivante' },
+    { role: 'user', content: 'Continue' },
+    { role: 'assistant', content: 'Vérification finale' },
+    { role: 'tool', name: 'read_file', tool_call_id: 'tc_recent_read', content: JSON.stringify({ ok: true, path: 'src/Recent.tsx', content: recentCode }) },
+  ];
+
+  const stats = compactAgentConversationHistory(messages, 6);
+  assert.equal(stats.compactedCount, 5, 'Les 5 anciens messages volumineux doivent être compactés');
+  assert.ok(stats.charsSaved > 6000, `Au moins 6000 caractères doivent être économisés (reçu ${stats.charsSaved})`);
+
+  // System & initial user untouched
+  assert.ok(messages[0].content.includes('S'.repeat(1500)), 'Le prompt système ne doit jamais être tronqué');
+  assert.ok(messages[1].content.includes('U'.repeat(1200)), 'Le prompt utilisateur initial ne doit jamais être tronqué');
+
+  // Old messages compacted cleanly
+  assert.ok(messages[2].tool_calls[0].function.arguments.includes('Déjà écrit sur disque'));
+  assert.ok(messages[3].content.includes('Contenu déjà lu'));
+  assert.ok(messages[4].content.includes('"summary"'));
+  assert.ok(messages[5].content.includes('Rapport QA précédent'));
+  assert.ok(messages[6].content.includes('Guide déjà chargé'));
+
+  // Recent 6 messages untouched
+  assert.equal(
+    JSON.parse(messages[7].tool_calls[0].function.arguments).content,
+    recentCode,
+    'Le write_file récent doit rester intact'
+  );
+  assert.equal(
+    JSON.parse(messages[12].content).content,
+    recentCode,
+    'Le read_file récent doit rester intact'
+  );
+});
+
+test('Phase 2 — estimateLiveCreditsSpent & resolveCreditBudgetCap plafonnent les coûts par mode et solde', async () => {
+  const { estimateLiveCreditsSpent, resolveCreditBudgetCap } = await import('../dkd-studio-sandbox/src/phase2Optimizer');
+
+  assert.equal(estimateLiveCreditsSpent(0, 0, 1000), 0);
+  assert.equal(estimateLiveCreditsSpent(4500, 1500, 1000), 6);
+  assert.equal(estimateLiveCreditsSpent(1250, 500, 1000), 1.75);
+
+  assert.equal(resolveCreditBudgetCap('lite', 100), 12, 'Le mode lite doit être plafonné à 12 crédits');
+  assert.equal(resolveCreditBudgetCap('fix', 100), 12, 'Le mode fix doit être plafonné à 12 crédits');
+  assert.equal(resolveCreditBudgetCap('agent', 100), 35, 'Le mode agent doit être plafonné à 35 crédits');
+  assert.equal(resolveCreditBudgetCap('plan', 100), 35, 'Le mode plan doit être plafonné à 35 crédits');
+  assert.equal(resolveCreditBudgetCap('agent', 14.5), 14.5, 'Le plafond ne doit pas dépasser le solde utilisateur');
+  assert.equal(resolveCreditBudgetCap('lite', 0.5), 2, 'Le plancher minimal doit rester à 2 crédits');
+});
+
+test('Phase 2 — runStaticCodeReviewAudit tolère bg-white en avertissement et bloque les vrais défauts', async () => {
+  const { runStaticCodeReviewAudit, isDarkHex } = await import('../dkd-studio-sandbox/src/artDirector');
+
+  assert.equal(isDarkHex('#0B0F19'), true);
+  assert.equal(isDarkHex('#FFFFFF'), false);
+
+  const darkOnlyBgWhite = runStaticCodeReviewAudit(
+    {
+      'src/App.tsx': `import { Button } from './components/ui/Button';
+export default function App() {
+  return <div className="bg-white text-slate-900"><Button onClick={() => console.log('ok')}>Action</Button></div>;
+}`,
+    },
+    true
+  );
+  assert.equal(
+    darkOnlyBgWhite.filter((i) => i.severity === 'error').length,
+    0,
+    'bg-white en thème sombre ne doit plus déclencher une erreur bloquante'
+  );
+  assert.ok(
+    darkOnlyBgWhite.some((i) => i.severity === 'warning' && i.message.includes('bg-white')),
+    'bg-white en thème sombre doit rester signalé en avertissement non-bloquant'
+  );
+
+  const realDefects = runStaticCodeReviewAudit(
+    {
+      'src/App.tsx': `export default function App() {
+  return (
+    <div>
+      <p>Lorem ipsum dolor sit amet</p>
+      <img src="https://via.placeholder.com/400" />
+      <button onClick={() => {}}>Mort</button>
+    </div>
+  );
+}`,
+    },
+    false
+  );
+  const errors = realDefects.filter((i) => i.severity === 'error');
+  assert.equal(errors.length, 3, 'Lorem ipsum, placeholder externe et onClick vide doivent tous être bloquants');
+});
+
+test('Phase 3 — buildWorkspaceSymbolsMap & composeAgentPrompts activent le mode édition chirurgicale sur un projet existant', async () => {
+  const { buildWorkspaceSymbolsMap, composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+
+  const files = {
+    'src/data/mockData.ts': `export interface Product {
+  id: string;
+  name: string;
+  price: number;
+}
+export const INITIAL_PRODUCTS: Product[] = [];`,
+    'src/components/Navbar.tsx': `export function Navbar() { return null; }`,
+    'src/components/ui/Button.tsx': `export function Button() { return null; }`,
+  };
+
+  const symbolsMap = buildWorkspaceSymbolsMap(files);
+  assert.ok(symbolsMap.includes('export interface Product'), 'Les interfaces métier doivent figurer dans la carte des symboles');
+  assert.ok(symbolsMap.includes('INITIAL_PRODUCTS'), 'Les constantes exportées doivent figurer dans la carte');
+  assert.ok(symbolsMap.includes('Navbar'), 'Les composants métier doivent figurer dans la carte');
+  assert.ok(!symbolsMap.includes('src/components/ui/Button.tsx'), 'Les composants UI pré-installés ne doivent pas polluer la carte');
+
+  const iterative = composeAgentPrompts({
+    projectName: 'Ma Boutique',
+    template: 'web-react',
+    prompt: 'Ajoute un bouton WhatsApp en bas à droite',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: true,
+    existingSymbolsSummary: symbolsMap,
+    designSystem: null,
+    existingEntries: [
+      { path: 'src/App.tsx', size: 4200 },
+      { path: 'src/data/mockData.ts', size: 1800 },
+    ],
+    matchedPublicApis: [],
+  });
+
+  assert.ok(
+    iterative.systemPrompt.includes("PROTOCOLE D'ÉDITION CHIRURGICALE"),
+    'Un projet existant doit déclencher le protocole chirurgical au lieu de tout reconstruire'
+  );
+  assert.ok(
+    iterative.userPrompt.includes('CARTE DES EXPORTS EXISTANTS'),
+    'La carte des exports existants doit être injectée dans le prompt utilisateur'
+  );
+  assert.ok(
+    iterative.userPrompt.includes('INITIAL_PRODUCTS'),
+    'Les symboles exportés doivent être visibles dans le prompt'
+  );
+
+  const fresh = composeAgentPrompts({
+    projectName: 'Nouvelle App',
+    template: 'web-react',
+    prompt: 'Crée un site de restaurant gastronomique',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    designSystem: null,
+    existingEntries: [],
+    matchedPublicApis: [],
+  });
+  assert.ok(
+    fresh.systemPrompt.includes('PIPELINE RAPIDE EN 4 ÉTAPES'),
+    'Une nouvelle création doit utiliser le pipeline complet en 4 étapes'
+  );
+});
+
+test('Phase 3 — goldenTemplate src/main.tsx inclut le pont DKD_PREVIEW_CONSOLE pour remonter les erreurs Vite', async () => {
+  const { getGoldenReactTemplateFiles } = await import('../dkd-studio-sandbox/src/goldenTemplate');
+  const tpl = getGoldenReactTemplateFiles('Test App');
+  const mainTsx = tpl['src/main.tsx'] || '';
+  assert.ok(mainTsx.includes('DKD_PREVIEW_CONSOLE'), 'src/main.tsx doit poster DKD_PREVIEW_CONSOLE vers le parent');
+  assert.ok(mainTsx.includes('notifyStudioParentError'), 'src/main.tsx doit utiliser notifyStudioParentError');
+  assert.ok(mainTsx.includes('AppErrorBoundary'), 'src/main.tsx doit garder AppErrorBoundary');
+});
+
+
+
+

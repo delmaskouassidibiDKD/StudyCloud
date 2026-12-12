@@ -599,9 +599,15 @@ export async function handleDkdStudioRoutes(
         .catch(() => {})
     );
 
-    const htmlBody = await obj.text();
+    const rawHtmlBody = await obj.text();
+    const safeStorageShim = `<script>(function(){function mk(){var m=Object.create(null);return{get length(){return Object.keys(m).length;},key:function(i){return Object.keys(m)[i]||null;},getItem:function(k){return Object.prototype.hasOwnProperty.call(m,String(k))?m[String(k)]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m=Object.create(null);}};}['localStorage','sessionStorage'].forEach(function(n){try{var s=window[n];s.setItem('__dkd_t','1');s.removeItem('__dkd_t');}catch(e){try{Object.defineProperty(window,n,{configurable:true,enumerable:true,value:mk()});}catch(_){}}});})();</script>`;
+    const htmlBody = rawHtmlBody.includes('__dkd_t')
+      ? rawHtmlBody
+      : /<head[^>]*>/i.test(rawHtmlBody)
+        ? rawHtmlBody.replace(/<head[^>]*>/i, (m) => `${m}\n  ${safeStorageShim}`)
+        : `${safeStorageShim}\n${rawHtmlBody}`;
     // Isolation XSS maximale : `sandbox` sans `allow-same-origin` place le site dans une origine opaque
-    // (le code publié par un étudiant ne peut jamais lire les cookies/sessions d'api-worker.dkd-technologies.com).
+    // (le shim mémoire empêche tout crash SecurityError sur localStorage/sessionStorage).
     return new Response(htmlBody, {
       status: 200,
       headers: {
@@ -1126,11 +1132,17 @@ export async function handleDkdStudioRoutes(
         .bind(projectRow.published_slug, userId)
         .first()
         .catch(() => null);
-      if (site?.r2_key && bucket) {
-        await bucket.delete(site.r2_key).catch(() => {});
+      if (bucket) {
+        if (site?.r2_key) {
+          await bucket.delete(site.r2_key).catch(() => {});
+        }
+        const safeUser = String(userId).replace(/\.\./g, '_').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'user';
+        // Supprimer l'intégralité des fichiers publiés (HTML + assets Vite JS/CSS/images)
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${safeUser}/${projectRow.published_slug}/`).catch(() => {});
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${userId}/${projectRow.published_slug}/`).catch(() => {});
       }
       await db
-        .prepare(`UPDATE dkd_studio_published_sites SET is_active = 0, updated_at = ? WHERE slug = ? AND user_id = ?`)
+        .prepare(`UPDATE dkd_studio_published_sites SET is_active = 0, size_bytes = 0, updated_at = ? WHERE slug = ? AND user_id = ?`)
         .bind(new Date().toISOString(), projectRow.published_slug, userId)
         .run()
         .catch(() => {});

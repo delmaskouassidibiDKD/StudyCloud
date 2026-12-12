@@ -11,6 +11,8 @@ import {
   Loader2,
   CheckCircle2,
   ShieldCheck,
+  Tablet,
+  RotateCcw,
 } from 'lucide-react';
 import { BlueGlobeIcon, ComputerPhoneIcon, TvMonitorIcon } from './UserOriginalIcons';
 import { STUDIO_DEVICES, StudioDeviceConfig } from './deviceConfigs';
@@ -57,6 +59,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 }) => {
   const [viewportMode, setViewportMode] = useState<ViewportMode>('desktop');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('iphone-16-pro');
+  const [isLandscape, setIsLandscape] = useState(false);
   const [deviceDropdownOpen, setDeviceDropdownOpen] = useState(false);
   const [deviceSearch, setDeviceSearch] = useState('');
   const [zoomPercent, setZoomPercent] = useState<number>(75);
@@ -83,20 +86,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return `${livePreviewUrl}${sep}_r=${refreshNonce}`;
   }, [livePreviewUrl, refreshNonce]);
 
-  const handleOpenInNewTab = () => {
-    if (isPublished && publishedUrl) {
-      window.open(publishedUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (livePreviewUrl) {
-      window.open(livePreviewUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    const blob = new Blob([compiledHtml], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 15_000);
-  };
+  const frameWidth = isLandscape ? selectedDevice.height : selectedDevice.width;
+  const frameHeight = isLandscape ? selectedDevice.width : selectedDevice.height;
+  const externalPreviewHref = (isPublished && publishedUrl) || livePreviewUrl || null;
 
   const displaySlug =
     (projectName || 'mon-projet')
@@ -130,7 +122,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setViewportMode('mobile')}
+            onClick={() => {
+              setViewportMode('tablet');
+              setDeviceDropdownOpen(false);
+              setZoomPercent(65);
+            }}
+            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+              viewportMode === 'tablet'
+                ? 'bg-neutral-700 text-white'
+                : 'text-neutral-400 hover:text-white'
+            }`}
+            title="Vue Tablette"
+          >
+            <Tablet className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewportMode('mobile');
+              setZoomPercent(75);
+            }}
             className={`p-1.5 rounded-md cursor-pointer transition-colors ${
               viewportMode === 'mobile'
                 ? 'bg-neutral-700 text-white'
@@ -182,31 +193,56 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           >
             <RotateCw className={`w-3.5 h-3.5 ${isStartingPreview ? 'animate-spin text-sky-400' : ''}`} />
           </button>
-          <button
-            type="button"
-            onClick={handleOpenInNewTab}
-            className="p-1.5 rounded-lg bg-[#1e1e22] hover:bg-[#27272c] border border-[#2d2d35] text-neutral-300 hover:text-white cursor-pointer"
-            title="Ouvrir dans un nouvel onglet"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+          {externalPreviewHref && (
+            <a
+              href={externalPreviewHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="p-1.5 rounded-lg bg-[#1e1e22] hover:bg-[#27272c] border border-[#2d2d35] text-neutral-300 hover:text-white cursor-pointer inline-flex items-center justify-center"
+              title="Ouvrir dans un nouvel onglet"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
         </div>
       </div>
 
-      {/* Sélecteur d'appareil (en mode mobile) */}
-      {viewportMode === 'mobile' && (
+      {/* Sélecteur d'appareil & orientation (en mode mobile ou tablette) */}
+      {viewportMode !== 'desktop' && (
         <div className="px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 text-xs shrink-0 relative">
-          <div className="relative">
+          <div className="relative flex items-center gap-1.5">
+            {viewportMode === 'mobile' ? (
+              <button
+                type="button"
+                onClick={() => setDeviceDropdownOpen((o) => !o)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-neutral-200 text-[11px] font-medium cursor-pointer"
+              >
+                <span>{selectedDevice.label}</span>
+                <span className="text-neutral-500">
+                  ({frameWidth}×{frameHeight})
+                </span>
+                <ChevronDown className="w-3 h-3 text-neutral-400" />
+              </button>
+            ) : (
+              <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-neutral-200 text-[11px] font-medium">
+                <span>{selectedDevice.label}</span>
+                <span className="text-neutral-500">
+                  ({frameWidth}×{frameHeight})
+                </span>
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => setDeviceDropdownOpen((o) => !o)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-neutral-200 text-[11px] font-medium cursor-pointer"
+              onClick={() => setIsLandscape((l) => !l)}
+              className={`px-2 py-1 rounded-lg border text-[11px] flex items-center gap-1 cursor-pointer transition-colors ${
+                isLandscape
+                  ? 'bg-neutral-700 border-neutral-600 text-white'
+                  : 'bg-[#1e1e22] border-[#2d2d35] text-neutral-400 hover:text-white'
+              }`}
+              title="Basculer Portrait / Paysage"
             >
-              <span>{selectedDevice.label}</span>
-              <span className="text-neutral-500">
-                ({selectedDevice.width}×{selectedDevice.height})
-              </span>
-              <ChevronDown className="w-3 h-3 text-neutral-400" />
+              <RotateCcw className="w-3 h-3" />
+              <span className="hidden sm:inline">{isLandscape ? 'Paysage' : 'Portrait'}</span>
             </button>
 
             {deviceDropdownOpen && (
@@ -365,8 +401,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <div className="p-4 flex items-center justify-center min-h-full">
             <div
               style={{
-                width: `${Math.round((selectedDevice.width * zoomPercent) / 100)}px`,
-                height: `${Math.round((selectedDevice.height * zoomPercent) / 100)}px`,
+                width: `${Math.round((frameWidth * zoomPercent) / 100)}px`,
+                height: `${Math.round((frameHeight * zoomPercent) / 100)}px`,
                 borderRadius: `${Math.round((selectedDevice.radius * zoomPercent) / 100)}px`,
               }}
               className="relative bg-neutral-950 border-[8px] border-[#1f1f23] shadow-2xl overflow-hidden shrink-0"
@@ -377,8 +413,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 title={selectedDevice.label}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
                 style={{
-                  width: `${selectedDevice.width}px`,
-                  height: `${selectedDevice.height}px`,
+                  width: `${frameWidth}px`,
+                  height: `${frameHeight}px`,
                   transform: `scale(${zoomPercent / 100})`,
                   transformOrigin: 'top left',
                 }}

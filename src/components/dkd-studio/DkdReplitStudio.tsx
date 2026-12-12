@@ -202,6 +202,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [pendingDeleteProjectId, setPendingDeleteProjectId] = useState<string | null>(null);
+  const [isDeletingProject, setIsDeletingProject] = useState(false);
 
   // IA, Boucle Agent autonome & Crédits
   const [models, setModels] = useState<StudioModelOption[]>([
@@ -226,6 +228,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const isMountedRef = useRef<boolean>(true);
   const isHydratingRef = useRef<boolean>(false);
   const highestFilesCountRef = useRef<Record<string, number>>({});
+  const autoStartPreviewProjectRef = useRef<string | null>(null);
 
   const notify = useCallback((type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
@@ -329,6 +332,49 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
 
+  // Pont console & erreurs d'exécution en direct depuis l'aperçu (Vite Linux ou srcDoc)
+  useEffect(() => {
+    let lastMsgKey = '';
+    let lastMsgTs = 0;
+
+    let allowedPreviewOrigin: string | null = null;
+    if (livePreviewUrl) {
+      try {
+        allowedPreviewOrigin = new URL(livePreviewUrl).origin;
+      } catch {}
+    }
+
+    const onPreviewMessage = (ev: MessageEvent) => {
+      const payload = ev.data;
+      if (!payload || typeof payload !== 'object' || payload.type !== 'DKD_PREVIEW_CONSOLE') return;
+      const originOk =
+        ev.origin === 'null' ||
+        ev.origin === window.location.origin ||
+        (allowedPreviewOrigin !== null && ev.origin === allowedPreviewOrigin);
+      if (!originOk) return;
+
+      const text = String(payload.text || '').trim();
+      if (!text) return;
+      const rawLevel = String(payload.level || 'log');
+      const level: StudioConsoleEntry['level'] =
+        rawLevel === 'error' ? 'error' : rawLevel === 'warn' ? 'warn' : 'log';
+
+      // Ignorer les erreurs réseau bénignes de WebSocket HMR dans l'aperçu
+      if (level === 'error' && /WebSocket|ERR_CONNECTION_REFUSED|ResizeObserver loop/i.test(text)) return;
+
+      const dedupeKey = `${level}:${text.slice(0, 160)}`;
+      const now = Date.now();
+      if (dedupeKey === lastMsgKey && now - lastMsgTs < 2500) return;
+      lastMsgKey = dedupeKey;
+      lastMsgTs = now;
+
+      pushConsole(level, text.slice(0, 1500), String(payload.source || 'preview'));
+    };
+
+    window.addEventListener('message', onPreviewMessage);
+    return () => window.removeEventListener('message', onPreviewMessage);
+  }, [livePreviewUrl, pushConsole]);
+
   // Rattachement en direct à une création qui tourne en arrière-plan sur le serveur Cloudflare
   const attachToBackgroundJob = useCallback(
     async (
@@ -349,15 +395,34 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }));
         if (!isMountedRef.current) return;
         if (!job) {
-          // Aucun job actif : on peut hydrater le conteneur Linux en toute sécurité
+          // Aucun job actif : on peut hydrater le conteneur Linux et démarrer automatiquement l'aperçu Vite !
           if (isFirst && hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0) {
             hydrateSandboxProject(targetProjectId, hydrateIfIdleFiles)
-              .then((h) => {
+              .then(async (h) => {
                 if (!isMountedRef.current) return;
                 setSandboxOnline(true);
                 if (h.previewUrl) {
                   setLivePreviewUrl(h.previewUrl);
                   setPreviewNonce((n) => n + 1);
+                  return;
+                }
+                const isWebProj =
+                  Boolean(hydrateIfIdleFiles['package.json']) || Boolean(hydrateIfIdleFiles['index.html']);
+                if (isWebProj && autoStartPreviewProjectRef.current !== targetProjectId) {
+                  autoStartPreviewProjectRef.current = targetProjectId;
+                  setIsStartingPreview(true);
+                  try {
+                    const srv = await startSandboxPreview(targetProjectId, hydrateIfIdleFiles);
+                    if (isMountedRef.current && srv.ok && srv.previewUrl) {
+                      setLivePreviewUrl(srv.previewUrl);
+                      setLivePreviewPort(srv.port);
+                      setPreviewNonce((n) => n + 1);
+                    }
+                  } catch {
+                    // L'utilisateur garde le bouton Démarrer manuel en secours
+                  } finally {
+                    if (isMountedRef.current) setIsStartingPreview(false);
+                  }
                 }
               })
               .catch(() => {});
@@ -548,14 +613,33 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       // Si un job arrière-plan est possible, vérifier d'abord le statut serveur AVANT d'hydrater
       // pour ne JAMAIS écraser les fichiers en cours d'écriture dans le conteneur Linux !
       if (opts?.checkBackgroundJob) {
-        attachToBackgroundJob(proj.id, true, autoHydrate ? proj.files : null).catch(() => {});
+        attachToBackgroundJob(proj.id, true, autoHydrate ? safeProj.files : null).catch(() => {});
       } else if (autoHydrate && keys.length > 0) {
-        hydrateSandboxProject(proj.id, proj.files)
-          .then((h) => {
+        hydrateSandboxProject(proj.id, safeProj.files)
+          .then(async (h) => {
+            if (!isMountedRef.current) return;
             setSandboxOnline(true);
             if (h.previewUrl) {
               setLivePreviewUrl(h.previewUrl);
               setPreviewNonce((n) => n + 1);
+              return;
+            }
+            const isWebProj = Boolean(safeProj.files['package.json']) || Boolean(safeProj.files['index.html']);
+            if (isWebProj && autoStartPreviewProjectRef.current !== proj.id) {
+              autoStartPreviewProjectRef.current = proj.id;
+              setIsStartingPreview(true);
+              try {
+                const srv = await startSandboxPreview(proj.id, safeProj.files);
+                if (isMountedRef.current && srv.ok && srv.previewUrl) {
+                  setLivePreviewUrl(srv.previewUrl);
+                  setLivePreviewPort(srv.port);
+                  setPreviewNonce((n) => n + 1);
+                }
+              } catch {
+                // Secours manuel via bouton Démarrer
+              } finally {
+                if (isMountedRef.current) setIsStartingPreview(false);
+              }
             }
           })
           .catch(() => {});
@@ -741,27 +825,36 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     [activeJobs, openProjectIntoWorkspace, notify]
   );
 
-  const handleDeleteProject = useCallback(
-    async (projectId: string) => {
-      if (!window.confirm('Supprimer définitivement cette application et son site publié éventuel ?')) return;
-      try {
-        await deleteStudioProject(projectId);
-        clearLocalProjectBackup(projectId);
-        delete highestFilesCountRef.current[projectId];
-        setProjectsList((prev) => prev.filter((p) => p.id !== projectId));
-        setActiveJobs((prev) => prev.filter((j) => j.projectId !== projectId));
-        if (project?.id === projectId) {
-          setProject(null);
-          saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
-          setScreen('home');
-        }
-        notify('success', 'Application supprimée.');
-      } catch (err: any) {
-        notify('error', err?.message || 'Erreur lors de la suppression.');
+  const handleDeleteProject = useCallback((projectId: string) => {
+    setPendingDeleteProjectId(projectId);
+  }, []);
+
+  const confirmDeleteProject = useCallback(async () => {
+    const projectId = pendingDeleteProjectId;
+    if (!projectId) return;
+    setIsDeletingProject(true);
+    try {
+      await deleteStudioProject(projectId);
+      clearLocalProjectBackup(projectId);
+      delete highestFilesCountRef.current[projectId];
+      if (autoStartPreviewProjectRef.current === projectId) {
+        autoStartPreviewProjectRef.current = null;
       }
-    },
-    [project?.id, notify]
-  );
+      setProjectsList((prev) => prev.filter((p) => p.id !== projectId));
+      setActiveJobs((prev) => prev.filter((j) => j.projectId !== projectId));
+      if (project?.id === projectId) {
+        setProject(null);
+        saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
+        setScreen('home');
+      }
+      setPendingDeleteProjectId(null);
+      notify('success', 'Application supprimée.');
+    } catch (err: any) {
+      notify('error', err?.message || 'Erreur lors de la suppression.');
+    } finally {
+      setIsDeletingProject(false);
+    }
+  }, [pendingDeleteProjectId, project?.id, notify]);
 
   const handleCreateBlankProject = useCallback(
     async (tpl: StudioTemplateId) => {
@@ -978,9 +1071,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             onStatus: (phase, message) => {
               setAgentStatusNote(message);
               updateLive((s) => ({ ...s, phase, statusMessage: message }));
-              if (phase === 'installing' || phase === 'building') {
-                setDesktopRightPanel('terminal');
-              }
             },
             onPlan: (title, steps) => {
               recordedPlanTitle = title;
@@ -1036,17 +1126,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   saveLocalProjectBackup(prev.id, next);
                   return { ...prev, files: next };
                 });
-                // Ouvrir en direct le fichier en cours d'écriture dans l'onglet Code (effet Replit)
+                // Préparer l'onglet fichier sans forcer de saut visuel brutal hors de l'onglet actif
                 setActiveFile(ev.path);
                 setOpenTabs((prev) => (prev.includes(ev.path) ? prev : [...prev.slice(-7), ev.path]));
                 setTypingFile(ev.path);
-                setDesktopRightPanel('code');
               }
             },
             onTerminal: (ev) => {
               if (ev.stream === 'cmd') {
                 pushConsole('cmd', ev.text, 'agent');
-                setDesktopRightPanel('terminal');
               } else if (ev.stream === 'stderr') {
                 pushConsole('error', ev.text, 'linux');
               } else {
@@ -1064,6 +1152,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               if (qa?.ok) {
                 updateLive((s) => ({ ...s, latestQa: qa }));
               }
+            },
+            onCreditsProgress: (ev) => {
+              updateLive((s) => ({
+                ...s,
+                liveCreditsSpent: ev.spent,
+                liveCreditsBudgetCap: ev.budgetCap,
+                currentStep: ev.step,
+                maxSteps: ev.maxSteps,
+              }));
             },
             onDone: (ev) => {
               receivedDone = true;
@@ -1330,10 +1427,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     if (!project) return;
     await persistProjectNow(project);
 
-    if (project.files['package.json'] && opts.accessType === 'public') {
+    if (project.files['package.json']) {
       try {
         pushConsole('cmd', '$ vite build --base=./ (Publication production R2)', 'publish');
-        const pub = await publishSandboxProductionSite(project.id, opts.slug, project.files);
+        const pub = await publishSandboxProductionSite(project.id, opts.slug, project.files, {
+          title: opts.title,
+          accessType: opts.accessType,
+          accessKey: opts.accessKey,
+        });
         if (pub.buildLog) pushConsole('log', pub.buildLog, 'publish');
         setProject((prev) =>
           prev
@@ -1344,13 +1445,23 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 isPublished: true,
                 accessType: opts.accessType,
                 accessKey: opts.accessKey,
-                publishedAt: new Date().toISOString(),
+                publishedAt: pub.publishedAt || new Date().toISOString(),
+                publishHistory: pub.publishHistory || prev.publishHistory,
               }
             : prev
         );
-        notify('success', `Site compilé (${pub.filesPublished} fichiers) et publié en ligne !`);
+        notify(
+          'success',
+          opts.accessType === 'private'
+            ? `Site privé compilé (${pub.filesPublished} fichiers) et protégé par clé !`
+            : `Site compilé (${pub.filesPublished} fichiers) et publié en ligne !`
+        );
         return;
       } catch (e: any) {
+        if (e?.buildLog) pushConsole('error', e.buildLog, 'publish');
+        if (e?.status === 400 || e?.status === 409 || e?.status === 413) {
+          throw e;
+        }
         pushConsole('warn', `Fallback publication : ${e?.message || 'build'}`, 'publish');
       }
     }
@@ -2090,6 +2201,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           publishHistory={project.publishHistory}
           onPublish={handlePublish}
           onUnpublish={handleUnpublish}
+          onFixBuildError={(errText) => {
+            setMobileOverlayPanel(null);
+            invokeAgentOnProject(project, {
+              prompt: `La compilation de production (vite build) a échoué avant publication. Corrige proprement cette erreur puis vérifie avec npm run build :\n\n${errText}`,
+              mode: 'fix',
+              displayPrompt: 'Corriger l’erreur de compilation avant publication',
+            });
+          }}
           onClose={() => setPublishOpen(false)}
         />
       )}
@@ -2118,6 +2237,36 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           }}
           onClose={() => setToolsOpen(false)}
         />
+      )}
+      {pendingDeleteProjectId && (
+        <div className="fixed inset-0 z-[100020] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl p-5 text-neutral-100 space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-bold text-white">Supprimer cette application ?</h3>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Cette action supprime définitivement le code, les médias et son site publié éventuel sur StudyCloud.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingProject}
+                onClick={() => setPendingDeleteProjectId(null)}
+                className="px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingProject}
+                onClick={confirmDeleteProject}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingProject ? 'Suppression…' : 'Supprimer'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

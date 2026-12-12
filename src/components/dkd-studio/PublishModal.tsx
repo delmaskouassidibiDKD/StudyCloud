@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import QRCode from 'qrcode';
 import {
   Check,
   Copy,
@@ -10,8 +11,10 @@ import {
   History,
   Key,
   Loader2,
+  QrCode,
   ShieldCheck,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import { PublishGlobeIcon } from './UserOriginalIcons';
 import { StudioPublishHistoryEntry } from './types';
@@ -33,6 +36,7 @@ interface PublishModalProps {
     accessKey: string;
   }) => Promise<void>;
   onUnpublish: () => Promise<void>;
+  onFixBuildError?: (errText: string) => void;
   onClose: () => void;
 }
 
@@ -58,6 +62,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   publishHistory,
   onPublish,
   onUnpublish,
+  onFixBuildError,
   onClose,
 }) => {
   const [title, setTitle] = useState(projectName || 'Mon Application');
@@ -68,18 +73,44 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [isPublishing, setIsPublishing] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorBuildLog, setErrorBuildLog] = useState<string>('');
   const [copied, setCopied] = useState(false);
+
+  const canKeepExistingPrivateKey = Boolean(
+    isPublished && initialAccessType === 'private' && publishedSlug && slugify(slug) === publishedSlug
+  );
+
+  useEffect(() => {
+    if (!showQr || !publishedUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(publishedUrl, { width: 180, margin: 1, color: { dark: '#111827', light: '#FFFFFF' } })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showQr, publishedUrl]);
 
   const handlePublishClick = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorBuildLog('');
     const cleanSlug = slugify(slug);
     if (cleanSlug.length < 3) {
       setErrorMsg('Le nom de lien doit contenir au moins 3 caractères.');
       return;
     }
-    if (accessType === 'private' && accessKey.trim().length < 3) {
+    if (accessType === 'private' && accessKey.trim().length < 3 && !(canKeepExistingPrivateKey && !accessKey.trim())) {
       setErrorMsg('Définissez une clé d’accès d’au moins 3 caractères.');
       return;
     }
@@ -94,6 +125,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erreur lors de la publication.');
+      setErrorBuildLog(String(err?.buildLog || ''));
     } finally {
       setIsPublishing(false);
     }
@@ -175,6 +207,17 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 <span className="flex-1 text-[11px] font-mono truncate text-neutral-200">{publishedUrl}</span>
                 <button
                   type="button"
+                  onClick={() => setShowQr((v) => !v)}
+                  className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 ${
+                    showQr ? 'bg-sky-500/20 text-sky-300' : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
+                  }`}
+                  title="Afficher le QR Code mobile"
+                >
+                  <QrCode className="w-3 h-3" />
+                  QR
+                </button>
+                <button
+                  type="button"
                   onClick={handleCopyUrl}
                   className="px-2 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
                 >
@@ -182,6 +225,21 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                   {copied ? 'Copié' : 'Copier'}
                 </button>
               </div>
+              {showQr && qrDataUrl && (
+                <div className="pt-2 flex items-center gap-3 border-t border-emerald-500/20">
+                  <img
+                    src={qrDataUrl}
+                    alt="QR Code du site publié"
+                    className="w-24 h-24 rounded-lg bg-white p-1 shrink-0"
+                  />
+                  <div className="text-[11px] text-neutral-300 leading-relaxed">
+                    <p className="font-semibold text-white">Tester sur smartphone</p>
+                    <p className="text-neutral-400 mt-0.5">
+                      Scannez ce QR Code avec votre téléphone pour ouvrir directement votre site en ligne.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -281,7 +339,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                       type={showKey ? 'text' : 'password'}
                       value={accessKey}
                       onChange={(e) => setAccessKey(e.target.value)}
-                      placeholder="Clé d'accès..."
+                      placeholder={
+                        canKeepExistingPrivateKey
+                          ? 'Laisser vide pour conserver la clé actuelle…'
+                          : "Clé d'accès..."
+                      }
                       className="w-full rounded-xl bg-[#121214] border border-neutral-700 pl-3 pr-9 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
                     />
                     <button
@@ -301,8 +363,21 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               </div>
 
               {errorMsg && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-xs text-rose-300">
-                  {errorMsg}
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3 py-2.5 text-xs text-rose-300 space-y-2">
+                  <p>{errorMsg}</p>
+                  {onFixBuildError && (errorBuildLog || /compil|build|vite|typescript|tsx/i.test(errorMsg)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onFixBuildError(errorBuildLog ? `${errorMsg}\n${errorBuildLog.slice(-1200)}` : errorMsg);
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-neutral-900 hover:bg-neutral-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Corriger avec Agent Delmas
+                    </button>
+                  )}
                 </div>
               )}
 

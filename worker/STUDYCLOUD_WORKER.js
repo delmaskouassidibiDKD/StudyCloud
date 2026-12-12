@@ -26078,6 +26078,942 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
   return null;
 }
 
+// worker/src/dkdStudioRoutes.ts
+var _studioTablesReady = false;
+async function ensureDkdStudioTables(db) {
+  if (!db || _studioTablesReady) return;
+  try {
+    await db.prepare(`
+        CREATE TABLE IF NOT EXISTS dkd_studio_projects (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT DEFAULT '',
+          template TEXT DEFAULT 'web-react',
+          files_json TEXT NOT NULL DEFAULT '{}',
+          size_bytes INTEGER DEFAULT 0,
+          published_slug TEXT,
+          published_url TEXT,
+          is_published INTEGER DEFAULT 0,
+          access_type TEXT DEFAULT 'public',
+          access_key TEXT DEFAULT '',
+          published_at TEXT,
+          publish_history_json TEXT DEFAULT '[]',
+          chat_history_json TEXT DEFAULT '[]',
+          planner_html TEXT DEFAULT '',
+          r2_workspace_key TEXT DEFAULT '',
+          r2_chat_key TEXT DEFAULT '',
+          r2_planner_key TEXT DEFAULT '',
+          files_count INTEGER DEFAULT 0,
+          r2_bytes INTEGER DEFAULT 0,
+          d1_bytes INTEGER DEFAULT 0,
+          chat_bytes INTEGER DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `).run();
+    const alterCols = [
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_workspace_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_chat_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_planner_key TEXT DEFAULT ''",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN files_count INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN r2_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN d1_bytes INTEGER DEFAULT 0",
+      "ALTER TABLE dkd_studio_projects ADD COLUMN chat_bytes INTEGER DEFAULT 0"
+    ];
+    for (const sql of alterCols) {
+      await db.prepare(sql).run().catch(() => {
+      });
+    }
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_dkd_studio_projects_user ON dkd_studio_projects(user_id, updated_at)`).run().catch(() => {
+    });
+    await db.prepare(`
+        CREATE TABLE IF NOT EXISTS dkd_studio_published_sites (
+          slug TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          logo TEXT DEFAULT '\u{1F680}',
+          r2_key TEXT NOT NULL,
+          size_bytes INTEGER DEFAULT 0,
+          access_type TEXT DEFAULT 'public',
+          access_key TEXT DEFAULT '',
+          is_active INTEGER DEFAULT 1,
+          views_count INTEGER DEFAULT 0,
+          published_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `).run();
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_dkd_studio_sites_user ON dkd_studio_published_sites(user_id)`).run().catch(() => {
+    });
+    await db.prepare(`
+        CREATE TABLE IF NOT EXISTS dkd_studio_users (
+          studio_username TEXT PRIMARY KEY,
+          studycloud_user_id TEXT NOT NULL,
+          display_name TEXT,
+          email TEXT,
+          workspaces_count INTEGER DEFAULT 0,
+          blueprints_count INTEGER DEFAULT 0,
+          outputs_count INTEGER DEFAULT 0,
+          approx_storage_bytes INTEGER DEFAULT 0,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_dkd_studio_users_sc_uid ON dkd_studio_users(studycloud_user_id)`).run().catch(() => {
+    });
+    _studioTablesReady = true;
+  } catch (err) {
+    console.error("[DKD Studio] Erreur init tables D1:", err);
+  }
+}
+function sanitizeSlug(raw) {
+  return String(raw || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-").slice(0, 48);
+}
+function escapeHtml(text) {
+  return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function byteLengthUtf8(str) {
+  return new TextEncoder().encode(str || "").byteLength;
+}
+function constantTimeEqual2(a, b) {
+  const enc = new TextEncoder();
+  const ab = enc.encode(String(a || ""));
+  const bb = enc.encode(String(b || ""));
+  const maxLen = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+function buildWorkspaceR2Keys(userId, projectId) {
+  const safeUser = String(userId || "").replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "user";
+  const safeProj = String(projectId || "").replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "project";
+  const root = `dkd-studio-workspaces/${safeUser}/${safeProj}`;
+  return {
+    rootPrefix: `${root}/`,
+    workspaceKey: `${root}/files.json`,
+    chatKey: `${root}/chat.json`,
+    plannerKey: `${root}/planner.html`,
+    binariesPrefix: `${root}/binaries/`
+  };
+}
+async function measureR2PrefixBytes(bucket, prefix) {
+  if (!bucket || !prefix) return { count: 0, bytes: 0 };
+  let count = 0;
+  let bytes = 0;
+  let cursor;
+  try {
+    do {
+      const listed = await bucket.list({ prefix, cursor, limit: 500 });
+      for (const obj of listed.objects || []) {
+        count++;
+        bytes += Number(obj.size || 0);
+      }
+      cursor = listed.truncated ? listed.cursor : void 0;
+    } while (cursor);
+  } catch {
+  }
+  return { count, bytes };
+}
+async function deleteR2Prefix(bucket, prefix) {
+  if (!bucket || !prefix) return;
+  let cursor;
+  try {
+    do {
+      const listed = await bucket.list({ prefix, cursor, limit: 500 });
+      const keys = (listed.objects || []).map((o) => o.key).filter(Boolean);
+      if (keys.length > 0) {
+        await bucket.delete(keys).catch(() => {
+        });
+      }
+      cursor = listed.truncated ? listed.cursor : void 0;
+    } while (cursor);
+  } catch {
+  }
+}
+async function loadProjectFilesFromR2OrD1(bucket, row) {
+  if (!row) return {};
+  if (bucket && row.r2_workspace_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_workspace_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {
+    }
+  }
+  try {
+    const parsed = JSON.parse(row.files_json || "{}");
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch {
+  }
+  return {};
+}
+async function loadProjectChatFromR2OrD1(bucket, row) {
+  if (!row) return [];
+  if (bucket && row.r2_chat_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_chat_key));
+      if (obj) {
+        const parsed = JSON.parse(await obj.text());
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+    }
+  }
+  try {
+    const parsed = JSON.parse(row.chat_history_json || "[]");
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+  }
+  return [];
+}
+async function loadProjectPlannerFromR2OrD1(bucket, row) {
+  if (!row) return "";
+  if (bucket && row.r2_planner_key) {
+    try {
+      const obj = await bucket.get(String(row.r2_planner_key));
+      if (obj) return await obj.text();
+    } catch {
+    }
+  }
+  return String(row.planner_html || "");
+}
+async function computeDkdStudioStorageUsage(db, userId, rawEnv) {
+  const empty = {
+    r2FilesCount: 0,
+    r2Bytes: 0,
+    d1RowsCount: 0,
+    d1TextBytes: 0,
+    d1EstimatedBytes: 0,
+    projectsCount: 0,
+    publishedSitesCount: 0,
+    agentJobsCount: 0,
+    chatBytes: 0,
+    workspacesR2Bytes: 0,
+    publishedSitesR2Bytes: 0,
+    totalBytes: 0
+  };
+  if (!db || !userId) return empty;
+  try {
+    const [projAgg, siteAgg, jobAgg] = await Promise.all([
+      db.prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(r2_bytes, 0)), 0) AS r2Bytes,
+            COALESCE(SUM(COALESCE(chat_bytes, 0)), 0) AS chatBytes,
+            COALESCE(SUM(COALESCE(files_count, 0)), 0) AS filesCount,
+            COALESCE(SUM(
+              CASE
+                WHEN COALESCE(r2_workspace_key, '') != '' THEN COALESCE(d1_bytes, 256)
+                ELSE LENGTH(COALESCE(files_json, '')) + LENGTH(COALESCE(chat_history_json, '')) +
+                     LENGTH(COALESCE(planner_html, '')) + LENGTH(COALESCE(name, '')) +
+                     LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(publish_history_json, ''))
+              END
+            ), 0) AS d1TextBytes
+          FROM dkd_studio_projects
+          WHERE user_id = ?
+        `).bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, chatBytes: 0, filesCount: 0, d1TextBytes: 0 })),
+      db.prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(size_bytes, 0)), 0) AS r2Bytes,
+            COALESCE(SUM(LENGTH(COALESCE(slug, '')) + LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(r2_key, ''))), 0) AS d1TextBytes
+          FROM dkd_studio_published_sites
+          WHERE user_id = ? AND is_active = 1
+        `).bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, d1TextBytes: 0 })),
+      db.prepare(`
+          SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(
+              LENGTH(COALESCE(prompt, '')) + LENGTH(COALESCE(plan_json, '')) +
+              LENGTH(COALESCE(activities_json, '')) + LENGTH(COALESCE(terminal_json, '')) +
+              LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(qa_report_json, ''))
+            ), 0) AS d1TextBytes
+          FROM dkd_studio_agent_jobs
+          WHERE user_id = ?
+        `).bind(userId).first().catch(() => ({ cnt: 0, d1TextBytes: 0 }))
+    ]);
+    const bucket = rawEnv?.BUCKET || rawEnv?.STUDYCLOUD_BUCKET || rawEnv?.R2_BUCKET || null;
+    const safeUser = String(userId).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "user";
+    let liveWorkspaceR2 = { count: 0, bytes: 0 };
+    let liveSitesR2 = { count: 0, bytes: 0 };
+    if (bucket) {
+      [liveWorkspaceR2, liveSitesR2] = await Promise.all([
+        measureR2PrefixBytes(bucket, `dkd-studio-workspaces/${safeUser}/`),
+        measureR2PrefixBytes(bucket, `dkd-studio-sites/${safeUser}/`)
+      ]);
+    }
+    const workspacesR2Bytes = Math.max(Number(projAgg?.r2Bytes || 0), liveWorkspaceR2.bytes);
+    const publishedSitesR2Bytes = Math.max(Number(siteAgg?.r2Bytes || 0), liveSitesR2.bytes);
+    const r2Bytes = workspacesR2Bytes + publishedSitesR2Bytes;
+    const r2FilesCount = Math.max(
+      liveWorkspaceR2.count + liveSitesR2.count,
+      Number(projAgg?.cnt || 0) + Number(siteAgg?.cnt || 0)
+    );
+    const d1RowsCount = Number(projAgg?.cnt || 0) + Number(siteAgg?.cnt || 0) + Number(jobAgg?.cnt || 0);
+    const d1TextBytes = Number(projAgg?.d1TextBytes || 0) + Number(siteAgg?.d1TextBytes || 0) + Number(jobAgg?.d1TextBytes || 0);
+    const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
+    return {
+      r2FilesCount,
+      r2Bytes,
+      d1RowsCount,
+      d1TextBytes,
+      d1EstimatedBytes,
+      projectsCount: Number(projAgg?.cnt || 0),
+      publishedSitesCount: Number(siteAgg?.cnt || 0),
+      agentJobsCount: Number(jobAgg?.cnt || 0),
+      chatBytes: Number(projAgg?.chatBytes || 0),
+      workspacesR2Bytes,
+      publishedSitesR2Bytes,
+      totalBytes: r2Bytes + d1EstimatedBytes
+    };
+  } catch (err) {
+    console.warn("[DKD Studio] computeDkdStudioStorageUsage warning:", err);
+    return empty;
+  }
+}
+async function syncUserDkdStudioStorageSummary(db, userId, rawEnv) {
+  if (!db || !userId) return;
+  try {
+    const usage = await computeDkdStudioStorageUsage(db, userId, rawEnv);
+    const studioKey = `sc_ide_${userId}`;
+    const legacyKey = `sc_${userId.toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 20)}`;
+    if (legacyKey !== studioKey) {
+      await db.prepare(`DELETE FROM dkd_studio_users WHERE studio_username = ? AND studycloud_user_id = ?`).bind(legacyKey, userId).run().catch(() => {
+      });
+    }
+    await db.prepare(`
+        INSERT INTO dkd_studio_users (studio_username, studycloud_user_id, display_name, workspaces_count, blueprints_count, outputs_count, approx_storage_bytes, updated_at)
+        VALUES (?, ?, 'DKD Studio IDE', ?, 0, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(studio_username) DO UPDATE SET
+          studycloud_user_id = excluded.studycloud_user_id,
+          workspaces_count = excluded.workspaces_count,
+          outputs_count = excluded.outputs_count,
+          approx_storage_bytes = excluded.approx_storage_bytes,
+          updated_at = CURRENT_TIMESTAMP
+      `).bind(studioKey, userId, usage.projectsCount, usage.publishedSitesCount, usage.totalBytes).run().catch(() => {
+    });
+  } catch (err) {
+    console.warn("[DKD Studio] syncUserDkdStudioStorageSummary warning:", err);
+  }
+}
+function renderNotFoundSiteHtml(slug) {
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Site introuvable \u2014 DKD Studio</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #0b0e17; color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      max-width: 440px; width: 100%; background: #131826; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px; padding: 32px; text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 52px; height: 52px; border-radius: 16px;
+      background: rgba(255, 72, 1, 0.14); border: 1px solid rgba(255, 72, 1, 0.35);
+      color: #ff6b2c; font-weight: 800; font-size: 18px; margin-bottom: 16px;
+    }
+    h1 { font-size: 20px; margin-bottom: 10px; }
+    p { font-size: 14px; color: #94a3b8; line-height: 1.6; }
+    code { color: #e2e8f0; background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">DKD</div>
+    <h1>Site introuvable ou retir\xE9</h1>
+    <p>L'application <code>${escapeHtml(slug)}</code> n'existe pas ou a \xE9t\xE9 retir\xE9e d'Internet par son auteur depuis <strong>DKD Studio</strong>.</p>
+  </div>
+</body>
+</html>`;
+}
+function renderPrivateKeyGateHtml(title, logo, wrongKey) {
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)} \u2014 Acc\xE8s prot\xE9g\xE9</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #0b0e17; color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      max-width: 400px; width: 100%; background: #131826; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px; padding: 28px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+    .logo { font-size: 26px; width: 46px; height: 46px; border-radius: 14px; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; }
+    h1 { font-size: 17px; }
+    .sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+    input {
+      width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.15);
+      background: #0b0f1c; color: #fff; font-size: 14px; outline: none; margin-bottom: 12px;
+    }
+    input:focus { border-color: #ff6b2c; }
+    button {
+      width: 100%; padding: 11px 16px; border: 0; border-radius: 12px;
+      background: #ff4801; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer;
+    }
+    button:hover { background: #e64000; }
+    .err { color: #fb7185; font-size: 12px; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <form class="card" method="POST">
+    <div class="head">
+      <div class="logo">${escapeHtml(logo || "\u{1F512}")}</div>
+      <div>
+        <h1>${escapeHtml(title)}</h1>
+        <div class="sub">Application priv\xE9e \u2014 DKD Studio</div>
+      </div>
+    </div>
+    ${wrongKey ? `<div class="err">Cl\xE9 d'acc\xE8s incorrecte. Veuillez r\xE9essayer.</div>` : ""}
+    <input type="password" name="key" placeholder="Entrez la cl\xE9 d'acc\xE8s..." required autofocus autocomplete="current-password" />
+    <button type="submit">D\xE9verrouiller l'application</button>
+  </form>
+</body>
+</html>`;
+}
+async function handleDkdStudioRoutes(request, url, path, method, deps) {
+  const {
+    db,
+    bucket,
+    origin,
+    getAuthUser,
+    jsonResponse: jsonResponse2,
+    errorResponse: errorResponse2,
+    checkStorageQuota,
+    recalculateUserStorage,
+    waitUntil
+  } = deps;
+  if ((method === "GET" || method === "POST") && path.startsWith("/sites/")) {
+    await ensureDkdStudioTables(db);
+    const rawSlug = decodeURIComponent(path.slice("/sites/".length)).replace(/\/+$/, "");
+    const slug = sanitizeSlug(rawSlug);
+    if (!slug) {
+      return new Response(renderNotFoundSiteHtml(rawSlug), {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" }
+      });
+    }
+    const site = await db.prepare(`SELECT * FROM dkd_studio_published_sites WHERE slug = ? AND is_active = 1 LIMIT 1`).bind(slug).first().catch(() => null);
+    if (!site || !site.r2_key || !bucket) {
+      return new Response(renderNotFoundSiteHtml(slug), {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" }
+      });
+    }
+    const isPrivate = site.access_type === "private" && Boolean(site.access_key);
+    if (isPrivate) {
+      let providedKey = "";
+      if (method === "POST") {
+        try {
+          const fd = await request.formData();
+          providedKey = String(fd.get("key") || "").trim();
+        } catch {
+        }
+      }
+      if (!providedKey) {
+        providedKey = String(url.searchParams.get("key") || "").trim();
+      }
+      if (!providedKey || !constantTimeEqual2(providedKey, String(site.access_key))) {
+        return new Response(renderPrivateKeyGateHtml(site.title || slug, site.logo || "\u{1F512}", providedKey.length > 0), {
+          status: 401,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "private, no-store"
+          }
+        });
+      }
+    }
+    const obj = await bucket.get(site.r2_key);
+    if (!obj) {
+      return new Response(renderNotFoundSiteHtml(slug), {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" }
+      });
+    }
+    waitUntil(
+      db.prepare(`UPDATE dkd_studio_published_sites SET views_count = COALESCE(views_count, 0) + 1 WHERE slug = ?`).bind(slug).run().catch(() => {
+      })
+    );
+    const rawHtmlBody = await obj.text();
+    const safeStorageShim = `<script>(function(){function mk(){var m=Object.create(null);return{get length(){return Object.keys(m).length;},key:function(i){return Object.keys(m)[i]||null;},getItem:function(k){return Object.prototype.hasOwnProperty.call(m,String(k))?m[String(k)]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m=Object.create(null);}};}['localStorage','sessionStorage'].forEach(function(n){try{var s=window[n];s.setItem('__dkd_t','1');s.removeItem('__dkd_t');}catch(e){try{Object.defineProperty(window,n,{configurable:true,enumerable:true,value:mk()});}catch(_){}}});})();<\/script>`;
+    const htmlBody = rawHtmlBody.includes("__dkd_t") ? rawHtmlBody : /<head[^>]*>/i.test(rawHtmlBody) ? rawHtmlBody.replace(/<head[^>]*>/i, (m) => `${m}
+  ${safeStorageShim}`) : `${safeStorageShim}
+${rawHtmlBody}`;
+    return new Response(htmlBody, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": isPrivate ? "private, no-store" : "public, max-age=30"
+      }
+    });
+  }
+  if (!path.startsWith("/api/studio/")) {
+    return null;
+  }
+  await ensureDkdStudioTables(db);
+  const authUser = await getAuthUser(request, db);
+  const userId = String(authUser?.userId || authUser?.id || "").trim();
+  if (!userId || userId === "default-user") {
+    return errorResponse2("Session StudyCloud requise pour acc\xE9der \xE0 DKD Studio.", 401, origin);
+  }
+  if (path === "/api/studio/projects" && method === "GET") {
+    const rows = await db.prepare(`
+        SELECT id, name, description, template, size_bytes, files_count, r2_bytes, d1_bytes, chat_bytes,
+               published_slug, published_url, is_published, access_type, published_at, created_at, updated_at, files_json
+        FROM dkd_studio_projects
+        WHERE user_id = ?
+        ORDER BY updated_at DESC
+        LIMIT 100
+      `).bind(userId).all().catch(() => ({ results: [] }));
+    const projects = (rows.results || []).map((r) => {
+      let filesCount = Number(r.files_count || 0);
+      if (filesCount === 0 && r.files_json && r.files_json !== "{}") {
+        try {
+          const parsed = JSON.parse(r.files_json || "{}");
+          filesCount = Object.keys(parsed || {}).length;
+        } catch {
+        }
+      }
+      return {
+        id: r.id,
+        name: r.name,
+        description: r.description || "",
+        template: r.template || "web-react",
+        sizeBytes: Math.max(Number(r.size_bytes || 0), Number(r.r2_bytes || 0) + Number(r.d1_bytes || 0)),
+        filesCount,
+        publishedSlug: r.published_slug || null,
+        publishedUrl: r.published_url || null,
+        isPublished: Number(r.is_published || 0) === 1,
+        accessType: r.access_type || "public",
+        publishedAt: r.published_at || null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+      };
+    });
+    return jsonResponse2({ success: true, projects }, 200, origin);
+  }
+  if (path.startsWith("/api/studio/projects/") && method === "GET") {
+    const projectId = decodeURIComponent(path.slice("/api/studio/projects/".length)).trim();
+    const row = await db.prepare(`SELECT * FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`).bind(projectId, userId).first().catch(() => null);
+    if (!row) {
+      return errorResponse2("Projet introuvable.", 404, origin);
+    }
+    const [files, chatHistory, plannerHtml] = await Promise.all([
+      loadProjectFilesFromR2OrD1(bucket, row),
+      loadProjectChatFromR2OrD1(bucket, row),
+      loadProjectPlannerFromR2OrD1(bucket, row)
+    ]);
+    let publishHistory = [];
+    try {
+      publishHistory = JSON.parse(row.publish_history_json || "[]");
+    } catch {
+    }
+    return jsonResponse2({
+      success: true,
+      project: {
+        id: row.id,
+        name: row.name,
+        description: row.description || "",
+        template: row.template || "web-react",
+        files,
+        sizeBytes: Math.max(Number(row.size_bytes || 0), Number(row.r2_bytes || 0) + Number(row.d1_bytes || 0)),
+        publishedSlug: row.published_slug || null,
+        publishedUrl: row.published_url || null,
+        isPublished: Number(row.is_published || 0) === 1,
+        accessType: row.access_type || "public",
+        accessKey: row.access_key || "",
+        publishedAt: row.published_at || null,
+        publishHistory,
+        chatHistory,
+        plannerHtml,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }
+    }, 200, origin);
+  }
+  if (path === "/api/studio/projects" && method === "POST") {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return errorResponse2("Corps JSON invalide.", 400, origin);
+    }
+    const projectId = String(body.id || `proj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).trim().slice(0, 80);
+    const name = String(body.name || "Mon Projet").trim().slice(0, 80) || "Mon Projet";
+    const description = String(body.description || "").trim().slice(0, 300);
+    const template = String(body.template || "web-react").trim().slice(0, 40);
+    const filesObj = body.files && typeof body.files === "object" ? body.files : {};
+    const fileKeys = Object.keys(filesObj);
+    const cleanFiles = {};
+    for (const k of fileKeys) {
+      const cleanPath = String(k).replace(/\\/g, "/").replace(/^\/+/, "").replace(/\.\./g, "").trim().slice(0, 240);
+      if (!cleanPath) continue;
+      if (cleanPath === "package-lock.json" || cleanPath === "yarn.lock" || cleanPath === "pnpm-lock.yaml") continue;
+      cleanFiles[cleanPath] = String(filesObj[k] ?? "");
+    }
+    const existing = await db.prepare(`
+        SELECT id, user_id, files_json, chat_history_json, planner_html,
+               r2_workspace_key, r2_chat_key, r2_planner_key, r2_bytes, d1_bytes, size_bytes, created_at
+        FROM dkd_studio_projects WHERE id = ? LIMIT 1
+      `).bind(projectId).first().catch(() => null);
+    if (existing && String(existing.user_id) !== userId) {
+      return errorResponse2("Acc\xE8s refus\xE9 \xE0 ce projet.", 403, origin);
+    }
+    let effectiveFiles = cleanFiles;
+    if (existing && !body.allowEmptyOverwrite && Object.keys(cleanFiles).length === 0) {
+      const existingFiles = await loadProjectFilesFromR2OrD1(bucket, existing);
+      if (Object.keys(existingFiles).length > 0) {
+        effectiveFiles = existingFiles;
+      }
+    }
+    const incomingChat = Array.isArray(body.chatHistory) ? body.chatHistory.map((m) => {
+      if (!m || typeof m !== "object") return m;
+      const { snapshotBefore: _snap, ...rest } = m;
+      if (rest.qaReport && typeof rest.qaReport === "object" && rest.qaReport.screenshotDataUrl) {
+        const { screenshotDataUrl: _ss, ...qaRest } = rest.qaReport;
+        return { ...rest, qaReport: qaRest };
+      }
+      return rest;
+    }) : null;
+    let effectiveChat = incomingChat;
+    if (existing && (!effectiveChat || effectiveChat.length === 0) && !body.allowEmptyOverwrite) {
+      const existingChat = await loadProjectChatFromR2OrD1(bucket, existing);
+      if (existingChat.length > 0) {
+        effectiveChat = existingChat;
+      }
+    }
+    const finalChat = effectiveChat || [];
+    const plannerHtml = String(body.plannerHtml ?? "");
+    const filesJson = JSON.stringify(effectiveFiles);
+    const chatHistoryJson = JSON.stringify(finalChat);
+    const filesBytes = byteLengthUtf8(filesJson);
+    const chatBytes = byteLengthUtf8(chatHistoryJson);
+    const plannerBytes = byteLengthUtf8(plannerHtml);
+    const filesCount = Object.keys(effectiveFiles).length;
+    const r2Keys = buildWorkspaceR2Keys(userId, projectId);
+    const binariesStats = await measureR2PrefixBytes(bucket, r2Keys.binariesPrefix);
+    const d1MetaBytes = byteLengthUtf8(name + description + template) + 256;
+    const newR2Bytes = bucket ? filesBytes + chatBytes + plannerBytes + binariesStats.bytes : 0;
+    const newD1Bytes = bucket ? d1MetaBytes : d1MetaBytes + filesBytes + chatBytes + plannerBytes;
+    const newSizeBytes = newR2Bytes + newD1Bytes;
+    const prevBytes = Math.max(
+      Number(existing?.size_bytes || 0),
+      Number(existing?.r2_bytes || 0) + Number(existing?.d1_bytes || 0)
+    );
+    const deltaBytes = Math.max(0, newSizeBytes - prevBytes);
+    if (deltaBytes > 0) {
+      const quota = await checkStorageQuota(userId, deltaBytes);
+      if (!quota.allowed) {
+        return errorResponse2(quota.error || "Quota de stockage StudyCloud insuffisant.", 413, origin, { code: "STORAGE_QUOTA_EXCEEDED" });
+      }
+    }
+    let r2WorkspaceKey = "";
+    let r2ChatKey = "";
+    let r2PlannerKey = "";
+    let d1FilesCol = "{}";
+    let d1ChatCol = "[]";
+    let d1PlannerCol = "";
+    if (bucket) {
+      await Promise.all([
+        bucket.put(r2Keys.workspaceKey, filesJson, {
+          httpMetadata: { contentType: "application/json; charset=utf-8" }
+        }),
+        bucket.put(r2Keys.chatKey, chatHistoryJson, {
+          httpMetadata: { contentType: "application/json; charset=utf-8" }
+        }),
+        plannerHtml ? bucket.put(r2Keys.plannerKey, plannerHtml, {
+          httpMetadata: { contentType: "text/html; charset=utf-8" }
+        }) : Promise.resolve()
+      ]);
+      r2WorkspaceKey = r2Keys.workspaceKey;
+      r2ChatKey = r2Keys.chatKey;
+      r2PlannerKey = plannerHtml ? r2Keys.plannerKey : "";
+    } else {
+      d1FilesCol = filesJson;
+      d1ChatCol = chatHistoryJson;
+      d1PlannerCol = plannerHtml;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (existing) {
+      await db.prepare(`
+          UPDATE dkd_studio_projects
+          SET name = ?, description = ?, template = ?,
+              files_json = ?, chat_history_json = ?, planner_html = ?,
+              r2_workspace_key = ?, r2_chat_key = ?, r2_planner_key = ?,
+              files_count = ?, r2_bytes = ?, d1_bytes = ?, chat_bytes = ?, size_bytes = ?,
+              updated_at = ?
+          WHERE id = ? AND user_id = ?
+        `).bind(
+        name,
+        description,
+        template,
+        d1FilesCol,
+        d1ChatCol,
+        d1PlannerCol,
+        r2WorkspaceKey,
+        r2ChatKey,
+        r2PlannerKey,
+        filesCount,
+        newR2Bytes,
+        newD1Bytes,
+        chatBytes,
+        newSizeBytes,
+        nowIso,
+        projectId,
+        userId
+      ).run();
+    } else {
+      await db.prepare(`
+          INSERT INTO dkd_studio_projects
+            (id, user_id, name, description, template, files_json, chat_history_json, planner_html,
+             r2_workspace_key, r2_chat_key, r2_planner_key, files_count, r2_bytes, d1_bytes, chat_bytes, size_bytes,
+             created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+        projectId,
+        userId,
+        name,
+        description,
+        template,
+        d1FilesCol,
+        d1ChatCol,
+        d1PlannerCol,
+        r2WorkspaceKey,
+        r2ChatKey,
+        r2PlannerKey,
+        filesCount,
+        newR2Bytes,
+        newD1Bytes,
+        chatBytes,
+        newSizeBytes,
+        nowIso,
+        nowIso
+      ).run();
+    }
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
+    waitUntil(recalculateUserStorage(userId).catch(() => {
+    }));
+    return jsonResponse2({
+      success: true,
+      projectId,
+      filesCount,
+      sizeBytes: newSizeBytes,
+      r2Bytes: newR2Bytes,
+      d1Bytes: newD1Bytes,
+      updatedAt: nowIso
+    }, 200, origin);
+  }
+  if (path.startsWith("/api/studio/projects/") && method === "DELETE") {
+    const projectId = decodeURIComponent(path.slice("/api/studio/projects/".length)).trim();
+    const row = await db.prepare(`SELECT id, published_slug FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`).bind(projectId, userId).first().catch(() => null);
+    if (!row) {
+      return errorResponse2("Projet introuvable.", 404, origin);
+    }
+    const r2Keys = buildWorkspaceR2Keys(userId, projectId);
+    await deleteR2Prefix(bucket, r2Keys.rootPrefix);
+    if (row.published_slug) {
+      const site = await db.prepare(`SELECT r2_key FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ? LIMIT 1`).bind(row.published_slug, userId).first().catch(() => null);
+      if (site?.r2_key && bucket) {
+        await bucket.delete(site.r2_key).catch(() => {
+        });
+        const safeUser = String(userId).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "user";
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${safeUser}/${row.published_slug}/`);
+      }
+      await db.prepare(`DELETE FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ?`).bind(row.published_slug, userId).run().catch(() => {
+      });
+    }
+    await db.prepare(`DELETE FROM dkd_studio_agent_jobs WHERE project_id = ? AND user_id = ?`).bind(projectId, userId).run().catch(() => {
+    });
+    await db.prepare(`DELETE FROM dkd_studio_projects WHERE id = ? AND user_id = ?`).bind(projectId, userId).run();
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
+    waitUntil(recalculateUserStorage(userId).catch(() => {
+    }));
+    return jsonResponse2({ success: true, deletedId: projectId }, 200, origin);
+  }
+  if (path === "/api/studio/publish" && method === "POST") {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return errorResponse2("Donn\xE9es de publication invalides.", 400, origin);
+    }
+    const projectId = String(body.projectId || "").trim();
+    const compiledHtml = String(body.compiledHtml || "");
+    const title = String(body.title || "Mon Application").trim().slice(0, 80) || "Mon Application";
+    const logo = String(body.logo || "\u{1F680}").trim().slice(0, 8);
+    const accessType = body.accessType === "private" ? "private" : "public";
+    const accessKey = accessType === "private" ? String(body.accessKey || "").trim().slice(0, 64) : "";
+    const requestedSlug = sanitizeSlug(body.slug || title || projectId);
+    if (!projectId) {
+      return errorResponse2("Identifiant de projet manquant.", 400, origin);
+    }
+    if (!compiledHtml || compiledHtml.length < 40) {
+      return errorResponse2("Le contenu HTML compil\xE9 est vide.", 400, origin);
+    }
+    if (requestedSlug.length < 3) {
+      return errorResponse2("Le nom de lien doit contenir au moins 3 caract\xE8res (lettres, chiffres ou tirets).", 400, origin);
+    }
+    if (!bucket) {
+      return errorResponse2("Stockage R2 temporairement indisponible.", 503, origin);
+    }
+    const htmlBytes = byteLengthUtf8(compiledHtml);
+    const projectRow = await db.prepare(`SELECT id, published_slug, publish_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`).bind(projectId, userId).first().catch(() => null);
+    if (!projectRow) {
+      return errorResponse2("Projet introuvable. Sauvegardez-le avant de publier.", 404, origin);
+    }
+    const existingSlugOwner = await db.prepare(`SELECT user_id, size_bytes, r2_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1`).bind(requestedSlug).first().catch(() => null);
+    if (existingSlugOwner && String(existingSlugOwner.user_id) !== userId) {
+      return errorResponse2(`Le lien \xAB ${requestedSlug} \xBB est d\xE9j\xE0 utilis\xE9 par un autre utilisateur. Choisissez un autre nom.`, 409, origin);
+    }
+    const prevSiteBytes = Number(existingSlugOwner?.size_bytes || 0);
+    const deltaBytes = Math.max(0, htmlBytes - prevSiteBytes);
+    if (deltaBytes > 0) {
+      const quota = await checkStorageQuota(userId, deltaBytes);
+      if (!quota.allowed) {
+        return errorResponse2(quota.error || "Quota de stockage StudyCloud insuffisant pour publier.", 413, origin, { code: "STORAGE_QUOTA_EXCEEDED" });
+      }
+    }
+    if (projectRow.published_slug && projectRow.published_slug !== requestedSlug) {
+      const oldSite = await db.prepare(`SELECT r2_key FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ? LIMIT 1`).bind(projectRow.published_slug, userId).first().catch(() => null);
+      if (oldSite?.r2_key) {
+        await bucket.delete(oldSite.r2_key).catch(() => {
+        });
+      }
+      await db.prepare(`DELETE FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ?`).bind(projectRow.published_slug, userId).run().catch(() => {
+      });
+    }
+    const r2Key = `dkd-studio-sites/${userId}/${requestedSlug}/index.html`;
+    await bucket.put(r2Key, compiledHtml, {
+      httpMetadata: { contentType: "text/html; charset=utf-8" }
+    });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const publishedUrl = `${url.origin}/sites/${requestedSlug}`;
+    await db.prepare(`
+        INSERT INTO dkd_studio_published_sites
+          (slug, project_id, user_id, title, logo, r2_key, size_bytes, access_type, access_key, is_active, views_count, published_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+        ON CONFLICT(slug) DO UPDATE SET
+          project_id = excluded.project_id,
+          title = excluded.title,
+          logo = excluded.logo,
+          r2_key = excluded.r2_key,
+          size_bytes = excluded.size_bytes,
+          access_type = excluded.access_type,
+          access_key = excluded.access_key,
+          is_active = 1,
+          updated_at = excluded.updated_at
+      `).bind(requestedSlug, projectId, userId, title, logo, r2Key, htmlBytes, accessType, accessKey, nowIso, nowIso).run();
+    let history = [];
+    try {
+      history = JSON.parse(projectRow.publish_history_json || "[]");
+    } catch {
+    }
+    if (!Array.isArray(history)) history = [];
+    history.unshift({
+      id: `pub_${Date.now()}`,
+      slug: requestedSlug,
+      url: publishedUrl,
+      title,
+      accessType,
+      sizeBytes: htmlBytes,
+      publishedAt: nowIso,
+      status: "live"
+    });
+    history = history.slice(0, 20);
+    await db.prepare(`
+        UPDATE dkd_studio_projects
+        SET published_slug = ?, published_url = ?, is_published = 1, access_type = ?, access_key = ?,
+            published_at = ?, publish_history_json = ?, updated_at = ?
+        WHERE id = ? AND user_id = ?
+      `).bind(requestedSlug, publishedUrl, accessType, accessKey, nowIso, JSON.stringify(history), nowIso, projectId, userId).run();
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
+    waitUntil(recalculateUserStorage(userId).catch(() => {
+    }));
+    return jsonResponse2({
+      success: true,
+      slug: requestedSlug,
+      publishedUrl,
+      sizeBytes: htmlBytes,
+      publishedAt: nowIso,
+      publishHistory: history
+    }, 200, origin);
+  }
+  if (path === "/api/studio/unpublish" && method === "POST") {
+    const body = await request.json().catch(() => null);
+    const projectId = String(body?.projectId || "").trim();
+    if (!projectId) {
+      return errorResponse2("Identifiant de projet manquant.", 400, origin);
+    }
+    const projectRow = await db.prepare(`SELECT id, published_slug, publish_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1`).bind(projectId, userId).first().catch(() => null);
+    if (!projectRow) {
+      return errorResponse2("Projet introuvable.", 404, origin);
+    }
+    if (projectRow.published_slug) {
+      const site = await db.prepare(`SELECT r2_key FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ? LIMIT 1`).bind(projectRow.published_slug, userId).first().catch(() => null);
+      if (bucket) {
+        if (site?.r2_key) {
+          await bucket.delete(site.r2_key).catch(() => {
+          });
+        }
+        const safeUser = String(userId).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "user";
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${safeUser}/${projectRow.published_slug}/`).catch(() => {
+        });
+        await deleteR2Prefix(bucket, `dkd-studio-sites/${userId}/${projectRow.published_slug}/`).catch(() => {
+        });
+      }
+      await db.prepare(`UPDATE dkd_studio_published_sites SET is_active = 0, size_bytes = 0, updated_at = ? WHERE slug = ? AND user_id = ?`).bind((/* @__PURE__ */ new Date()).toISOString(), projectRow.published_slug, userId).run().catch(() => {
+      });
+    }
+    let history = [];
+    try {
+      history = JSON.parse(projectRow.publish_history_json || "[]");
+    } catch {
+    }
+    if (!Array.isArray(history)) history = [];
+    history.unshift({
+      id: `unpub_${Date.now()}`,
+      slug: projectRow.published_slug || "",
+      url: "",
+      title: "Site retir\xE9 d'Internet",
+      accessType: "offline",
+      sizeBytes: 0,
+      publishedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      status: "removed"
+    });
+    await db.prepare(`
+        UPDATE dkd_studio_projects
+        SET is_published = 0, publish_history_json = ?, updated_at = ?
+        WHERE id = ? AND user_id = ?
+      `).bind(JSON.stringify(history.slice(0, 20)), (/* @__PURE__ */ new Date()).toISOString(), projectId, userId).run();
+    await syncUserDkdStudioStorageSummary(db, userId, deps.rawEnv);
+    waitUntil(recalculateUserStorage(userId).catch(() => {
+    }));
+    return jsonResponse2({ success: true, publishHistory: history.slice(0, 20) }, 200, origin);
+  }
+  return errorResponse2("Route DKD Studio introuvable.", 404, origin);
+}
+
 // worker/src/studyMarketStorage.ts
 var ROW_OVERHEAD_BYTES = 160;
 var tableColsCache = /* @__PURE__ */ new WeakMap();
@@ -33912,7 +34848,7 @@ function formatBytes(bytes) {
   const dm = i >= 2 ? 2 : i === 1 ? 1 : 0;
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + " " + (sizes[i] || "o");
 }
-function escapeHtml(str) {
+function escapeHtml2(str) {
   if (str === null || str === void 0) return "";
   return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 }
@@ -34044,11 +34980,11 @@ function renderShareNotFoundHtml(code, originUrl) {
 </html>`;
 }
 function renderShareLandingHtml(folder, files, originUrl) {
-  const shareCode = escapeHtml(folder.share_code || "DKD-SHARE");
-  const title = escapeHtml(folder.title || "Document Partag\xE9");
-  const description = escapeHtml(folder.description || "");
-  const authorName = escapeHtml(folder.author_name || "DKD");
-  const category = escapeHtml(folder.category || "Cours");
+  const shareCode = escapeHtml2(folder.share_code || "DKD-SHARE");
+  const title = escapeHtml2(folder.title || "Document Partag\xE9");
+  const description = escapeHtml2(folder.description || "");
+  const authorName = escapeHtml2(folder.author_name || "DKD");
+  const category = escapeHtml2(folder.category || "Cours");
   const totalFiles = files ? files.length : 0;
   const totalSize = files ? files.reduce((acc, f) => acc + (f.size || 0), 0) : folder.total_size || 0;
   const formattedSize = formatBytes(totalSize);
@@ -34056,8 +34992,8 @@ function renderShareLandingHtml(folder, files, originUrl) {
   const logoUrl2 = "https://studycloud.dkd-technologies.com/assets/studycloud-brand-logo.png";
   const faviconUrl = "https://studycloud.dkd-technologies.com/assets/dna-logo.png";
   const shareUrl = `${originUrl}/s/${encodeURIComponent(folder.share_code || folder.id)}`;
-  const ogTitle = escapeHtml(`${title} \u2022 StudyCloud`);
-  const appDesc = escapeHtml("T\xE9l\xE9chargez votre fichier en cliquant sur ce lien. StudyCloud : Plateforme cloud de stockage s\xE9curis\xE9 pour \xE9l\xE8ves, \xE9tudiants, entreprises et professionnels.");
+  const ogTitle = escapeHtml2(`${title} \u2022 StudyCloud`);
+  const appDesc = escapeHtml2("T\xE9l\xE9chargez votre fichier en cliquant sur ce lien. StudyCloud : Plateforme cloud de stockage s\xE9curis\xE9 pour \xE9l\xE8ves, \xE9tudiants, entreprises et professionnels.");
   const filesJson = JSON.stringify((files || []).map((f) => ({
     id: f.id,
     name: f.name,
@@ -34070,7 +35006,7 @@ function renderShareLandingHtml(folder, files, originUrl) {
     const iconSvg = renderFileDocIconSvg(meta.color, meta.label);
     const rawUrl = String(f.file_url || f.url || "");
     const isImgFile = /\.(jpe?g|png|webp|gif)$/i.test(String(f.name || "")) && /^https?:\/\//i.test(rawUrl);
-    const previewInner = isImgFile ? `<img src="${escapeHtml(rawUrl)}" alt="${escapeHtml(f.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;border-radius:8px;display:block;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">${iconSvg}</div>` : iconSvg;
+    const previewInner = isImgFile ? `<img src="${escapeHtml2(rawUrl)}" alt="${escapeHtml2(f.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;border-radius:8px;display:block;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">${iconSvg}</div>` : iconSvg;
     return `
         <div class="file-grid-item selected" data-id="${f.id}" onclick="toggleFileSelection('${f.id}')">
           <div class="file-select-badge">
@@ -34082,7 +35018,7 @@ function renderShareLandingHtml(folder, files, originUrl) {
             ${previewInner}
           </div>
           <div class="file-meta">
-            <span class="file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
+            <span class="file-name" title="${escapeHtml2(f.name)}">${escapeHtml2(f.name)}</span>
             <span class="file-size">${formatBytes(f.size || 0)}</span>
           </div>
         </div>`;
@@ -34782,8 +35718,8 @@ function renderShareLandingHtml(folder, files, originUrl) {
 </html>`;
 }
 function renderProductSharePageHtml(product, sellerShop, sellerUser, relatedProducts, appOrigin) {
-  const title = escapeHtml(product.title || "Produit StudyCloud");
-  const price = escapeHtml(product.price || "0 FCFA");
+  const title = escapeHtml2(product.title || "Produit StudyCloud");
+  const price = escapeHtml2(product.price || "0 FCFA");
   const description = product.description || "";
   const cleanDesc = description ? description.replace(/<[^>]*>?/gm, "").trim() : `Commandez ${product.title} sur la boutique de ${product.seller_name || "DKD"} sur StudyCloud.`;
   const productShareUrl = `${appOrigin}/share/product/${encodeURIComponent(product.id)}`;
@@ -34797,7 +35733,7 @@ function renderProductSharePageHtml(product, sellerShop, sellerUser, relatedProd
     if (product.image_url) rawImages = [product.image_url];
   }
   const imageSlides = Array.from({ length: 3 }).map((_, i) => rawImages[i] || (rawImages[0] ? rawImages[0] : null));
-  const sellerName = escapeHtml(product.seller_name || sellerShop?.shop_name || sellerUser?.name || "DKD");
+  const sellerName = escapeHtml2(product.seller_name || sellerShop?.shop_name || sellerUser?.name || "DKD");
   const rawPhone = product.seller_whatsapp || sellerShop?.shop_whatsapp || product.seller_phone || sellerShop?.shop_phone || sellerUser?.phone || "";
   let cleanPhone = String(rawPhone || "").replace(/\D/g, "");
   if (cleanPhone.length === 10 && cleanPhone.startsWith("0")) {
@@ -34808,7 +35744,7 @@ function renderProductSharePageHtml(product, sellerShop, sellerUser, relatedProd
   const sellerAvatar = product.seller_avatar_url || sellerShop?.shop_avatar_url || "";
   const sellerInitials = sellerName.substring(0, 2).toUpperCase();
   const shopLocation = [sellerShop?.city || product.shop_city, sellerShop?.country || product.shop_country || product.seller_country].map((v) => String(v || "").trim()).filter(Boolean).join(", ");
-  const sellerSubtitle = escapeHtml(shopLocation || "Boutique Officielle StudyMarket");
+  const sellerSubtitle = escapeHtml2(shopLocation || "Boutique Officielle StudyMarket");
   const autoMessage = `Bonjour ! Je suis int\xE9ress\xE9(e) par votre produit : *${product.title}* (${product.price}).
 
 Lien vers le produit : ${productShareUrl}`;
@@ -34825,7 +35761,7 @@ Lien vers le produit : ${productShareUrl}`;
   <meta property="og:type" content="product">
   <meta property="og:site_name" content="StudyCloud - Librairie & Produits">
   <meta property="og:title" content="${title} (${price})">
-  <meta property="og:description" content="${escapeHtml(cleanDesc)}">
+  <meta property="og:description" content="${escapeHtml2(cleanDesc)}">
   <meta property="og:image" content="${productImageUrl}">
   <meta property="og:image:secure_url" content="${productImageUrl}">
   <meta property="og:image:type" content="image/jpeg">
@@ -34836,7 +35772,7 @@ Lien vers le produit : ${productShareUrl}`;
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${title} (${price})">
-  <meta name="twitter:description" content="${escapeHtml(cleanDesc)}">
+  <meta name="twitter:description" content="${escapeHtml2(cleanDesc)}">
   <meta name="twitter:image" content="${productImageUrl}">
 
   <link rel="icon" type="image/png" href="${appOrigin}/assets/dna-logo.png">
@@ -35451,7 +36387,7 @@ Lien vers le produit : ${productShareUrl}`;
           ${imageSlides.map((imgUrl, idx) => `
             <div class="slide-img-box ${idx === 0 ? "active" : ""}" data-index="${idx}">
               ${imgUrl ? `
-                <img src="${escapeHtml(imgUrl)}" alt="${title} - Image ${idx + 1}" />
+                <img src="${escapeHtml2(imgUrl)}" alt="${title} - Image ${idx + 1}" />
               ` : `
                 <div class="slide-placeholder">
                   <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
@@ -35479,7 +36415,7 @@ Lien vers le produit : ${productShareUrl}`;
         <div class="desc-section">
           <div class="desc-header">Description</div>
           <div id="descText" class="desc-text ${hasLongDesc ? "desc-clamped" : ""}">
-            ${escapeHtml(description || "Aucune description fournie pour ce produit.")}
+            ${escapeHtml2(description || "Aucune description fournie pour ce produit.")}
           </div>
           ${hasLongDesc ? `
             <button type="button" id="descBtn" onclick="toggleDescription()" class="desc-toggle-btn">
@@ -35515,11 +36451,11 @@ Lien vers le produit : ${productShareUrl}`;
       <div class="seller-card">
         <div class="seller-header">
           <div class="seller-avatar">
-            ${sellerAvatar ? `<img src="${escapeHtml(sellerAvatar)}" alt="${sellerName}">` : sellerInitials}
+            ${sellerAvatar ? `<img src="${escapeHtml2(sellerAvatar)}" alt="${sellerName}">` : sellerInitials}
           </div>
           <div class="seller-details">
             <div class="seller-name">${sellerName}</div>
-            <div class="seller-phone">${escapeHtml(rawPhone || "+225 00 00 00 00")}</div>
+            <div class="seller-phone">${escapeHtml2(rawPhone || "+225 00 00 00 00")}</div>
             <div class="seller-subtitle">${sellerSubtitle}</div>
           </div>
         </div>
@@ -35559,13 +36495,13 @@ Lien vers le produit : ${productShareUrl}`;
                 <a href="${appOrigin}/share/product/${encodeURIComponent(p.id)}" class="other-item">
                   <div class="other-img-wrap">
                     ${rImg ? `
-                      <img src="${escapeHtml(rImg)}" alt="${escapeHtml(p.title)}" />
+                      <img src="${escapeHtml2(rImg)}" alt="${escapeHtml2(p.title)}" />
                     ` : `
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a8a29e" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
                     `}
                   </div>
-                  <div class="other-item-title">${escapeHtml(p.title)}</div>
-                  <div class="other-item-price">${escapeHtml(p.price)}</div>
+                  <div class="other-item-title">${escapeHtml2(p.title)}</div>
+                  <div class="other-item-price">${escapeHtml2(p.price)}</div>
                 </a>
               `;
   }).join("")}
@@ -37789,6 +38725,13 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       studyImportedStats,
       aiPerceptionStats,
       syncItemStats,
+      aiConvStats,
+      aiMsgStats,
+      aiConvCreationStats,
+      aiBlueprintStats,
+      aiCreationRunStats,
+      aiReactionStats,
+      dkdStudioStorage,
       teacherStorage,
       studyMarketStorage
     ] = await Promise.all([
@@ -37805,7 +38748,7 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       db.prepare("SELECT COUNT(*) as cnt FROM classeur_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(message_text) + LENGTH(COALESCE(sender, ''))), 0) as textBytes FROM chat_messages WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(matiere_name)), 0) as textBytes FROM study_sessions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(content) + LENGTH(COALESCE(subject, '')) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM ai_generated_contents WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content_json, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(source_file_name, ''))), 0) as textBytes FROM ai_generated_contents WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(label) + LENGTH(COALESCE(days_json, '')) + LENGTH(COALESCE(time, '')) + LENGTH(COALESCE(sound, ''))), 0) as textBytes FROM alarms WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(subject_name) + LENGTH(COALESCE(sub_grades_json, ''))), 0) as textBytes FROM grades WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(content) + LENGTH(COALESCE(category, '')) + LENGTH(COALESCE(color, ''))), 0) as textBytes FROM notes WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
@@ -37841,6 +38784,15 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(perception_report) + LENGTH(COALESCE(file_name, '')) + LENGTH(file_signature)), 0) as textBytes FROM ai_document_perceptions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       // 10. Journal de synchronisation et réplication temps réel (sync_items) dans D1 (uniquement les éléments actifs)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(content) + LENGTH(id) + LENGTH(category)), 0) as textBytes FROM sync_items WHERE user_id = ? AND is_deleted = 0").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      // 10b. Menu de Création & Assistant Delmas (6 tables D1 liées au compte utilisateur)
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(id, '')) + LENGTH(COALESCE(title, ''))), 0) as textBytes FROM conversations WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(metadata, '')) + LENGTH(COALESCE(role, ''))), 0) as textBytes FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(blueprint_json, '')) + LENGTH(COALESCE(model_used, ''))), 0) as textBytes FROM ai_document_blueprints WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(surgical_repairs_json, ''))), 0) as textBytes FROM ai_creation_runs WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content_id, '')) + LENGTH(COALESCE(reaction, '')) + LENGTH(COALESCE(comment, ''))), 0) as textBytes FROM ai_reactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      // 10c. DKD Studio (R2 workspaces + binaires images + conversations IA + sites publiés + D1 index & agent jobs)
+      computeDkdStudioStorageUsage(db, userId, rawEnv),
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
       // 12. Module StudyMarket, Seller Center, Publicités & ClipTok (41 tables D1 + 100 % des objets R2 réels dédupliqués)
@@ -37848,17 +38800,39 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
     ]);
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
     const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
+    const studioR2Bytes = Number(dkdStudioStorage?.r2Bytes || 0);
+    const studioR2FilesCount = Number(dkdStudioStorage?.r2FilesCount || 0);
     const smProductMediaBytes = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
     const smProductMediaCount = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
-    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount;
+    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount;
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + Number(classeurStats?.compBytes || 0) + Number(matiereFileStats?.compBytes || 0) + Number(studyFileStats?.compBytes || 0) + Number(downloadStats?.compBytes || 0) + Number(secureStats?.compBytes || 0) + Number(trashStats?.compBytes || 0) + Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0) + Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes;
-    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0);
-    const totalD1Rows = totalFiles - smR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0);
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes;
+    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(dkdStudioStorage?.d1TextBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0);
+    const totalD1Rows = totalFiles - smR2FilesCount - studioR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(dkdStudioStorage?.d1RowsCount || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0);
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + totalD1Rows * 160);
+    const creationR2FilesCount = Number(studyImportedStats?.cnt || 0);
+    const creationR2Bytes = Number(studyImportedStats?.compBytes || 0);
+    const creationD1TextBytes = Number(aiContentStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0);
+    const creationD1RowsCount = Number(aiContentStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0);
+    const creationD1EstimatedBytes = creationD1RowsCount > 0 ? creationD1TextBytes + creationD1RowsCount * 160 : 0;
+    const creationStudioStorage = {
+      r2FilesCount: creationR2FilesCount,
+      r2Bytes: creationR2Bytes,
+      d1RowsCount: creationD1RowsCount,
+      d1TextBytes: creationD1TextBytes,
+      d1EstimatedBytes: creationD1EstimatedBytes,
+      summary: {
+        importedFilesCount: creationR2FilesCount,
+        creationsCount: Number(aiContentStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0),
+        conversationsCount: Number(aiConvStats?.cnt || 0),
+        messagesCount: Number(aiMsgStats?.cnt || 0),
+        blueprintsCount: Number(aiBlueprintStats?.cnt || 0),
+        runsCount: Number(aiCreationRunStats?.cnt || 0)
+      }
+    };
     const totalFileOriginalBytes = Number(videoStats?.origBytes || 0) + Number(audioStats?.origBytes || 0) + Number(imageStats?.origBytes || 0) + Number(docStats?.origBytes || 0) + Number(classeurStats?.origBytes || 0) + Number(matiereFileStats?.origBytes || 0) + Number(studyFileStats?.origBytes || 0) + Number(downloadStats?.origBytes || 0) + Number(secureStats?.origBytes || 0) + Number(trashStats?.origBytes || 0) + Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) + Number(teacherStorage?.r2Bytes || 0);
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round(savedBytes / totalOriginalBytes * 1e3) / 10 : 0;
@@ -37904,6 +38878,18 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
           bytes: Number(teacherStorage?.delmasFilesBytes || 0),
           originalBytes: Number(teacherStorage?.delmasFilesBytes || 0),
           compressedBytes: Number(teacherStorage?.delmasFilesCompressedBytes || teacherStorage?.delmasFilesBytes || 0)
+        },
+        dkd_studio_workspaces: {
+          count: Number(dkdStudioStorage?.projectsCount || 0),
+          bytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0),
+          originalBytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0),
+          compressedBytes: Number(dkdStudioStorage?.workspacesR2Bytes || 0)
+        },
+        dkd_studio_published_sites: {
+          count: Number(dkdStudioStorage?.publishedSitesCount || 0),
+          bytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
+          originalBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
+          compressedBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0)
         }
       },
       boutique: {
@@ -37928,6 +38914,14 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
         shared_folder_downloads: { count: Number(sharedFolderDlStats?.cnt || 0), bytes: Number(sharedFolderDlStats?.textBytes || 0) },
         storage_upgrade_requests: { count: Number(upgradeReqStats?.cnt || 0), bytes: Number(upgradeReqStats?.textBytes || 0) },
         ai_document_perceptions: { count: Number(aiPerceptionStats?.cnt || 0), bytes: Number(aiPerceptionStats?.textBytes || 0) },
+        ai_generated_contents: { count: Number(aiContentStats?.cnt || 0), bytes: Number(aiContentStats?.textBytes || 0) },
+        ai_conversations: { count: Number(aiConvStats?.cnt || 0), bytes: Number(aiConvStats?.textBytes || 0) },
+        ai_messages: { count: Number(aiMsgStats?.cnt || 0), bytes: Number(aiMsgStats?.textBytes || 0) },
+        ai_creations: { count: Number(aiConvCreationStats?.cnt || 0), bytes: Number(aiConvCreationStats?.textBytes || 0) },
+        ai_document_blueprints: { count: Number(aiBlueprintStats?.cnt || 0), bytes: Number(aiBlueprintStats?.textBytes || 0) },
+        ai_creation_runs: { count: Number(aiCreationRunStats?.cnt || 0), bytes: Number(aiCreationRunStats?.textBytes || 0) },
+        ai_reactions: { count: Number(aiReactionStats?.cnt || 0), bytes: Number(aiReactionStats?.textBytes || 0) },
+        creation_studio_all: creationStudioStorage,
         sync_items: { count: Number(syncItemStats?.cnt || 0), bytes: Number(syncItemStats?.textBytes || 0) },
         study_imported_meta: { count: Number(studyImportedStats?.cnt || 0), bytes: Number(studyImportedStats?.textBytes || 0) },
         studymarket_seller_all: {
@@ -37949,6 +38943,17 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
           files: Number(teacherStorage?.delmasFilesMetaCount || 0),
           bytes: Number(teacherStorage?.delmasD1EstimatedBytes || 0),
           textBytes: Number(teacherStorage?.delmasD1TextBytes || 0)
+        },
+        dkd_studio_all: {
+          count: Number(dkdStudioStorage?.d1RowsCount || 0),
+          projects: Number(dkdStudioStorage?.projectsCount || 0),
+          publishedSites: Number(dkdStudioStorage?.publishedSitesCount || 0),
+          agentJobs: Number(dkdStudioStorage?.agentJobsCount || 0),
+          chatBytes: Number(dkdStudioStorage?.chatBytes || 0),
+          r2Bytes: Number(dkdStudioStorage?.r2Bytes || 0),
+          bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(dkdStudioStorage?.d1TextBytes || 0),
+          totalBytes: Number(dkdStudioStorage?.totalBytes || 0)
         }
       }
     };
@@ -38004,6 +39009,16 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       totalD1Rows,
       teacherStorage,
       studyMarketStorage,
+      creationStudioStorage,
+      dkdStudioStorage: {
+        workspacesCount: Number(dkdStudioStorage?.projectsCount || 0),
+        blueprintsCount: Number(dkdStudioStorage?.agentJobsCount || 0),
+        outputsCount: Number(dkdStudioStorage?.publishedSitesCount || 0),
+        r2Bytes: Number(dkdStudioStorage?.r2Bytes || 0),
+        d1Bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
+        chatBytes: Number(dkdStudioStorage?.chatBytes || 0),
+        totalBytes: Number(dkdStudioStorage?.totalBytes || 0)
+      },
       breakdown
     };
   } catch (err) {
@@ -39251,6 +40266,10 @@ a:hover{transform:translateY(-2px)}
         }
         const childQueries = [
           { sql: "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)", params: [userId] },
+          { sql: "DELETE FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)", params: [userId] },
+          { sql: "DELETE FROM dkd_studio_users WHERE studycloud_user_id = ?", params: [userId] },
+          { sql: "DELETE FROM dkd_studio_published_sites WHERE user_id = ?", params: [userId] },
+          { sql: "DELETE FROM dkd_studio_projects WHERE user_id = ?", params: [userId] },
           { sql: "DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)", params: [userId] },
           { sql: "DELETE FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)", params: [userId] },
           { sql: "DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)", params: [userId] },
@@ -39318,6 +40337,8 @@ a:hover{transform:translateY(-2px)}
           "messages",
           "user_ai_workspace",
           "ai_generated_contents",
+          "ai_creation_runs",
+          "ai_document_blueprints",
           "ai_creations",
           "ai_tasks",
           "study_sessions",
@@ -39517,6 +40538,24 @@ a:hover{transform:translateY(-2px)}
           errorResponse
         });
         if (modRes) return modRes;
+      }
+      if (path.startsWith("/api/studio/") || path.startsWith("/sites/")) {
+        const studioRes = await handleDkdStudioRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          getAuthUser,
+          extractUserId: extractRequestUserId,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid, incomingBytes) => checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid) => recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+          waitUntil: (p) => {
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p);
+          }
+        });
+        if (studioRes) return studioRes;
       }
       if (path.startsWith("/api/cliptok/")) {
         const cliptokRes = await handleClipTokRoutes(request, url, path, method, {
@@ -41402,7 +42441,7 @@ a:hover{transform:translateY(-2px)}
             return errorResponse("id et name requis", 400, origin);
           }
           if (env.DB && size && Number(size) > 0) {
-            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size));
+            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size), rawEnv);
             if (!quotaCheck.allowed) {
               return new Response(JSON.stringify({
                 success: false,
@@ -41446,6 +42485,8 @@ a:hover{transform:translateY(-2px)}
             isFavorite ? 1 : 0,
             importedAt || Date.now()
           ).run();
+          recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {
+          });
           return jsonResponse({ success: true, data: { id, name } }, 201, origin);
         }
       }
@@ -41457,15 +42498,21 @@ a:hover{transform:translateY(-2px)}
         if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse("Non autoris\xE9", 403, origin);
         }
-        if (row && row.r2_key && env.BUCKET) {
-          try {
-            await env.BUCKET.delete(row.r2_key);
-          } catch (e) {
-          }
+        if (row && row.r2_key) {
+          const candidateBuckets = Array.from(new Set([
+            getBucketForCategory(rawEnv, "study"),
+            rawEnv.BUCKET_STUDY,
+            rawEnv.BUCKET_DOCUMENTS,
+            rawEnv.MON_R2_DOCUMENTS,
+            env.BUCKET,
+            rawEnv.MON_R2_STUDYCLOUD
+          ].filter(Boolean)));
+          await Promise.all(candidateBuckets.map((b) => b.delete(row.r2_key).catch(() => {
+          })));
         }
         await env.DB.prepare("DELETE FROM study_imported_files WHERE id = ? AND user_id = ?").bind(id, reqUserId).run().catch(() => {
         });
-        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {
+        recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {
         });
         return jsonResponse({ success: true, message: "Fichier d'\xE9tude supprim\xE9" }, 200, origin);
       }
@@ -52166,10 +53213,10 @@ a:hover{transform:translateY(-2px)}
           if (imgs && imgs.length > 0) imgUrl = imgs[0];
         } catch (e) {
         }
-        const title = escapeHtml(product.title || "Produit StudyCloud");
-        const price = escapeHtml(product.price || "Prix sur demande");
-        const category = escapeHtml(product.category || "Documents & Services");
-        const seller = escapeHtml(product.seller_name || "Boutique StudyMarket");
+        const title = escapeHtml2(product.title || "Produit StudyCloud");
+        const price = escapeHtml2(product.price || "Prix sur demande");
+        const category = escapeHtml2(product.category || "Documents & Services");
+        const seller = escapeHtml2(product.seller_name || "Boutique StudyMarket");
         const svg = `<svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -52192,7 +53239,7 @@ a:hover{transform:translateY(-2px)}
 
   <!-- Product Image Box -->
   <rect x="56" y="76" width="468" height="478" rx="32" ry="32" fill="#1e293b" stroke="#334155" stroke-width="4" />
-  ${imgUrl ? `<image href="${escapeHtml(imgUrl)}" x="60" y="80" width="460" height="470" preserveAspectRatio="xMidYMid slice" clip-path="url(#prodClip)" />` : `
+  ${imgUrl ? `<image href="${escapeHtml2(imgUrl)}" x="60" y="80" width="460" height="470" preserveAspectRatio="xMidYMid slice" clip-path="url(#prodClip)" />` : `
     <g transform="translate(230, 270)">
       <circle cx="60" cy="40" r="50" fill="#334155" />
       <text x="60" y="48" font-family="system-ui, sans-serif" font-size="32" font-weight="bold" fill="#f97316" text-anchor="middle">DOC</text>
@@ -53896,6 +54943,25 @@ Lien vers le produit : ${productShareUrl}`;
           const contentJson = typeof contentRaw === "string" ? contentRaw : JSON.stringify(contentRaw);
           const sourceFileName = body.sourceFileName || body.source_file_name || null;
           const isPinned = body.isPinned ? 1 : 0;
+          const incomingBytes = new TextEncoder().encode(`${title}${contentJson}${toolType}${sourceFileName || ""}`).length + 256;
+          const existingRow = await targetDb.prepare(
+            "SELECT LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content_json, '')) AS prevBytes FROM ai_generated_contents WHERE id = ? AND user_id = ?"
+          ).bind(id, userId).first().catch(() => null);
+          const deltaBytes = Math.max(0, incomingBytes - Number(existingRow?.prevBytes || 0));
+          if (deltaBytes > 0) {
+            const quotaCheck = await checkUserStorageQuota(targetDb, userId, deltaBytes, rawEnv);
+            if (!quotaCheck.allowed) {
+              return new Response(JSON.stringify({
+                success: false,
+                error: "STORAGE_LIMIT_EXCEEDED",
+                isStorageLimitExceeded: true,
+                message: quotaCheck.error || "Votre espace de stockage est plein. Supprimez d'anciens fichiers ou cr\xE9ations, ou augmentez votre stockage pour enregistrer cette cr\xE9ation."
+              }), {
+                status: 413,
+                headers: { "Content-Type": "application/json", ...corsHeaders(origin) }
+              });
+            }
+          }
           await targetDb.prepare(`
             INSERT INTO ai_generated_contents (id, user_id, file_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -53908,6 +54974,8 @@ Lien vers le produit : ${productShareUrl}`;
               updated_at = CURRENT_TIMESTAMP
             WHERE ai_generated_contents.user_id = excluded.user_id
           `).bind(id, userId, fileId, toolType, title, contentJson, sourceFileName, isPinned).run();
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {
+          });
           return jsonResponse({ success: true, data: { id } }, 200, origin);
         }
         if (method === "DELETE") {
@@ -53916,7 +54984,22 @@ Lien vers le produit : ${productShareUrl}`;
           const id = idFromPath || url.searchParams.get("id");
           if (!id) return errorResponse("ID de cr\xE9ation requis", 400, origin);
           await targetDb.prepare("DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?").bind(id, userId).run();
+          await targetDb.prepare("DELETE FROM ai_creation_runs WHERE id = ? AND user_id = ?").bind(id, userId).run().catch(() => {
+          });
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {
+          });
           return jsonResponse({ success: true, message: "Cr\xE9ation supprim\xE9e" }, 200, origin);
+        }
+        if ((method === "PUT" || method === "PATCH") && path.endsWith("/rename")) {
+          const urlParts = path.split("/");
+          const id = decodeURIComponent(urlParts[urlParts.length - 2] || "");
+          const body = await request.json().catch(() => ({}));
+          const newTitle = String(body.title || "").trim().slice(0, 180);
+          if (!id || !newTitle) return errorResponse("ID et nouveau titre requis", 400, origin);
+          await targetDb.prepare("UPDATE ai_generated_contents SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").bind(newTitle, id, userId).run();
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {
+          });
+          return jsonResponse({ success: true, data: { id, title: newTitle } }, 200, origin);
         }
         if (method === "PUT" && path.endsWith("/pin")) {
           const urlParts = path.split("/");
@@ -54577,6 +55660,43 @@ Lien vers le produit : ${productShareUrl}`;
                 students: 0,
                 classAverages: 0
               }
+            };
+          })(),
+          creationStudioStorage: (() => {
+            const cs = telemetryData?.creationStudioStorage;
+            const r2Bytes = Number(cs?.r2Bytes || 0);
+            const d1Bytes = Number(cs?.d1EstimatedBytes || 0);
+            const totalCreationBytes = r2Bytes + d1Bytes;
+            return {
+              r2FilesCount: Number(cs?.r2FilesCount || 0),
+              r2Bytes,
+              r2Formatted: formatSize(r2Bytes),
+              d1RowsCount: Number(cs?.d1RowsCount || 0),
+              d1Bytes,
+              d1Formatted: formatSize(d1Bytes),
+              totalBytes: totalCreationBytes,
+              totalFormatted: formatSize(totalCreationBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round(totalCreationBytes / totalAllowedBytes * 100)) : 0,
+              summary: cs?.summary || {
+                importedFilesCount: 0,
+                creationsCount: 0,
+                conversationsCount: 0,
+                messagesCount: 0,
+                blueprintsCount: 0,
+                runsCount: 0
+              }
+            };
+          })(),
+          dkdStudioStorage: (() => {
+            const ds = telemetryData?.dkdStudioStorage;
+            const totalBytes = Number(ds?.totalBytes || 0);
+            return {
+              workspacesCount: Number(ds?.workspacesCount || 0),
+              blueprintsCount: Number(ds?.blueprintsCount || 0),
+              outputsCount: Number(ds?.outputsCount || 0),
+              totalBytes,
+              totalFormatted: formatSize(totalBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round(totalBytes / totalAllowedBytes * 100)) : 0
             };
           })(),
           studyMarketStorage: (() => {

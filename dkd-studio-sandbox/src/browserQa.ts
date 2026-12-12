@@ -198,8 +198,9 @@ export async function inspectAndTestPreviewInBrowser(params: {
       await page.goto(previewUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
     });
 
-    // Laisser React hydrater et animations initiales se poser
-    await new Promise((r) => setTimeout(r, 900));
+    // Laisser React hydrater et absorber un éventuel rechargement initial Vite (Optimized Dependencies)
+    await new Promise((r) => setTimeout(r, 1100));
+    await page.waitForFunction(() => document.readyState === "complete", { timeout: 4000 }).catch(() => {});
 
     // 1. Audit DOM initial (page blanche, ErrorBoundary, diagnostic exact, images cassées, débordement, couleurs)
     const domAudit: {
@@ -330,7 +331,16 @@ export async function inspectAndTestPreviewInBrowser(params: {
         const target = els[targetIndex];
         if (!target) return { label: "", beforeSnap: "", clicked: false };
         const label = (target.innerText || target.getAttribute("aria-label") || `Bouton #${targetIndex + 1}`).trim().slice(0, 40);
-        const beforeSnap = `${document.body.innerHTML.length}:${(document.body.innerText || "").slice(0, 300)}:${target.className}`;
+        const beforeSnap = [
+          document.body.innerHTML.length,
+          document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]').length,
+          window.location.hash,
+          target.getAttribute("aria-pressed") || "",
+          target.getAttribute("aria-selected") || "",
+          target.getAttribute("aria-expanded") || "",
+          target.className,
+          (document.body.innerText || "").slice(0, 4000),
+        ].join("|");
         target.click();
         return { label, beforeSnap, clicked: true };
       }, idx);
@@ -338,13 +348,31 @@ export async function inspectAndTestPreviewInBrowser(params: {
       if (!clickResult.clicked) continue;
       await new Promise((r) => setTimeout(r, 260));
 
-      const afterSnap: string = await page.evaluate(() => {
-        return `${document.body.innerHTML.length}:${(document.body.innerText || "").slice(0, 300)}`;
-      });
+      const afterSnap: string = await page.evaluate((targetIndex: number) => {
+        const els = (Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[]).filter((el) => {
+          const r = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          const disabled = (el as HTMLButtonElement).disabled;
+          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+          const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
+          return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
+        });
+        const target = els[targetIndex];
+        return [
+          document.body.innerHTML.length,
+          document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]').length,
+          window.location.hash,
+          target?.getAttribute("aria-pressed") || "",
+          target?.getAttribute("aria-selected") || "",
+          target?.getAttribute("aria-expanded") || "",
+          target?.className || "",
+          (document.body.innerText || "").slice(0, 4000),
+        ].join("|");
+      }, idx);
 
       const errorsAfter = consoleErrors.length + pageErrors.length;
       const newErr = errorsAfter > errorsBefore ? (pageErrors[pageErrors.length - 1] || consoleErrors[consoleErrors.length - 1]) : undefined;
-      const reacted = !clickResult.beforeSnap.startsWith(afterSnap);
+      const reacted = clickResult.beforeSnap !== afterSnap;
 
       buttonDetails.push({
         label: clickResult.label || `Bouton ${idx + 1}`,
@@ -382,16 +410,17 @@ export async function inspectAndTestPreviewInBrowser(params: {
     );
     const monochromeWarning = !isBlankPage && !userExplicitlyWantsMonochrome && domAudit.chromaticElements < 2;
 
+    // Ne bloquer la livraison QUE pour de vrais problèmes (crash JS, page blanche, images cassées ou rendu très dégradé <= 4/10)
+    // afin d'éviter les boucles de "polish" coûteuses en crédits quand le site fonctionne déjà proprement.
     const hasFatalErrors =
       hasJsCrash ||
       domAudit.brokenImages.length > 0 ||
-      monochromeWarning ||
-      (vision.score !== null && vision.score <= 6);
+      (vision.score !== null && vision.score <= 4);
 
     const visualFixes = [...vision.fixes];
     if (monochromeWarning) {
       visualFixes.unshift(
-        "Le site est trop monochrome (noir/blanc/gris). Personnalise immédiatement les variables :root dans src/index.css avec une palette colorée du skill ui-ux-pro-max (--brand-bg, --brand-primary, --brand-accent) et ajoute des halos visuels."
+        "Conseil palette : enrichir les variables :root dans src/index.css avec des accents de marque pour encore plus de relief."
       );
     }
 

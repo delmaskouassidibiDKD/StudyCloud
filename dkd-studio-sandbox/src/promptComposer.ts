@@ -64,12 +64,13 @@ export function autoFixTypeScriptImports(relPath: string, content: string): stri
 }
 
 /**
- * Extrait un résumé compact des interfaces, types et constantes exportés d'un fichier TS
- * pour que l'agent connaisse les noms exacts de propriétés lorsqu'il écrit `src/App.tsx`.
+ * Extrait un résumé compact des interfaces, types et constantes exportés d'un fichier TS/TSX
+ * pour que l'agent connaisse les noms exacts de propriétés lorsqu'il modifie ou assemble l'application.
  */
 export function extractExportedTypeSummary(relPath: string, content: string): string {
   if (!/\.(ts|tsx)$/i.test(relPath)) return "";
-  if (!/(data\/|types\.ts)/i.test(relPath)) return "";
+  if (!/(data\/|types\.ts|components\/)/i.test(relPath)) return "";
+  if (relPath.startsWith("src/components/ui/")) return "";
 
   const lines: string[] = [];
 
@@ -81,17 +82,41 @@ export function extractExportedTypeSummary(relPath: string, content: string): st
     if (lines.length >= 6) break;
   }
 
-  // Extraire les constantes/fonctions exportées
+  // Extraire les constantes/fonctions/composants exportés
   const expNames: string[] = [];
-  const constRegex = /export\s+(?:const|function|let)\s+([A-Za-z0-9_]+)/g;
+  const constRegex = /export\s+(?:default\s+)?(?:const|function|let|class)\s+([A-Za-z0-9_]+)/g;
   while ((m = constRegex.exec(content)) !== null) {
-    expNames.push(m[1]);
+    if (!expNames.includes(m[1])) expNames.push(m[1]);
   }
   if (expNames.length > 0) {
     lines.push(`Exports disponibles : ${expNames.slice(0, 12).join(", ")}`);
   }
 
   return lines.join("\n").slice(0, 1100);
+}
+
+/**
+ * Construit une carte ultra-compacte des symboles déjà exportés dans le projet existant
+ * afin que l'agent effectue des modifications chirurgicales sans casser les imports/types.
+ */
+export function buildWorkspaceSymbolsMap(files: Record<string, string>): string {
+  const sections: string[] = [];
+  let totalChars = 0;
+
+  for (const [relPath, content] of Object.entries(files || {})) {
+    if (!/^src\/.+\.(ts|tsx)$/.test(relPath)) continue;
+    if (relPath.startsWith("src/components/ui/") || relPath === "src/main.tsx" || relPath === "src/lib/cn.ts") {
+      continue;
+    }
+    const summary = extractExportedTypeSummary(relPath, String(content || ""));
+    if (!summary) continue;
+    const block = `### ${relPath}\n${summary}`;
+    if (totalChars + block.length > 2200) break;
+    sections.push(block);
+    totalChars += block.length;
+  }
+
+  return sections.join("\n\n");
 }
 
 /**
@@ -126,6 +151,8 @@ export function composeAgentPrompts(params: {
   prompt: string;
   mode: string;
   isPurePython: boolean;
+  isExistingApp?: boolean;
+  existingSymbolsSummary?: string;
   designSystem: DesignSystemPreset | null;
   existingEntries: WorkspaceFileSummaryItem[];
   matchedPublicApis: PublicApiEntry[];
@@ -136,6 +163,8 @@ export function composeAgentPrompts(params: {
     prompt,
     mode,
     isPurePython,
+    isExistingApp = false,
+    existingSymbolsSummary = "",
     designSystem,
     existingEntries,
     matchedPublicApis,
@@ -151,6 +180,23 @@ export function composeAgentPrompts(params: {
     };
   }
 
+  const pipelineSection = isExistingApp
+    ? `## 2. PROTOCOLE D'ÉDITION CHIRURGICALE (APPLICATION EXISTANTE)
+Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande explicite de refonte totale :
+1. **Localiser** : utilise \`search_code\` ou \`read_file\` UNIQUEMENT sur les fichiers concernés par la demande.
+2. **Modifier proprement** : privilégie \`edit_file\` (ou \`write_file\` ciblé) pour préserver le thème, les images \`./images/...\`, les données et toutes les fonctionnalités existantes. Ne réécris pas \`src/index.css\` ni \`DESIGN.md\` sauf si l'utilisateur demande un changement de couleurs/thème.
+3. **Qualité** : ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`, responsive mobile parfait.
+4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\` si besoin, puis \`inspect_and_test_preview()\`, puis appelle \`finish()\`.`
+    : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
+1. **Plan & Médias** : appelle \`set_plan\` (4–5 étapes), puis en parallèle :
+   - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats (rapide, gratuit, local \`./images/...\`),
+   - \`generate_image(prompt, filename)\` pour **1 bannière Hero éditoriale** (\`./images/hero-main.jpg\`).
+2. **Données & Types simples** : écris \`src/data/mockData.ts\` (8 à 12 éléments réalistes en français utilisant les \`./images/...\` créées, ZÉRO Lorem ipsum). Garde les interfaces simples et plates (ex: \`export interface CartItem extends Product { quantity: number; }\` pour éviter toute confusion).
+3. **Application complète** : écris \`src/App.tsx\` (et 1 à 2 composants dans \`src/components/\` si utile) en suivant strictement le Design System ci-dessous :
+   - ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`.
+   - États complets : \`<EmptyState />\` si filtre vide, \`<ToastBanner />\` sur chaque action, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait.
+4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`, corrige tout défaut, puis appelle \`finish()\`.`;
+
   const systemPrompt = `Tu es **Agent Delmas**, architecte & développeur Full-Stack React/TypeScript/Tailwind d'élite dans une machine Linux isolée (\`/workspace\`).
 
 ## 1. SOCLE PRÊT & IMPORTS UNIFIÉS (ZÉRO ERREUR D'IMPORT)
@@ -165,29 +211,31 @@ Vite 5 + React 18 + TypeScript + Tailwind v3 + Framer Motion + Lucide + Recharts
 
 ${PREINSTALLED_COMPONENTS_CATALOG}
 
-## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
-1. **Plan & Médias** : appelle \`set_plan\` (4–5 étapes), puis en parallèle :
-   - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats (rapide, gratuit, local \`./images/...\`),
-   - \`generate_image(prompt, filename)\` pour **1 bannière Hero éditoriale** (\`./images/hero-main.jpg\`).
-2. **Données & Types simples** : écris \`src/data/mockData.ts\` (8 à 12 éléments réalistes en français utilisant les \`./images/...\` créées, ZÉRO Lorem ipsum). Garde les interfaces simples et plates (ex: \`export interface CartItem extends Product { quantity: number; }\` pour éviter toute confusion).
-3. **Application complète** : écris \`src/App.tsx\` (et 1 à 2 composants dans \`src/components/\` si utile) en suivant strictement le Design System ci-dessous :
-   - ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`.
-   - États complets : \`<EmptyState />\` si filtre vide, \`<ToastBanner />\` sur chaque action, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait.
-4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`, corrige tout défaut, puis appelle \`finish()\`.
+${pipelineSection}
 
 ## 3. RÈGLE CHAT
 Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en français concis.`;
 
   const modeDirective =
-    mode === "lite"
-      ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
-      : mode === "fix"
-        ? "Mode Correction : lis le fichier concerné avec `read_file`, corrige avec `edit_file`/`write_file`, lance `npm run build` et `inspect_and_test_preview()`."
-        : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
+    mode === "fix"
+      ? "Mode Correction : lis le fichier concerné avec `read_file`, corrige avec `edit_file`/`write_file`, lance `npm run build` et `inspect_and_test_preview()`."
+      : isExistingApp
+        ? mode === "lite"
+          ? "Modification rapide sur projet existant : cible uniquement le ou les fichiers concernés via `read_file` + `edit_file`, puis `npm run build`."
+          : "Évolution ciblée sur projet existant : conserve l'architecture, le design et les assets actuels, applique les ajouts/modifications demandés avec `edit_file`/`write_file`, puis `npm run build` + `inspect_and_test_preview()`."
+        : mode === "lite"
+          ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
+          : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
 
-  const dsSection = designSystem
-    ? `\n## DESIGN SYSTEM ACTIF (DÉJÀ APPLIQUÉ DANS \`src/index.css\` ET \`DESIGN.md\`)\n- **Style** : ${designSystem.name} (${designSystem.inspiredBy})\n- **Palette** : Fond \`${designSystem.theme.bg}\` · Surface \`${designSystem.theme.surface}\` · Encre \`${designSystem.theme.ink}\` · Marque \`${designSystem.theme.primary}\` · Accent \`${designSystem.theme.accent}\`\n- **Polices** : Titres \`${designSystem.theme.displayFont}\` + Corps \`${designSystem.theme.bodyFont}\`\n\n${designSystem.designMd}\n`
-    : "";
+  const dsSection =
+    !isExistingApp && designSystem
+      ? `\n## DESIGN SYSTEM ACTIF (DÉJÀ APPLIQUÉ DANS \`src/index.css\` ET \`DESIGN.md\`)\n- **Style** : ${designSystem.name} (${designSystem.inspiredBy})\n- **Palette** : Fond \`${designSystem.theme.bg}\` · Surface \`${designSystem.theme.surface}\` · Encre \`${designSystem.theme.ink}\` · Marque \`${designSystem.theme.primary}\` · Accent \`${designSystem.theme.accent}\`\n- **Polices** : Titres \`${designSystem.theme.displayFont}\` + Corps \`${designSystem.theme.bodyFont}\`\n\n${designSystem.designMd}\n`
+      : "";
+
+  const symbolsSection =
+    isExistingApp && existingSymbolsSummary.trim()
+      ? `\n## CARTE DES EXPORTS EXISTANTS (NE PAS CASSER CES CONTRATS)\n${existingSymbolsSummary.trim()}\n`
+      : "";
 
   const apiSection =
     matchedPublicApis.length > 0
@@ -196,7 +244,7 @@ Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en franç
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${apiSection}
+${dsSection}${symbolsSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 
@@ -205,3 +253,4 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
 
   return { systemPrompt, userPrompt };
 }
+

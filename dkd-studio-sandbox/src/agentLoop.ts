@@ -42,6 +42,7 @@ import {
   composeAgentPrompts,
   autoFixTypeScriptImports,
   extractExportedTypeSummary,
+  buildWorkspaceSymbolsMap,
 } from "./promptComposer";
 import {
   AgentJobActivity,
@@ -59,13 +60,18 @@ import {
   measureProjectBinariesBytesInR2,
   syncUnifiedStudioStorageSummary,
 } from "./storageStore";
+import {
+  compactAgentConversationHistory,
+  estimateLiveCreditsSpent,
+  resolveCreditBudgetCap,
+} from "./phase2Optimizer";
 import type { ProjectSandbox } from "./sandboxDo";
 
-const MAX_AGENT_STEPS = 28;
-const MAX_BUILD_REPAIRS = 4;
-const MAX_QA_REPAIRS = 4;
+const MAX_AGENT_STEPS = 20;
+const MAX_BUILD_REPAIRS = 3;
+const MAX_QA_REPAIRS = 2;
 const MAX_VISUAL_POLISH_REPAIRS = 1;
-const MAX_APP_MISSING_RETRIES = 3;
+const MAX_APP_MISSING_RETRIES = 2;
 
 function isPlaceholderAppTsx(content: string): boolean {
   const c = String(content || "").trim();
@@ -74,33 +80,6 @@ function isPlaceholderAppTsx(content: string): boolean {
     c.includes("Initialisation de votre application") ||
     c.includes("Espace de travail prêt")
   );
-}
-
-/**
- * Compresse les anciens contenus volumineux de `write_file` dans l'historique pour éviter
- * que le contexte n'explose à 50K+ tokens et que le modèle ne s'arrête avant `src/App.tsx`.
- */
-function pruneOldWritePayloads(messages: LlmTurnMessage[]): void {
-  const safeCutoff = messages.length - 6;
-  if (safeCutoff <= 2) return;
-  for (let i = 2; i < safeCutoff; i++) {
-    const m = messages[i];
-    if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        if (tc.function?.name === "write_file" && tc.function.arguments.length > 700) {
-          try {
-            const parsed = JSON.parse(tc.function.arguments);
-            tc.function.arguments = JSON.stringify({
-              path: parsed.path || "fichier",
-              content: `[Déjà écrit sur disque dans ${parsed.path || "ce fichier"} — utilise read_file si besoin]`,
-            });
-          } catch {
-            tc.function.arguments = JSON.stringify({ path: "fichier", content: "[Déjà écrit]" });
-          }
-        }
-      }
-    }
-  }
 }
 
 export const AGENT_TOOLS: AgentToolSpec[] = [
@@ -159,6 +138,18 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: "search_code",
+    description: "Recherche un texte ou symbole dans les fichiers source de /workspace (hors node_modules/dist).",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Texte ou symbole à rechercher." },
+        dir: { type: "string", description: "Sous-dossier optionnel (ex: src)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
     name: "read_file",
     description: "Lit le contenu d'un fichier dans /workspace.",
     parameters: {
@@ -196,6 +187,25 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: "delete_file",
+    description: "Supprime un fichier obsolète ou inutile dans /workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Chemin relatif du fichier à supprimer." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "typecheck",
+    description: "Vérifie instantanément les types TypeScript (`npx tsc --noEmit`) sans relancer tout le build.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
     name: "run_command",
     description: "Exécute une commande bash Linux dans /workspace (ex: 'npm run build', 'python3 main.py').",
     parameters: {
@@ -204,6 +214,14 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
         command: { type: "string", description: "Commande bash." },
       },
       required: ["command"],
+    },
+  },
+  {
+    name: "get_server_logs",
+    description: "Récupère les 50 dernières lignes de logs du serveur de développement Linux.",
+    parameters: {
+      type: "object",
+      properties: {},
     },
   },
   {
@@ -663,16 +681,34 @@ export async function runAutonomousAgentSse(params: {
           throw new Error("Aucun moteur IA actif n'est configuré.");
         }
 
-        // PASSE 1 INSTANTANÉE (0 ms — OPEN DESIGN) : sélectionne le Design System exact,
-        // écrit DESIGN.md & applique tokens.css (:root) dans src/index.css sans perdre 15 secondes !
+        // Détecter s'il s'agit d'une application DÉJÀ construite (édition chirurgicale) ou d'une nouvelle création
+        const existingAppCheck =
+          isPurePythonRequest || justBootstrapped
+            ? { exists: false, content: "" }
+            : await stub.readFile("src/App.tsx", projectId);
+        const isExistingApp = Boolean(
+          !isPurePythonRequest &&
+            !justBootstrapped &&
+            existingAppCheck.exists &&
+            !isPlaceholderAppTsx(existingAppCheck.content)
+        );
+
+        // PASSE 1 INSTANTANÉE (0 ms — OPEN DESIGN) : uniquement pour une NOUVELLE création (ne jamais écraser le thème d'un projet existant)
         let isDarkTheme = false;
         const matchedPublicApis = isPurePythonRequest ? [] : matchPublicApisForPrompt(prompt || projectName);
         const matchedDs =
-          !isPurePythonRequest && (prompt || projectName).trim().length > 0
+          !isPurePythonRequest && !isExistingApp && (prompt || projectName).trim().length > 0
             ? matchDesignSystemForPrompt(prompt || projectName)
             : null;
 
-        if (matchedDs && mode === "agent") {
+        if (isExistingApp) {
+          const curCss = await stub.readFile("src/index.css", projectId);
+          const bgMatch = curCss.exists ? curCss.content.match(/--brand-bg:\s*(#[0-9a-fA-F]{3,6})/) : null;
+          if (bgMatch?.[1]) isDarkTheme = isDarkHex(bgMatch[1]);
+          emit("thought", {
+            text: `Édition chirurgicale sur l'application existante (${existingEntries.length} fichiers détectés — design et assets préservés).`,
+          });
+        } else if (matchedDs && mode === "agent") {
           isDarkTheme = isDarkHex(matchedDs.theme.bg);
           try {
             const dsWr = await stub.writeFile("DESIGN.md", matchedDs.designMd, projectId);
@@ -704,6 +740,9 @@ export async function runAutonomousAgentSse(params: {
           });
         }
 
+        // Carte compacte des symboles exportés du projet existant (0 appel conteneur, 0 ms)
+        const existingSymbolsSummary = isExistingApp ? buildWorkspaceSymbolsMap(authoritativeFiles) : "";
+
         // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
         const composed = composeAgentPrompts({
           projectName,
@@ -711,6 +750,8 @@ export async function runAutonomousAgentSse(params: {
           prompt,
           mode,
           isPurePython: isPurePythonRequest,
+          isExistingApp,
+          existingSymbolsSummary,
           designSystem: matchedDs,
           existingEntries,
           matchedPublicApis,
@@ -889,7 +930,9 @@ export async function runAutonomousAgentSse(params: {
           return { ready: false, createdFiles };
         };
 
-        const maxSteps = mode === "lite" ? 10 : MAX_AGENT_STEPS;
+        const maxSteps = mode === "lite" ? 9 : MAX_AGENT_STEPS;
+        const availableBalance = (reserve.remainingBalance ?? 0) + (reservation.heldCredits ?? 0);
+        const creditBudgetCap = resolveCreditBudgetCap(mode, availableBalance);
         let finished = false;
         let appMissingRetries = 0;
 
@@ -899,8 +942,26 @@ export async function runAutonomousAgentSse(params: {
             cancelledByUser = true;
             break;
           }
+          // Plafond de sécurité en crédits : livrer proprement si la limite est atteinte
+          const liveSpentBeforeStep = estimateLiveCreditsSpent(
+            totalPromptTokens,
+            totalCompletionTokens,
+            lastTokensPerCredit
+          );
+          if (step > 2 && liveSpentBeforeStep >= creditBudgetCap) {
+            emit("terminal", {
+              stream: "stdout",
+              text: `[Budget Sécurité] Plafond atteint (${liveSpentBeforeStep.toFixed(2)}/${creditBudgetCap.toFixed(1)} cr.) — finalisation et lancement de l'aperçu.`,
+            });
+            finalSummary =
+              finalSummary ||
+              `Application assemblée dans la limite budgétaire de sécurité (${liveSpentBeforeStep.toFixed(1)} cr.). Vous pouvez continuer à l'affiner par petites demandes ciblées.`;
+            finished = true;
+            break;
+          }
+
           stepsExecuted = step;
-          pruneOldWritePayloads(messages);
+          compactAgentConversationHistory(messages, 6);
 
           const turn = await runLlmAgentTurn({
             env,
@@ -915,6 +976,18 @@ export async function runAutonomousAgentSse(params: {
           totalPromptTokens += turn.promptTokens || 1400;
           totalCompletionTokens += turn.completionTokens || 500;
           anyWorkDone = true;
+
+          const liveCreditsSpent = estimateLiveCreditsSpent(
+            totalPromptTokens,
+            totalCompletionTokens,
+            lastTokensPerCredit
+          );
+          emit("credits_progress", {
+            spent: liveCreditsSpent,
+            budgetCap: creditBudgetCap,
+            step,
+            maxSteps,
+          });
 
           const cleanNarration = stripCodeBlocksForChat(turn.text);
           if (step === 1) {
@@ -1219,10 +1292,26 @@ export async function runAutonomousAgentSse(params: {
                 toolOk = f.exists;
                 toolEndSummary = f.exists ? `Lu : ${path}` : `Introuvable : ${path}`;
               } else if (tc.name === "write_file") {
-                const path = String(tc.arguments.path || "");
+                const path = String(tc.arguments.path || "").trim();
                 const rawContent = String(tc.arguments.content ?? "");
                 const truncWarn = detectLazyTruncation(rawContent);
-                if (truncWarn) {
+                if (tc.truncated && (!path || !rawContent)) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    path,
+                    error:
+                      "Appel write_file tronqué par la limite de tokens de sortie (max_tokens). Découpe ce code en composants modulaires plus courts (ex: src/components/...) ou utilise edit_file() sur des blocs ciblés.",
+                  });
+                  toolEndSummary = `Découpage requis (limite tokens) : ${path || "fichier"}`;
+                } else if (!path) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    error: "Paramètre 'path' manquant pour write_file (ex: 'src/App.tsx').",
+                  });
+                  toolEndSummary = "Chemin manquant";
+                } else if (truncWarn) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({ ok: false, path, error: truncWarn });
                   toolEndSummary = `Code tronqué refusé : ${path}`;
@@ -1249,26 +1338,37 @@ export async function runAutonomousAgentSse(params: {
                   toolEndSummary = `Écrit : ${wr.path} (${wr.size} o)`;
                 }
               } else if (tc.name === "edit_file") {
-                const path = String(tc.arguments.path || "");
+                const path = String(tc.arguments.path || "").trim();
                 const target = String(tc.arguments.target ?? "");
                 const replacement = autoFixTypeScriptImports(path, String(tc.arguments.replacement ?? ""));
-                emit("status", { phase: "coding", message: `Modification de ${path}…` });
-                const ed = await stub.editFile(path, target, replacement, projectId);
-                if (ed.ok) {
-                  toolOk = true;
-                  filesWrittenCount++;
-                  buildVerified = false;
-                  qaVerified = false;
-                  recordWrittenFile(ed.path, ed.content);
-                  emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
-                  toolResultStr = JSON.stringify({ ok: true, path: ed.path });
-                  toolEndSummary = `Modifié : ${ed.path}`;
+                if (tc.truncated && (!path || !target)) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    path,
+                    error:
+                      "Appel edit_file tronqué par max_tokens. Fais un remplacement plus court sur un bloc précis.",
+                  });
+                  toolEndSummary = `Ajustement requis (limite tokens) : ${path || "fichier"}`;
                 } else {
-                  // Ne pas afficher d'icône rouge anxiogène à l'utilisateur pendant l'auto-réparation :
-                  // l'agent reçoit l'extrait numéroté exact pour réussir immédiatement au tour suivant.
-                  toolOk = true;
-                  toolResultStr = JSON.stringify({ ok: false, path, error: ed.error });
-                  toolEndSummary = `Ajustement ciblé : ${path}`;
+                  emit("status", { phase: "coding", message: `Modification de ${path}…` });
+                  const ed = await stub.editFile(path, target, replacement, projectId);
+                  if (ed.ok) {
+                    toolOk = true;
+                    filesWrittenCount++;
+                    buildVerified = false;
+                    qaVerified = false;
+                    recordWrittenFile(ed.path, ed.content);
+                    emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
+                    toolResultStr = JSON.stringify({ ok: true, path: ed.path });
+                    toolEndSummary = `Modifié : ${ed.path}`;
+                  } else {
+                    // Ne pas afficher d'icône rouge anxiogène à l'utilisateur pendant l'auto-réparation :
+                    // l'agent reçoit l'extrait numéroté exact pour réussir immédiatement au tour suivant.
+                    toolOk = true;
+                    toolResultStr = JSON.stringify({ ok: false, path, error: ed.error });
+                    toolEndSummary = `Ajustement ciblé : ${path}`;
+                  }
                 }
               } else if (tc.name === "delete_file") {
                 const path = String(tc.arguments.path || "");
@@ -1573,7 +1673,7 @@ export async function runAutonomousAgentSse(params: {
               phase: "coding",
               message: "Finalisation urgente : assemblage complet de src/App.tsx…",
             });
-            pruneOldWritePayloads(messages);
+            compactAgentConversationHistory(messages, 6);
             messages.push({
               role: "user",
               content: `DERNIÈRE ÉTAPE OBLIGATOIRE : \`src/App.tsx\` n'a pas encore été remplacé !${
@@ -1648,7 +1748,7 @@ export async function runAutonomousAgentSse(params: {
             phase: "fixing",
             message: `Finalisation & correction silencieuse (${emergencyPass}/2)…`,
           });
-          pruneOldWritePayloads(messages);
+          compactAgentConversationHistory(messages, 6);
           const curApp = await stub.readFile("src/App.tsx", projectId);
           messages.push({
             role: "user",

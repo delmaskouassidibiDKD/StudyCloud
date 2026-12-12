@@ -149,28 +149,47 @@ export async function stopSandboxPreview(projectId: string): Promise<void> {
 export async function publishSandboxProductionSite(
   projectId: string,
   slug: string,
-  files?: Record<string, string>
+  files?: Record<string, string>,
+  options?: {
+    title?: string;
+    accessType?: 'public' | 'private';
+    accessKey?: string;
+  }
 ): Promise<{
   slug: string;
   publishedUrl: string;
   filesPublished: number;
   sizeBytes: number;
+  publishedAt?: string;
+  publishHistory?: any[];
   buildLog: string;
 }> {
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/publish`, {
     method: 'POST',
     headers: buildHeaders(true),
-    body: JSON.stringify({ slug, files }),
+    body: JSON.stringify({
+      slug,
+      files,
+      title: options?.title,
+      accessType: options?.accessType || 'public',
+      accessKey: options?.accessKey || '',
+    }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || `Publication échouée (HTTP ${res.status})`);
+    const err: any = new Error(data?.error || `Publication échouée (HTTP ${res.status})`);
+    err.status = res.status;
+    err.code = data?.code;
+    err.buildLog = String(data?.buildLog || '');
+    throw err;
   }
   return {
     slug: data.slug,
     publishedUrl: data.publishedUrl,
     filesPublished: Number(data.filesPublished || 0),
     sizeBytes: Number(data.sizeBytes || 0),
+    publishedAt: data.publishedAt,
+    publishHistory: Array.isArray(data.publishHistory) ? data.publishHistory : undefined,
     buildLog: String(data.buildLog || ''),
   };
 }
@@ -185,6 +204,7 @@ export interface AgentSseCallbacks {
   onTerminal?: (ev: { stream: 'cmd' | 'stdout' | 'stderr'; text: string }) => void;
   onPreviewReady?: (ev: { url: string; port: number; command?: string }) => void;
   onQaReport?: (report: StudioQaReport) => void;
+  onCreditsProgress?: (ev: { spent: number; budgetCap: number; step: number; maxSteps: number }) => void;
   onDone?: (ev: {
     summary: string;
     filesCount: number;
@@ -299,6 +319,14 @@ export async function streamSandboxAgent(
         break;
       case 'qa_report':
         callbacks.onQaReport?.(payload as StudioQaReport);
+        break;
+      case 'credits_progress':
+        callbacks.onCreditsProgress?.({
+          spent: Number(payload.spent || 0),
+          budgetCap: Number(payload.budgetCap || 0),
+          step: Number(payload.step || 0),
+          maxSteps: Number(payload.maxSteps || 0),
+        });
         break;
       case 'done':
         callbacks.onDone?.(payload);

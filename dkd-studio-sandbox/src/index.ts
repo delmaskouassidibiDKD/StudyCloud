@@ -2,11 +2,20 @@ import { Env } from "./types";
 import {
   buildCorsHeaders,
   createPreviewToken,
+  createPrivateSiteUnlockToken,
+  hashPrivateSiteKey,
   resolveVerifiedStudyCloudUser,
   sanitizeProjectId,
   verifyPreviewToken,
+  verifyPrivateSiteKey,
+  verifyPrivateSiteUnlockToken,
   verifyProjectOwnership,
 } from "./auth";
+import {
+  extractPreviewTokenFromReferer,
+  injectPublishedSiteShims,
+  renderPrivateSiteGateHtml,
+} from "./phase1Guards";
 import { getUserCreditsSnapshot } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
 import { runAutonomousAgentSse } from "./agentLoop";
@@ -89,7 +98,12 @@ export default {
       const queryPt = url.searchParams.get("pt") || "";
       const cookies = parseCookies(request.headers.get("Cookie"));
       const cookieKey = `dkd_pv_${projectId}`;
-      const pt = queryPt || cookies[cookieKey] || "";
+      const refererPt = extractPreviewTokenFromReferer(
+        request.headers.get("Referer"),
+        url.origin,
+        projectId
+      );
+      const pt = queryPt || cookies[cookieKey] || refererPt || "";
 
       // Vérifier cryptographiquement la signature HMAC + propriété réelle du projet par l'utilisateur
       const verified = pt ? await verifyPreviewToken(env, projectId, pt) : { valid: false, userId: "" };
@@ -113,7 +127,7 @@ export default {
         const headers = new Headers(upstream.headers);
         headers.append(
           "Set-Cookie",
-          `${cookieKey}=${encodeURIComponent(queryPt)}; Path=/preview/${projectId}; SameSite=None; Secure; HttpOnly; Max-Age=21600`
+          `${cookieKey}=${encodeURIComponent(queryPt)}; Path=/preview/${projectId}; SameSite=None; Secure; HttpOnly; Partitioned; Max-Age=21600`
         );
         return new Response(upstream.body, {
           status: upstream.status,
@@ -125,19 +139,27 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // 3. Sites publiés multi-fichiers depuis R2 : GET /sites/:slug/*
-    //    Isolation XSS stricte + confinement par propriétaire de slug
+    // 3. Sites publiés multi-fichiers depuis R2 : GET / POST /sites/:slug/*
+    //    Redirection slash final + portail clé Privée + shim localStorage + isolation XSS
     // ------------------------------------------------------------------------
     const siteMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)(?:\/(.*))?$/i);
-    if (siteMatch && request.method === "GET") {
+    if (siteMatch && (request.method === "GET" || request.method === "POST")) {
       const slug = sanitizeSlug(siteMatch[1]);
+      const hasTrailingSlashOrSubpath = url.pathname.startsWith(`/sites/${siteMatch[1]}/`);
       const rawAsset = (siteMatch[2] || "index.html").replace(/\\/g, "/").replace(/^\/+/, "") || "index.html";
       if (!slug || rawAsset.includes("..") || rawAsset.includes("\0")) {
         return new Response("Ressource invalide.", { status: 400 });
       }
 
+      // Rediriger `/sites/mon-app` -> `/sites/mon-app/` afin que `./assets/...` et `./images/...` ne fassent JAMAIS de 404 !
+      if (request.method === "GET" && !hasTrailingSlashOrSubpath) {
+        return Response.redirect(`${url.origin}/sites/${slug}/${url.search}`, 301);
+      }
+
       const siteRecord: any = await env.DB
-        .prepare("SELECT user_id, r2_key, is_active FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1")
+        .prepare(
+          "SELECT user_id, title, r2_key, is_active, access_type, access_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1"
+        )
         .bind(slug)
         .first()
         .catch(() => null);
@@ -147,6 +169,66 @@ export default {
           status: 404,
           headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
         });
+      }
+
+      const isPrivateSite =
+        siteRecord?.access_type === "private" && Boolean(String(siteRecord?.access_key || "").trim());
+      if (isPrivateSite) {
+        const siteCookieKey = `dkd_site_${slug}`;
+        const siteCookies = parseCookies(request.headers.get("Cookie"));
+        const storedKey = String(siteRecord.access_key || "");
+
+        if (request.method === "POST") {
+          let providedKey = "";
+          try {
+            const fd = await request.formData();
+            providedKey = String(fd.get("key") || "").trim();
+          } catch {}
+          const keyOk = await verifyPrivateSiteKey(slug, storedKey, providedKey);
+          if (!keyOk) {
+            return new Response(renderPrivateSiteGateHtml(siteRecord.title || slug, slug, true), {
+              status: 401,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "private, no-store",
+              },
+            });
+          }
+          const unlockToken = await createPrivateSiteUnlockToken(env, slug, storedKey);
+          return new Response(null, {
+            status: 303,
+            headers: {
+              Location: `/sites/${slug}/`,
+              "Set-Cookie": `${siteCookieKey}=${encodeURIComponent(unlockToken)}; Path=/sites/${slug}/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+              "Cache-Control": "private, no-store",
+            },
+          });
+        }
+
+        const unlockCookie = siteCookies[siteCookieKey] || "";
+        const cookieValid = await verifyPrivateSiteUnlockToken(env, slug, storedKey, unlockCookie);
+        if (!cookieValid) {
+          const isRootOrHtml = rawAsset === "index.html" || !rawAsset.includes(".");
+          if (isRootOrHtml) {
+            return new Response(renderPrivateSiteGateHtml(siteRecord.title || slug, slug, false), {
+              status: 401,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "private, no-store",
+              },
+            });
+          }
+          return new Response("Accès privé requis.", {
+            status: 401,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" },
+          });
+        }
+      } else if (request.method === "POST") {
+        return new Response("Méthode non autorisée.", { status: 405 });
       }
 
       const prefixes: string[] = [];
@@ -180,17 +262,37 @@ export default {
       }
 
       const contentType = obj.httpMetadata?.contentType || "text/html; charset=utf-8";
+      const isHtmlDoc = contentType.toLowerCase().includes("text/html") || servedPath.endsWith(".html");
       const headers = new Headers();
       headers.set("Content-Type", contentType);
       headers.set("X-Content-Type-Options", "nosniff");
       headers.set("Referrer-Policy", "no-referrer");
-      headers.set("Cache-Control", servedPath === "index.html" ? "public, max-age=60" : "public, max-age=31536000, immutable");
-      if (contentType.toLowerCase().includes("text/html") || servedPath.endsWith(".html")) {
-        // Isolation XSS totale : place le site dans une origine opaque (impossible de lire les cookies /preview/*)
+      headers.set(
+        "Cache-Control",
+        isPrivateSite
+          ? "private, no-store"
+          : isHtmlDoc
+            ? "public, max-age=60"
+            : "public, max-age=31536000, immutable"
+      );
+
+      if (isHtmlDoc) {
+        if (siteRecord) {
+          ctx.waitUntil(
+            env.DB
+              .prepare("UPDATE dkd_studio_published_sites SET views_count = COALESCE(views_count, 0) + 1 WHERE slug = ?")
+              .bind(slug)
+              .run()
+              .catch(() => {})
+          );
+        }
+        // Isolation XSS totale + shim localStorage/sessionStorage anti-SecurityError
         headers.set(
           "Content-Security-Policy",
           "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
         );
+        const rawHtml = await obj.text();
+        return new Response(injectPublishedSiteShims(rawHtml), { status: 200, headers });
       }
       return new Response(obj.body, { status: 200, headers });
     }
@@ -447,7 +549,7 @@ export default {
         });
       }
 
-      // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 cloisonné par compte -> URL publique)
+      // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 cloisonné par compte -> URL publique ou privée)
       if (action === "publish" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
         await hydrateFromDbIfNeeded(body?.files);
@@ -459,7 +561,7 @@ export default {
 
         // ANTI-VOL DE SLUG : vérifier que ce slug n'appartient pas déjà à un autre compte StudyCloud !
         const existingSlugOwner: any = await env.DB
-          .prepare("SELECT user_id, size_bytes, r2_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1")
+          .prepare("SELECT user_id, size_bytes, r2_key, access_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1")
           .bind(slug)
           .first()
           .catch(() => null);
@@ -472,6 +574,24 @@ export default {
             409,
             cors
           );
+        }
+
+        const accessType: "public" | "private" = body?.accessType === "private" ? "private" : "public";
+        const rawAccessKey = accessType === "private" ? String(body?.accessKey || "").trim().slice(0, 64) : "";
+        let hashedAccessKey = "";
+        if (accessType === "private") {
+          if (rawAccessKey.length >= 3) {
+            hashedAccessKey = await hashPrivateSiteKey(slug, rawAccessKey);
+          } else if (
+            rawAccessKey.length === 0 &&
+            existingSlugOwner &&
+            String(existingSlugOwner.user_id) === auth.userId &&
+            String(existingSlugOwner.access_key || "").trim().length >= 3
+          ) {
+            hashedAccessKey = String(existingSlugOwner.access_key);
+          } else {
+            return json({ success: false, error: "Définissez une clé d'accès d'au moins 3 caractères." }, 400, cors);
+          }
         }
 
         const built = await stub.buildForPublish(projectId);
@@ -496,44 +616,97 @@ export default {
         }
 
         const safeOwner = String(auth.userId).replace(/\.\./g, "_").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+        const targetPrefix = `dkd-studio-sites/${safeOwner}/${slug}/`;
+
+        // Nettoyer les anciens fichiers orphelins (ex. anciens bundles Vite hashés) sous ce slug
+        const deletePrefixObjects = async (prefix: string) => {
+          let cursor: string | undefined = undefined;
+          let guard = 0;
+          do {
+            const listed = await env.BUCKET.list({ prefix, cursor, limit: 200 });
+            const keys = listed.objects.map((o) => o.key);
+            if (keys.length > 0) await env.BUCKET.delete(keys).catch(() => {});
+            cursor = listed.truncated ? listed.cursor : undefined;
+            guard++;
+          } while (cursor && guard < 10);
+        };
+
+        // Si le projet avait un ancien slug différent, nettoyer l'ancien site R2 + D1
+        const prevProjRow: any = await env.DB
+          .prepare("SELECT published_slug, publish_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1")
+          .bind(projectId, auth.userId)
+          .first()
+          .catch(() => null);
+        if (prevProjRow?.published_slug && prevProjRow.published_slug !== slug) {
+          await deletePrefixObjects(`dkd-studio-sites/${safeOwner}/${prevProjRow.published_slug}/`).catch(() => {});
+          await env.DB
+            .prepare("DELETE FROM dkd_studio_published_sites WHERE slug = ? AND user_id = ?")
+            .bind(prevProjRow.published_slug, auth.userId)
+            .run()
+            .catch(() => {});
+        }
+
+        await deletePrefixObjects(targetPrefix).catch(() => {});
+
         for (const asset of built.assets) {
           const cleanAssetPath = String(asset.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
           if (!cleanAssetPath || cleanAssetPath.includes("..")) continue;
           const bytes = base64ToUint8Array(asset.base64);
-          await env.BUCKET.put(`dkd-studio-sites/${safeOwner}/${slug}/${cleanAssetPath}`, bytes, {
+          await env.BUCKET.put(`${targetPrefix}${cleanAssetPath}`, bytes, {
             httpMetadata: { contentType: asset.contentType },
           });
         }
 
-        const publishedUrl = `${url.origin}/sites/${slug}`;
+        // URL canonique avec slash final `/` pour garantir la résolution de `./assets/...` et `./images/...`
+        const publishedUrl = `${url.origin}/sites/${slug}/`;
         const now = new Date().toISOString();
-        const indexR2Key = `dkd-studio-sites/${safeOwner}/${slug}/index.html`;
+        const indexR2Key = `${targetPrefix}index.html`;
         const siteTitle = String(body?.title || ownership.row?.name || slug).slice(0, 80);
+
+        let history: any[] = [];
+        try {
+          history = JSON.parse(prevProjRow?.publish_history_json || "[]");
+        } catch {}
+        if (!Array.isArray(history)) history = [];
+        history.unshift({
+          id: `pub_${Date.now()}`,
+          slug,
+          url: publishedUrl,
+          title: siteTitle,
+          accessType,
+          sizeBytes: totalSize,
+          publishedAt: now,
+          status: "live",
+        });
+        history = history.slice(0, 20);
 
         await env.DB
           .prepare(`
             INSERT INTO dkd_studio_published_sites
               (slug, project_id, user_id, title, logo, r2_key, size_bytes, access_type, access_key, is_active, views_count, published_at, updated_at)
-            VALUES (?, ?, ?, ?, '🚀', ?, ?, 'public', '', 1, 0, ?, ?)
+            VALUES (?, ?, ?, ?, 'DKD', ?, ?, ?, ?, 1, 0, ?, ?)
             ON CONFLICT(slug) DO UPDATE SET
               project_id = excluded.project_id,
               title = excluded.title,
               r2_key = excluded.r2_key,
               size_bytes = excluded.size_bytes,
+              access_type = excluded.access_type,
+              access_key = excluded.access_key,
               is_active = 1,
               updated_at = excluded.updated_at
           `)
-          .bind(slug, projectId, auth.userId, siteTitle, indexR2Key, totalSize, now, now)
+          .bind(slug, projectId, auth.userId, siteTitle, indexR2Key, totalSize, accessType, hashedAccessKey, now, now)
           .run()
           .catch(() => {});
 
         await env.DB
           .prepare(`
             UPDATE dkd_studio_projects
-            SET published_slug = ?, published_url = ?, is_published = 1, published_at = ?, updated_at = ?
+            SET published_slug = ?, published_url = ?, is_published = 1, access_type = ?, access_key = ?,
+                published_at = ?, publish_history_json = ?, updated_at = ?
             WHERE id = ? AND user_id = ?
           `)
-          .bind(slug, publishedUrl, now, now, projectId, auth.userId)
+          .bind(slug, publishedUrl, accessType, hashedAccessKey, now, JSON.stringify(history), now, projectId, auth.userId)
           .run()
           .catch(() => {});
 
@@ -544,8 +717,11 @@ export default {
             success: true,
             slug,
             publishedUrl,
+            accessType,
             filesPublished: built.assets.length,
             sizeBytes: totalSize,
+            publishedAt: now,
+            publishHistory: history,
             buildLog: built.buildLog.slice(-3000),
           },
           200,

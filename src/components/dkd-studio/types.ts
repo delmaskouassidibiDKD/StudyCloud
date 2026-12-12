@@ -55,6 +55,10 @@ export interface StudioLiveAgentState {
   activities: StudioActivityItem[];
   lastThought: string;
   latestQa?: StudioQaReport | null;
+  liveCreditsSpent?: number;
+  liveCreditsBudgetCap?: number;
+  currentStep?: number;
+  maxSteps?: number;
 }
 
 export interface StudioChatMessage {

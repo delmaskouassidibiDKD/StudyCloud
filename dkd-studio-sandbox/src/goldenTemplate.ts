@@ -284,23 +284,43 @@ declare global {
   }
 }
 
+function notifyStudioParentError(message: string, source: string) {
+  try {
+    if (typeof window !== "undefined" && window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        {
+          type: "DKD_PREVIEW_CONSOLE",
+          level: "error",
+          text: String(message || "Erreur d'exécution").slice(0, 2000),
+          source,
+        },
+        "*"
+      );
+    }
+  } catch {}
+}
+
 window.addEventListener("error", (ev) => {
+  const msg = String(ev.error?.message || ev.message || "Erreur JavaScript");
   if (!window.__DKD_RUNTIME_ERROR__) {
     window.__DKD_RUNTIME_ERROR__ = {
-      message: String(ev.error?.message || ev.message || "Erreur JavaScript"),
+      message: msg,
       stack: String(ev.error?.stack || "").slice(0, 900),
     };
   }
+  notifyStudioParentError(msg, "vite-runtime");
 });
 
 window.addEventListener("unhandledrejection", (ev) => {
+  const reason: any = ev.reason;
+  const msg = String(reason?.message || reason || "Promesse rejetée");
   if (!window.__DKD_RUNTIME_ERROR__) {
-    const reason: any = ev.reason;
     window.__DKD_RUNTIME_ERROR__ = {
-      message: String(reason?.message || reason || "Promesse rejetée"),
+      message: msg,
       stack: String(reason?.stack || "").slice(0, 900),
     };
   }
+  notifyStudioParentError("UnhandledRejection: " + msg, "vite-promise");
 });
 
 class AppErrorBoundary extends React.Component<
@@ -315,11 +335,13 @@ class AppErrorBoundary extends React.Component<
     return { error };
   }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    const msg = String(error?.message || error || "Erreur de rendu React");
     window.__DKD_RUNTIME_ERROR__ = {
-      message: String(error?.message || error || "Erreur de rendu React"),
+      message: msg,
       stack: String(error?.stack || "").slice(0, 900),
       componentStack: String(info?.componentStack || "").slice(0, 900),
     };
+    notifyStudioParentError("Erreur React: " + msg, "react-boundary");
   }
   render() {
     if (this.state.error) {

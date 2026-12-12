@@ -349,6 +349,38 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
 
                   {cleanText && <div className="whitespace-pre-wrap break-words">{cleanText}</div>}
 
+                  {msg.role === 'assistant' && msg.operations && msg.operations.length > 0 && (() => {
+                    const uniqueWritten = Array.from(
+                      new Set(
+                        msg.operations
+                          .filter((op) => op.action === 'write' && op.path && !op.path.startsWith('src/components/ui/'))
+                          .map((op) => op.path)
+                      )
+                    );
+                    if (uniqueWritten.length === 0) return null;
+                    return (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {uniqueWritten.slice(0, 5).map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            onClick={() => onJumpToFile(filePath)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#121215] hover:bg-neutral-800 border border-neutral-800 text-[10px] font-mono text-neutral-300 hover:text-white cursor-pointer transition-colors"
+                            title={`Ouvrir ${filePath}`}
+                          >
+                            <FileCode2 className="w-3 h-3 text-sky-400 shrink-0" />
+                            <span className="truncate max-w-[140px]">{filePath.replace(/^src\//, '')}</span>
+                          </button>
+                        ))}
+                        {uniqueWritten.length > 5 && (
+                          <span className="px-1.5 py-0.5 text-[10px] text-neutral-500 font-mono">
+                            +{uniqueWritten.length - 5}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {msg.role === 'assistant' && msg.qaReport && renderQaCard(msg.qaReport)}
 
                   {msg.role === 'assistant' && (msg.creditsSpent !== undefined || msg.snapshotBefore) && (
@@ -396,6 +428,20 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                 </button>
               )}
             </div>
+
+            {liveState && liveState.liveCreditsSpent !== undefined && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[#111114] border border-neutral-800/80 text-[10px] text-neutral-400 font-mono">
+                <span>
+                  {liveState.currentStep && liveState.maxSteps
+                    ? `Étape ${liveState.currentStep}/${liveState.maxSteps}`
+                    : 'Exécution en cours'}
+                </span>
+                <span className="text-neutral-300">
+                  {liveState.liveCreditsSpent.toFixed(2)} cr.
+                  {liveState.liveCreditsBudgetCap ? ` / max ${liveState.liveCreditsBudgetCap.toFixed(0)} cr.` : ''}
+                </span>
+              </div>
+            )}
 
             {/* Plan d'architecture en direct */}
             {liveState && liveState.planSteps.length > 0 && (
@@ -450,6 +496,34 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
 
       {/* Zone de saisie EXACTE de ChatInput.tsx */}
       <div className="p-2.5 bg-[#121212] shrink-0">
+        {!isRunning && messages.length > 0 && messages[messages.length - 1]?.role === 'assistant' && !input.trim() && (
+          <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {[
+              {
+                label: 'Affiner le design',
+                prompt: 'Améliore les finitions visuelles, espacements, contrastes et micro-animations sans casser les fonctionnalités existantes.',
+              },
+              {
+                label: 'Optimiser mobile',
+                prompt: 'Optimise la mise en page responsive sur mobile (navigation, cartes, boutons tactiles et débordements horizontaux).',
+              },
+              {
+                label: 'Ajouter mode sombre/clair',
+                prompt: 'Ajoute un bouton de bascule thème clair/sombre fonctionnel et persistant dans la barre de navigation.',
+              },
+            ].map((s) => (
+              <button
+                key={s.label}
+                type="button"
+                onClick={() => onSendPrompt({ prompt: s.prompt, mode: 'lite' })}
+                className="px-2.5 py-1 rounded-lg bg-[#1a1a1f] hover:bg-[#25252c] border border-[#2d2d35] text-[11px] text-neutral-300 hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {attachedImage && (
           <div className="mb-2 inline-flex items-center gap-2 rounded-xl bg-[#1e1e22] border border-[#2d2d35] p-1.5 pr-2">
             <img src={attachedImage} alt="Aperçu" className="h-8 w-8 rounded-lg object-cover" />

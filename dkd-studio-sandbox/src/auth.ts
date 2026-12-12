@@ -232,3 +232,66 @@ export async function verifyPreviewToken(
   const sigMatches = constantTimeEqual(providedSig, expectedSig);
   return { valid: sigMatches, userId: sigMatches ? userId : "" };
 }
+
+/**
+ * Hache une clé d'accès de site privé avec sel lié au slug (`sha256:<hex>`).
+ */
+export async function hashPrivateSiteKey(slug: string, rawKey: string): Promise<string> {
+  const cleanKey = String(rawKey || "").trim();
+  if (!cleanKey) return "";
+  const digest = await sha256Hex(`dkd_site_key_v1:${slug}:${cleanKey}`);
+  return `sha256:${digest}`;
+}
+
+/**
+ * Vérifie une clé d'accès de site privé (supporte le format haché `sha256:...`
+ * et la rétrocompatibilité avec d'anciens enregistrements en clair) en temps constant.
+ */
+export async function verifyPrivateSiteKey(
+  slug: string,
+  storedKeyOrHash: string,
+  providedKey: string
+): Promise<boolean> {
+  const stored = String(storedKeyOrHash || "").trim();
+  const provided = String(providedKey || "").trim();
+  if (!stored || !provided) return false;
+  if (stored.startsWith("sha256:")) {
+    const computed = await hashPrivateSiteKey(slug, provided);
+    return constantTimeEqual(stored, computed);
+  }
+  return constantTimeEqual(stored, provided);
+}
+
+/**
+ * Crée un jeton signé HMAC (valable 12h) prouvant que le visiteur a déverrouillé un site privé.
+ */
+export async function createPrivateSiteUnlockToken(
+  env: Env,
+  slug: string,
+  storedKeyOrHash: string
+): Promise<string> {
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 12;
+  const keyFingerprint = (await sha256Hex(storedKeyOrHash)).slice(0, 16);
+  const payload = `site_unlock:${slug}:${keyFingerprint}:${exp}`;
+  const sig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
+  return `${exp}.${sig}`;
+}
+
+export async function verifyPrivateSiteUnlockToken(
+  env: Env,
+  slug: string,
+  storedKeyOrHash: string,
+  token: string
+): Promise<boolean> {
+  if (!token || !slug || !storedKeyOrHash) return false;
+  const parts = String(token).split(".");
+  if (parts.length !== 2) return false;
+  const [expStr, providedSig] = parts;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  const keyFingerprint = (await sha256Hex(storedKeyOrHash)).slice(0, 16);
+  const payload = `site_unlock:${slug}:${keyFingerprint}:${expStr}`;
+  const expectedSig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
+  return constantTimeEqual(providedSig, expectedSig);
+}
+
