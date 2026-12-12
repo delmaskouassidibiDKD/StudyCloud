@@ -1961,6 +1961,111 @@ test('Phase 9 — Ingénierie v0/Lovable/Bolt (Autofixer Composite Lucide/React,
   assert.ok(tplFiles['src/main.tsx'].includes('DKD_DESIGN_THEME_TOKENS'));
 });
 
+test('Phase 9.5 — Hardening : snippet edit_file sûr, sanitizer npm anti-injection, élagage dynamique des outils & parité previewBundler', async () => {
+  const fs = await import('node:fs');
+  const {
+    runCompositeCodeAutofix,
+    sanitizeAutoInstallPackages,
+    selectToolsForSession,
+  } = await import('../dkd-studio-sandbox/src/phase9Composite');
+  const { bundleProjectToHtml } = await import('../src/components/dkd-studio/previewBundler');
+
+  // Extraire les noms réels de AGENT_TOOLS depuis agentLoop.ts (évite l'import .md côté Node ESM)
+  const agentLoopSrc = fs.readFileSync('dkd-studio-sandbox/src/agentLoop.ts', 'utf8');
+  const toolsBlockMatch = /export const AGENT_TOOLS:[\s\S]*?\n\];/.exec(agentLoopSrc);
+  assert.ok(toolsBlockMatch, 'AGENT_TOOLS doit être déclaré dans agentLoop.ts');
+  const toolNames = Array.from(toolsBlockMatch[0].matchAll(/^\s{4}name:\s*"([^"]+)"/gm)).map((m) => m[1]);
+  assert.ok(toolNames.length >= 18, `Doit trouver tous les outils AGENT_TOOLS (trouvés: ${toolNames.length})`);
+  const AGENT_TOOLS = toolNames.map((name) => ({
+    name,
+    description: name,
+    parameters: { type: 'object', properties: {} },
+  }));
+
+  // 1. Snippet partiel (edit_file / multi_edit) : NE DOIT JAMAIS injecter `import React` en plein corps de fonction
+  const partialSnippet = `  const [query, setQuery] = useState("");\n  const filtered = useMemo(() => items.filter((i) => i.name.includes(query)), [items, query]);`;
+  const partialRes = runCompositeCodeAutofix('src/App.tsx', partialSnippet, new Set(['react']), {
+    isPartialSnippet: true,
+  });
+  assert.ok(
+    !partialRes.content.includes('import React'),
+    'Un snippet partiel ne doit JAMAIS recevoir import React en plein milieu du bloc'
+  );
+  assert.equal(partialRes.content, partialSnippet);
+
+  // En revanche, sur le fichier COMPLET résultant, les hooks manquants sont bien auto-importés en tête de fichier
+  const fullFile = `export default function App() {\n${partialSnippet}\n  return <div>{filtered.length}</div>;\n}`;
+  const fullRes = runCompositeCodeAutofix('src/App.tsx', fullFile, new Set(['react']));
+  assert.ok(
+    fullRes.content.startsWith('import React, { useState, useMemo } from "react";'),
+    'Le fichier complet doit recevoir import React, { useState, useMemo } en tête de fichier'
+  );
+
+  // 2. Sanitizer anti-injection shell & built-ins Node pour auto-install npm
+  const sanitized = sanitizeAutoInstallPackages([
+    'zod',
+    '@tanstack/react-table',
+    'date-fns',
+    'foo; rm -rf /',
+    '../evil-pkg',
+    '--global',
+    'fs',
+    'crypto',
+    'path',
+    'react',
+    'lucide-react',
+    'canvas-confetti',
+    'extra-fifth-pkg',
+  ]);
+  assert.deepEqual(sanitized, ['zod', '@tanstack/react-table', 'date-fns', 'canvas-confetti']);
+
+  // 3. Sélection dynamique des outils selon mode / permissionMode / Python (+ conservation MCP)
+  const mcpTool = {
+    name: 'mcp__github__list_issues',
+    description: 'List GitHub issues',
+    parameters: { type: 'object', properties: {} },
+  };
+  const allWithMcp = [...AGENT_TOOLS, mcpTool];
+
+  const planTools = selectToolsForSession(allWithMcp, { mode: 'agent', permissionMode: 'plan', isPurePython: false });
+  assert.ok(planTools.some((t) => t.name === 'exit_plan_mode'), 'Mode Plan doit exposer exit_plan_mode');
+  assert.ok(planTools.some((t) => t.name === 'mcp__github__list_issues'), 'Les outils MCP doivent être conservés');
+  assert.ok(!planTools.some((t) => t.name === 'write_file'), 'Mode Plan ne doit PAS exposer write_file');
+  assert.ok(!planTools.some((t) => t.name === 'run_command'), 'Mode Plan ne doit PAS exposer run_command');
+
+  const pyTools = selectToolsForSession(allWithMcp, { mode: 'agent', permissionMode: 'full_auto', isPurePython: true });
+  assert.ok(pyTools.some((t) => t.name === 'run_command'), 'Mode Python doit garder run_command');
+  assert.ok(!pyTools.some((t) => t.name === 'generate_image'), 'Mode Python doit masquer generate_image');
+  assert.ok(!pyTools.some((t) => t.name === 'start_preview'), 'Mode Python doit masquer start_preview');
+
+  const liteTools = selectToolsForSession(allWithMcp, { mode: 'lite', permissionMode: 'full_auto', isPurePython: false });
+  assert.ok(liteTools.some((t) => t.name === 'edit_file'), 'Mode Lite doit exposer edit_file');
+  assert.ok(!liteTools.some((t) => t.name === 'generate_image'), 'Mode Lite doit masquer generate_image');
+  assert.ok(!liteTools.some((t) => t.name === 'exit_plan_mode'), 'Mode Lite doit masquer exit_plan_mode');
+
+  const agentTools = selectToolsForSession(allWithMcp, { mode: 'agent', permissionMode: 'full_auto', isPurePython: false });
+  assert.ok(agentTools.some((t) => t.name === 'write_file') && agentTools.some((t) => t.name === 'generate_image'));
+  assert.ok(!agentTools.some((t) => t.name === 'exit_plan_mode'), 'Mode Agent hors Plan doit masquer exit_plan_mode');
+  assert.ok(planTools.length < liteTools.length && liteTools.length < agentTools.length);
+
+  // 4. Parité previewBundler.ts : Mode Design Visuel + classes glassmorphism + fallback GlassCard/AmbientGlow
+  const bundledHtml = bundleProjectToHtml({
+    projectName: 'Parité Studio',
+    includeConsoleBridge: true,
+    files: {
+      'src/App.tsx': 'export default function App() { return <div className="glass-card">Hello</div>; }',
+    },
+  });
+  assert.ok(bundledHtml.includes('DKD_DESIGN_MODE_SET'), 'previewBundler doit injecter DKD_DESIGN_MODE_SET');
+  assert.ok(bundledHtml.includes('DKD_DESIGN_ELEMENT_SELECTED'), 'previewBundler doit injecter DKD_DESIGN_ELEMENT_SELECTED');
+  assert.ok(bundledHtml.includes('DKD_DESIGN_THEME_TOKENS'), 'previewBundler doit injecter DKD_DESIGN_THEME_TOKENS');
+  assert.ok(bundledHtml.includes('.glass-card'), 'previewBundler doit inclure .glass-card');
+  assert.ok(bundledHtml.includes('.bg-atmosphere'), 'previewBundler doit inclure .bg-atmosphere');
+  assert.ok(bundledHtml.includes('FallbackGlassCard'), 'previewBundler doit fournir le fallback GlassCard');
+  assert.ok(bundledHtml.includes('FallbackAmbientGlow'), 'previewBundler doit fournir le fallback AmbientGlow');
+});
+
+
 
 
 

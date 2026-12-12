@@ -1929,6 +1929,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       const updatedFiles = { ...project.files, [cssPath]: nextCss };
       setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
       saveLocalProjectBackup(project.id, updatedFiles);
+      void persistProjectNow({ ...project, files: updatedFiles });
       writeSandboxFile(project.id, cssPath, nextCss)
         .then(() => {
           if (isMountedRef.current) setPreviewNonce((n) => n + 1);
@@ -1936,7 +1937,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         .catch(() => {});
       notify('success', 'Tokens du thème enregistrés dans src/index.css (0 crédit IA)');
     },
-    [project, notify]
+    [project, notify, persistProjectNow]
   );
 
   const handleApplyElementEdit = useCallback(
@@ -1973,6 +1974,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           const updatedFiles = { ...project.files, [targetPath]: updatedContent };
           setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
           saveLocalProjectBackup(project.id, updatedFiles);
+          void persistProjectNow({ ...project, files: updatedFiles });
           setSelectedDesignElement((prev) => (prev ? { ...prev, text: nextText } : prev));
           writeSandboxFile(project.id, targetPath, updatedContent)
             .then(() => {
@@ -2015,7 +2017,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         displayPrompt: `Mode Design : ajuster <${edit.original.tagName}>`,
       });
     },
-    [project, notify, invokeAgentOnProject]
+    [project, notify, invokeAgentOnProject, persistProjectNow]
   );
 
   const isFullViewportMode = viewerExpandLevel >= 2;

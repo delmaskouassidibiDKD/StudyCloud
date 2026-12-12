@@ -111,7 +111,9 @@ import {
   isPathLockedByDkdIgnore,
   parseDkdIgnoreRules,
   runCompositeCodeAutofix,
+  sanitizeAutoInstallPackages,
   selectDynamicCodeRecipes,
+  selectToolsForSession,
 } from "./phase9Composite";
 import type { ProjectSandbox } from "./sandboxDo";
 
@@ -1088,9 +1090,48 @@ export async function runAutonomousAgentSse(params: {
               .join("\n");
           }
         }
-        const activeTools: AgentToolSpec[] = [
-          ...AGENT_TOOLS,
-          ...Array.from(mcpToolsByName.values()).map((t) => t.spec),
+        const pendingAutoInstallPackages = new Set<string>();
+        const queuePendingAutoInstall = (pkgs: string[]) => {
+          const safe = sanitizeAutoInstallPackages(pkgs);
+          for (const p of safe) {
+            if (!installedPkgSet.has(p)) pendingAutoInstallPackages.add(p);
+          }
+        };
+        const flushAutoInstallPendingPackages = async () => {
+          if (isPurePythonRequest || pendingAutoInstallPackages.size === 0) return;
+          const toInstall = sanitizeAutoInstallPackages(
+            Array.from(pendingAutoInstallPackages).filter((p) => !installedPkgSet.has(p))
+          );
+          pendingAutoInstallPackages.clear();
+          if (toInstall.length === 0) return;
+          const installCmd = `npm install --no-audit --no-fund ${toInstall.join(" ")}`;
+          emit("status", {
+            phase: "installing",
+            message: `Installation automatique de ${toInstall.join(", ")}…`,
+          });
+          emit("terminal", { stream: "cmd", text: `$ ${installCmd}` });
+          const inst = await stub.execCommand(installCmd, projectId, 110_000);
+          if (inst.stdout.trim()) emit("terminal", { stream: "stdout", text: inst.stdout.slice(-1200) });
+          if (inst.ok) {
+            for (const p of toInstall) installedPkgSet.add(p);
+            const updatedPkg = await stub.readFile("package.json", projectId).catch(() => null);
+            if (updatedPkg?.exists && updatedPkg.content) {
+              recordWrittenFile("package.json", updatedPkg.content);
+              emit("file_write", { path: "package.json", content: updatedPkg.content, action: "edit" });
+            }
+          } else if (inst.stderr.trim()) {
+            emit("terminal", { stream: "stdout", text: inst.stderr.slice(-800) });
+          }
+        };
+
+        const mcpToolSpecs: AgentToolSpec[] = Array.from(mcpToolsByName.values()).map((t) => t.spec);
+        const getActiveTools = (): AgentToolSpec[] => [
+          ...selectToolsForSession(AGENT_TOOLS, {
+            mode,
+            permissionMode: activePermissionMode,
+            isPurePython: isPurePythonRequest,
+          }),
+          ...mcpToolSpecs,
         ];
 
         // Phase 7 — Checkpoint automatique avant modifications pour Rewind 1-clic
@@ -1408,7 +1449,7 @@ export async function runAutonomousAgentSse(params: {
             env,
             candidates,
             messages,
-            tools: activeTools,
+            tools: getActiveTools(),
             temperature: mode === "fix" ? 0.15 : 0.25,
             onStreamEvent: (sev) => {
               if (sev.type === "thinking_delta" && sev.text) {
@@ -1491,6 +1532,7 @@ export async function runAutonomousAgentSse(params: {
             }
 
             if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
+              await flushAutoInstallPendingPackages();
               const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
                 recordWrittenFile("package.json", pkgJson);
                 emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
@@ -2078,6 +2120,7 @@ export async function runAutonomousAgentSse(params: {
                   // Phase 9 — Autofixer composite ultra-rapide (< 5 ms) : imports @/, icônes Lucide, hooks React, déduplication
                   const autofixed = runCompositeCodeAutofix(path, rawContent, installedPkgSet);
                   const content = autofixed.content;
+                  queuePendingAutoInstall(autofixed.missingPackages);
                   const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
                   const beforeContent = authoritativeFiles[cleanKey];
                   const fileAction: "create" | "edit" = beforeContent !== undefined ? "edit" : "create";
@@ -2109,7 +2152,7 @@ export async function runAutonomousAgentSse(params: {
                     ...(autofixed.fixes.length > 0 ? { autoFixes: autofixed.fixes } : {}),
                     ...(autofixed.missingPackages.length > 0
                       ? {
-                          missingPackagesWarning: `Packages non installés détectés (${autofixed.missingPackages.join(", ")}). Installe-les via run_command("npm install ${autofixed.missingPackages.join(" ")}") ou remplace-les.`,
+                          missingPackagesAutoQueued: autofixed.missingPackages,
                         }
                       : {}),
                     ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
@@ -2119,7 +2162,10 @@ export async function runAutonomousAgentSse(params: {
               } else if (tc.name === "edit_file") {
                 const path = String(tc.arguments.path || "").trim();
                 const target = String(tc.arguments.target ?? "");
-                const replacement = runCompositeCodeAutofix(path, String(tc.arguments.replacement ?? ""), installedPkgSet).content;
+                // Mode snippet partiel : ne jamais injecter `import React` en plein milieu d'un bloc
+                const replacement = runCompositeCodeAutofix(path, String(tc.arguments.replacement ?? ""), installedPkgSet, {
+                  isPartialSnippet: true,
+                }).content;
                 const replaceAll = Boolean(tc.arguments.replace_all);
                 if (tc.truncated && (!path || !target)) {
                   toolOk = false;
@@ -2163,6 +2209,15 @@ export async function runAutonomousAgentSse(params: {
                   }
 
                   if (editSuccess) {
+                    // Passe autofix sur le fichier COMPLET après édition (répare hooks React en haut de fichier + icônes + dédup)
+                    const fullAutofix = runCompositeCodeAutofix(finalPath, finalContent, installedPkgSet);
+                    if (fullAutofix.content !== finalContent) {
+                      const rewritten = await stub.writeFile(finalPath, fullAutofix.content, projectId);
+                      finalPath = rewritten.path;
+                      finalContent = fullAutofix.content;
+                    }
+                    queuePendingAutoInstall(fullAutofix.missingPackages);
+
                     toolOk = true;
                     filesWrittenCount++;
                     buildVerified = false;
@@ -2181,9 +2236,13 @@ export async function runAutonomousAgentSse(params: {
                     toolResultStr = JSON.stringify({
                       ok: true,
                       path: finalPath,
+                      ...(fullAutofix.fixes.length > 0 ? { autoFixes: fullAutofix.fixes } : {}),
+                      ...(fullAutofix.missingPackages.length > 0
+                        ? { missingPackagesAutoQueued: fullAutofix.missingPackages }
+                        : {}),
                       ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
                     });
-                    toolEndSummary = `Modifié : ${finalPath} (+${diff.addedLines} -${diff.removedLines})`;
+                    toolEndSummary = `Modifié : ${finalPath} (+${diff.addedLines} -${diff.removedLines})${fullAutofix.fixes.length > 0 ? ` · ${fullAutofix.fixes.length} autofix` : ""}`;
                   } else {
                     toolOk = true;
                     toolResultStr = JSON.stringify({ ok: false, path, error: editError });
@@ -2195,7 +2254,9 @@ export async function runAutonomousAgentSse(params: {
                 const rawEdits = Array.isArray(tc.arguments.edits) ? tc.arguments.edits : [];
                 const normalizedEdits = rawEdits.map((e: any) => ({
                   target: String(e?.target ?? ""),
-                  replacement: runCompositeCodeAutofix(path, String(e?.replacement ?? ""), installedPkgSet).content,
+                  replacement: runCompositeCodeAutofix(path, String(e?.replacement ?? ""), installedPkgSet, {
+                    isPartialSnippet: true,
+                  }).content,
                   replace_all: Boolean(e?.replace_all),
                 }));
                 if (!path || normalizedEdits.length === 0) {
@@ -2216,18 +2277,21 @@ export async function runAutonomousAgentSse(params: {
                   } else {
                     const applied = applyMultiEdit(loaded.content, normalizedEdits);
                     if (applied.ok) {
-                      const wr = await stub.writeFile(path, applied.content, projectId);
+                      const fullAutofix = runCompositeCodeAutofix(path, applied.content, installedPkgSet);
+                      const finalMultiContent = fullAutofix.content;
+                      queuePendingAutoInstall(fullAutofix.missingPackages);
+                      const wr = await stub.writeFile(path, finalMultiContent, projectId);
                       filesWrittenCount++;
                       buildVerified = false;
                       qaVerified = false;
-                      const diff = computeCompactUnifiedDiff(wr.path, loaded.content, applied.content, "edit");
-                      recordWrittenFile(wr.path, applied.content);
-                      emit("file_write", { path: wr.path, content: applied.content, action: "edit", diff });
+                      const diff = computeCompactUnifiedDiff(wr.path, loaded.content, finalMultiContent, "edit");
+                      recordWrittenFile(wr.path, finalMultiContent);
+                      emit("file_write", { path: wr.path, content: finalMultiContent, action: "edit", diff });
                       const postHooks = runPostToolUseHooks({
                         toolName: "multi_edit",
                         args: tc.arguments || {},
                         writtenPath: wr.path,
-                        writtenContent: applied.content,
+                        writtenContent: finalMultiContent,
                         config: hooksConfig,
                       });
                       for (const ev of postHooks.events) emit("hook_event", ev);
@@ -2236,9 +2300,13 @@ export async function runAutonomousAgentSse(params: {
                         ok: true,
                         path: wr.path,
                         appliedCount: applied.appliedCount,
+                        ...(fullAutofix.fixes.length > 0 ? { autoFixes: fullAutofix.fixes } : {}),
+                        ...(fullAutofix.missingPackages.length > 0
+                          ? { missingPackagesAutoQueued: fullAutofix.missingPackages }
+                          : {}),
                         ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
                       });
-                      toolEndSummary = `Multi-édité : ${wr.path} (${applied.appliedCount} blocs · +${diff.addedLines} -${diff.removedLines})`;
+                      toolEndSummary = `Multi-édité : ${wr.path} (${applied.appliedCount} blocs · +${diff.addedLines} -${diff.removedLines})${fullAutofix.fixes.length > 0 ? ` · ${fullAutofix.fixes.length} autofix` : ""}`;
                     } else {
                       toolOk = true;
                       toolResultStr = JSON.stringify({
@@ -2354,6 +2422,7 @@ export async function runAutonomousAgentSse(params: {
                   }
                 }
               } else if (tc.name === "typecheck") {
+                await flushAutoInstallPendingPackages();
                 emit("status", { phase: "building", message: "Vérification TypeScript (tsc --noEmit)…" });
                 emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
                 const tcRes = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
@@ -2380,6 +2449,9 @@ export async function runAutonomousAgentSse(params: {
                 const command = String(tc.arguments.command || "").trim();
                 const isInstall = /\b(npm\s+i|npm\s+install|pip\s+install|yarn|pnpm|bun\s+install)\b/i.test(command);
                 const isBuild = /\b(npm\s+run\s+build|vite\s+build|tsc\b)\b/i.test(command);
+                if (isBuild) {
+                  await flushAutoInstallPendingPackages();
+                }
                 emit("status", {
                   phase: isInstall ? "installing" : isBuild ? "building" : "coding",
                   message: isInstall
@@ -2606,6 +2678,7 @@ export async function runAutonomousAgentSse(params: {
                   }
 
                   if (!finishBlocked && filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
+                    await flushAutoInstallPendingPackages();
                     const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
                       recordWrittenFile("package.json", pkgJson);
                       emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
@@ -2806,6 +2879,7 @@ export async function runAutonomousAgentSse(params: {
 
         // Vérifier le build de façon systématique avant livraison (même si la boucle s'est arrêtée via plafond budget)
         if (!cancelledByUser && !isPurePythonRequest && filesWrittenCount > 0 && !buildVerified) {
+          await flushAutoInstallPendingPackages();
           const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
@@ -2914,20 +2988,31 @@ export async function runAutonomousAgentSse(params: {
               const ed = await stub.editFile(
                 p,
                 String(tc.arguments.target ?? ""),
-                runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet).content,
+                runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet, {
+                  isPartialSnippet: true,
+                }).content,
                 projectId
               );
               if (ed.ok) {
+                const fullFix = runCompositeCodeAutofix(ed.path, ed.content, installedPkgSet);
+                let patchedContent = ed.content;
+                if (fullFix.content !== ed.content) {
+                  await stub.writeFile(ed.path, fullFix.content, projectId);
+                  patchedContent = fullFix.content;
+                }
+                queuePendingAutoInstall(fullFix.missingPackages);
                 patched = true;
-                recordWrittenFile(ed.path, ed.content);
-                emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
+                recordWrittenFile(ed.path, patchedContent);
+                emit("file_write", { path: ed.path, content: patchedContent, action: "edit" });
               } else {
                 editFailures.push(`edit_file sur ${p} a échoué (${ed.error || "cible introuvable"}) — utilise write_file avec le fichier complet.`);
               }
             } else if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
               const p = String(tc.arguments.path);
-              const c = runCompositeCodeAutofix(p, String(tc.arguments.content), installedPkgSet).content;
+              const fixRes = runCompositeCodeAutofix(p, String(tc.arguments.content), installedPkgSet);
+              const c = fixRes.content;
               if (!detectLazyTruncation(c)) {
+                queuePendingAutoInstall(fixRes.missingPackages);
                 const wr = await stub.writeFile(p, c, projectId);
                 patched = true;
                 recordWrittenFile(wr.path, c);
@@ -2945,6 +3030,7 @@ export async function runAutonomousAgentSse(params: {
             }
             break;
           }
+          await flushAutoInstallPendingPackages();
           const bCheck = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });

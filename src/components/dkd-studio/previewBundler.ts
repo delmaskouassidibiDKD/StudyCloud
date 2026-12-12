@@ -75,6 +75,133 @@ function buildConsoleBridgeScript(): string {
 </script>`;
 }
 
+function buildDesignModeBridgeScript(): string {
+  return `<script>
+(function() {
+  if (window.__DKD_DESIGN_BRIDGE__) return;
+  window.__DKD_DESIGN_BRIDGE__ = true;
+  var designEnabled = false;
+  var hoverEl = null;
+  var selectedEl = null;
+  var overlayBox = null;
+  var overlayLabel = null;
+
+  function ensureOverlay() {
+    if (overlayBox || !document.body) return;
+    overlayBox = document.createElement('div');
+    overlayBox.setAttribute('data-dkd-design-overlay', 'true');
+    overlayBox.style.cssText =
+      'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #38bdf8;background:rgba(56,189,248,0.10);border-radius:6px;display:none;transition:all 60ms ease;';
+    overlayLabel = document.createElement('div');
+    overlayLabel.style.cssText =
+      'position:absolute;top:-22px;left:0;background:#0284c7;color:#fff;font:600 10px/1.2 ui-monospace,monospace;padding:3px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.25);';
+    overlayBox.appendChild(overlayLabel);
+    document.body.appendChild(overlayBox);
+  }
+
+  function paintOverlay(el) {
+    ensureOverlay();
+    if (!overlayBox || !overlayLabel) return;
+    if (!el || !designEnabled) {
+      overlayBox.style.display = 'none';
+      return;
+    }
+    var r = el.getBoundingClientRect();
+    overlayBox.style.display = 'block';
+    overlayBox.style.top = r.top + 'px';
+    overlayBox.style.left = r.left + 'px';
+    overlayBox.style.width = r.width + 'px';
+    overlayBox.style.height = r.height + 'px';
+    overlayLabel.textContent = el.tagName.toLowerCase();
+  }
+
+  function getDirectText(el) {
+    var t = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
+    return t.slice(0, 220);
+  }
+
+  document.addEventListener('mousemove', function(ev) {
+    if (!designEnabled) return;
+    var t = ev.target;
+    if (!t || !t.closest || t.closest('[data-dkd-design-overlay]')) return;
+    hoverEl = t;
+    paintOverlay(t);
+  }, true);
+
+  document.addEventListener('click', function(ev) {
+    if (!designEnabled) return;
+    var t = ev.target;
+    if (!t || !t.closest || t.closest('[data-dkd-design-overlay]')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    selectedEl = t;
+    paintOverlay(t);
+    var cs = window.getComputedStyle(t);
+    try {
+      window.parent.postMessage({
+        type: 'DKD_DESIGN_ELEMENT_SELECTED',
+        element: {
+          tagName: t.tagName.toLowerCase(),
+          text: getDirectText(t),
+          className: typeof t.className === 'string' ? t.className.slice(0, 300) : '',
+          color: cs.color,
+          backgroundColor: cs.backgroundColor,
+          fontSize: cs.fontSize,
+          padding: cs.padding,
+          borderRadius: cs.borderRadius
+        }
+      }, '*');
+    } catch (e) {}
+  }, true);
+
+  window.addEventListener('message', function(ev) {
+    var data = ev.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'DKD_DESIGN_MODE_SET') {
+      designEnabled = Boolean(data.enabled);
+      document.documentElement.style.cursor = designEnabled ? 'crosshair' : '';
+      if (!designEnabled) {
+        hoverEl = null;
+        selectedEl = null;
+        paintOverlay(null);
+      }
+    } else if (data.type === 'DKD_DESIGN_LIVE_STYLE' && selectedEl) {
+      if (typeof data.text === 'string' && selectedEl.children.length === 0) {
+        selectedEl.textContent = data.text;
+      }
+      if (typeof data.color === 'string' && data.color) selectedEl.style.color = data.color;
+      if (typeof data.backgroundColor === 'string' && data.backgroundColor) {
+        selectedEl.style.backgroundColor = data.backgroundColor;
+      }
+      if (typeof data.padding === 'string' && data.padding) selectedEl.style.padding = data.padding;
+      if (typeof data.borderRadius === 'string' && data.borderRadius) {
+        selectedEl.style.borderRadius = data.borderRadius;
+      }
+      if (typeof data.fontSize === 'string' && data.fontSize) {
+        selectedEl.style.fontSize = data.fontSize;
+      }
+      paintOverlay(selectedEl);
+    } else if (data.type === 'DKD_DESIGN_THEME_TOKENS' && data.tokens) {
+      var root = document.documentElement;
+      var tk = data.tokens;
+      if (tk.bg) root.style.setProperty('--brand-bg', tk.bg);
+      if (tk.surface) root.style.setProperty('--brand-surface', tk.surface);
+      if (tk.ink) root.style.setProperty('--brand-ink', tk.ink);
+      if (tk.muted) root.style.setProperty('--brand-muted', tk.muted);
+      if (tk.primary) root.style.setProperty('--brand-primary', tk.primary);
+      if (tk.accent) root.style.setProperty('--brand-accent', tk.accent);
+      if (tk.displayFont) root.style.setProperty('--font-display', '"' + tk.displayFont + '"');
+      if (tk.bodyFont) root.style.setProperty('--font-body', '"' + tk.bodyFont + '"');
+    }
+  });
+
+  window.addEventListener('scroll', function() {
+    if (designEnabled && (selectedEl || hoverEl)) paintOverlay(selectedEl || hoverEl);
+  }, true);
+})();
+</script>`;
+}
+
 function buildPythonPlaceholderHtml(projectName: string, files: Record<string, string>): string {
   const pyFiles = Object.keys(files).filter((f) => f.endsWith('.py'));
   return `<!DOCTYPE html>
@@ -168,7 +295,7 @@ function buildHtmlProjectBundle(
     .map(([k, v]) => `<style data-source="${k}">\n${v}\n</style>`)
     .join('\n');
 
-  const bridge = includeConsoleBridge ? buildConsoleBridgeScript() : '';
+  const bridge = includeConsoleBridge ? `${buildConsoleBridgeScript()}\n${buildDesignModeBridgeScript()}` : '';
   const headInsert = `${bridge}\n${extraCss}`;
 
   if (/<head[^>]*>/i.test(html)) {
@@ -215,7 +342,7 @@ function buildReactProjectBundle(
   const serializedFiles = escapeScriptClose(JSON.stringify(codeFiles));
   const serializedEntry = JSON.stringify(entryFile);
   const safeTitle = String(projectName || 'DKD Studio App').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const bridge = includeConsoleBridge ? buildConsoleBridgeScript() : '';
+  const bridge = includeConsoleBridge ? `${buildConsoleBridgeScript()}\n${buildDesignModeBridgeScript()}` : '';
 
   const hasTailwindDirectives = /@(tailwind|layer|apply)\b/.test(allCss);
   const styleTag = hasTailwindDirectives
@@ -280,6 +407,32 @@ function buildReactProjectBundle(
     }
     html, body, #root { min-height: 100%; margin: 0; }
     body { font-family: var(--font-body), 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; background-color: var(--brand-bg); color: var(--brand-ink); -webkit-font-smoothing: antialiased; }
+    .bg-atmosphere {
+      background-image:
+        radial-gradient(at 14% 8%, color-mix(in srgb, var(--brand-primary) 18%, transparent) 0px, transparent 52%),
+        radial-gradient(at 88% 16%, color-mix(in srgb, var(--brand-accent) 16%, transparent) 0px, transparent 48%);
+    }
+    .glass-surface {
+      background-color: color-mix(in srgb, var(--brand-surface) 78%, transparent);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .glass-card {
+      background-color: color-mix(in srgb, var(--brand-surface) 64%, transparent);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid color-mix(in srgb, var(--brand-ink) 12%, transparent);
+    }
+    @keyframes dkd-marquee {
+      0% { transform: translateX(0%); }
+      100% { transform: translateX(-50%); }
+    }
+    .animate-dkd-marquee {
+      display: flex;
+      width: max-content;
+      animation: dkd-marquee var(--marquee-duration, 28s) linear infinite;
+    }
+    .animate-dkd-marquee:hover { animation-play-state: paused; }
   </style>
   ${styleTag}
 </head>
@@ -516,6 +669,40 @@ function buildReactProjectBundle(
       var localRequire = function(reqSpec) { return requireModule(reqSpec, resolved); };
       var fn = new Function('require', 'module', 'exports', 'React', 'ReactDOM', compiled);
       fn(localRequire, mod, mod.exports, window.React, window.ReactDOM);
+
+      // Parité Phase 8 : si un ancien projet importe GlassCard / AmbientGlow depuis @/components/ui, injecter un fallback propre
+      if (/^src\\/components\\/ui(\\/index)?\\.(tsx|ts|jsx|js)$/i.test(resolved) && mod.exports && typeof mod.exports === 'object') {
+        if (!mod.exports.GlassCard) {
+          mod.exports.GlassCard = function FallbackGlassCard(props) {
+            var p = props || {};
+            var variant = p.variant || 'auto';
+            var variantCls = variant === 'dark-overlay'
+              ? 'bg-slate-950/60 backdrop-blur-xl border border-white/15 text-white shadow-2xl'
+              : variant === 'light-overlay'
+              ? 'bg-white/75 backdrop-blur-xl border border-white/60 text-slate-900 shadow-xl'
+              : 'glass-card text-brand-ink shadow-xl';
+            var rest = Object.assign({}, p);
+            delete rest.variant;
+            rest.className = ('rounded-2xl p-6 transition-all duration-200 ' + variantCls + ' ' + (p.className || '')).trim();
+            return React.createElement('div', rest, p.children);
+          };
+        }
+        if (!mod.exports.AmbientGlow) {
+          mod.exports.AmbientGlow = function FallbackAmbientGlow(props) {
+            var p = props || {};
+            var pos = p.position === 'top-left' ? '-top-24 -left-24'
+              : p.position === 'center' ? 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2'
+              : p.position === 'bottom' ? '-bottom-28 left-1/2 -translate-x-1/2'
+              : '-top-24 -right-24';
+            var bg = p.color === 'accent' ? 'var(--brand-accent)' : 'var(--brand-primary)';
+            return React.createElement('div', {
+              'aria-hidden': 'true',
+              className: ('pointer-events-none absolute h-80 w-80 rounded-full blur-3xl opacity-20 ' + pos + ' ' + (p.className || '')).trim(),
+              style: { background: 'radial-gradient(circle, ' + bg + ' 0%, transparent 70%)' }
+            });
+          };
+        }
+      }
       return mod.exports;
     }
 
