@@ -30,9 +30,34 @@ async function streamToBase64(stream: ReadableStream<Uint8Array>): Promise<strin
   return uint8ToBase64(merged);
 }
 
+async function extractImageBase64(res: any): Promise<{ base64: string; ext: "jpg" | "png" } | null> {
+  if (!res) return null;
+  if (typeof res?.image === "string" && res.image.length > 100) {
+    return { base64: res.image, ext: "jpg" };
+  }
+  if (res instanceof Response) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > 100) {
+      const ct = String(res.headers.get("content-type") || "").toLowerCase();
+      return { base64: uint8ToBase64(new Uint8Array(ab)), ext: ct.includes("png") ? "png" : "jpg" };
+    }
+  }
+  if (res instanceof ReadableStream) {
+    const b64 = await streamToBase64(res);
+    if (b64.length > 100) return { base64: b64, ext: "png" };
+  }
+  if (res instanceof Uint8Array || res instanceof ArrayBuffer) {
+    const bytes = res instanceof Uint8Array ? res : new Uint8Array(res);
+    if (bytes.byteLength > 100) return { base64: uint8ToBase64(bytes), ext: "png" };
+  }
+  return null;
+}
+
 /**
- * Génère une vraie image haute qualité via Cloudflare Workers AI (`flux-1-schnell`,
- * secours `stable-diffusion-xl-base-1.0`) pour les héros, produits et illustrations des sites créés.
+ * Génère une vraie image haute qualité via Cloudflare Workers AI avec chaîne de secours 3 niveaux :
+ *  1. `@cf/black-forest-labs/flux-1-schnell`
+ *  2. `@cf/bytedance/stable-diffusion-xl-lightning`
+ *  3. `@cf/stabilityai/stable-diffusion-xl-base-1.0`
  */
 export async function generateWorkspaceImageBase64(
   env: Env,
@@ -41,44 +66,49 @@ export async function generateWorkspaceImageBase64(
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
   }
-  const cleanPrompt = String(prompt || "").trim().slice(0, 600);
+  const cleanPrompt = String(prompt || "")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, 520);
   if (!cleanPrompt) {
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
 
-  // 1. Modèle principal : Flux-1-Schnell (rapide, net, photoréaliste, moderne)
-  try {
-    const res: any = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-      prompt: `${cleanPrompt}, clean modern photography or editorial illustration, crisp lighting, high quality, no text watermark`,
-      steps: 4,
-    });
-    if (typeof res?.image === "string" && res.image.length > 100) {
-      return { ok: true, base64: res.image, ext: "jpg" };
+  const attempts: Array<{ model: string; payload: Record<string, any> }> = [
+    {
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      payload: {
+        prompt: `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, no text watermark`,
+        steps: 4,
+      },
+    },
+    {
+      model: "@cf/bytedance/stable-diffusion-xl-lightning",
+      payload: {
+        prompt: `${cleanPrompt.slice(0, 260)}, clean high-resolution editorial studio visual, no watermark`,
+      },
+    },
+    {
+      model: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+      payload: {
+        prompt: `${cleanPrompt.slice(0, 220)}, crisp studio photography, high detail`,
+        num_steps: 12,
+      },
+    },
+  ];
+
+  let lastErr = "Aucune image retournée par Workers AI.";
+  for (const att of attempts) {
+    try {
+      const res: any = await env.AI.run(att.model as any, att.payload);
+      const extracted = await extractImageBase64(res);
+      if (extracted) {
+        return { ok: true, base64: extracted.base64, ext: extracted.ext };
+      }
+    } catch (err: any) {
+      lastErr = err?.message || lastErr;
     }
-    if (res instanceof ReadableStream) {
-      const b64 = await streamToBase64(res);
-      if (b64.length > 100) return { ok: true, base64: b64, ext: "png" };
-    }
-  } catch {
-    // Fallback SDXL ci-dessous
   }
 
-  // 2. Secours : SDXL Lightning / Base
-  try {
-    const res: any = await env.AI.run("@cf/bytedance/stable-diffusion-xl-lightning", {
-      prompt: `${cleanPrompt}, clean high-resolution editorial visual, no watermark`,
-    });
-    if (res instanceof ReadableStream) {
-      const b64 = await streamToBase64(res);
-      if (b64.length > 100) return { ok: true, base64: b64, ext: "png" };
-    }
-    if (res instanceof Uint8Array || res instanceof ArrayBuffer) {
-      const bytes = res instanceof Uint8Array ? res : new Uint8Array(res);
-      return { ok: true, base64: uint8ToBase64(bytes), ext: "png" };
-    }
-  } catch (err: any) {
-    return { ok: false, base64: "", ext: "png", error: err?.message || "Échec génération image" };
-  }
-
-  return { ok: false, base64: "", ext: "png", error: "Aucune image retournée par Workers AI." };
+  return { ok: false, base64: "", ext: "png", error: lastErr };
 }
