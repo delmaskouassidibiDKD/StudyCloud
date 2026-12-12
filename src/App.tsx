@@ -879,6 +879,20 @@ export default function App() {
     setCurrentTab(tab);
   };
 
+  // Nettoyer silencieusement le paramètre ?_sc_r=... après un rechargement de mise à jour
+  // tout en conservant exactement le menu actif (unifolder_current_tab / unifolder_view_mode / DKD Studio).
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem('studycloud_restore_after_update');
+      const u = new URL(window.location.href);
+      if (u.searchParams.has('_sc_r')) {
+        u.searchParams.delete('_sc_r');
+        const nextUrl = u.pathname + (u.search ? u.search : '') + (u.hash || '');
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     localStorage.setItem('unifolder_current_tab', currentTab);
     window.scrollTo({ top: 0, behavior: 'instant' });

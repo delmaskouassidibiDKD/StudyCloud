@@ -324,3 +324,114 @@ export async function streamSandboxAgent(
     dispatchFrame(buffer);
   }
 }
+
+export interface SandboxAgentJobStatus {
+  id: string;
+  projectId: string;
+  projectName: string;
+  prompt: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  phase: string;
+  statusMessage: string;
+  planTitle: string;
+  planSteps: StudioPlanStep[];
+  activities: Array<{
+    id: string;
+    tool: string;
+    label: string;
+    status: 'running' | 'done' | 'error';
+    summary?: string;
+    path?: string;
+    command?: string;
+  }>;
+  terminalLines: Array<{ stream: 'cmd' | 'stdout' | 'stderr'; text: string }>;
+  lastThought: string;
+  qaReport: StudioQaReport | null;
+  summary: string;
+  previewUrl: string | null;
+  previewPort: number | null;
+  filesCount: number;
+  sizeBytes: number;
+  stepsExecuted: number;
+  modelDisplay: string;
+  credits: {
+    spent: number;
+    remaining: number;
+    giftRemaining: number;
+    purchasedRemaining: number;
+  } | null;
+  errorMessage: string;
+  updatedAt: string;
+}
+
+export interface ActiveSandboxJobSummary {
+  jobId: string;
+  projectId: string;
+  projectName: string;
+  status: string;
+  phase: string;
+  statusMessage: string;
+  updatedAt: string;
+}
+
+/**
+ * Interroge l'état en temps réel d'une création en arrière-plan (survit aux rechargements & mises à jour).
+ */
+export async function fetchSandboxAgentStatus(
+  projectId: string,
+  includeFiles = false
+): Promise<{ job: SandboxAgentJobStatus | null; files: Record<string, string> | null }> {
+  const qs = includeFiles ? '?includeFiles=1' : '';
+  const res = await fetch(
+    `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/agent/status${qs}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(false),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return { job: null, files: null };
+  }
+  return {
+    job: data.job || null,
+    files: data.files && typeof data.files === 'object' ? data.files : null,
+  };
+}
+
+/**
+ * Annule EXPLICITEMENT la création en arrière-plan sur le serveur (appelé UNIQUEMENT par le bouton Stop).
+ */
+export async function cancelSandboxAgentJob(projectId: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/agent/cancel`,
+      {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({}),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    return Boolean(res.ok && data?.success);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Liste les créations actuellement en cours en arrière-plan pour l'utilisateur connecté.
+ */
+export async function fetchActiveSandboxJobs(): Promise<ActiveSandboxJobSummary[]> {
+  try {
+    const res = await fetch(`${SANDBOX_WORKER_URL}/api/sandbox/active-jobs`, {
+      method: 'GET',
+      headers: buildHeaders(false),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !Array.isArray(data.jobs)) return [];
+    return data.jobs;
+  } catch {
+    return [];
+  }
+}

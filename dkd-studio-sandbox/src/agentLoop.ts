@@ -42,6 +42,13 @@ import {
   autoFixTypeScriptImports,
   extractExportedTypeSummary,
 } from "./promptComposer";
+import {
+  AgentJobActivity,
+  AgentJobTerminalLine,
+  createAgentJobRecord,
+  isAgentJobCancelled,
+  updateAgentJobCheckpoint,
+} from "./agentJobs";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 26;
@@ -304,6 +311,7 @@ function summarizeToolAction(toolName: string, args: Record<string, any>): strin
 export async function runAutonomousAgentSse(params: {
   request: Request;
   env: Env;
+  ctx?: ExecutionContext;
   userId: string;
   projectId: string;
   projectName: string;
@@ -319,6 +327,7 @@ export async function runAutonomousAgentSse(params: {
   const {
     request,
     env,
+    ctx,
     userId,
     projectId,
     projectName,
@@ -357,22 +366,149 @@ export async function runAutonomousAgentSse(params: {
   }
 
   const reservation = reserve.reservation;
+  const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const encoder = new TextEncoder();
-      let closed = false;
+  // ÉTAPE 0 : Enregistrer IMMÉDIATEMENT le job ET le projet dans D1 pour qu'aucun rechargement
+  // ni aucune mise à jour ne puisse jamais faire disparaître la création en cours !
+  await createAgentJobRecord(env.DB, {
+    jobId,
+    projectId,
+    userId,
+    projectName,
+    prompt: prompt || "Création à partir d'une maquette",
+  });
+  await persistProjectSnapshotToD1(env.DB, {
+    projectId,
+    userId,
+    name: projectName,
+    template: template || "web-react",
+    files: initialFiles || {},
+    sizeBytes: 0,
+    appendChatMessages: [
+      {
+        id: `u_${jobId}`,
+        role: "user",
+        content: prompt || "Maquette jointe",
+        timestamp: new Date().toISOString(),
+        mode,
+      },
+    ],
+  });
 
-      const emit = (event: SseEventType, data: Record<string, any>) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch {
-          closed = true;
+  const encoder = new TextEncoder();
+  let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let closed = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      sseController = controller;
+      try {
+        controller.enqueue(
+          encoder.encode(
+            `event: status\ndata: ${JSON.stringify({
+              phase: "booting",
+              message: "Démarrage de la création en arrière-plan (continue même si vous quittez)…",
+              jobId,
+            })}\n\n`
+          )
+        );
+      } catch {
+        closed = true;
+        sseController = null;
+      }
+    },
+    cancel() {
+      // L'utilisateur a rechargé la page ou changé d'onglet :
+      // on ferme UNIQUEMENT le tuyau SSE visuel — la tâche continue en arrière-plan via ctx.waitUntil() !
+      closed = true;
+      sseController = null;
+    },
+  });
+
+  const backgroundJob = (async () => {
+    const jobActivities: AgentJobActivity[] = [];
+    const jobTerminalLines: AgentJobTerminalLine[] = [];
+    let jobPhase = "booting";
+    let jobStatusMessage = "Démarrage de la machine Linux isolée…";
+    let jobLastThought = "";
+    let lastDbSyncAt = 0;
+
+    const syncJobToD1 = (force = false, extraPatch: Record<string, any> = {}) => {
+      const nowMs = Date.now();
+      if (!force && nowMs - lastDbSyncAt < 900) return;
+      lastDbSyncAt = nowMs;
+      const p = updateAgentJobCheckpoint(env.DB, jobId, {
+        phase: jobPhase,
+        statusMessage: jobStatusMessage,
+        planTitle: currentPlanTitle,
+        planSteps: currentPlan,
+        activities: jobActivities,
+        terminalLines: jobTerminalLines,
+        lastThought: jobLastThought,
+        ...extraPatch,
+      });
+      if (ctx) ctx.waitUntil(p);
+    };
+
+    const emit = (event: SseEventType, data: Record<string, any>) => {
+      // 1. Miroir persistant pour reprise live après rechargement / mise à jour
+      if (event === "status") {
+        jobPhase = String(data.phase || jobPhase);
+        jobStatusMessage = String(data.message || jobStatusMessage);
+        syncJobToD1(true);
+      } else if (event === "plan") {
+        syncJobToD1(true);
+      } else if (event === "thought") {
+        jobLastThought = String(data.text || "");
+        syncJobToD1(false);
+      } else if (event === "tool_start") {
+        jobActivities.push({
+          id: String(data.id || `a_${Date.now()}`),
+          tool: String(data.tool || ""),
+          label: String(data.label || ""),
+          status: "running",
+          path: data.path,
+          command: data.command,
+        });
+        syncJobToD1(false);
+      } else if (event === "tool_end") {
+        const idx = jobActivities.findIndex((a) => a.id === data.id);
+        if (idx >= 0) {
+          jobActivities[idx] = {
+            ...jobActivities[idx],
+            status: data.ok ? "done" : "error",
+            summary: String(data.summary || ""),
+          };
         }
-      };
+        syncJobToD1(true);
+      } else if (event === "terminal") {
+        jobTerminalLines.push({
+          stream: (data.stream as any) || "stdout",
+          text: String(data.text || "").slice(0, 1200),
+        });
+        if (jobTerminalLines.length > 50) jobTerminalLines.splice(0, jobTerminalLines.length - 50);
+        syncJobToD1(false);
+      } else if (event === "preview_ready") {
+        syncJobToD1(true, {
+          previewUrl: data.url || null,
+          previewPort: data.port || null,
+        });
+      } else if (event === "qa_report") {
+        syncJobToD1(true, { qaReport: data });
+      }
+
+      // 2. Diffusion temps réel SSE si le navigateur est toujours connecté
+      if (closed || !sseController) return;
+      try {
+        sseController.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify({ ...data, jobId })}\n\n`));
+      } catch {
+        closed = true;
+        sseController = null;
+      }
+    };
 
       let totalPromptTokens = 0;
+      let cancelledByUser = false;
       let totalCompletionTokens = 0;
       let lastModelUsed = "agent-delmas";
       let lastTokensPerCredit = 1000;
@@ -672,6 +808,11 @@ export async function runAutonomousAgentSse(params: {
         let appMissingRetries = 0;
 
         for (let step = 1; step <= maxSteps && !finished; step++) {
+          // Vérifier UNIQUEMENT si l'utilisateur a cliqué explicitement sur Stop (POST /agent/cancel)
+          if (await isAgentJobCancelled(env.DB, jobId)) {
+            cancelledByUser = true;
+            break;
+          }
           stepsExecuted = step;
           pruneOldWritePayloads(messages);
 
@@ -1248,9 +1389,9 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
-        // GARDE-FOU DE SECOURS : si la boucle atteint maxSteps sans avoir remplacé src/App.tsx,
-        // forcer un tour d'assemblage d'urgence de src/App.tsx + build + QA !
-        if (!isPurePythonRequest && !finished) {
+        // GARDE-FOU DE SECOURS : si la boucle atteint maxSteps sans avoir remplacé src/App.tsx
+        // (et que l'utilisateur n'a pas cliqué sur Stop), forcer un tour d'assemblage d'urgence !
+        if (!isPurePythonRequest && !finished && !cancelledByUser) {
           const finalAppCheck = await checkWorkspaceAppTsxReady();
           if (!finalAppCheck.ready) {
             emit("status", {
@@ -1298,36 +1439,27 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // Garantir que l'aperçu en direct tourne bien avant de rendre la main
-        if (filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted) {
+        if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted) {
           emit("status", { phase: "preview", message: "Lancement du serveur d'aperçu en direct…" });
           await ensureLivePreviewUrl();
         }
 
         // Si le QA navigateur n'a jamais tourné alors que src/App.tsx est prêt, le lancer maintenant
-        if (!isPurePythonRequest && !qaVerified && previewStarted && env.BROWSER) {
+        if (!cancelledByUser && !isPurePythonRequest && !qaVerified && previewStarted && env.BROWSER) {
           const readyForQa = await checkWorkspaceAppTsxReady();
           if (readyForQa.ready) {
             await runBrowserQaCheck();
           }
         }
 
-        if (currentPlan.length > 0) {
+        if (currentPlan.length > 0 && !cancelledByUser) {
           currentPlan = currentPlan.map((s) => ({ ...s, status: "done" }));
           emit("plan", { title: currentPlanTitle, steps: currentPlan });
         }
 
         const snapshot = await stub.exportSnapshot(projectId);
         const stillPlaceholder =
-          !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
-
-        await persistProjectSnapshotToD1(env.DB, {
-          projectId,
-          userId,
-          name: projectName,
-          template: isPurePythonRequest ? "python" : template,
-          files: snapshot.files,
-          sizeBytes: snapshot.totalBytes,
-        });
+          !cancelledByUser && !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
 
         const totalTokens = Math.max(200, totalPromptTokens + totalCompletionTokens);
         const computedCredits = Math.max(0.02, Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100);
@@ -1342,16 +1474,91 @@ export async function runAutonomousAgentSse(params: {
         });
 
         const finalQa = lastQaReport as BrowserQaReport | null;
+        const qaPayload = finalQa
+          ? {
+              ok: finalQa.ok,
+              consoleErrorsCount: finalQa.consoleErrors.length + finalQa.pageErrors.length,
+              buttonsTested: finalQa.buttonsTested,
+              buttonsReacted: finalQa.buttonsReacted,
+              visualScore: finalQa.visualScore,
+              visualCritique: finalQa.visualCritique,
+              screenshotDataUrl: finalQa.screenshotDataUrl,
+            }
+          : null;
+
+        const finalSummaryText = cancelledByUser
+          ? "Création interrompue à votre demande. Les fichiers déjà créés ont été sauvegardés."
+          : stillPlaceholder
+            ? "Attention : certains fichiers ont été créés, mais l'assemblage final de src/App.tsx n'a pas abouti dans cette passe. Cliquez sur « Corriger » ou demandez « Assemble toute l'application dans src/App.tsx » pour finaliser."
+            : finalSummary || "Application construite, compilée et vérifiée.";
+
+        const creditsPayload = {
+          spent: settled.actualCredits,
+          remaining: settled.remainingCredits,
+          giftRemaining: settled.giftRemaining,
+          purchasedRemaining: settled.purchasedRemaining,
+        };
+
+        // Persister définitivement les fichiers ET la réponse finale dans D1 (même si l'utilisateur a fermé l'écran !)
+        await persistProjectSnapshotToD1(env.DB, {
+          projectId,
+          userId,
+          name: projectName,
+          template: isPurePythonRequest ? "python" : template,
+          files: snapshot.files,
+          sizeBytes: snapshot.totalBytes,
+          appendChatMessages: [
+            {
+              id: `a_${jobId}`,
+              role: "assistant",
+              content: finalSummaryText,
+              timestamp: new Date().toISOString(),
+              mode,
+              modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
+              planTitle: currentPlanTitle,
+              planSteps: currentPlan,
+              activities: jobActivities.slice(-40),
+              qaReport: qaPayload,
+              stepsExecuted,
+              creditsSpent: settled.actualCredits,
+            },
+          ],
+        });
+
+        await updateAgentJobCheckpoint(env.DB, jobId, {
+          status: cancelledByUser ? "cancelled" : "done",
+          phase: "done",
+          statusMessage: cancelledByUser
+            ? "Création interrompue par l’utilisateur."
+            : stillPlaceholder
+              ? "Génération incomplète : src/App.tsx à finaliser."
+              : "Application prête et vérifiée.",
+          planTitle: currentPlanTitle,
+          planSteps: currentPlan,
+          activities: jobActivities,
+          terminalLines: jobTerminalLines,
+          lastThought: jobLastThought,
+          qaReport: qaPayload,
+          summary: finalSummaryText,
+          previewUrl: previewUrl || null,
+          previewPort: previewStarted ? previewPort : null,
+          filesCount: Object.keys(snapshot.files).length,
+          sizeBytes: snapshot.totalBytes,
+          stepsExecuted,
+          modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
+          credits: creditsPayload,
+        });
+
         emit("status", {
           phase: "done",
-          message: stillPlaceholder
-            ? "Génération incomplète : src/App.tsx n'a pas pu être assemblé — relancez pour terminer."
-            : "Application prête et vérifiée.",
+          message: cancelledByUser
+            ? "Création interrompue."
+            : stillPlaceholder
+              ? "Génération incomplète : src/App.tsx n'a pas pu être assemblé — relancez pour terminer."
+              : "Application prête et vérifiée.",
         });
         emit("done", {
-          summary: stillPlaceholder
-            ? "Attention : certains fichiers ont été créés, mais l'assemblage final de src/App.tsx n'a pas abouti dans cette passe. Cliquez sur « Corriger » ou demandez « Assemble toute l'application dans src/App.tsx » pour finaliser."
-            : finalSummary || "Application construite, compilée et vérifiée.",
+          summary: finalSummaryText,
           filesCount: Object.keys(snapshot.files).length,
           sizeBytes: snapshot.totalBytes,
           stepsExecuted,
@@ -1359,23 +1566,8 @@ export async function runAutonomousAgentSse(params: {
           previewUrl: previewUrl || null,
           previewPort: previewStarted ? previewPort : null,
           files: snapshot.files,
-          qaReport: finalQa
-            ? {
-                ok: finalQa.ok,
-                consoleErrorsCount: finalQa.consoleErrors.length + finalQa.pageErrors.length,
-                buttonsTested: finalQa.buttonsTested,
-                buttonsReacted: finalQa.buttonsReacted,
-                visualScore: finalQa.visualScore,
-                visualCritique: finalQa.visualCritique,
-                screenshotDataUrl: finalQa.screenshotDataUrl,
-              }
-            : null,
-          credits: {
-            spent: settled.actualCredits,
-            remaining: settled.remainingCredits,
-            giftRemaining: settled.giftRemaining,
-            purchasedRemaining: settled.purchasedRemaining,
-          },
+          qaReport: qaPayload,
+          credits: creditsPayload,
         });
       } catch (err: any) {
         if (!anyWorkDone) {
@@ -1397,19 +1589,28 @@ export async function runAutonomousAgentSse(params: {
             modelLabel: lastModelUsed,
           }).catch(() => {});
         }
-        emit("error", {
-          message: err?.message || "Erreur pendant l'exécution autonome d'Agent Delmas.",
+        const errMsg = err?.message || "Erreur pendant l'exécution autonome d'Agent Delmas.";
+        await updateAgentJobCheckpoint(env.DB, jobId, {
+          status: "error",
+          phase: "error",
+          statusMessage: errMsg,
+          errorMessage: errMsg,
         });
+        emit("error", { message: errMsg });
       } finally {
-        if (!closed) {
+        if (!closed && sseController) {
           closed = true;
           try {
-            controller.close();
+            sseController.close();
           } catch {}
+          sseController = null;
         }
       }
-    },
-  });
+  })();
+
+  if (ctx) {
+    ctx.waitUntil(backgroundJob);
+  }
 
   return new Response(stream, {
     status: 200,
@@ -1558,32 +1759,77 @@ async function persistProjectSnapshotToD1(
     template: string;
     files: Record<string, string>;
     sizeBytes: number;
+    appendChatMessages?: any[];
   }
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
+    const hasFiles = params.files && Object.keys(params.files).length > 0;
     const filesJson = JSON.stringify(params.files || {});
     const sizeBytes = Math.max(params.sizeBytes, new TextEncoder().encode(filesJson).byteLength);
 
     const existing: any = await db
-      .prepare("SELECT id FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1")
+      .prepare("SELECT id, files_json, chat_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1")
       .bind(params.projectId, params.userId)
       .first()
       .catch(() => null);
 
+    let mergedChatJson: string | null = null;
+    if (params.appendChatMessages && params.appendChatMessages.length > 0) {
+      let curChat: any[] = [];
+      if (existing?.chat_history_json) {
+        try {
+          const parsed = JSON.parse(existing.chat_history_json);
+          if (Array.isArray(parsed)) curChat = parsed;
+        } catch {}
+      }
+      for (const msg of params.appendChatMessages) {
+        const last = curChat[curChat.length - 1];
+        const isDup =
+          (msg.id && curChat.some((x) => x?.id === msg.id)) ||
+          (last && last.role === msg.role && String(last.content || "").trim() === String(msg.content || "").trim());
+        if (!isDup) {
+          curChat.push(msg);
+        }
+      }
+      mergedChatJson = JSON.stringify(curChat.slice(-60));
+    }
+
     if (existing) {
-      await db
-        .prepare("UPDATE dkd_studio_projects SET files_json = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
-        .bind(filesJson, sizeBytes, now, params.projectId, params.userId)
-        .run();
+      if (hasFiles && mergedChatJson !== null) {
+        await db
+          .prepare("UPDATE dkd_studio_projects SET files_json = ?, chat_history_json = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+          .bind(filesJson, mergedChatJson, sizeBytes, now, params.projectId, params.userId)
+          .run();
+      } else if (hasFiles) {
+        await db
+          .prepare("UPDATE dkd_studio_projects SET files_json = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+          .bind(filesJson, sizeBytes, now, params.projectId, params.userId)
+          .run();
+      } else if (mergedChatJson !== null) {
+        await db
+          .prepare("UPDATE dkd_studio_projects SET chat_history_json = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+          .bind(mergedChatJson, now, params.projectId, params.userId)
+          .run();
+      }
     } else {
       await db
         .prepare(`
           INSERT INTO dkd_studio_projects (
-            id, user_id, name, description, template, files_json, size_bytes, created_at, updated_at
-          ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)
+            id, user_id, name, description, template, files_json, chat_history_json, size_bytes, created_at, updated_at
+          ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?)
         `)
-        .bind(params.projectId, params.userId, params.name, params.template, filesJson, sizeBytes, now, now)
+        .bind(
+          params.projectId,
+          params.userId,
+          params.name,
+          params.template,
+          filesJson,
+          mergedChatJson || "[]",
+          sizeBytes,
+          now,
+          now
+        )
         .run();
     }
 

@@ -10,6 +10,11 @@ import {
 import { getUserCreditsSnapshot } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
 import { runAutonomousAgentSse } from "./agentLoop";
+import {
+  getLatestProjectAgentJob,
+  listUserActiveAgentJobs,
+  requestCancelProjectAgentJobs,
+} from "./agentJobs";
 import type { ProjectSandbox } from "./sandboxDo";
 
 export { ProjectSandbox } from "./sandboxDo";
@@ -51,7 +56,7 @@ function parseCookies(cookieHeader: string | null): Record<string, string> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const cors = buildCorsHeaders(request);
 
@@ -162,6 +167,18 @@ export default {
         200,
         cors
       );
+    }
+
+    // ------------------------------------------------------------------------
+    // 4B. Tâches Agent en cours en arrière-plan : GET /api/sandbox/active-jobs
+    // ------------------------------------------------------------------------
+    if (url.pathname === "/api/sandbox/active-jobs" && request.method === "GET") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+      const jobs = await listUserActiveAgentJobs(env.DB, auth.userId);
+      return json({ success: true, jobs }, 200, cors);
     }
 
     // ------------------------------------------------------------------------
@@ -280,7 +297,58 @@ export default {
         return json({ success: true }, 200, cors);
       }
 
-      // POST /api/sandbox/:projectId/agent (BOUCLE AUTONOME MULTI-ÉTAPES SSE!)
+      // GET /api/sandbox/:projectId/agent/status (Reprise live après rechargement / mise à jour !)
+      if (action === "agent/status" && request.method === "GET") {
+        const job = await getLatestProjectAgentJob(env.DB, projectId, auth.userId);
+        if (!job) {
+          return json({ success: true, job: null }, 200, cors);
+        }
+
+        // Rafraîchir un jeton HMAC d'aperçu si un serveur tourne ou si le job a un previewPort
+        let livePreviewUrl = job.previewUrl;
+        try {
+          const st = await stub.getServerStatus();
+          if (st.running && st.port) {
+            const pt = await createPreviewToken(env, projectId, auth.userId);
+            livePreviewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+          }
+        } catch {}
+
+        // Retourner les fichiers live si demandés ou si la tâche est terminée
+        let files: Record<string, string> | undefined;
+        const wantFiles = url.searchParams.get("includeFiles") === "1" || job.status === "done";
+        if (wantFiles) {
+          try {
+            const snap = await stub.exportSnapshot(projectId);
+            if (snap && Object.keys(snap.files).length > 0) {
+              files = snap.files;
+            }
+          } catch {}
+          if (!files && ownership.row?.files_json) {
+            try {
+              files = JSON.parse(ownership.row.files_json);
+            } catch {}
+          }
+        }
+
+        return json(
+          {
+            success: true,
+            job: { ...job, previewUrl: livePreviewUrl },
+            files: files || null,
+          },
+          200,
+          cors
+        );
+      }
+
+      // POST /api/sandbox/:projectId/agent/cancel (Annulation EXPLICITE uniquement via bouton Stop)
+      if (action === "agent/cancel" && request.method === "POST") {
+        const cancelled = await requestCancelProjectAgentJobs(env.DB, projectId, auth.userId);
+        return json({ success: true, cancelled }, 200, cors);
+      }
+
+      // POST /api/sandbox/:projectId/agent (BOUCLE AUTONOME DÉTACHÉE EN ARRIÈRE-PLAN + SSE!)
       if (action === "agent" && request.method === "POST") {
         const body: any = await request.json().catch(() => null);
         if (!body) return json({ success: false, error: "JSON invalide." }, 400, cors);
@@ -296,6 +364,7 @@ export default {
         return runAutonomousAgentSse({
           request,
           env,
+          ctx,
           userId: auth.userId,
           projectId,
           projectName: String(body.projectName || ownership.row?.name || "Nouvelle application"),

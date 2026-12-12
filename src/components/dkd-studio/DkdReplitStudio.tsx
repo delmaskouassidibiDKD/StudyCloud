@@ -49,8 +49,12 @@ import {
   unpublishStudioSite,
 } from './studioApi';
 import {
+  ActiveSandboxJobSummary,
+  cancelSandboxAgentJob,
   deleteSandboxFile,
   execSandboxCommand,
+  fetchActiveSandboxJobs,
+  fetchSandboxAgentStatus,
   fetchSandboxFiles,
   fetchSandboxModelsAndCredits,
   hydrateSandboxProject,
@@ -124,14 +128,46 @@ function createProjectRecord(
   };
 }
 
+const DKD_STUDIO_RESUME_KEY = 'dkd_studio_resume_state_v1';
+
+interface StudioResumeState {
+  screen: 'home' | 'workspace';
+  projectId?: string;
+  activeFile?: string;
+  desktopRightPanel?: WorkspaceRightPanel;
+  savedAt: number;
+}
+
+function readStudioResumeState(): StudioResumeState | null {
+  try {
+    const raw = localStorage.getItem(DKD_STUDIO_RESUME_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as StudioResumeState;
+  } catch {
+    return null;
+  }
+}
+
+function saveStudioResumeState(state: StudioResumeState): void {
+  try {
+    localStorage.setItem(DKD_STUDIO_RESUME_KEY, JSON.stringify({ ...state, savedAt: Date.now() }));
+  } catch {}
+}
+
 export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const viewerExpandLevel = useViewerExpandLevel();
 
-  // Écran actif : TOUJOURS 'home' au démarrage (zéro code pré-chargé, zéro erreur)
-  const [screen, setScreen] = useState<'home' | 'workspace'>('home');
+  // Écran actif : restaure automatiquement 'workspace' si l'utilisateur travaillait sur un projet
+  const [screen, setScreen] = useState<'home' | 'workspace'>(() => {
+    const r = readStudioResumeState();
+    return r?.screen === 'workspace' && r?.projectId ? 'workspace' : 'home';
+  });
 
   // Projets & fichiers
   const [projectsList, setProjectsList] = useState<StudioProjectSummary[]>([]);
+  const [activeJobs, setActiveJobs] = useState<ActiveSandboxJobSummary[]>([]);
   const [project, setProject] = useState<StudioProjectFull | null>(null);
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [activeFile, setActiveFile] = useState<string>('');
@@ -177,6 +213,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
+  const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
   const isHydratingRef = useRef<boolean>(false);
 
   const notify = useCallback((type: 'success' | 'error', message: string) => {
@@ -208,14 +246,47 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       resetViewerExpand();
       stopPythonExecution();
+      // Fermer uniquement l'écoute SSE locale et le polling — NE JAMAIS annuler le job serveur en arrière-plan !
       agentAbortRef.current?.abort();
+      if (jobPollTimerRef.current) clearTimeout(jobPollTimerRef.current);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (fileSyncTimerRef.current) clearTimeout(fileSyncTimerRef.current);
     };
   }, []);
+
+  // Persister en continu l'écran & projet ouverts pour revenir EXACTEMENT au même endroit après rechargement ou mise à jour
+  useEffect(() => {
+    if (screen === 'workspace' && project?.id) {
+      saveStudioResumeState({
+        screen: 'workspace',
+        projectId: project.id,
+        activeFile,
+        desktopRightPanel,
+        savedAt: Date.now(),
+      });
+    }
+  }, [screen, project?.id, activeFile, desktopRightPanel]);
+
+  useEffect(() => {
+    const flushBeforeReload = () => {
+      if (screen === 'workspace' && project?.id) {
+        saveStudioResumeState({
+          screen: 'workspace',
+          projectId: project.id,
+          activeFile,
+          desktopRightPanel,
+          savedAt: Date.now(),
+        });
+      }
+    };
+    window.addEventListener('studycloud_before_update_reload', flushBeforeReload);
+    return () => window.removeEventListener('studycloud_before_update_reload', flushBeforeReload);
+  }, [screen, project?.id, activeFile, desktopRightPanel]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -248,14 +319,219 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
 
-  // Chargement initial : modèles Sandbox Linux (Workers AI + modèles externes Tableau de bord) + liste projets D1
+  // Rattachement en direct à une création qui tourne en arrière-plan sur le serveur Cloudflare
+  const attachToBackgroundJob = useCallback(
+    async (
+      targetProjectId: string,
+      showToastOnAttach = false,
+      hydrateIfIdleFiles?: Record<string, string> | null
+    ) => {
+      if (jobPollTimerRef.current) {
+        clearTimeout(jobPollTimerRef.current);
+        jobPollTimerRef.current = null;
+      }
+
+      const pollOnce = async (isFirst: boolean) => {
+        if (!isMountedRef.current) return;
+        const { job, files } = await fetchSandboxAgentStatus(targetProjectId, true).catch(() => ({
+          job: null,
+          files: null,
+        }));
+        if (!isMountedRef.current) return;
+        if (!job) {
+          // Aucun job actif : on peut hydrater le conteneur Linux en toute sécurité
+          if (isFirst && hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0) {
+            hydrateSandboxProject(targetProjectId, hydrateIfIdleFiles)
+              .then((h) => {
+                if (!isMountedRef.current) return;
+                setSandboxOnline(true);
+                if (h.previewUrl) {
+                  setLivePreviewUrl(h.previewUrl);
+                  setPreviewNonce((n) => n + 1);
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+
+        if (files && Object.keys(files).length > 0) {
+          setProject((prev) => (prev && prev.id === targetProjectId ? { ...prev, files } : prev));
+        }
+
+        if (job.previewUrl) {
+          setLivePreviewUrl(job.previewUrl);
+          setLivePreviewPort(job.previewPort || 5173);
+        }
+
+        if (job.status === 'running') {
+          setIsAgentRunning(true);
+          setAgentStatusNote(job.statusMessage || 'Création en cours en arrière-plan…');
+          setLiveAgentState({
+            phase: job.phase || 'coding',
+            statusMessage: job.statusMessage || 'Création en cours en arrière-plan…',
+            planTitle: job.planTitle || job.projectName || 'Projet',
+            planSteps: Array.isArray(job.planSteps) ? job.planSteps : [],
+            activities: Array.isArray(job.activities) ? job.activities : [],
+            lastThought: job.lastThought || '',
+            latestQa: job.qaReport || null,
+          });
+          if (Array.isArray(job.terminalLines) && job.terminalLines.length > 0) {
+            setConsoleEntries(
+              job.terminalLines.map((l, idx) => ({
+                id: `bg_${job.id}_${idx}`,
+                level: l.stream === 'cmd' ? 'cmd' : l.stream === 'stderr' ? 'error' : 'log',
+                text: l.text,
+                timestamp: nowTimeStr(),
+                source: 'agent',
+              }))
+            );
+          }
+          if (isFirst && showToastOnAttach) {
+            notify('success', 'Reprise en direct de votre création en arrière-plan.');
+          }
+          jobPollTimerRef.current = setTimeout(() => {
+            pollOnce(false);
+          }, 2200);
+          return;
+        }
+
+        // Tâche terminée, annulée ou en erreur pendant l'absence (ou pendant le suivi)
+        setIsAgentRunning(false);
+        setTypingFile(null);
+        setAgentStatusNote('');
+        setLiveAgentState(null);
+        setActiveJobs((prev) => prev.filter((j) => j.projectId !== targetProjectId));
+
+        // Recharger le projet complet depuis D1 (qui contient déjà fichiers + réponse finale enregistrée par le serveur !)
+        const refreshed = await getStudioProject(targetProjectId).catch(() => null);
+        if (!isMountedRef.current) return;
+        const effectiveFiles =
+          files && Object.keys(files).length > 0
+            ? files
+            : refreshed?.files && Object.keys(refreshed.files).length > 0
+              ? refreshed.files
+              : hydrateIfIdleFiles || null;
+        if (refreshed) {
+          setProject((prev) => ({
+            ...refreshed,
+            files: effectiveFiles || prev?.files || {},
+          }));
+          if (job.previewUrl) {
+            setLivePreviewUrl(job.previewUrl);
+            setLivePreviewPort(job.previewPort || 5173);
+            setPreviewNonce((n) => n + 1);
+            setDesktopRightPanel('preview');
+          } else if (isFirst && effectiveFiles && Object.keys(effectiveFiles).length > 0) {
+            // Job déjà terminé et serveur aperçu en veille : hydrater proprement le conteneur
+            hydrateSandboxProject(targetProjectId, effectiveFiles)
+              .then((h) => {
+                if (!isMountedRef.current) return;
+                setSandboxOnline(true);
+                if (h.previewUrl) {
+                  setLivePreviewUrl(h.previewUrl);
+                  setPreviewNonce((n) => n + 1);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+        if (job.credits) {
+          setCredits((prev) => ({
+            balance: job.credits!.remaining,
+            giftRemaining: job.credits!.giftRemaining,
+            purchasedRemaining: job.credits!.purchasedRemaining,
+            totalConsumed: (prev?.totalConsumed || 0) + job.credits!.spent,
+            tokensPerCredit: prev?.tokensPerCredit || 1000,
+          }));
+        }
+        if (!isFirst) {
+          if (job.status === 'done') {
+            notify('success', 'Création en arrière-plan terminée et vérifiée.');
+          } else if (job.status === 'error' && job.errorMessage) {
+            notify('error', job.errorMessage);
+          }
+        }
+      };
+
+      await pollOnce(true);
+    },
+    [notify]
+  );
+
+  const openProjectIntoWorkspace = useCallback(
+    (
+      proj: StudioProjectFull,
+      autoHydrate = true,
+      opts?: {
+        preservePanel?: WorkspaceRightPanel;
+        preserveFile?: string;
+        checkBackgroundJob?: boolean;
+        isKnownRunningJob?: boolean;
+      }
+    ) => {
+      isHydratingRef.current = true;
+      setProject(proj);
+      const keys = Object.keys(proj.files || {});
+      const preferred =
+        (opts?.preserveFile && keys.includes(opts.preserveFile) ? opts.preserveFile : '') ||
+        keys.find((k) => k === 'src/App.tsx') ||
+        keys.find((k) => k === 'index.html') ||
+        keys.find((k) => k === 'main.py') ||
+        keys[0] ||
+        '';
+      setActiveFile(preferred);
+      setOpenTabs(preferred ? [preferred] : []);
+      setTypingFile(null);
+      setConsoleEntries([]);
+      setLivePreviewUrl(null);
+      setLivePreviewPort(null);
+      setPreviewNonce((n) => n + 1);
+      setDesktopRightPanel(opts?.preservePanel || 'preview');
+      setMobileOverlayPanel(null);
+      if (opts?.isKnownRunningJob) {
+        setIsAgentRunning(true);
+      }
+      setScreen('workspace');
+      saveStudioResumeState({
+        screen: 'workspace',
+        projectId: proj.id,
+        activeFile: preferred,
+        desktopRightPanel: opts?.preservePanel || 'preview',
+        savedAt: Date.now(),
+      });
+      setTimeout(() => {
+        isHydratingRef.current = false;
+      }, 250);
+
+      // Si un job arrière-plan est possible, vérifier d'abord le statut serveur AVANT d'hydrater
+      // pour ne JAMAIS écraser les fichiers en cours d'écriture dans le conteneur Linux !
+      if (opts?.checkBackgroundJob) {
+        attachToBackgroundJob(proj.id, true, autoHydrate ? proj.files : null).catch(() => {});
+      } else if (autoHydrate && keys.length > 0) {
+        hydrateSandboxProject(proj.id, proj.files)
+          .then((h) => {
+            setSandboxOnline(true);
+            if (h.previewUrl) {
+              setLivePreviewUrl(h.previewUrl);
+              setPreviewNonce((n) => n + 1);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [attachToBackgroundJob]
+  );
+
+  // Chargement initial : modèles Sandbox Linux + projets D1 + reprise automatique du projet & job en arrière-plan
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
       setIsLoadingProjects(true);
-      const [sandboxModelsRes, projList] = await Promise.all([
+      const [sandboxModelsRes, projList, runningJobs] = await Promise.all([
         fetchSandboxModelsAndCredits().catch(() => null),
         listStudioProjects().catch(() => null),
+        fetchActiveSandboxJobs().catch(() => [] as ActiveSandboxJobSummary[]),
       ]);
       if (cancelled) return;
 
@@ -275,13 +551,54 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       if (projList) {
         setProjectsList(projList);
       }
-      setIsLoadingProjects(false);
+      setActiveJobs(runningJobs || []);
+
+      // Restaurer EXACTEMENT l'espace de travail où se trouvait l'utilisateur avant un rechargement ou une mise à jour
+      const resume = readStudioResumeState();
+      const targetResumeId =
+        resume?.screen === 'workspace' && resume.projectId
+          ? resume.projectId
+          : runningJobs && runningJobs.length > 0 && resume?.screen !== 'home'
+            ? runningJobs[0].projectId
+            : null;
+
+      if (targetResumeId) {
+        const knownRunning = (runningJobs || []).some((j) => j.projectId === targetResumeId);
+        try {
+          const full = await getStudioProject(targetResumeId);
+          if (!cancelled) {
+            openProjectIntoWorkspace(full, true, {
+              preservePanel: resume?.desktopRightPanel,
+              preserveFile: resume?.activeFile,
+              checkBackgroundJob: true,
+              isKnownRunningJob: knownRunning,
+            });
+          }
+        } catch {
+          // Si le projet vient juste d'être créé et n'est pas encore dans D1, vérifier le job actif
+          const active = (runningJobs || []).find((j) => j.projectId === targetResumeId);
+          if (!cancelled && active) {
+            const shell = createProjectRecord(active.projectName || 'Projet en cours', 'web-react', true);
+            shell.id = active.projectId;
+            openProjectIntoWorkspace(shell, false, {
+              preservePanel: resume?.desktopRightPanel,
+              checkBackgroundJob: true,
+              isKnownRunningJob: true,
+            });
+          } else if (!cancelled) {
+            saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
+            setScreen('home');
+          }
+        }
+      }
+
+      if (!cancelled) setIsLoadingProjects(false);
     }
     bootstrap();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [openProjectIntoWorkspace]);
 
   const persistProjectNow = useCallback(async (target: StudioProjectFull) => {
     setSyncState('saving');
@@ -338,58 +655,31 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     };
   }, [project?.files, project?.chatHistory, project?.plannerHtml, project?.name, screen, isAgentRunning, persistProjectNow]);
 
-  const openProjectIntoWorkspace = useCallback(
-    (proj: StudioProjectFull, autoHydrate = true) => {
-      isHydratingRef.current = true;
-      setProject(proj);
-      const keys = Object.keys(proj.files || {});
-      const preferred =
-        keys.find((k) => k === 'src/App.tsx') ||
-        keys.find((k) => k === 'index.html') ||
-        keys.find((k) => k === 'main.py') ||
-        keys[0] ||
-        '';
-      setActiveFile(preferred);
-      setOpenTabs(preferred ? [preferred] : []);
-      setTypingFile(null);
-      setConsoleEntries([]);
-      setLivePreviewUrl(null);
-      setLivePreviewPort(null);
-      setPreviewNonce((n) => n + 1);
-      setDesktopRightPanel('preview');
-      setMobileOverlayPanel(null);
-      setScreen('workspace');
-      setTimeout(() => {
-        isHydratingRef.current = false;
-      }, 250);
-
-      // Hydrater le conteneur Linux en arrière-plan si le projet contient déjà des fichiers
-      if (autoHydrate && keys.length > 0) {
-        hydrateSandboxProject(proj.id, proj.files)
-          .then((h) => {
-            setSandboxOnline(true);
-            if (h.previewUrl) {
-              setLivePreviewUrl(h.previewUrl);
-              setPreviewNonce((n) => n + 1);
-            }
-          })
-          .catch(() => {});
-      }
-    },
-    []
-  );
-
   const handleOpenExistingProject = useCallback(
     async (projectId: string) => {
+      const activeJob = activeJobs.find((j) => j.projectId === projectId);
       try {
         const full = await getStudioProject(projectId);
-        openProjectIntoWorkspace(full, true);
+        openProjectIntoWorkspace(full, true, {
+          checkBackgroundJob: true,
+          isKnownRunningJob: Boolean(activeJob),
+        });
         setSyncState('saved');
       } catch (err: any) {
+        if (activeJob) {
+          const shell = createProjectRecord(activeJob.projectName || 'Projet en cours', 'web-react', true);
+          shell.id = activeJob.projectId;
+          openProjectIntoWorkspace(shell, false, {
+            checkBackgroundJob: true,
+            isKnownRunningJob: true,
+          });
+          setSyncState('saved');
+          return;
+        }
         notify('error', err?.message || 'Impossible de charger ce projet.');
       }
     },
-    [openProjectIntoWorkspace, notify]
+    [activeJobs, openProjectIntoWorkspace, notify]
   );
 
   const handleDeleteProject = useCallback(
@@ -398,8 +688,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       try {
         await deleteStudioProject(projectId);
         setProjectsList((prev) => prev.filter((p) => p.id !== projectId));
+        setActiveJobs((prev) => prev.filter((j) => j.projectId !== projectId));
         if (project?.id === projectId) {
           setProject(null);
+          saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
           setScreen('home');
         }
         notify('success', 'Application supprimée.');
@@ -509,13 +801,23 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   }, [project, activeFile, viewerExpandLevel, runTerminalCommand, pushConsole, notify]);
 
   const handleStopAgent = useCallback(() => {
+    const activeProjId = project?.id;
     agentAbortRef.current?.abort();
     agentAbortRef.current = null;
+    if (jobPollTimerRef.current) {
+      clearTimeout(jobPollTimerRef.current);
+      jobPollTimerRef.current = null;
+    }
+    if (activeProjId) {
+      cancelSandboxAgentJob(activeProjId).catch(() => {});
+      setActiveJobs((prev) => prev.filter((j) => j.projectId !== activeProjId));
+    }
     setIsAgentRunning(false);
     setTypingFile(null);
     setAgentStatusNote('');
-    notify('error', 'Exécution d’Agent Delmas interrompue.');
-  }, [notify]);
+    setLiveAgentState(null);
+    notify('error', 'Création interrompue à votre demande.');
+  }, [project?.id, notify]);
 
   // ============================================================================
   // BOUCLE AGENT AUTONOME MULTI-ÉTAPES EN STREAMING SSE (VRAI REPLIT AGENT)
@@ -746,11 +1048,24 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         );
 
         if (!receivedDone && !abort.signal.aborted) {
-          notify('error', 'Le flux Agent Delmas s’est interrompu de manière inattendue.');
+          // Le flux SSE s'est coupé (micro-coupure réseau ou timeout proxy), mais la tâche continue
+          // sur Cloudflare en arrière-plan : basculer silencieusement sur le suivi live !
+          agentAbortRef.current = null;
+          attachToBackgroundJob(targetProj.id, false).catch(() => {});
+          return;
         }
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
         const isCreditsErr = err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402;
+        if (!isCreditsErr) {
+          // Vérifier si le job tourne toujours en arrière-plan sur le serveur avant d'afficher une erreur
+          const liveCheck = await fetchSandboxAgentStatus(targetProj.id, false).catch(() => ({ job: null, files: null }));
+          if (liveCheck.job && liveCheck.job.status === 'running') {
+            agentAbortRef.current = null;
+            attachToBackgroundJob(targetProj.id, false).catch(() => {});
+            return;
+          }
+        }
         const text = isCreditsErr
           ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
           : err?.message || 'Erreur de connexion au serveur Sandbox Linux.';
@@ -763,17 +1078,19 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
         notify('error', text);
       } finally {
-        agentAbortRef.current = null;
-        setIsAgentRunning(false);
-        setTypingFile(null);
-        setAgentStatusNote('');
-        setLiveAgentState(null);
+        if (!jobPollTimerRef.current) {
+          agentAbortRef.current = null;
+          setIsAgentRunning(false);
+          setTypingFile(null);
+          setAgentStatusNote('');
+          setLiveAgentState(null);
+        }
       }
     },
-    [isAgentRunning, selectedModel, pushConsole, notify]
+    [isAgentRunning, selectedModel, pushConsole, notify, attachToBackgroundJob]
   );
 
-  // Démarrage depuis la Page d'Accueil (crée un projet vide propre puis lance Agent Delmas Linux)
+  // Démarrage depuis la Page d'Accueil (enregistre immédiatement le projet + lance Agent Delmas en arrière-plan)
   const handleStartFromHomePrompt = useCallback(
     async (params: {
       prompt: string;
@@ -784,13 +1101,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       const name = makeProjectNameFromPrompt(params.prompt, params.templateHint);
       const fresh = createProjectRecord(name, params.templateHint, true);
       openProjectIntoWorkspace(fresh, false);
+      // Sauvegarde non-bloquante immédiate pour garantir la reprise même en cas de rechargement instantané
+      persistProjectNow(fresh).catch(() => {});
       await invokeAgentOnProject(fresh, {
         prompt: params.prompt,
         mode: params.mode,
         imageDataUrl: params.imageDataUrl,
       });
     },
-    [openProjectIntoWorkspace, invokeAgentOnProject]
+    [openProjectIntoWorkspace, persistProjectNow, invokeAgentOnProject]
   );
 
   const openStudyCloudPricing = useCallback((tab: 'ai' | 'storage' = 'ai') => {
@@ -1172,9 +1491,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         </div>
       )}
 
-      {screen === 'home' || !project ? (
+      {screen === 'workspace' && !project ? (
+        <div className="flex flex-col items-center justify-center h-full w-full bg-[#121212] text-neutral-200 gap-3 p-6">
+          <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+          <p className="text-sm font-medium">Reprise de votre espace de travail DKD Studio…</p>
+        </div>
+      ) : screen === 'home' || !project ? (
         <StudioHomeScreen
           projects={projectsList}
+          activeJobs={activeJobs}
           isLoadingProjects={isLoadingProjects}
           models={models}
           selectedModel={selectedModel}
@@ -1216,7 +1541,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
+                    if (jobPollTimerRef.current) {
+                      clearTimeout(jobPollTimerRef.current);
+                      jobPollTimerRef.current = null;
+                    }
+                    saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
                     setScreen('home');
+                    fetchActiveSandboxJobs().then(setActiveJobs).catch(() => {});
                   }}
                   className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
                 >

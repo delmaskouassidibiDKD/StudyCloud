@@ -31,6 +31,12 @@ export const AppUpdatePrompt: React.FC = () => {
     localStorage.removeItem('studycloud_update_pending');
     localStorage.removeItem('studycloud_update_postponed');
 
+    // Permettre à tous les menus actifs (DKD Studio, éditeurs, sous-vues) de sauvegarder leur position exacte avant rechargement
+    try {
+      sessionStorage.setItem('studycloud_restore_after_update', '1');
+      window.dispatchEvent(new CustomEvent('studycloud_before_update_reload'));
+    } catch {}
+
     try {
       if (typeof caches !== 'undefined' && caches.keys && navigator.onLine !== false) {
         const names = await caches.keys();
