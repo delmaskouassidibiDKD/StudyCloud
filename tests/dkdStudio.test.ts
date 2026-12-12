@@ -561,7 +561,8 @@ test('Phase 2 — estimateLiveCreditsSpent & resolveCreditBudgetCap plafonnent l
   assert.equal(resolveCreditBudgetCap('agent', 100), 35, 'Le mode agent doit être plafonné à 35 crédits');
   assert.equal(resolveCreditBudgetCap('plan', 100), 35, 'Le mode plan doit être plafonné à 35 crédits');
   assert.equal(resolveCreditBudgetCap('agent', 14.5), 14.5, 'Le plafond ne doit pas dépasser le solde utilisateur');
-  assert.equal(resolveCreditBudgetCap('lite', 0.5), 2, 'Le plancher minimal doit rester à 2 crédits');
+  assert.equal(resolveCreditBudgetCap('lite', 0.5), 0.5, 'Le plafond doit respecter strictement le solde réel (pas de plancher forcé à 2)');
+  assert.equal(resolveCreditBudgetCap('agent', 0), 0, 'Un solde nul doit donner un plafond de 0 crédit');
 });
 
 test('Phase 2 — runStaticCodeReviewAudit tolère bg-white en avertissement et bloque les vrais défauts', async () => {
@@ -2064,6 +2065,184 @@ test('Phase 9.5 — Hardening : snippet edit_file sûr, sanitizer npm anti-injec
   assert.ok(bundledHtml.includes('FallbackGlassCard'), 'previewBundler doit fournir le fallback GlassCard');
   assert.ok(bundledHtml.includes('FallbackAmbientGlow'), 'previewBundler doit fournir le fallback AmbientGlow');
 });
+
+test('Audit 9 pièges (#1-#8) — Remboursement orphelins, facturation par tour, coupe-circuit, Auto-Compact & timeouts', async () => {
+  const { reconcileExpiredCreditReservations } = await import('../dkd-studio-sandbox/src/credits');
+  const { computeTurnCredits, resolveCreditBudgetCap, AgentToolLoopGuard } = await import(
+    '../dkd-studio-sandbox/src/phase2Optimizer'
+  );
+  const { runSemanticAutoCompact } = await import('../dkd-studio-sandbox/src/phase7ClaudeCode');
+  const { LLM_CALL_TIMEOUT_MS, LLM_TURN_BUDGET_MS } = await import('../dkd-studio-sandbox/src/llmProvider');
+
+  // #1 — Remboursement atomique des réservations `held` orphelines (> 12 min sans job actif)
+  const now = Date.now();
+  const reservations = new Map<string, any>([
+    [
+      'resv_orphan_1',
+      {
+        reservation_id: 'resv_orphan_1',
+        user_id: 'u_audit',
+        creation_id: 'proj_crashed',
+        action_type: 'dkd_studio_agent',
+        status: 'held',
+        held_credits: 1.2,
+        held_from_gift: 0.7,
+        held_from_purchased: 0.5,
+        created_at: now - 20 * 60_000,
+      },
+    ],
+    [
+      'resv_active_job',
+      {
+        reservation_id: 'resv_active_job',
+        user_id: 'u_audit',
+        creation_id: 'proj_running',
+        action_type: 'dkd_studio_agent',
+        status: 'held',
+        held_credits: 1.2,
+        held_from_gift: 1.2,
+        held_from_purchased: 0,
+        created_at: now - 20 * 60_000,
+      },
+    ],
+  ]);
+  const wallet = { gift_credits: 3.0, purchased_credits: 5.0 };
+
+  const mockDb: any = {
+    prepare(sql: string) {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const exec = (args: any[]) => ({
+        async all() {
+          if (normalized.includes('FROM ai_credit_reservations') && normalized.includes("status = 'held'")) {
+            const [uid, cutoff] = args;
+            const results = Array.from(reservations.values()).filter(
+              (r) =>
+                r.user_id === uid &&
+                r.action_type === 'dkd_studio_agent' &&
+                r.status === 'held' &&
+                r.created_at < cutoff
+            );
+            return { results };
+          }
+          return { results: [] };
+        },
+        async first() {
+          if (normalized.includes('FROM dkd_studio_agent_jobs')) {
+            const [projId] = args;
+            return projId === 'proj_running' ? { id: 'job_still_active' } : null;
+          }
+          return null;
+        },
+        async run() {
+          if (normalized.startsWith('UPDATE ai_credit_reservations') && normalized.includes("status = 'refunded'")) {
+            const resvId = args[args.length - 1];
+            const row = reservations.get(String(resvId));
+            if (row && row.status === 'held') {
+              row.status = 'refunded';
+              return { success: true, meta: { changes: 1 } };
+            }
+            return { success: true, meta: { changes: 0 } };
+          }
+          if (normalized.startsWith('UPDATE user_ai_credits')) {
+            wallet.gift_credits = Number((wallet.gift_credits + Number(args[0])).toFixed(2));
+            wallet.purchased_credits = Number((wallet.purchased_credits + Number(args[1])).toFixed(2));
+            return { success: true, meta: { changes: 1 } };
+          }
+          return { success: true, meta: { changes: 0 } };
+        },
+      });
+      return {
+        bind(...args: any[]) {
+          return exec(args);
+        },
+        async run() {
+          return { success: true, meta: { changes: 0 } };
+        },
+      };
+    },
+  };
+
+  const rec1 = await reconcileExpiredCreditReservations(mockDb, 'u_audit', { force: true });
+  assert.equal(rec1.refundedCount, 1, 'Seule la réservation orpheline sans job actif doit être remboursée');
+  assert.equal(rec1.refundedCredits, 1.2);
+  assert.equal(wallet.gift_credits, 3.7);
+  assert.equal(wallet.purchased_credits, 5.5);
+  assert.equal(reservations.get('resv_orphan_1').status, 'refunded');
+  assert.equal(reservations.get('resv_active_job').status, 'held', 'Un projet avec job running actif ne doit pas être remboursé');
+
+  // Double appel atomique : ne doit jamais rembourser deux fois
+  const rec2 = await reconcileExpiredCreditReservations(mockDb, 'u_audit', { force: true });
+  assert.equal(rec2.refundedCount, 0);
+  assert.equal(wallet.gift_credits, 3.7);
+  assert.equal(wallet.purchased_credits, 5.5);
+
+  // #2 — Facturation tour par tour selon le tarif exact du modèle (pas de recalcul rétroactif sur le dernier modèle)
+  let perTurnTotal = 0;
+  for (let i = 0; i < 8; i++) {
+    perTurnTotal += computeTurnCredits(700, 300, 1000); // 1.00 cr × 8 = 8.00 cr
+  }
+  perTurnTotal += computeTurnCredits(300, 100, 400); // 1.00 cr (fallback Claude)
+  assert.equal(Number(perTurnTotal.toFixed(2)), 9.0, '8 tours rapides (8 cr) + 1 tour Claude (1 cr) = 9.00 cr exactement');
+  // Ancien bug rétroactif : (8000 + 400) / 400 = 21.00 cr !
+  assert.ok(perTurnTotal < 10, 'Ne doit plus sur-facturer rétroactivement à 21 crédits');
+
+  // #3 — Plafond strictement borné au solde réel
+  assert.equal(resolveCreditBudgetCap('agent', 0.85), 0.85);
+  assert.equal(resolveCreditBudgetCap('lite', 0.02), 0.05);
+  assert.equal(resolveCreditBudgetCap('agent', -1), 0);
+
+  // #4 — Auto-Compact : refuse de re-compacter trop peu de messages ou un historique déjà compacté
+  const alreadyCompacted: any[] = [
+    { role: 'system', content: 'Sys' },
+    { role: 'user', content: 'Req' },
+    { role: 'user', content: '<compacted_session_state>\n' + 'x'.repeat(12000) + '\n</compacted_session_state>' },
+    { role: 'assistant', content: 'a'.repeat(4000) },
+    { role: 'user', content: 'b'.repeat(4000) },
+    { role: 'assistant', content: 'c'.repeat(4000) },
+    { role: 'user', content: 'd'.repeat(4000) },
+  ];
+  const skipCompact = await runSemanticAutoCompact({
+    env: {} as any,
+    candidates: [],
+    messages: alreadyCompacted,
+    writtenFiles: [],
+    tokenThreshold: 1000,
+    keepRecent: 4,
+    minCompressibleMessages: 4,
+  });
+  assert.equal(skipCompact.compacted, false, 'Ne doit pas reboucler sur un historique déjà compacté avec < 4 nouveaux messages');
+  assert.equal(skipCompact.promptTokens, 0);
+  assert.equal(skipCompact.creditsSpent, 0);
+
+  // #5 — Coupe-circuit AgentToolLoopGuard (3 appels identiques + 4/6 erreurs consécutives)
+  const guard = new AgentToolLoopGuard({ maxIdenticalCalls: 3, maxConsecutiveErrors: 4, maxBlocksBeforeAbort: 3 });
+  assert.equal(guard.checkBeforeCall('edit_file', { path: 'src/App.tsx', old: 'a', new: 'b' }).blocked, false);
+  assert.equal(guard.checkBeforeCall('edit_file', { path: 'src/App.tsx', old: 'a', new: 'b' }).blocked, false);
+  const thirdCall = guard.checkBeforeCall('edit_file', { path: 'src/App.tsx', old: 'a', new: 'b' });
+  assert.equal(thirdCall.blocked, true, 'Le 3e appel identique doit être bloqué');
+  assert.equal(thirdCall.shouldAbortLoop, false);
+  assert.ok(thirdCall.directive?.includes('write_file'));
+
+  // 4 erreurs consécutives -> alerte stratégie, 6 erreurs -> arrêt propre
+  assert.equal(guard.recordOutcome(false, 'edit_file').directive, undefined);
+  assert.equal(guard.recordOutcome(false, 'edit_file').directive, undefined);
+  assert.equal(guard.recordOutcome(false, 'edit_file').directive, undefined);
+  const err4 = guard.recordOutcome(false, 'edit_file');
+  assert.ok(err4.directive?.includes('ALERTE STRATÉGIE'), '4 erreurs consécutives doivent injecter une alerte stratégie');
+  assert.equal(err4.shouldAbortLoop, false);
+  assert.equal(guard.recordOutcome(false, 'edit_file').shouldAbortLoop, false);
+  const err6 = guard.recordOutcome(false, 'edit_file');
+  assert.equal(err6.shouldAbortLoop, true, '6 erreurs consécutives doivent arrêter proprement la boucle');
+
+  // Un succès remet le compteur d'erreurs à zéro
+  guard.recordOutcome(true, 'write_file');
+  assert.equal(guard.getStats().consecutiveErrors, 0);
+
+  // #7 — Timeouts LLM bornés (45 s/appel, 95 s budget global par tour)
+  assert.equal(LLM_CALL_TIMEOUT_MS, 45_000);
+  assert.equal(LLM_TURN_BUDGET_MS, 95_000);
+});
+
 
 
 

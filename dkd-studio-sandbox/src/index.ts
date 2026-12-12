@@ -16,7 +16,7 @@ import {
   injectPublishedSiteShims,
   renderPrivateSiteGateHtml,
 } from "./phase1Guards";
-import { getUserCreditsSnapshot } from "./credits";
+import { getUserCreditsSnapshot, reconcileExpiredCreditReservations } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
 import { runAutonomousAgentSse } from "./agentLoop";
 import {
@@ -521,9 +521,17 @@ export default {
           }
         }
 
-        // Retourner les fichiers live fusionnés avec R2/D1 (jamais de snapshot tronqué !)
+        // Rembourser automatiquement toute réservation held orpheline (> 12 min) si le job a expiré
+        if (job.status === "error") {
+          await reconcileExpiredCreditReservations(env.DB, auth.userId).catch(() => {});
+        }
+
+        // Ne JAMAIS scanner R2 + exportSnapshot() toutes les 2,2 s pendant que l'agent est en cours !
+        // Les fichiers sont livrés uniquement quand la tâche est terminée (ou sur demande explicite hors exécution).
         let files: Record<string, string> | undefined;
-        const wantFiles = url.searchParams.get("includeFiles") === "1" || job.status === "done";
+        const wantFiles =
+          job.status === "done" ||
+          (url.searchParams.get("includeFiles") === "1" && job.status !== "running");
         if (wantFiles) {
           const dbFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
           let snapFiles: Record<string, string> = {};

@@ -30,9 +30,129 @@ export interface SettleResult {
 }
 
 let _resvTableReady = false;
+const _lastReconcileByUser = new Map<string, number>();
 
 function round2(n: number): number {
   return Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+}
+
+/**
+ * Rembourse automatiquement les réservations `held` orphelines (> 12 min sans job actif)
+ * laissées par un crash ou redémarrage brutal du Worker Cloudflare.
+ * Verrouillage atomique `WHERE status = 'held'` : impossible de rembourser deux fois.
+ */
+export async function reconcileExpiredCreditReservations(
+  db: D1Database,
+  userId: string,
+  options?: { maxAgeMs?: number; activeJobWindowMs?: number; force?: boolean }
+): Promise<{ refundedCount: number; refundedCredits: number }> {
+  if (!db || !userId || userId === "default-user") {
+    return { refundedCount: 0, refundedCredits: 0 };
+  }
+  const nowMs = Date.now();
+  const force = Boolean(options?.force);
+  const lastRun = _lastReconcileByUser.get(userId) || 0;
+  if (!force && nowMs - lastRun < 60_000) {
+    return { refundedCount: 0, refundedCredits: 0 };
+  }
+  _lastReconcileByUser.set(userId, nowMs);
+  if (_lastReconcileByUser.size > 500) {
+    const firstKey = _lastReconcileByUser.keys().next().value;
+    if (firstKey) _lastReconcileByUser.delete(firstKey);
+  }
+
+  await ensureReservationTable(db);
+  const maxAgeMs = Math.max(60_000, Number(options?.maxAgeMs ?? 12 * 60_000));
+  const activeJobWindowMs = Math.max(60_000, Number(options?.activeJobWindowMs ?? 8 * 60_000));
+  const expiredBeforeMs = nowMs - maxAgeMs;
+  const activeJobCutoffIso = new Date(nowMs - activeJobWindowMs).toISOString();
+
+  let staleRows: any[] = [];
+  try {
+    const res = await db
+      .prepare(`
+        SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
+        FROM ai_credit_reservations
+        WHERE user_id = ?
+          AND action_type = 'dkd_studio_agent'
+          AND status = 'held'
+          AND created_at < ?
+        ORDER BY created_at ASC
+        LIMIT 20
+      `)
+      .bind(userId, expiredBeforeMs)
+      .all();
+    staleRows = Array.isArray(res?.results) ? res.results : [];
+  } catch {
+    return { refundedCount: 0, refundedCredits: 0 };
+  }
+
+  if (staleRows.length === 0) {
+    return { refundedCount: 0, refundedCredits: 0 };
+  }
+
+  let refundedCount = 0;
+  let refundedCredits = 0;
+
+  for (const row of staleRows) {
+    const reservationId = String(row.reservation_id || "");
+    const projectId = row.creation_id ? String(row.creation_id) : null;
+    if (!reservationId) continue;
+
+    // Vérifier qu'aucun job n'est encore activement en cours sur ce projet
+    if (projectId) {
+      const activeJob: any = await db
+        .prepare(`
+          SELECT id FROM dkd_studio_agent_jobs
+          WHERE project_id = ? AND user_id = ? AND status = 'running' AND updated_at > ?
+          LIMIT 1
+        `)
+        .bind(projectId, userId, activeJobCutoffIso)
+        .first()
+        .catch(() => null);
+      if (activeJob?.id) {
+        continue;
+      }
+    }
+
+    const lockRes: any = await db
+      .prepare(`
+        UPDATE ai_credit_reservations
+        SET status = 'refunded', actual_credits = 0, reason = 'orphan_expired_auto_refund', settled_at = ?
+        WHERE reservation_id = ? AND status = 'held'
+      `)
+      .bind(nowMs, reservationId)
+      .run()
+      .catch(() => null);
+
+    if (Number(lockRes?.meta?.changes || 0) === 0) continue;
+
+    const refundGift = round2(Number(row.held_from_gift || 0));
+    const refundPaid = round2(Number(row.held_from_purchased || 0));
+    const refundTotal = round2(refundGift + refundPaid || Number(row.held_credits || 0));
+    const effGift = refundGift + refundPaid > 0 ? refundGift : refundTotal;
+    const effPaid = refundGift + refundPaid > 0 ? refundPaid : 0;
+
+    await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
+          purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
+          credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+          remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+      `)
+      .bind(effGift, effPaid, effGift, effPaid, effGift, effPaid, userId)
+      .run()
+      .catch(() => {});
+
+    refundedCount++;
+    refundedCredits = round2(refundedCredits + effGift + effPaid);
+  }
+
+  return { refundedCount, refundedCredits };
 }
 
 async function ensureReservationTable(db: D1Database): Promise<void> {
@@ -63,6 +183,7 @@ async function ensureReservationTable(db: D1Database): Promise<void> {
 }
 
 export async function getUserCreditsSnapshot(db: D1Database, userId: string) {
+  await reconcileExpiredCreditReservations(db, userId).catch(() => {});
   const [creditRow, cfgRow]: any[] = await Promise.all([
     db
       .prepare(
@@ -102,6 +223,7 @@ export async function reserveCreditsAtomically(params: {
     return { ok: false, reason: "DB_UNAVAILABLE" };
   }
   await ensureReservationTable(db);
+  await reconcileExpiredCreditReservations(db, userId, { force: true }).catch(() => {});
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const row: any = await db

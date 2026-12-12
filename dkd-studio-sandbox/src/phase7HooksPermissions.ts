@@ -810,7 +810,7 @@ export async function waitForAgentInteractionResolution(params: {
   timeoutMs?: number;
   pollIntervalMs?: number;
 }): Promise<{ status: "approved" | "rejected" | "answered" | "timed_out" | "cancelled"; answer: string }> {
-  const { db, interactionId, isCancelled, timeoutMs = 110_000, pollIntervalMs = 850 } = params;
+  const { db, interactionId, isCancelled, timeoutMs = 110_000, pollIntervalMs = 1800 } = params;
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {

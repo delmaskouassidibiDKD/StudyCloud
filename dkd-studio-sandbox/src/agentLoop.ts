@@ -61,7 +61,9 @@ import {
   syncUnifiedStudioStorageSummary,
 } from "./storageStore";
 import {
+  AgentToolLoopGuard,
   compactAgentConversationHistory,
+  computeTurnCredits,
   estimateLiveCreditsSpent,
   resolveCreditBudgetCap,
   extractMissingNpmPackages,
@@ -750,8 +752,19 @@ export async function runAutonomousAgentSse(params: {
       let totalPromptTokens = 0;
       let cancelledByUser = false;
       let totalCompletionTokens = 0;
+      let accumulatedCredits = 0;
       let lastModelUsed = "agent-delmas";
       let lastTokensPerCredit = 1000;
+      const recordTurnUsage = (promptTokens: number, completionTokens: number, tokensPerCredit: number) => {
+        const safeP = Math.max(0, Number(promptTokens) || 0);
+        const safeC = Math.max(0, Number(completionTokens) || 0);
+        const safeTpc = Math.max(100, Number(tokensPerCredit) || lastTokensPerCredit || 1000);
+        totalPromptTokens += safeP;
+        totalCompletionTokens += safeC;
+        accumulatedCredits += computeTurnCredits(safeP, safeC, safeTpc);
+        lastTokensPerCredit = safeTpc;
+      };
+      const getLiveSpentCredits = (): number => Math.max(0, Math.round(accumulatedCredits * 100) / 100);
       let stepsExecuted = 0;
       let anyWorkDone = false;
       let filesWrittenCount = 0;
@@ -1018,6 +1031,14 @@ export async function runAutonomousAgentSse(params: {
             phase5CrewStates = crewOutcome.crewStates;
             totalPromptTokens += crewOutcome.promptTokens;
             totalCompletionTokens += crewOutcome.completionTokens;
+            accumulatedCredits +=
+              typeof crewOutcome.creditsSpent === "number" && crewOutcome.creditsSpent > 0
+                ? crewOutcome.creditsSpent
+                : computeTurnCredits(
+                    crewOutcome.promptTokens,
+                    crewOutcome.completionTokens,
+                    crewOutcome.tokensPerCredit || lastTokensPerCredit
+                  );
             if (crewOutcome.modelUsed) lastModelUsed = crewOutcome.modelUsed;
             if (crewOutcome.tokensPerCredit) lastTokensPerCredit = crewOutcome.tokensPerCredit;
             if (crewOutcome.mockDataWritten) filesWrittenCount++;
@@ -1368,62 +1389,75 @@ export async function runAutonomousAgentSse(params: {
         const maxSteps = mode === "lite" ? 9 : MAX_AGENT_STEPS;
         const availableBalance = (reserve.remainingBalance ?? 0) + (reservation.heldCredits ?? 0);
         const creditBudgetCap = resolveCreditBudgetCap(mode, availableBalance);
+        const isBudgetExhausted = (): boolean => getLiveSpentCredits() >= creditBudgetCap;
         let finished = false;
         let appMissingRetries = 0;
+        let lastCompactStep = -10;
+        const loopGuard = new AgentToolLoopGuard({
+          maxIdenticalCalls: 3,
+          maxConsecutiveErrors: 4,
+          maxBlocksBeforeAbort: 3,
+        });
+        let abortLoopDueToStuck = false;
 
-        for (let step = 1; step <= maxSteps && !finished && !cancelledByUser; step++) {
+        for (let step = 1; step <= maxSteps && !finished && !cancelledByUser && !abortLoopDueToStuck; step++) {
           // Vérifier UNIQUEMENT si l'utilisateur a cliqué explicitement sur Stop (POST /agent/cancel)
           if (await isAgentJobCancelled(env.DB, jobId)) {
             cancelledByUser = true;
             break;
           }
-          // Plafond de sécurité en crédits : livrer proprement si la limite est atteinte
-          const liveSpentBeforeStep = estimateLiveCreditsSpent(
-            totalPromptTokens,
-            totalCompletionTokens,
-            lastTokensPerCredit
-          );
+          // Plafond de sécurité en crédits (exact tour par tour, strictement borné au solde réel)
+          const liveSpentBeforeStep = getLiveSpentCredits();
           if (step > 2 && liveSpentBeforeStep >= creditBudgetCap) {
             emit("terminal", {
               stream: "stdout",
-              text: `[Budget Sécurité] Plafond atteint (${liveSpentBeforeStep.toFixed(2)}/${creditBudgetCap.toFixed(1)} cr.) — finalisation et lancement de l'aperçu.`,
+              text: `[Budget Sécurité] Plafond atteint (${liveSpentBeforeStep.toFixed(2)}/${creditBudgetCap.toFixed(2)} cr.) — finalisation et lancement de l'aperçu.`,
             });
             finalSummary =
               finalSummary ||
-              `Application assemblée dans la limite budgétaire de sécurité (${liveSpentBeforeStep.toFixed(1)} cr.). Vous pouvez continuer à l'affiner par petites demandes ciblées.`;
+              `Application assemblée dans la limite budgétaire de sécurité (${liveSpentBeforeStep.toFixed(2)} cr.). Vous pouvez continuer à l'affiner par petites demandes ciblées.`;
             break;
           }
 
           stepsExecuted = step;
 
-          // Phase 7 — Auto-Compact sémantique dès que le contexte approche du plafond
-          const compactRes = await runSemanticAutoCompact({
-            env,
-            candidates: selectCandidateModels({
-              catalog: models,
-              requestedModelId: modelId,
-              mode: "lite",
-              hasImage: false,
-              taskRole: "fast_fix",
-            }),
-            messages,
-            writtenFiles: Object.keys(authoritativeFiles),
-            tokenThreshold: 26_000,
-            keepRecent: 6,
-          });
-          if (compactRes.compacted) {
-            const savedK = Math.max(1, Math.round((compactRes.beforeTokens - compactRes.afterTokens) / 1000));
-            emit("compact", {
-              beforeTokens: compactRes.beforeTokens,
-              afterTokens: compactRes.afterTokens,
-              savedTokens: Math.max(0, compactRes.beforeTokens - compactRes.afterTokens),
-              usedLlm: compactRes.usedLlm,
-              summary: compactRes.summary.slice(0, 320),
+          // Phase 7 — Auto-Compact sémantique avec cooldown strict de 4 étapes + comptage des tokens
+          if (step - lastCompactStep >= 4) {
+            const compactRes = await runSemanticAutoCompact({
+              env,
+              candidates: selectCandidateModels({
+                catalog: models,
+                requestedModelId: modelId,
+                mode: "lite",
+                hasImage: false,
+                taskRole: "fast_fix",
+              }),
+              messages,
+              writtenFiles: Object.keys(authoritativeFiles),
+              tokenThreshold: 26_000,
+              keepRecent: 6,
+              minCompressibleMessages: 4,
             });
-            emit("terminal", {
-              stream: "stdout",
-              text: `[Auto-Compact] Contexte compressé (-${savedK}k tokens · ${compactRes.afterTokens} tokens actifs)`,
-            });
+            if (compactRes.promptTokens > 0 || compactRes.completionTokens > 0) {
+              totalPromptTokens += compactRes.promptTokens;
+              totalCompletionTokens += compactRes.completionTokens;
+              accumulatedCredits += compactRes.creditsSpent;
+            }
+            if (compactRes.compacted) {
+              lastCompactStep = step;
+              const savedK = Math.max(1, Math.round((compactRes.beforeTokens - compactRes.afterTokens) / 1000));
+              emit("compact", {
+                beforeTokens: compactRes.beforeTokens,
+                afterTokens: compactRes.afterTokens,
+                savedTokens: Math.max(0, compactRes.beforeTokens - compactRes.afterTokens),
+                usedLlm: compactRes.usedLlm,
+                summary: compactRes.summary.slice(0, 320),
+              });
+              emit("terminal", {
+                stream: "stdout",
+                text: `[Auto-Compact] Contexte compressé (-${savedK}k tokens · ${compactRes.afterTokens} tokens actifs)`,
+              });
+            }
           }
 
           // Phase 7 — Streaming temps réel (thinking_delta, text_delta, tool_progress)
@@ -1470,16 +1504,14 @@ export async function runAutonomousAgentSse(params: {
           }
 
           lastModelUsed = turn.modelUsed;
-          lastTokensPerCredit = turn.tokensPerCredit || 1000;
-          totalPromptTokens += turn.promptTokens || 1400;
-          totalCompletionTokens += turn.completionTokens || 500;
+          recordTurnUsage(
+            turn.promptTokens || 1400,
+            turn.completionTokens || 500,
+            turn.tokensPerCredit || 1000
+          );
           anyWorkDone = true;
 
-          const liveCreditsSpent = estimateLiveCreditsSpent(
-            totalPromptTokens,
-            totalCompletionTokens,
-            lastTokensPerCredit
-          );
+          const liveCreditsSpent = getLiveSpentCredits();
           emit("credits_progress", {
             spent: liveCreditsSpent,
             budgetCap: creditBudgetCap,
@@ -1594,6 +1626,8 @@ export async function runAutonomousAgentSse(params: {
             })),
           });
 
+          const pendingLoopDirectives: string[] = [];
+
           const executeSingleToolCall = async (
             tc: (typeof turn.toolCalls)[number],
             callIdx: number
@@ -1610,6 +1644,24 @@ export async function runAutonomousAgentSse(params: {
             let toolResultStr = "";
             let toolOk = true;
             let toolEndSummary = label;
+
+            // COUPE-CIRCUIT ANTI-BOUCLE : bloquer immédiatement un 3e appel identique répétitif
+            const preLoopCheck = loopGuard.checkBeforeCall(tc.name, tc.arguments || {});
+            if (preLoopCheck.blocked) {
+              if (preLoopCheck.shouldAbortLoop) abortLoopDueToStuck = true;
+              emit("terminal", {
+                stream: "stdout",
+                text: `[Coupe-Circuit] ${preLoopCheck.reason || "Répétition détectée"} — changement de stratégie imposé.`,
+              });
+              toolResultStr = JSON.stringify({
+                ok: false,
+                circuitBreaker: true,
+                error: preLoopCheck.directive,
+              });
+              toolEndSummary = `Boucle évitée (${tc.name})`;
+              emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+              return { id: tc.id, name: tc.name, content: toolResultStr };
+            }
 
             try {
               // PHASE 7B — 1) ÉVALUATION DES PERMISSIONS GRADUÉES (plan | ask | auto_edit | full_auto)
@@ -2040,6 +2092,10 @@ export async function runAutonomousAgentSse(params: {
                 });
                 totalPromptTokens += subRes.promptTokens;
                 totalCompletionTokens += subRes.completionTokens;
+                accumulatedCredits +=
+                  typeof subRes.creditsSpent === "number" && subRes.creditsSpent > 0
+                    ? subRes.creditsSpent
+                    : computeTurnCredits(subRes.promptTokens, subRes.completionTokens, lastTokensPerCredit);
                 emit("subagent_update", {
                   id: subId,
                   role: subRole,
@@ -2784,6 +2840,25 @@ export async function runAutonomousAgentSse(params: {
               toolEndSummary = toolErr?.message || "Erreur outil";
             }
 
+            let logicalToolOk = toolOk;
+            if (logicalToolOk && toolResultStr.startsWith("{")) {
+              try {
+                const parsedToolRes = JSON.parse(toolResultStr);
+                if (parsedToolRes && parsedToolRes.ok === false) logicalToolOk = false;
+              } catch {}
+            }
+            const outcomeCheck = loopGuard.recordOutcome(logicalToolOk, tc.name);
+            if (outcomeCheck.directive) {
+              pendingLoopDirectives.push(outcomeCheck.directive);
+            }
+            if (outcomeCheck.shouldAbortLoop) {
+              abortLoopDueToStuck = true;
+              emit("terminal", {
+                stream: "stdout",
+                text: `[Coupe-Circuit] ${outcomeCheck.reason || "Échecs consécutifs"} — passage à la finalisation.`,
+              });
+            }
+
             emit("tool_end", { id: tc.id, tool: tc.name, ok: toolOk, summary: toolEndSummary });
             return { id: tc.id, name: tc.name, content: toolResultStr };
           };
@@ -2819,6 +2894,20 @@ export async function runAutonomousAgentSse(params: {
             }
           }
 
+          if (pendingLoopDirectives.length > 0 && !abortLoopDueToStuck) {
+            messages.push({
+              role: "user",
+              content: pendingLoopDirectives.join("\n"),
+            });
+          }
+
+          if (abortLoopDueToStuck) {
+            finalSummary =
+              finalSummary ||
+              "L'agent a détecté une boucle d'outils répétitive et a basculé vers la compilation et la finalisation.";
+            break;
+          }
+
           // Rappel proactif à mi-parcours (Étape 8) si src/App.tsx est encore le placeholder
           if (!finished && !isPurePythonRequest && step === 8) {
             const midAppCheck = await checkWorkspaceAppTsxReady();
@@ -2832,8 +2921,15 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // GARDE-FOU DE SECOURS : si la boucle atteint maxSteps sans avoir remplacé src/App.tsx
-        // (et que l'utilisateur n'a pas cliqué sur Stop, hors mode Plan), forcer un tour d'assemblage d'urgence !
-        if (activePermissionMode !== "plan" && !isPurePythonRequest && !finished && !cancelledByUser) {
+        // (hors mode Plan, non annulé, et dans la limite stricte du creditBudgetCap), forcer un tour d'assemblage d'urgence
+        // en passant OBLIGATOIREMENT par le Composite Autofixer !
+        if (
+          activePermissionMode !== "plan" &&
+          !isPurePythonRequest &&
+          !finished &&
+          !cancelledByUser &&
+          !isBudgetExhausted()
+        ) {
           const finalAppCheck = await checkWorkspaceAppTsxReady();
           if (!finalAppCheck.ready) {
             emit("status", {
@@ -2857,19 +2953,49 @@ export async function runAutonomousAgentSse(params: {
               temperature: 0.2,
             }).catch(() => null);
             if (emergencyTurn) {
-              totalPromptTokens += emergencyTurn.promptTokens || 1200;
-              totalCompletionTokens += emergencyTurn.completionTokens || 600;
+              recordTurnUsage(
+                emergencyTurn.promptTokens || 1200,
+                emergencyTurn.completionTokens || 600,
+                emergencyTurn.tokensPerCredit || lastTokensPerCredit
+              );
               for (const tc of emergencyTurn.toolCalls) {
                 if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
                   const p = String(tc.arguments.path);
-                  const c = String(tc.arguments.content);
-                  if (!detectLazyTruncation(c)) {
+                  const rawC = String(tc.arguments.content);
+                  if (!detectLazyTruncation(rawC)) {
+                    const fixRes = runCompositeCodeAutofix(p, rawC, installedPkgSet);
+                    const c = fixRes.content;
+                    queuePendingAutoInstall(fixRes.missingPackages);
                     const wr = await stub.writeFile(p, c, projectId);
                     filesWrittenCount++;
                     buildVerified = false;
                     qaVerified = false;
                     recordWrittenFile(wr.path, c);
                     emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
+                  }
+                } else if (tc.name === "edit_file" && tc.arguments?.path) {
+                  const p = String(tc.arguments.path);
+                  const ed = await stub.editFile(
+                    p,
+                    String(tc.arguments.target ?? ""),
+                    runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet, {
+                      isPartialSnippet: true,
+                    }).content,
+                    projectId
+                  );
+                  if (ed.ok) {
+                    const fullFix = runCompositeCodeAutofix(ed.path, ed.content, installedPkgSet);
+                    let patchedContent = ed.content;
+                    if (fullFix.content !== ed.content) {
+                      await stub.writeFile(ed.path, fullFix.content, projectId);
+                      patchedContent = fullFix.content;
+                    }
+                    queuePendingAutoInstall(fullFix.missingPackages);
+                    filesWrittenCount++;
+                    buildVerified = false;
+                    qaVerified = false;
+                    recordWrittenFile(ed.path, patchedContent);
+                    emit("file_write", { path: ed.path, content: patchedContent, action: "edit" });
                   }
                 }
               }
@@ -2919,11 +3045,12 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // FILET DE SÉCURITÉ ANTI-CRASH & ANTI-ERREUR BUILD : jusqu'à 3 passes d'auto-réparation chirurgicales
-        // avec lignes numérotées + repli automatique vers write_file si edit_file ne correspond pas !
+        // strictement bornées par creditBudgetCap (jamais de dépassement hors-plafond !)
         for (
           let emergencyPass = 1;
           emergencyPass <= 3 &&
           !cancelledByUser &&
+          !isBudgetExhausted() &&
           !isPurePythonRequest &&
           filesWrittenCount > 0 &&
           ((!buildVerified && Boolean(lastBuildErrorOutput) && (!viteBuildVerified || emergencyPass === 1)) ||
@@ -2978,8 +3105,11 @@ export async function runAutonomousAgentSse(params: {
             temperature: 0.12,
           }).catch(() => null);
           if (!fixTurn || fixTurn.toolCalls.length === 0) break;
-          totalPromptTokens += fixTurn.promptTokens || 1400;
-          totalCompletionTokens += fixTurn.completionTokens || 600;
+          recordTurnUsage(
+            fixTurn.promptTokens || 1400,
+            fixTurn.completionTokens || 600,
+            fixTurn.tokensPerCredit || lastTokensPerCredit
+          );
           let patched = false;
           const editFailures: string[] = [];
           for (const tc of fixTurn.toolCalls) {
@@ -3167,7 +3297,12 @@ export async function runAutonomousAgentSse(params: {
           };
         } else {
           const totalTokens = Math.max(200, totalPromptTokens + totalCompletionTokens);
-          const computedCredits = Math.max(0.02, Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100);
+          const computedCredits = Math.max(
+            0.02,
+            accumulatedCredits > 0
+              ? getLiveSpentCredits()
+              : Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100
+          );
           const settled = await settleCreditReservation({
             db: env.DB,
             reservation,
@@ -3307,7 +3442,12 @@ export async function runAutonomousAgentSse(params: {
           });
         } else {
           const totalTokens = Math.max(200, totalPromptTokens + totalCompletionTokens);
-          const computedCredits = Math.max(0.01, Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100);
+          const computedCredits = Math.max(
+            0.01,
+            accumulatedCredits > 0
+              ? getLiveSpentCredits()
+              : Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100
+          );
           await settleCreditReservation({
             db: env.DB,
             reservation,

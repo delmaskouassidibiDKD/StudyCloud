@@ -138,6 +138,21 @@ export function compactAgentConversationHistory(
 }
 
 /**
+ * Calcule le coût exact en crédits d'UN seul appel LLM selon SON propre tarif (`tokensPerCredit`).
+ * Précision 4 décimales pour accumuler tour par tour sans erreur d'arrondi ni facturation rétroactive.
+ */
+export function computeTurnCredits(
+  promptTokens: number,
+  completionTokens: number,
+  tokensPerCredit = 1000
+): number {
+  const safeTpc = Math.max(100, Number(tokensPerCredit) || 1000);
+  const total = Math.max(0, Number(promptTokens || 0)) + Math.max(0, Number(completionTokens || 0));
+  if (total === 0) return 0;
+  return Math.round((total / safeTpc) * 10_000) / 10_000;
+}
+
+/**
  * Estime en temps réel les crédits consommés à partir des compteurs de tokens cumulés.
  */
 export function estimateLiveCreditsSpent(
@@ -154,12 +169,116 @@ export function estimateLiveCreditsSpent(
 /**
  * Retourne le plafond de sécurité en crédits pour une création donnée afin d'empêcher
  * toute boucle anormale de vider le solde d'un utilisateur.
+ * Toujours strictement borné au solde réel de l'utilisateur (jamais forcé au-dessus).
  */
 export function resolveCreditBudgetCap(mode: string, userBalance: number): number {
   const normalized = String(mode || "agent").toLowerCase();
   const modeCap = normalized === "lite" || normalized === "fix" ? 12 : 35;
-  const safeBalance = Number.isFinite(userBalance) && userBalance > 0 ? userBalance : modeCap;
-  return Number(Math.min(modeCap, Math.max(2, safeBalance)).toFixed(2));
+  if (!Number.isFinite(userBalance)) return modeCap;
+  if (userBalance <= 0) return 0;
+  return Number(Math.min(modeCap, Math.max(0.05, userBalance)).toFixed(2));
+}
+
+export interface ToolLoopGuardDecision {
+  blocked: boolean;
+  shouldAbortLoop: boolean;
+  reason?: string;
+  directive?: string;
+}
+
+/**
+ * Coupe-circuit anti-boucle « agent bloqué sur le même outil » :
+ *  - Détecte 3 appels identiques (même outil + mêmes arguments normalisés) -> bloque l'outil répétitif
+ *    et impose un changement immédiat de stratégie (`write_file` complet, autre approche...).
+ *  - Détecte 4 échecs d'outils consécutifs -> injecte une directive de reprise ou arrête proprement la boucle
+ *    après 2 blocages répétés / 6 échecs d'affilée au lieu de brûler 20 étapes.
+ */
+export class AgentToolLoopGuard {
+  private readonly callCounts = new Map<string, number>();
+  private consecutiveErrors = 0;
+  private blockedCount = 0;
+  private readonly maxIdenticalCalls: number;
+  private readonly maxConsecutiveErrors: number;
+  private readonly maxBlocksBeforeAbort: number;
+
+  constructor(opts?: {
+    maxIdenticalCalls?: number;
+    maxConsecutiveErrors?: number;
+    maxBlocksBeforeAbort?: number;
+  }) {
+    this.maxIdenticalCalls = Math.max(2, opts?.maxIdenticalCalls ?? 3);
+    this.maxConsecutiveErrors = Math.max(2, opts?.maxConsecutiveErrors ?? 4);
+    this.maxBlocksBeforeAbort = Math.max(2, opts?.maxBlocksBeforeAbort ?? 3);
+  }
+
+  static buildSignature(toolName: string, args: Record<string, any>): string {
+    const cleanName = String(toolName || "").trim();
+    const keys = Object.keys(args || {}).sort();
+    const parts: string[] = [];
+    for (const k of keys) {
+      const val = args[k];
+      const str = typeof val === "string" ? val.trim().replace(/\s+/g, " ").slice(0, 260) : JSON.stringify(val ?? "").slice(0, 260);
+      parts.push(`${k}=${str}`);
+    }
+    return `${cleanName}|${parts.join("&")}`;
+  }
+
+  checkBeforeCall(toolName: string, args: Record<string, any>): ToolLoopGuardDecision {
+    const sig = AgentToolLoopGuard.buildSignature(toolName, args);
+    const nextCount = (this.callCounts.get(sig) || 0) + 1;
+    this.callCounts.set(sig, nextCount);
+
+    if (nextCount >= this.maxIdenticalCalls) {
+      this.blockedCount++;
+      const shouldAbortLoop = this.blockedCount >= this.maxBlocksBeforeAbort;
+      const altHint =
+        toolName === "edit_file" || toolName === "multi_edit_file"
+          ? "Remplace cet appel répétitif par `write_file` avec le fichier complet (ou passe à la vérification build/preview)."
+          : toolName === "read_file" || toolName === "list_files" || toolName === "search_code"
+            ? "Tu possèdes déjà ces informations : cesse de relire en boucle et écris/corrige le code directement."
+            : "Change immédiatement de stratégie ou finalise l'étape en cours.";
+      return {
+        blocked: true,
+        shouldAbortLoop,
+        reason: `Appel identique répété ${nextCount}× sur ${toolName}`,
+        directive: `COUPE-CIRCUIT ANTI-BOUCLE : tu as répété exactement le même appel \`${toolName}\` ${nextCount} fois. Cet appel est bloqué. ${altHint}`,
+      };
+    }
+
+    return { blocked: false, shouldAbortLoop: false };
+  }
+
+  recordOutcome(ok: boolean, toolName: string): ToolLoopGuardDecision {
+    if (ok) {
+      this.consecutiveErrors = 0;
+      return { blocked: false, shouldAbortLoop: false };
+    }
+    this.consecutiveErrors++;
+    if (this.consecutiveErrors >= this.maxConsecutiveErrors + 2) {
+      return {
+        blocked: false,
+        shouldAbortLoop: true,
+        reason: `${this.consecutiveErrors} erreurs d'outil consécutives`,
+        directive: `COUPE-CIRCUIT : ${this.consecutiveErrors} erreurs consécutives d'outils (dernier : ${toolName}). Arrêt propre de la boucle pour finalisation.`,
+      };
+    }
+    if (this.consecutiveErrors === this.maxConsecutiveErrors) {
+      return {
+        blocked: false,
+        shouldAbortLoop: false,
+        reason: `${this.consecutiveErrors} erreurs d'outil consécutives`,
+        directive: `ALERTE STRATÉGIE : ${this.consecutiveErrors} appels d'outils consécutifs ont échoué (dernier : ${toolName}). Ne répète PAS la même opération : utilise \`write_file\` pour réécrire proprement le fichier concerné, ou lance \`run_command("npm run build")\` pour vérifier l'état réel.`,
+      };
+    }
+    return { blocked: false, shouldAbortLoop: false };
+  }
+
+  getStats() {
+    return {
+      consecutiveErrors: this.consecutiveErrors,
+      blockedCount: this.blockedCount,
+    };
+  }
 }
 
 const NODE_BUILTINS = new Set([

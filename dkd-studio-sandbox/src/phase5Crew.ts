@@ -28,6 +28,7 @@ import { fetchStockMediaAssets } from "./mediaProvider";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import { extractExportedTypeSummary } from "./promptComposer";
 import { runCompositeCodeAutofix } from "./phase9Composite";
+import { computeTurnCredits } from "./phase2Optimizer";
 import { isAgentJobCancelled } from "./agentJobs";
 import type { ProjectSandbox } from "./sandboxDo";
 
@@ -88,6 +89,7 @@ export interface Phase5CrewOutcome {
   mockDataSymbols: string;
   promptTokens: number;
   completionTokens: number;
+  creditsSpent: number;
   modelUsed: string;
   tokensPerCredit: number;
   crewStates: CrewAgentState[];
@@ -669,8 +671,19 @@ export async function runPhase5SpecializedCrew(params: {
   const crewStates = createInitialCrewStates();
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
+  let totalCreditsSpent = 0;
   let modelUsed = "agent-delmas";
   let tokensPerCredit = 1000;
+  let cancelledFlag = false;
+
+  const checkCancelled = async (): Promise<boolean> => {
+    if (cancelledFlag) return true;
+    if (await isAgentJobCancelled(env.DB, jobId)) {
+      cancelledFlag = true;
+      return true;
+    }
+    return false;
+  };
 
   const updateCrew = (id: CrewAgentId, status: CrewAgentStatus, detail?: string) => {
     const idx = crewStates.findIndex((c) => c.id === id);
@@ -682,7 +695,7 @@ export async function runPhase5SpecializedCrew(params: {
 
   const makeOutcome = (overrides: Partial<Phase5CrewOutcome> = {}): Phase5CrewOutcome => ({
     activated: true,
-    cancelled: false,
+    cancelled: cancelledFlag,
     blueprint: null,
     heroImagePath: null,
     secondaryImagePath: null,
@@ -691,13 +704,14 @@ export async function runPhase5SpecializedCrew(params: {
     mockDataSymbols: "",
     promptTokens: totalPromptTokens,
     completionTokens: totalCompletionTokens,
+    creditsSpent: totalCreditsSpent,
     modelUsed,
     tokensPerCredit,
     crewStates: crewStates.map((c) => ({ ...c })),
     ...overrides,
   });
 
-  if (await isAgentJobCancelled(env.DB, jobId)) {
+  if (await checkCancelled()) {
     return makeOutcome({ activated: false, cancelled: true });
   }
 
@@ -779,9 +793,13 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
     });
 
     modelUsed = archTurn.modelUsed || modelUsed;
-    tokensPerCredit = archTurn.tokensPerCredit || tokensPerCredit;
-    totalPromptTokens += archTurn.promptTokens || 450;
-    totalCompletionTokens += archTurn.completionTokens || 350;
+    const archTpc = archTurn.tokensPerCredit || tokensPerCredit;
+    tokensPerCredit = archTpc;
+    const archP = archTurn.promptTokens || 450;
+    const archC = archTurn.completionTokens || 350;
+    totalPromptTokens += archP;
+    totalCompletionTokens += archC;
+    totalCreditsSpent += computeTurnCredits(archP, archC, archTpc);
     blueprint = parseBlueprintFromLlmText(archTurn.text, projectName, prompt);
   } catch {
     // Fallback déterministe déjà prêt dans `blueprint`
@@ -847,7 +865,7 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
 
     const emptyGen = Promise.resolve({ ok: false, base64: "", ext: "jpg" as const });
 
-    const [stockAssets, heroGen, secondaryGen] = await Promise.all([
+    const [stockAssets, heroGen] = await Promise.all([
       fetchStockMediaAssets({
         query: blueprint.stockMediaQuery,
         count: blueprint.stockMediaCount,
@@ -860,14 +878,28 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
             ext: "jpg" as const,
           }))
         : emptyGen,
+    ]);
+
+    if (await checkCancelled()) {
+      updateCrew("media", "skipped", "Interrompu");
+      emit("tool_end", { id: mediaToolId, tool: "search_media", ok: false, summary: "Interrompu" });
+      return { heroImagePath, secondaryImagePath, mediaImages };
+    }
+
+    const secondaryGen =
       env.AI && blueprint.secondaryImagePrompt
-        ? generateWorkspaceImageBase64(env, blueprint.secondaryImagePrompt).catch(() => ({
+        ? await generateWorkspaceImageBase64(env, blueprint.secondaryImagePrompt).catch(() => ({
             ok: false,
             base64: "",
             ext: "jpg" as const,
           }))
-        : emptyGen,
-    ]);
+        : { ok: false, base64: "", ext: "jpg" as const };
+
+    if (await checkCancelled()) {
+      updateCrew("media", "skipped", "Interrompu");
+      emit("tool_end", { id: mediaToolId, tool: "search_media", ok: false, summary: "Interrompu" });
+      return { heroImagePath, secondaryImagePath, mediaImages };
+    }
 
     // Écriture des photos stock HD sur disque Linux
     for (let i = 0; i < stockAssets.length; i++) {
@@ -987,8 +1019,12 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
         ],
       });
 
-      totalPromptTokens += dataTurn.promptTokens || 700;
-      totalCompletionTokens += dataTurn.completionTokens || 1100;
+      const dataP = dataTurn.promptTokens || 700;
+      const dataC = dataTurn.completionTokens || 1100;
+      const dataTpc = dataTurn.tokensPerCredit || tokensPerCredit;
+      totalPromptTokens += dataP;
+      totalCompletionTokens += dataC;
+      totalCreditsSpent += computeTurnCredits(dataP, dataC, dataTpc);
       const extracted = extractTypeScriptCodeFromResponse(dataTurn.text);
       return { code: extracted };
     } catch {
@@ -997,6 +1033,18 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
   };
 
   const [mediaRes, dataRes] = await Promise.all([runMediaAgent(), runDataAgent()]);
+
+  if (await checkCancelled()) {
+    updateCrew("data", "skipped", "Interrompu");
+    emit("tool_end", { id: dataToolId, tool: "write_file", ok: false, summary: "Interrompu" });
+    return makeOutcome({
+      blueprint,
+      cancelled: true,
+      heroImagePath: mediaRes.heroImagePath,
+      secondaryImagePath: mediaRes.secondaryImagePath,
+      mediaImages: mediaRes.mediaImages,
+    });
+  }
 
   // ==========================================================================
   // RÉCONCILIATION & ÉCRITURE DE `src/data/mockData.ts`

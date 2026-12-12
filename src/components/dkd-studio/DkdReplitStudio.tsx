@@ -264,6 +264,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const isHydratingRef = useRef<boolean>(false);
+  const skipNextAutoSaveRef = useRef<boolean>(false);
   const highestFilesCountRef = useRef<Record<string, number>>({});
   const autoStartPreviewProjectRef = useRef<string | null>(null);
   const autoFixFromPreviewRef = useRef<((errText: string) => void) | null>(null);
@@ -571,7 +572,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
       const pollOnce = async (isFirst: boolean) => {
         if (!isMountedRef.current) return;
-        const { job, files, pendingInteraction } = await fetchSandboxAgentStatus(targetProjectId, true).catch(() => ({
+        // Ne JAMAIS demander includeFiles=1 toutes les 2,2 s pendant que l'agent tourne (évite la tempête R2 + Conteneur + Auto-Save)
+        const { job, files, pendingInteraction } = await fetchSandboxAgentStatus(targetProjectId, false).catch(() => ({
           job: null,
           files: null,
           pendingInteraction: null,
@@ -613,22 +615,18 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           return;
         }
 
-        if (files && Object.keys(files).length > 0) {
-          setProject((prev) => {
-            if (!prev || prev.id !== targetProjectId) return prev;
-            const safeFiles = mergeSyncedFiles(prev.files, files);
-            saveLocalProjectBackup(targetProjectId, safeFiles);
-            return { ...prev, files: safeFiles };
-          });
-        }
-
         if (job.previewUrl) {
           setLivePreviewUrl(job.previewUrl);
           setLivePreviewPort(job.previewPort || 5173);
         }
 
         if (job.status === 'running') {
+          // Suspendre immédiatement tout auto-save React tant que l'agent écrit en arrière-plan
           setIsAgentRunning(true);
+          if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
           setAgentStatusNote(job.statusMessage || 'Création en cours en arrière-plan…');
           setLiveAgentState((prev) => ({
             ...(prev || {}),
@@ -683,6 +681,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               ? hydrateIfIdleFiles
               : null;
         if (refreshed) {
+          // Les fichiers finaux viennent déjà d'être persistés côté serveur : éviter un auto-save redondant 1,4 s plus tard
+          skipNextAutoSaveRef.current = true;
           setProject((prev) => {
             const finalFiles = mergeSyncedFiles(prev?.files, effectiveFiles);
             if (Object.keys(finalFiles).length > 0) {
@@ -989,9 +989,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }
   }, [notify]);
 
-  // Auto-save D1 dès que le projet actif change (hors exécution agent)
+  // Auto-save D1 dès que le projet actif change (hors exécution agent et hors sauvegarde immédiate déjà déclenchée)
   useEffect(() => {
     if (!project || isHydratingRef.current || screen !== 'workspace' || isAgentRunning) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setSyncState('saving');
     saveTimerRef.current = setTimeout(() => {
@@ -1927,6 +1931,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       nextCss = upsertVar(nextCss, '--brand-ink', tokens.ink);
 
       const updatedFiles = { ...project.files, [cssPath]: nextCss };
+      // Éviter la double sauvegarde 1,4 s plus tard : persistProjectNow est déjà appelé immédiatement ci-dessous
+      skipNextAutoSaveRef.current = true;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
       saveLocalProjectBackup(project.id, updatedFiles);
       void persistProjectNow({ ...project, files: updatedFiles });
@@ -1972,6 +1982,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           const targetPath = matches[0].path;
           const updatedContent = project.files[targetPath].replace(origText, nextText);
           const updatedFiles = { ...project.files, [targetPath]: updatedContent };
+          // Éviter la double sauvegarde 1,4 s plus tard : persistProjectNow est déjà appelé immédiatement ci-dessous
+          skipNextAutoSaveRef.current = true;
+          if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
           setProject((prev) => (prev ? { ...prev, files: updatedFiles } : prev));
           saveLocalProjectBackup(project.id, updatedFiles);
           void persistProjectNow({ ...project, files: updatedFiles });

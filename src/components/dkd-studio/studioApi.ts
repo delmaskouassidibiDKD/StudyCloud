@@ -2,7 +2,6 @@ import { getWorkerApiUrl, getAiWorkerUrl } from '../../services/api';
 import {
   StudioChatMessage,
   StudioCreditsState,
-  StudioFileOperation,
   StudioModelOption,
   StudioProjectFull,
   StudioProjectSummary,
@@ -193,43 +192,4 @@ export async function fetchStudioModelsAndCredits(): Promise<{
     credits: data.credits || null,
     maintenance: Boolean(data.maintenance),
   };
-}
-
-export async function runStudioCoderAgent(payload: {
-  prompt: string;
-  mode: 'agent' | 'lite' | 'plan' | 'fix';
-  modelId: string;
-  projectName: string;
-  template: string;
-  activeFile: string;
-  files: Record<string, string>;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
-  imageDataUrl?: string | null;
-  consoleErrors?: string[];
-}): Promise<{
-  summary: string;
-  operations: StudioFileOperation[];
-  commands?: string[];
-  modelDisplay: string;
-  credits?: {
-    spent: number;
-    remaining: number;
-    giftRemaining: number;
-    purchasedRemaining: number;
-  };
-}> {
-  const aiBase = getAiWorkerUrl();
-  const res = await fetch(`${aiBase}/api/ai/studio-coder`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.success) {
-    const err: any = new Error(data?.error || 'Erreur lors de la génération IA.');
-    err.code = data?.code || (res.status === 402 ? 'INSUFFICIENT_CREDITS' : 'AI_ERROR');
-    err.status = res.status;
-    throw err;
-  }
-  return data;
 }

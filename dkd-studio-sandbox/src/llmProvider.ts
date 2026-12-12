@@ -5,32 +5,46 @@ import { buildAnthropicCachedFields, computeEffectivePromptTokens } from "./phas
 const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 const DASHBOARD_CONFIG_URL =
   "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config";
-const LLM_CALL_TIMEOUT_MS = 85_000;
+export const LLM_CALL_TIMEOUT_MS = 45_000;
+export const LLM_TURN_BUDGET_MS = 95_000;
 
 async function fetchWithTimeoutAndRetry(
   url: string,
   init: RequestInit,
   timeoutMs = LLM_CALL_TIMEOUT_MS,
-  maxRetries = 2
+  maxRetries = 1,
+  deadlineMs?: number
 ): Promise<Response> {
   let lastErr: any = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const remaining = deadlineMs !== undefined ? deadlineMs - Date.now() : timeoutMs;
+    if (remaining < 3_000) {
+      throw lastErr || new Error("Budget temps global du tour LLM atteint.");
+    }
+    const effectiveTimeout = Math.max(3_000, Math.min(timeoutMs, remaining));
     try {
       const res = await fetch(url, {
         ...init,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(effectiveTimeout),
       });
-      // Réessayer uniquement sur erreurs transitoires (rate-limit / passerelle)
-      if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
-        const delayMs = 1200 * (attempt + 1);
+      // Réessayer uniquement sur erreurs transitoires (rate-limit / passerelle) s'il reste du budget temps
+      if (
+        (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) &&
+        attempt < maxRetries &&
+        (deadlineMs === undefined || deadlineMs - Date.now() > 6_000)
+      ) {
+        const delayMs = 1000 * (attempt + 1);
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
       return res;
     } catch (err: any) {
       lastErr = err;
-      if (attempt < maxRetries) {
-        const delayMs = 1200 * (attempt + 1);
+      const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError" || /timeout|aborted/i.test(String(err?.message || ""));
+      // Ne jamais retenter un timeout sur le même provider : basculer immédiatement au modèle suivant
+      if (isTimeout) break;
+      if (attempt < maxRetries && (deadlineMs === undefined || deadlineMs - Date.now() > 6_000)) {
+        const delayMs = 1000 * (attempt + 1);
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
@@ -660,8 +674,9 @@ async function callAnthropicMessages(params: {
   tools: AgentToolSpec[];
   temperature: number;
   onStreamEvent?: (ev: LlmStreamEvent) => void;
+  deadlineMs?: number;
 }): Promise<LlmTurnResult> {
-  const { model, messages, tools, temperature, onStreamEvent } = params;
+  const { model, messages, tools, temperature, onStreamEvent, deadlineMs } = params;
   const systemText = messages
     .filter((m) => m.role === "system")
     .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
@@ -695,15 +710,21 @@ async function callAnthropicMessages(params: {
     anthBody.tools = cachedFields.tools;
   }
 
-  const res = await fetchWithTimeoutAndRetry(model.apiUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": model.apiToken,
-      "anthropic-version": "2023-06-01",
+  const res = await fetchWithTimeoutAndRetry(
+    model.apiUrl,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": model.apiToken,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(anthBody),
     },
-    body: JSON.stringify(anthBody),
-  });
+    LLM_CALL_TIMEOUT_MS,
+    1,
+    deadlineMs
+  );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -872,9 +893,19 @@ export async function runLlmAgentTurn(params: {
   messages: LlmTurnMessage[];
   tools: AgentToolSpec[];
   temperature?: number;
+  turnBudgetMs?: number;
   onStreamEvent?: (ev: LlmStreamEvent) => void;
 }): Promise<LlmTurnResult> {
-  const { env, candidates, messages, tools, temperature = 0.25, onStreamEvent } = params;
+  const {
+    env,
+    candidates,
+    messages,
+    tools,
+    temperature = 0.25,
+    turnBudgetMs = LLM_TURN_BUDGET_MS,
+    onStreamEvent,
+  } = params;
+  const turnDeadline = Date.now() + Math.max(10_000, turnBudgetMs);
   const openAiTools = tools.map((t) => ({
     type: "function",
     function: {
@@ -887,9 +918,22 @@ export async function runLlmAgentTurn(params: {
   let lastErr = "Aucun modèle disponible";
 
   for (const model of candidates) {
+    const remainingTurnMs = turnDeadline - Date.now();
+    if (remainingTurnMs < 4_000) {
+      lastErr = `Budget temps global (${Math.round(turnBudgetMs / 1000)}s) atteint (${lastErr})`;
+      break;
+    }
+    const perCallTimeout = Math.max(4_000, Math.min(LLM_CALL_TIMEOUT_MS, remainingTurnMs));
     try {
       if (model.provider === "anthropic") {
-        return await callAnthropicMessages({ model, messages, tools, temperature, onStreamEvent });
+        return await callAnthropicMessages({
+          model,
+          messages,
+          tools,
+          temperature,
+          onStreamEvent,
+          deadlineMs: turnDeadline,
+        });
       }
 
       // Préparer messages texte pur si modèle non-vision
@@ -948,7 +992,7 @@ export async function runLlmAgentTurn(params: {
               parameters: t.parameters,
             }));
           }
-          aiRes = await runWithTimeout(env.AI.run(model.modelId, respPayload), LLM_CALL_TIMEOUT_MS, model.modelId);
+          aiRes = await runWithTimeout(env.AI.run(model.modelId, respPayload), perCallTimeout, model.modelId);
         } else {
           // Normaliser les messages multi-tours pour les templates Workers AI (Gemma 4 / GLM 4.7 / Llama)
           const normalizedMessages = payloadMessages.map((m) => {
@@ -969,8 +1013,10 @@ export async function runLlmAgentTurn(params: {
             cfPayload.tools = openAiTools;
           }
           try {
-            aiRes = await runWithTimeout(env.AI.run(model.modelId, cfPayload), LLM_CALL_TIMEOUT_MS, model.modelId);
+            aiRes = await runWithTimeout(env.AI.run(model.modelId, cfPayload), perCallTimeout, model.modelId);
           } catch (nativeErr: any) {
+            const isTimeout = /timeout|aborted/i.test(String(nativeErr?.message || ""));
+            if (isTimeout) throw nativeErr;
             // Si le template Jinja d'un modèle Workers AI rejette `role: "tool"` / `tool_calls`,
             // réessayer immédiatement avec un historique aplati propre en assistant/user.
             const hasToolRole = normalizedMessages.some((m) => m.role === "tool" || (m.role === "assistant" && m.tool_calls));
@@ -996,12 +1042,13 @@ export async function runLlmAgentTurn(params: {
                 content: m.content ?? "",
               };
             });
+            const retryTimeout = Math.max(4_000, Math.min(perCallTimeout, turnDeadline - Date.now()));
             aiRes = await runWithTimeout(
               env.AI.run(model.modelId, {
                 ...cfPayload,
                 messages: flatMessages,
               }),
-              LLM_CALL_TIMEOUT_MS,
+              retryTimeout,
               model.modelId
             );
           }
@@ -1075,22 +1122,34 @@ export async function runLlmAgentTurn(params: {
         restPayload.tool_choice = "auto";
       }
 
-      let res = await fetchWithTimeoutAndRetry(model.apiUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(restPayload),
-      });
+      let res = await fetchWithTimeoutAndRetry(
+        model.apiUrl,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(restPayload),
+        },
+        perCallTimeout,
+        1,
+        turnDeadline
+      );
 
       // Secours transparent si un fournisseur rejette `stream_options` ou `stream: true`
       if (!res.ok && wantOpenAiStream && (res.status === 400 || res.status === 422)) {
         const fallbackPayload = { ...restPayload };
         delete fallbackPayload.stream;
         delete fallbackPayload.stream_options;
-        res = await fetchWithTimeoutAndRetry(model.apiUrl, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(fallbackPayload),
-        });
+        res = await fetchWithTimeoutAndRetry(
+          model.apiUrl,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify(fallbackPayload),
+          },
+          perCallTimeout,
+          0,
+          turnDeadline
+        );
       }
 
       if (!res.ok) {

@@ -13,7 +13,7 @@
 
 import { Env, StudioModelConfig } from "./types";
 import { AgentToolSpec, LlmTurnMessage, runLlmAgentTurn } from "./llmProvider";
-import { CompactableMessage, compactAgentConversationHistory } from "./phase2Optimizer";
+import { CompactableMessage, compactAgentConversationHistory, computeTurnCredits } from "./phase2Optimizer";
 
 export interface FileDiffSummary {
   path: string;
@@ -43,6 +43,7 @@ export interface SubagentRunResult {
   turnsUsed: number;
   promptTokens: number;
   completionTokens: number;
+  creditsSpent?: number;
 }
 
 /**
@@ -318,12 +319,17 @@ export async function runSemanticAutoCompact(params: {
   writtenFiles: string[];
   tokenThreshold?: number;
   keepRecent?: number;
+  minCompressibleMessages?: number;
 }): Promise<{
   compacted: boolean;
   beforeTokens: number;
   afterTokens: number;
   summary: string;
   usedLlm: boolean;
+  promptTokens: number;
+  completionTokens: number;
+  tokensPerCredit: number;
+  creditsSpent: number;
 }> {
   const {
     env,
@@ -332,20 +338,27 @@ export async function runSemanticAutoCompact(params: {
     writtenFiles,
     tokenThreshold = 26_000,
     keepRecent = 6,
+    minCompressibleMessages = 4,
   } = params;
 
   const beforeTokens = estimateConversationTokens(messages);
   compactAgentConversationHistory(messages, keepRecent);
   const afterMechanical = estimateConversationTokens(messages);
 
+  const emptyResult = (afterTokens: number) => ({
+    compacted: false,
+    beforeTokens,
+    afterTokens,
+    summary: "",
+    usedLlm: false,
+    promptTokens: 0,
+    completionTokens: 0,
+    tokensPerCredit: 1000,
+    creditsSpent: 0,
+  });
+
   if (afterMechanical < tokenThreshold && messages.length < 24) {
-    return {
-      compacted: false,
-      beforeTokens,
-      afterTokens: afterMechanical,
-      summary: "",
-      usedLlm: false,
-    };
+    return emptyResult(afterMechanical);
   }
 
   // Garantir une frontière de coupe propre : ne jamais couper entre un assistant(tool_calls) et ses tool_results
@@ -353,17 +366,20 @@ export async function runSemanticAutoCompact(params: {
   while (cutIndex > 2 && messages[cutIndex]?.role === "tool") {
     cutIndex--;
   }
-  if (cutIndex <= 3) {
-    return {
-      compacted: false,
-      beforeTokens,
-      afterTokens: afterMechanical,
-      summary: "",
-      usedLlm: false,
-    };
+  const compressibleCount = cutIndex - 2;
+  if (cutIndex <= 3 || compressibleCount < minCompressibleMessages) {
+    return emptyResult(afterMechanical);
   }
 
   const middleSlice = messages.slice(2, cutIndex);
+  // Éviter de re-compacter en boucle un bloc déjà compacté sans suffisamment de nouveaux messages
+  const nonCompactedCount = middleSlice.filter(
+    (m) => !(m.role === "user" && typeof m.content === "string" && m.content.includes("<compacted_session_state>"))
+  ).length;
+  if (nonCompactedCount < minCompressibleMessages) {
+    return emptyResult(afterMechanical);
+  }
+
   const transcriptLines: string[] = [];
   for (const m of middleSlice) {
     if (m.role === "assistant") {
@@ -386,6 +402,10 @@ export async function runSemanticAutoCompact(params: {
   const transcript = transcriptLines.join("\n").slice(0, 9000);
   let summary = "";
   let usedLlm = false;
+  let compactPromptTokens = 0;
+  let compactCompletionTokens = 0;
+  let compactTpc = 1000;
+  let compactCreditsSpent = 0;
 
   if (candidates.length > 0 && transcript.length > 200) {
     try {
@@ -406,6 +426,10 @@ export async function runSemanticAutoCompact(params: {
           },
         ],
       });
+      compactPromptTokens = fastTurn.promptTokens || Math.ceil(transcript.length / 4);
+      compactCompletionTokens = fastTurn.completionTokens || Math.ceil((fastTurn.text?.length || 120) / 4);
+      compactTpc = fastTurn.tokensPerCredit || 1000;
+      compactCreditsSpent = computeTurnCredits(compactPromptTokens, compactCompletionTokens, compactTpc);
       if (fastTurn.text && fastTurn.text.trim().length > 40) {
         summary = fastTurn.text.trim().slice(0, 1800);
         usedLlm = true;
@@ -439,6 +463,10 @@ export async function runSemanticAutoCompact(params: {
     afterTokens,
     summary,
     usedLlm,
+    promptTokens: compactPromptTokens,
+    completionTokens: compactCompletionTokens,
+    tokensPerCredit: compactTpc,
+    creditsSpent: compactCreditsSpent,
   };
 }
 
@@ -514,6 +542,7 @@ export async function runIsolatedSubagent(params: {
   const filesInspected = new Set<string>();
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
+  let totalCreditsSpent = 0;
 
   const roleInstructions: Record<SubagentRole, string> = {
     explore:
@@ -565,11 +594,15 @@ export async function runIsolatedSubagent(params: {
         turnsUsed,
         promptTokens: totalPromptTokens,
         completionTokens: totalCompletionTokens,
+        creditsSpent: totalCreditsSpent,
       };
     }
 
-    totalPromptTokens += turnResult.promptTokens || 0;
-    totalCompletionTokens += turnResult.completionTokens || 0;
+    const turnP = turnResult.promptTokens || 0;
+    const turnC = turnResult.completionTokens || 0;
+    totalPromptTokens += turnP;
+    totalCompletionTokens += turnC;
+    totalCreditsSpent += computeTurnCredits(turnP, turnC, turnResult.tokensPerCredit || 1000);
 
     if (!turnResult.toolCalls || turnResult.toolCalls.length === 0) {
       finalSummary = (turnResult.text || "").trim();
@@ -653,5 +686,6 @@ export async function runIsolatedSubagent(params: {
     turnsUsed,
     promptTokens: totalPromptTokens,
     completionTokens: totalCompletionTokens,
+    creditsSpent: totalCreditsSpent,
   };
 }

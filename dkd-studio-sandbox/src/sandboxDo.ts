@@ -5,7 +5,7 @@ import { buildUserWorkspaceR2Keys } from "./storageStore";
 import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Enterprise";
 
 const WORKSPACE_ROOT = "/workspace";
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'inactivité avant mise en veille (zéro coupure en cours de session)
+const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min d'inactivité avant mise en veille (ré-hydratation R2 automatique)
 
 export interface SandboxFileEntry {
   path: string;
