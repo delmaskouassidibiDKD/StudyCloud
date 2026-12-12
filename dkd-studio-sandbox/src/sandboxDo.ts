@@ -255,14 +255,95 @@ export class ProjectSandbox extends DurableObject<Env> {
         process.exit(0);
       }
       const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
-      const cur = fs.readFileSync(full, 'utf8');
-      if (!cur.includes(payload.target)) {
-        process.stdout.write(JSON.stringify({ ok: false, path: ${JSON.stringify(clean)}, content: cur, error: 'Bloc cible introuvable dans le fichier. Utilise read_file ou write_file.' }));
+      const rawCur = fs.readFileSync(full, 'utf8');
+      const cur = rawCur.replace(/\\r\\n/g, '\\n');
+      const target = String(payload.target || '').replace(/\\r\\n/g, '\\n');
+      const replacement = String(payload.replacement ?? '').replace(/\\r\\n/g, '\\n');
+
+      if (!target.trim()) {
+        process.stdout.write(JSON.stringify({ ok: false, path: ${JSON.stringify(clean)}, content: rawCur, error: 'target vide : précise le bloc à remplacer ou utilise write_file.' }));
         process.exit(0);
       }
-      const next = cur.replace(payload.target, () => payload.replacement);
-      fs.writeFileSync(full, next, 'utf8');
-      process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, content: next }));
+
+      // Niveau 1 : correspondance exacte (après normalisation CRLF -> LF)
+      if (cur.includes(target)) {
+        const next = cur.replace(target, () => replacement);
+        fs.writeFileSync(full, next, 'utf8');
+        process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, content: next }));
+        process.exit(0);
+      }
+
+      const curLines = cur.split('\\n');
+      const targetLines = target.split('\\n');
+      // Retirer lignes vides de bordure du target pour tolérer un saut de ligne en trop
+      while (targetLines.length > 1 && targetLines[0].trim() === '') targetLines.shift();
+      while (targetLines.length > 1 && targetLines[targetLines.length - 1].trim() === '') targetLines.pop();
+
+      const matchLines = (normFn) => {
+        const tNorm = targetLines.map(normFn);
+        const maxStart = curLines.length - tNorm.length;
+        for (let i = 0; i <= maxStart; i++) {
+          let ok = true;
+          for (let j = 0; j < tNorm.length; j++) {
+            if (normFn(curLines[i + j]) !== tNorm[j]) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) return i;
+        }
+        return -1;
+      };
+
+      // Niveau 2 : correspondance tolérante à l'indentation (trim par ligne)
+      let matchIdx = matchLines((l) => l.trim());
+      // Niveau 3 : correspondance tolérante aux espaces internes multiples
+      if (matchIdx < 0) {
+        matchIdx = matchLines((l) => l.trim().replace(/\\s+/g, ' '));
+      }
+
+      if (matchIdx >= 0) {
+        const baseIndent = (curLines[matchIdx].match(/^\\s*/) || [''])[0];
+        const targetIndent = (targetLines[0].match(/^\\s*/) || [''])[0];
+        const repLines = replacement.split('\\n').map((rl) => {
+          if (!rl.trim()) return rl;
+          if (targetIndent && rl.startsWith(targetIndent)) {
+            return baseIndent + rl.slice(targetIndent.length);
+          }
+          return rl;
+        });
+        const nextLines = [
+          ...curLines.slice(0, matchIdx),
+          ...repLines,
+          ...curLines.slice(matchIdx + targetLines.length),
+        ];
+        const next = nextLines.join('\\n');
+        fs.writeFileSync(full, next, 'utf8');
+        process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, content: next }));
+        process.exit(0);
+      }
+
+      // Aide intelligente : renvoyer l'extrait numéroté le plus proche pour réussir au tour suivant
+      const anchor = targetLines.find((l) => l.trim().length >= 8)?.trim() || targetLines[0].trim();
+      const shortAnchor = anchor.slice(0, 40).toLowerCase();
+      let nearIdx = -1;
+      if (shortAnchor) {
+        nearIdx = curLines.findIndex((l) => l.toLowerCase().includes(shortAnchor));
+      }
+      const hintSnippet =
+        nearIdx >= 0
+          ? '\\nExtrait exact autour de la ligne ' + (nearIdx + 1) + ' :\\n' +
+            curLines
+              .slice(Math.max(0, nearIdx - 4), Math.min(curLines.length, nearIdx + 14))
+              .map((l, idx) => (Math.max(0, nearIdx - 4) + idx + 1) + ': ' + l)
+              .join('\\n')
+          : '';
+      process.stdout.write(JSON.stringify({
+        ok: false,
+        path: ${JSON.stringify(clean)},
+        content: rawCur,
+        error: 'Bloc cible introuvable dans ' + ${JSON.stringify(clean)} + '. Utilise les lignes exactes ci-dessous ou write_file.' + hintSnippet
+      }));
     `;
     const res = await this.runNodeHelper(script, JSON.stringify({ target, replacement }), projectId);
     try {

@@ -4,6 +4,8 @@ import { WORKERS_AI_MODELS } from "./llmProvider";
 
 export interface BrowserQaReport {
   ok: boolean;
+  hasJsCrash?: boolean;
+  runtimeErrorDetail?: string;
   url: string;
   consoleErrors: string[];
   pageErrors: string[];
@@ -152,23 +154,41 @@ export async function inspectAndTestPreviewInBrowser(params: {
       try {
         if (msg.type() === "error") {
           const txt = String(msg.text() || "").trim();
-          if (txt && !txt.includes("favicon.ico") && consoleErrors.length < 15) {
-            consoleErrors.push(txt.slice(0, 350));
+          const isNoise =
+            !txt ||
+            txt.includes("favicon.ico") ||
+            txt.includes("Consider adding an error boundary") ||
+            txt.includes("React will try to recreate this component tree") ||
+            txt.includes("fonts.googleapis.com") ||
+            txt.includes("fonts.gstatic.com");
+          if (!isNoise) {
+            const clipped = txt.slice(0, 350);
+            if (!consoleErrors.includes(clipped) && consoleErrors.length < 10) {
+              consoleErrors.push(clipped);
+            }
           }
         }
       } catch {}
     });
 
     page.on("pageerror", (err: any) => {
-      const txt = String(err?.message || err || "").trim();
-      if (txt && pageErrors.length < 10) pageErrors.push(txt.slice(0, 350));
+      const txt = String(err?.message || err || "").trim().slice(0, 350);
+      if (txt && !pageErrors.includes(txt) && pageErrors.length < 8) {
+        pageErrors.push(txt);
+      }
     });
 
     page.on("response", (res: any) => {
       try {
         const status = Number(res.status());
         const rUrl = String(res.url() || "");
-        if (status >= 400 && !rUrl.includes("favicon.ico") && failedRequests.length < 10) {
+        if (
+          status >= 400 &&
+          !rUrl.includes("favicon.ico") &&
+          !rUrl.includes("fonts.googleapis.com") &&
+          !rUrl.includes("fonts.gstatic.com") &&
+          failedRequests.length < 10
+        ) {
           failedRequests.push(`HTTP ${status} ${rUrl.slice(0, 140)}`);
         }
       } catch {}
@@ -181,12 +201,13 @@ export async function inspectAndTestPreviewInBrowser(params: {
     // Laisser React hydrater et animations initiales se poser
     await new Promise((r) => setTimeout(r, 900));
 
-    // 1. Audit DOM initial (page blanche, images cassées, débordement, richesse chromatique & médias)
+    // 1. Audit DOM initial (page blanche, ErrorBoundary, diagnostic exact, images cassées, débordement, couleurs)
     const domAudit: {
       textLen: number;
       brokenImages: string[];
       desktopOverflow: boolean;
       hasErrorBoundary: boolean;
+      runtimeErrorDetail: string;
       chromaticElements: number;
       hasVisualMedia: boolean;
       pageHeightPx: number;
@@ -217,7 +238,6 @@ export async function inspectAndTestPreviewInBrowser(params: {
         const min = Math.min(r, g, b);
         const chroma = max - min;
         const sat = max > 0 ? chroma / max : 0;
-        // Exclut les neutres / slate Tailwind (chroma <= 39), accepte les vraies couleurs de marque
         return chroma >= 55 && sat >= 0.42;
       };
 
@@ -239,20 +259,42 @@ export async function inspectAndTestPreviewInBrowser(params: {
       }
 
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 12;
-      const hasErrBoundary = text.includes("Erreur d'exécution détectée");
+      const errObj: any = (window as any).__DKD_RUNTIME_ERROR__ || null;
+      const hasErrBoundary =
+        Boolean(document.querySelector('[data-dkd-runtime-error="true"]')) ||
+        Boolean(errObj) ||
+        text.includes("Erreur d'exécution détectée") ||
+        text.includes("Actualisation de l'interface requise");
       const hasPlaceholderScreen =
         text.includes("Initialisation de votre application") ||
         text.includes("Espace de travail prêt");
+
+      let runtimeErrorDetail = "";
+      if (errObj) {
+        runtimeErrorDetail = [
+          errObj.message ? `Message: ${String(errObj.message)}` : "",
+          errObj.componentStack ? `Composants React:\n${String(errObj.componentStack).slice(0, 500)}` : "",
+          errObj.stack ? `Stack:\n${String(errObj.stack).slice(0, 450)}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+
       return {
         textLen: text.length,
         brokenImages: broken,
         desktopOverflow: overflow,
         hasErrorBoundary: hasErrBoundary || hasPlaceholderScreen,
+        runtimeErrorDetail,
         chromaticElements,
         hasVisualMedia: validImgsCount > 0 || largeSvgsCount > 0,
         pageHeightPx: Math.round(document.documentElement.scrollHeight || 0),
       };
     });
+
+    if (domAudit.runtimeErrorDetail && !pageErrors.some((e) => domAudit.runtimeErrorDetail.includes(e))) {
+      pageErrors.unshift(domAudit.runtimeErrorDetail.slice(0, 650));
+    }
 
     // 2. Capture d'écran Desktop AVANT clics pour l'audit visuel + miniature dans le chat
     const rawShot = await page.screenshot({ type: "jpeg", quality: 72, fullPage: false });
@@ -322,19 +364,26 @@ export async function inspectAndTestPreviewInBrowser(params: {
       () => document.documentElement.scrollWidth > window.innerWidth + 12
     );
 
-    // 5. Audit visuel par Vision LLM (Gemma 4 26B)
-    const vision = await runVisualCritique(env, shotBase64, userGoal);
-
     const isBlankPage = domAudit.textLen < 120 || domAudit.hasErrorBoundary;
+    const hasJsCrash =
+      isBlankPage ||
+      domAudit.hasErrorBoundary ||
+      pageErrors.length > 0 ||
+      consoleErrors.length > 0;
+
+    // 5. Audit visuel par Vision LLM (Gemma 4 26B) UNIQUEMENT si la page tourne sans crash JS
+    // (évite de perdre 5s à critiquer un écran d'erreur avant l'auto-réparation immédiate !)
+    const vision = hasJsCrash
+      ? { score: null, critique: "", fixes: [] }
+      : await runVisualCritique(env, shotBase64, userGoal);
+
     const userExplicitlyWantsMonochrome = /\b(noir et blanc|black and white|monochrome|n&b|grayscale)\b/i.test(
       userGoal
     );
     const monochromeWarning = !isBlankPage && !userExplicitlyWantsMonochrome && domAudit.chromaticElements < 2;
 
     const hasFatalErrors =
-      isBlankPage ||
-      pageErrors.length > 0 ||
-      consoleErrors.length > 0 ||
+      hasJsCrash ||
       domAudit.brokenImages.length > 0 ||
       monochromeWarning ||
       (vision.score !== null && vision.score <= 6);
@@ -348,6 +397,8 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
     return {
       ok: !hasFatalErrors,
+      hasJsCrash,
+      runtimeErrorDetail: domAudit.runtimeErrorDetail || undefined,
       url: previewUrl,
       consoleErrors,
       pageErrors,
@@ -365,7 +416,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
       visualScore: vision.score,
       visualCritique: vision.critique,
       visualFixes: visualFixes.slice(0, 6),
-      screenshotDataUrl: `data:image/jpeg;base64,${shotBase64}`,
+      screenshotDataUrl: hasJsCrash ? undefined : `data:image/jpeg;base64,${shotBase64}`,
     };
   } catch (err: any) {
     return {

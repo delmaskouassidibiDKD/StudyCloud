@@ -9,15 +9,22 @@ import {
   Wrench,
   Play,
   Loader2,
+  CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react';
 import { BlueGlobeIcon, ComputerPhoneIcon, TvMonitorIcon } from './UserOriginalIcons';
 import { STUDIO_DEVICES, StudioDeviceConfig } from './deviceConfigs';
+import { StudioPlanStep } from './types';
 
 interface PreviewPaneProps {
   compiledHtml: string;
   livePreviewUrl?: string | null;
   livePreviewPort?: number | null;
   isStartingPreview?: boolean;
+  isAgentBuilding?: boolean;
+  agentBuildPhase?: string;
+  agentBuildMessage?: string;
+  agentPlanSteps?: StudioPlanStep[];
   onStartServer?: () => void;
   projectName: string;
   publishedUrl: string | null;
@@ -35,6 +42,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   livePreviewUrl = null,
   livePreviewPort = null,
   isStartingPreview = false,
+  isAgentBuilding = false,
+  agentBuildPhase = '',
+  agentBuildMessage = '',
+  agentPlanSteps = [],
   onStartServer,
   projectName,
   publishedUrl,
@@ -255,9 +266,89 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       )}
 
-      {/* Zone de rendu Iframe (Serveur Linux live ou fallback) */}
+      {/* Zone de rendu Iframe (Rideau de vérification tant que la construction n'est pas validée à 0 erreur) */}
       <div className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center bg-[#0d0d0f]">
-        {isStartingPreview ? (
+        {isAgentBuilding && !effectiveLiveUrl ? (
+          <div className="w-full h-full flex items-center justify-center p-6 bg-[#0d0d0f]">
+            <div className="max-w-md w-full rounded-2xl border border-neutral-800 bg-[#141418] p-6 shadow-2xl space-y-5">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center shrink-0">
+                  <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white truncate">
+                    Construction et vérification en cours
+                  </p>
+                  <p className="text-xs text-neutral-400 truncate mt-0.5">
+                    {agentBuildMessage || 'L’aperçu s’affichera automatiquement dès que tous les tests seront validés.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 text-[10px] font-medium">
+                {[
+                  { key: 'design', label: 'Architecture', active: ['booting', 'planning', 'installing'].includes(agentBuildPhase) },
+                  { key: 'code', label: 'Code', active: agentBuildPhase === 'coding' },
+                  { key: 'build', label: 'Compilation', active: agentBuildPhase === 'building' },
+                  { key: 'qa', label: 'Vérification', active: ['preview', 'qa', 'fixing'].includes(agentBuildPhase) },
+                ].map((stage, idx) => {
+                  const order = ['booting', 'planning', 'installing', 'coding', 'building', 'preview', 'qa', 'fixing', 'done'];
+                  const curIdx = order.indexOf(agentBuildPhase);
+                  const stageThreshold = [0, 3, 4, 5][idx];
+                  const isPassed = curIdx > stageThreshold && !stage.active;
+                  return (
+                    <div
+                      key={stage.key}
+                      className={`px-2 py-1.5 rounded-lg border text-center truncate transition-colors ${
+                        stage.active
+                          ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                          : isPassed
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-[#1a1a1f] border-neutral-800 text-neutral-500'
+                      }`}
+                    >
+                      {stage.label}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {agentPlanSteps.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-neutral-800/80">
+                  {agentPlanSteps.slice(0, 5).map((step) => (
+                    <div key={step.id} className="flex items-start gap-2 text-[11px]">
+                      {step.status === 'done' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : step.status === 'in_progress' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <span className="w-3.5 h-3.5 rounded-full border border-neutral-700 shrink-0 mt-0.5" />
+                      )}
+                      <span
+                        className={
+                          step.status === 'done'
+                            ? 'text-neutral-400 line-through decoration-neutral-600'
+                            : step.status === 'in_progress'
+                              ? 'text-neutral-100 font-medium'
+                              : 'text-neutral-500'
+                        }
+                      >
+                        {step.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 text-[11px] text-neutral-400 bg-[#18181d] border border-neutral-800/80 rounded-xl px-3 py-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Contrôle qualité automatique actif : l&apos;application ne s&apos;affiche qu&apos;une fois compilée et vérifiée sans erreur.
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : isStartingPreview ? (
           <div className="flex flex-col items-center justify-center gap-3 text-neutral-300 p-6 text-center">
             <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
             <p className="text-xs font-medium">Démarrage du serveur de développement Linux…</p>
@@ -297,7 +388,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         )}
 
-        {recentErrors.length > 0 && (
+        {isAgentBuilding && effectiveLiveUrl && (
+          <div className="absolute top-3 right-3 z-30 flex items-center gap-2 rounded-full bg-[#141418]/95 border border-sky-500/35 px-3 py-1.5 shadow-xl text-[11px] text-sky-200">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+            <span>Mise à jour et vérification en cours…</span>
+          </div>
+        )}
+
+        {!isAgentBuilding && recentErrors.length > 0 && (
           <div className="absolute bottom-3 left-3 right-3 z-30 flex justify-center pointer-events-none">
             <div className="pointer-events-auto flex items-center gap-3 rounded-xl bg-[#1a1a1e] border border-rose-500/40 px-3.5 py-2 shadow-2xl max-w-md w-full">
               <div className="flex-1 min-w-0">

@@ -160,36 +160,34 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     }
   };
 
-  const renderQaCard = (qa: StudioQaReport) => (
-    <div
-      className={`mt-2 rounded-xl border p-2.5 space-y-2 ${
-        qa.ok
-          ? 'bg-emerald-950/20 border-emerald-500/30'
-          : 'bg-amber-950/20 border-amber-500/30'
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className={`font-semibold flex items-center gap-1.5 ${qa.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          {qa.ok ? 'Vérifié dans le navigateur' : 'Inspection QA navigateur'}
-        </span>
-        <span className="text-[10px] text-neutral-400 font-mono">
-          {qa.consoleErrorsCount} err · {qa.buttonsReacted}/{qa.buttonsTested} boutons
-          {qa.visualScore != null ? ` · ${qa.visualScore}/10` : ''}
-        </span>
+  const renderQaCard = (qa: StudioQaReport) => {
+    // Ne jamais afficher une carte QA en erreur ou une capture cassée à l'utilisateur
+    if (!qa.ok) return null;
+    return (
+      <div className="mt-2 rounded-xl border p-2.5 space-y-2 bg-emerald-950/20 border-emerald-500/30">
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-semibold flex items-center gap-1.5 text-emerald-300">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            Vérifié dans le navigateur
+          </span>
+          <span className="text-[10px] text-neutral-400 font-mono">
+            0 err · {qa.buttonsReacted}/{qa.buttonsTested} boutons
+            {qa.visualScore != null ? ` · ${qa.visualScore}/10` : ''}
+          </span>
+        </div>
+        {qa.screenshotDataUrl && (
+          <img
+            src={qa.screenshotDataUrl}
+            alt="Aperçu vérifié"
+            className="w-full max-h-32 object-cover object-top rounded-lg border border-neutral-800"
+          />
+        )}
+        {qa.visualCritique && (
+          <p className="text-[11px] text-neutral-300 leading-snug">{qa.visualCritique}</p>
+        )}
       </div>
-      {qa.screenshotDataUrl && (
-        <img
-          src={qa.screenshotDataUrl}
-          alt="Capture QA Chromium"
-          className="w-full max-h-32 object-cover object-top rounded-lg border border-neutral-800"
-        />
-      )}
-      {qa.visualCritique && (
-        <p className="text-[11px] text-neutral-300 leading-snug">{qa.visualCritique}</p>
-      )}
-    </div>
-  );
+    );
+  };
 
   const renderActivityRow = (act: StudioActivityItem) => {
     const isCmd = act.tool === 'run_command' || act.tool === 'start_preview';

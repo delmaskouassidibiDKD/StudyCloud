@@ -471,7 +471,10 @@ export function runStaticCodeReviewAudit(
     userCodeFiles++;
     const code = String(content || "");
 
-    if (/from\s+["']\.{1,2}\/.*components\/ui\//.test(code) || /from\s+["']@\/components\/ui\//.test(code)) {
+    if (
+      /from\s+["']\.{1,2}\/.*components\/ui(?:\/|["'])/.test(code) ||
+      /from\s+["']@\/components\/ui(?:\/|["'])/.test(code)
+    ) {
       usesPreinstalledUi = true;
     }
 

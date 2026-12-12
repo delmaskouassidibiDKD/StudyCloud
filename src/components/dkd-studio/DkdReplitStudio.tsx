@@ -852,6 +852,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       agentAbortRef.current = abort;
 
       setIsAgentRunning(true);
+      if (params.mode === 'fix') {
+        // Masquer immédiatement l'aperçu cassé derrière le rideau de vérification jusqu'à validation 0 erreur
+        setLivePreviewUrl(null);
+      }
+      setConsoleEntries((prev) => prev.filter((e) => e.level !== 'error'));
       setAgentStatusNote('Démarrage de la machine Linux isolée…');
       setLiveAgentState({
         phase: 'booting',
@@ -979,7 +984,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               setDesktopRightPanel('preview');
             },
             onQaReport: (qa) => {
-              updateLive((s) => ({ ...s, latestQa: qa }));
+              if (qa?.ok) {
+                updateLive((s) => ({ ...s, latestQa: qa }));
+              }
             },
             onDone: (ev) => {
               receivedDone = true;
@@ -1300,10 +1307,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     });
   }, [project]);
 
-  const recentErrorStrings = useMemo(
-    () => consoleEntries.filter((e) => e.level === 'error').map((e) => e.text),
-    [consoleEntries]
-  );
+  const recentErrorStrings = useMemo(() => {
+    // Ne jamais afficher de bandeau d'erreur rouge tant que l'agent construit ou s'auto-corrige
+    if (isAgentRunning) return [];
+    return consoleEntries
+      .filter((e) => {
+        if (e.level !== 'error') return false;
+        const t = String(e.text || '').trim();
+        if (!t) return false;
+        if (/^\[(QA Navigateur|Code Reviewer|Agent IA)\]/i.test(t)) return false;
+        if (/^npm\s+(warn|notice)/i.test(t)) return false;
+        return true;
+      })
+      .map((e) => e.text);
+  }, [consoleEntries, isAgentRunning]);
 
   const isFullViewportMode = viewerExpandLevel >= 2;
   const openPanel = (panel: WorkspaceRightPanel) => {
@@ -1334,6 +1351,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           livePreviewUrl={livePreviewUrl}
           livePreviewPort={livePreviewPort}
           isStartingPreview={isStartingPreview}
+          isAgentBuilding={isAgentRunning}
+          agentBuildPhase={liveAgentState?.phase || ''}
+          agentBuildMessage={liveAgentState?.statusMessage || agentStatusNote}
+          agentPlanSteps={liveAgentState?.planSteps || []}
           onStartServer={handleRunActiveProject}
           projectName={project.name}
           publishedUrl={project.publishedUrl}

@@ -41,9 +41,9 @@ export function autoFixTypeScriptImports(relPath: string, content: string): stri
 
   let fixed = content;
 
-  // 1. Tout import pointant vers ./ui/... ou ../ui/... ou ./components/ui/... -> "@/components/ui"
+  // 1. Tout import pointant vers ./ui/..., ../ui/..., ./components/ui/... ou @/components/ui/... -> "@/components/ui"
   fixed = fixed.replace(
-    /from\s+(['"])(?:\.{1,2}\/)+(?:components\/)?ui(?:\/[A-Za-z0-9_-]+)?\1/g,
+    /from\s+(['"])(?:(?:\.{1,2}\/)+(?:components\/)?ui|@\/components\/ui)(?:\/[A-Za-z0-9_-]+)?\1/g,
     'from "@/components/ui"'
   );
 
@@ -56,6 +56,9 @@ export function autoFixTypeScriptImports(relPath: string, content: string): stri
   if (relPath.startsWith("src/components/")) {
     fixed = fixed.replace(/from\s+(['"])\.\/data(\/[^'"]+)?\1/g, 'from "@/data$2"');
   }
+
+  // 4. Corriger les chemins d'images absolus "/images/..." -> "./images/..." (indispensable sous /preview/<id>/)
+  fixed = fixed.replace(/(["'`])\/images\/([A-Za-z0-9._/-]+)\1/g, '$1./images/$2$1');
 
   return fixed;
 }
