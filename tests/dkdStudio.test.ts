@@ -1178,6 +1178,8 @@ import {
   Tabs,
   StatCard,
   FadeInSection,
+  GlassCard,
+  AmbientGlow,
 } from '@/components/ui';
 
 export default function App() {
@@ -1193,12 +1195,15 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen">
+      <AmbientGlow position="top-right" color="primary" />
       <GridPatternBackground variant="dots" className="absolute inset-0 opacity-40" />
       <FadeInSection delay={0.1}>
-        <Badge variant="default">Nouveau</Badge>
-        <Button variant="default" size="md" onClick={handleSubmit}>Envoyer</Button>
-        <Button variant="destructive" onClick={() => setOpen(true)}>Ouvrir</Button>
-        <StatCard title="Clients" value="1 240" change="+18%" />
+        <GlassCard variant="dark-overlay" className="p-6">
+          <Badge variant="default">Nouveau</Badge>
+          <Button variant="default" size="md" onClick={handleSubmit}>Envoyer</Button>
+          <Button variant="destructive" onClick={() => setOpen(true)}>Ouvrir</Button>
+          <StatCard title="Clients" value="1 240" change="+18%" />
+        </GlassCard>
         <Tabs
           tabs={[{ id: 'accueil', label: 'Accueil' }, { id: 'contact', label: 'Contact' }]}
           activeTab={tab}
@@ -1704,6 +1709,156 @@ test('Phase 7B — Client MCP anti-SSRF, parsing .dkd/mcp.json, prompts Plan/MCP
   for (const toolName of ['multi_edit', 'todo_write', 'ask_user', 'exit_plan_mode']) {
     assert.ok(agentSrc.includes(`name: "${toolName}"`), `AGENT_TOOLS doit déclarer ${toolName}`);
   }
+});
+
+test('Phase 8 — Direction Artistique Studio-Grade (5 presets Dribbble/Figma, GlassCard/AmbientGlow, ArtDirectionContract, règles anti-design basique & activeSkills)', async () => {
+  const { DESIGN_SYSTEMS, matchDesignSystemForPrompt } = await import('../dkd-studio-sandbox/src/designSystems');
+  const { getGoldenReactTemplateFiles, buildThemedIndexCss } = await import('../dkd-studio-sandbox/src/goldenTemplate');
+  const {
+    buildFallbackBlueprint,
+    parseBlueprintFromLlmText,
+    reconcileMockDataMediaPaths,
+    formatCrewHandoffContext,
+    createInitialCrewStates,
+  } = await import('../dkd-studio-sandbox/src/phase5Crew');
+  const { composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+  const { runStaticCodeReviewAudit } = await import('../dkd-studio-sandbox/src/artDirector');
+
+  // 1. Les 5 nouveaux presets Studio-Grade existent et routent correctement
+  const byId = new Map(Object.values(DESIGN_SYSTEMS).map((d) => [d.id, d]));
+  for (const id of ['wealth-novara', 'finance-cockpit', 'fashion-veora', 'agency-bili', 'agency-cambased']) {
+    assert.ok(byId.has(id), `Le preset ${id} doit exister dans DESIGN_SYSTEMS`);
+  }
+  assert.equal(
+    matchDesignSystemForPrompt('Site vitrine de gestion de patrimoine et conseil financier privé').id,
+    'wealth-novara'
+  );
+  assert.equal(
+    matchDesignSystemForPrompt('Dashboard personal finance budget tracking and cashflow analytics').id,
+    'finance-cockpit'
+  );
+  assert.equal(
+    matchDesignSystemForPrompt('Boutique e-commerce mode streetwear et vêtements tendance').id,
+    'fashion-veora'
+  );
+  assert.equal(
+    matchDesignSystemForPrompt('Agence digitale créative dark mode branding et croissance').id,
+    'agency-bili'
+  );
+  assert.equal(
+    matchDesignSystemForPrompt('Digital agency building scalable web and mobile solutions').id,
+    'agency-cambased'
+  );
+
+  // 2. Primitives GlassCard & AmbientGlow + CSS .glass-card
+  const templateFiles = getGoldenReactTemplateFiles('Novara Wealth');
+  assert.ok(templateFiles['src/components/ui/index.ts'].includes('GlassCard'));
+  assert.ok(templateFiles['src/components/ui/index.ts'].includes('AmbientGlow'));
+  assert.ok(templateFiles['src/components/ui/MagicEffects.tsx'].includes('export const GlassCard'));
+  assert.ok(templateFiles['src/components/ui/MagicEffects.tsx'].includes('export const AmbientGlow'));
+  const themedCss = buildThemedIndexCss(byId.get('wealth-novara')!.theme);
+  assert.ok(themedCss.includes('.glass-card'));
+  assert.ok(themedCss.includes('text-wrap: balance'));
+
+  // 3. ArtDirectionContract + double image Flux + réconciliation ./images/feature-showcase.*
+  const fb = buildFallbackBlueprint('Novara Wealth', 'Conseil en gestion de patrimoine et investissement');
+  assert.ok(fb.artDirection, 'Le blueprint doit verrouiller un contrat de Direction Artistique');
+  assert.ok(fb.secondaryImagePrompt.length > 20, 'Le blueprint doit prévoir un second visuel éditorial');
+  assert.ok(Array.isArray(fb.artDirection.chartsRequired) && fb.artDirection.chartsRequired.length > 0, 'Un projet finance doit imposer Recharts');
+
+  const parsedBp = parseBlueprintFromLlmText(
+    JSON.stringify({
+      title: 'Novara Conseil',
+      planSteps: ['DA', 'Médias', 'Données', 'UI', 'QA'],
+      heroImagePrompt: 'Cinematic misty alpine mountain peak at dusk in deep petrol teal',
+      secondaryImagePrompt: 'Hiker overlooking serene alpine lake at golden hour',
+      stockMediaQuery: 'financial advisor wealth office',
+      stockMediaPrefix: 'wealth',
+      stockMediaCount: 4,
+      preferProducts: false,
+      dataEntityName: 'ServiceOffer',
+      dataExportName: 'SERVICES',
+      dataItemCount: 8,
+      dataFieldsHint: 'id, title, summary, image',
+      uiSections: ['Navbar', 'Hero', 'Services', 'Bento', 'Footer'],
+      interactiveFeatures: ['Simulateur rendement', 'Prise de RDV'],
+      storageKey: 'novara_wealth',
+      artDirection: {
+        visualDepthStyle: 'glassmorphism-dark',
+        heroLayout: 'full-bleed-glass-overlay',
+        bentoLayoutPlan: 'Bento asymétrique 8/4',
+        ambientLighting: 'Halo teal subtil',
+        typographyRule: 'Outfit massif tracking-tight',
+        chartsRequired: ['AreaChart (performance portefeuille)', 'BarChart (flux mensuels)'],
+        kpiHighlights: ['$482,230', '+12.4%', '4.9/5'],
+      },
+    }),
+    'Novara Conseil',
+    'Gestion de patrimoine'
+  );
+  assert.equal(parsedBp.artDirection.visualDepthStyle, 'glassmorphism-dark');
+  assert.deepEqual(parsedBp.artDirection.kpiHighlights, ['$482,230', '+12.4%', '4.9/5']);
+
+  const reconciledDual = reconcileMockDataMediaPaths({
+    code: `export const HERO = "./images/hero-main.jpg";\nexport const SHOWCASE = "./images/feature-showcase.jpg";`,
+    predictedPrefix: 'wealth',
+    actualHeroPath: './images/hero-main.png',
+    actualSecondaryPath: './images/feature-showcase.webp',
+    actualMediaPaths: ['./images/wealth-1.jpg'],
+  });
+  assert.ok(reconciledDual.includes('./images/hero-main.png'));
+  assert.ok(reconciledDual.includes('./images/feature-showcase.webp'));
+
+  const handoff = formatCrewHandoffContext({
+    activated: true,
+    cancelled: false,
+    blueprint: parsedBp,
+    heroImagePath: './images/hero-main.png',
+    secondaryImagePath: './images/feature-showcase.webp',
+    mediaImages: [{ src: './images/wealth-1.jpg', alt: 'Conseil', source: 'wikimedia' }],
+    mockDataWritten: true,
+    mockDataSymbols: 'Exports disponibles : SERVICES, CHART_SERIES, KPI_METRICS',
+    promptTokens: 800,
+    completionTokens: 900,
+    modelUsed: 'gpt-oss-120b',
+    tokensPerCredit: 1000,
+    crewStates: createInitialCrewStates(),
+  });
+  assert.ok(handoff.includes('DIRECTION ARTISTIQUE VERROUILLÉE'));
+  assert.ok(handoff.includes('./images/feature-showcase.webp'));
+  assert.ok(handoff.includes('`Recharts` OBLIGATOIRES'));
+
+  // 4. Règles anti-design basique & activeSkillsInstructions dans composeAgentPrompts
+  const composed = composeAgentPrompts({
+    projectName: 'Novara Wealth',
+    template: 'web-react',
+    prompt: 'Plateforme de gestion de patrimoine',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    activeSkillsInstructions: '### SKILL MÉTIER : SAAS & DASHBOARD\nUtilise Recharts et des KPIs crédibles.',
+    designSystem: byId.get('wealth-novara')!,
+    existingEntries: [],
+    matchedPublicApis: [],
+  });
+  assert.ok(composed.systemPrompt.includes('RÈGLES DE DESIGN HAUT DE GAMME'));
+  assert.ok(composed.systemPrompt.includes('GlassCard'));
+  assert.ok(composed.systemPrompt.includes('AmbientGlow'));
+  assert.ok(composed.systemPrompt.includes('text-5xl md:text-7xl font-bold tracking-tight leading-none'));
+  assert.ok(composed.systemPrompt.includes('Bento Grids asymétriques'));
+  assert.ok(composed.userPrompt.includes('DIRECTIVES MÉTIER ACTIVES'));
+  assert.ok(composed.userPrompt.includes('SKILL MÉTIER : SAAS & DASHBOARD'));
+
+  // 5. Audit statique non-bloquant pour finance sans Recharts et images non utilisées
+  const auditIssues = runStaticCodeReviewAudit(
+    {
+      'public/images/hero-main.jpg': 'binary',
+      'src/App.tsx': `import { Card } from "@/components/ui";\nexport default function App() { return <Card>Portfolio Dashboard $482,230</Card>; }`,
+    },
+    true
+  );
+  assert.ok(auditIssues.some((i) => i.severity === 'warning' && i.message.includes('recharts')));
+  assert.ok(auditIssues.some((i) => i.severity === 'warning' && i.message.includes('public/images/')));
 });
 
 

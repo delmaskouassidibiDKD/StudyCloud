@@ -40,6 +40,10 @@ export function runStaticCodeReviewAudit(
   const issues: CodeReviewIssue[] = [];
   let userCodeFiles = 0;
   let usesPreinstalledUi = false;
+  let usesLocalImages = false;
+  let usesRecharts = false;
+  let looksLikeAnalyticsOrFinance = false;
+  const hasPublicImages = Object.keys(files).some((p) => /^public\/images\//i.test(p));
 
   for (const [path, content] of Object.entries(files)) {
     if (!/^src\/.+\.(tsx|ts)$/.test(path)) continue;
@@ -53,6 +57,18 @@ export function runStaticCodeReviewAudit(
       /from\s+["']@\/components\/ui(?:\/|["'])/.test(code)
     ) {
       usesPreinstalledUi = true;
+    }
+
+    if (/\.\/images\/[A-Za-z0-9._/-]+/.test(code)) {
+      usesLocalImages = true;
+    }
+
+    if (/from\s+["']recharts["']/.test(code)) {
+      usesRecharts = true;
+    }
+
+    if (/\b(portfolio|revenue|mrr|arr|cashflow|inflow|budget|analytics|dashboard|patrimoine|trésorerie)\b/i.test(code)) {
+      looksLikeAnalyticsOrFinance = true;
     }
 
     if (/lorem\s+ipsum/i.test(code)) {
@@ -102,6 +118,22 @@ export function runStaticCodeReviewAudit(
       severity: "warning",
       file: "src/App.tsx",
       message: "Aucun composant pré-installé de `src/components/ui/` n'est importé.",
+    });
+  }
+
+  if (userCodeFiles > 0 && hasPublicImages && !usesLocalImages) {
+    issues.push({
+      severity: "warning",
+      file: "src/App.tsx",
+      message: "Des visuels `./images/...` sont disponibles dans `public/images/` mais ne sont pas encore affichés dans l'interface.",
+    });
+  }
+
+  if (userCodeFiles > 0 && looksLikeAnalyticsOrFinance && !usesRecharts) {
+    issues.push({
+      severity: "warning",
+      file: "src/App.tsx",
+      message: "Interface finance/analytics détectée sans graphique `recharts` : ajoute un `AreaChart`, `BarChart` ou `PieChart` interactif.",
     });
   }
 

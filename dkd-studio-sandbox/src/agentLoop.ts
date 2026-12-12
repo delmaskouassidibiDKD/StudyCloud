@@ -1080,6 +1080,12 @@ export async function runAutonomousAgentSse(params: {
             (isFullStackRequest || existingEntries.some((e) => e.path === "server/index.mjs"))
         );
 
+        // Phase 8 — Injecter automatiquement les directives du skill métier actif dans le prompt
+        const activeSkillsInstructions = activeSkills
+          .filter((s) => s.category === "domain")
+          .map((s) => s.instructions)
+          .join("\n\n");
+
         // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
         const composed = composeAgentPrompts({
           projectName,
@@ -1088,6 +1094,7 @@ export async function runAutonomousAgentSse(params: {
           mode,
           permissionMode: activePermissionMode,
           mcpToolsSummary,
+          activeSkillsInstructions,
           isPurePython: isPurePythonRequest,
           isExistingApp,
           existingSymbolsSummary,

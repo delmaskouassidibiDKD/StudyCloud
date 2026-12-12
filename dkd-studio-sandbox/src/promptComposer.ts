@@ -153,6 +153,7 @@ export function composeAgentPrompts(params: {
   mode: string;
   permissionMode?: "plan" | "ask" | "auto_edit" | "full_auto";
   mcpToolsSummary?: string;
+  activeSkillsInstructions?: string;
   isPurePython: boolean;
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
@@ -170,6 +171,7 @@ export function composeAgentPrompts(params: {
     mode,
     permissionMode = "full_auto",
     mcpToolsSummary = "",
+    activeSkillsInstructions = "",
     isPurePython,
     isExistingApp = false,
     existingSymbolsSummary = "",
@@ -208,11 +210,11 @@ Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande
 3. **Qualité** : ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`, responsive mobile parfait.
 4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\` si besoin, puis \`inspect_and_test_preview()\`, puis appelle \`finish()\`.`
       : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
-1. **Plan & Médias** : appelle \`set_plan\` (4–5 étapes) ou \`todo_write\`, puis en parallèle :
-   - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats (rapide, gratuit, local \`./images/...\`),
-   - \`generate_image(prompt, filename)\` pour **1 bannière Hero éditoriale** (\`./images/hero-main.jpg\`).
-2. **Données & Types simples** : écris \`src/data/mockData.ts\` (8 à 12 éléments réalistes en français utilisant les \`./images/...\` créées, ZÉRO Lorem ipsum). Garde les interfaces simples et plates (ex: \`export interface CartItem extends Product { quantity: number; }\` pour éviter toute confusion).
-3. **Application complète** : écris \`src/App.tsx\` (et 1 à 2 composants dans \`src/components/\` si utile) en suivant strictement le Design System ci-dessous :
+1. **Plan & Médias HD** : appelle \`set_plan\` (4–5 étapes) ou \`todo_write\`, puis en parallèle :
+   - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats / équipe (rapide, HD, local \`./images/...\`),
+   - \`generate_image(prompt, filename)\` pour **1 à 2 visuels éditoriaux signature** (\`./images/hero-main.jpg\` et \`./images/feature-showcase.jpg\`).
+2. **Données & Types riches** : écris \`src/data/mockData.ts\` (8 à 12 éléments réalistes, KPIs chiffrés, témoignages authentiques et séries \`Recharts\` utilisant les \`./images/...\` créées, ZÉRO Lorem ipsum). Garde les interfaces simples et plates (ex: \`export interface CartItem extends Product { quantity: number; }\`).
+3. **Application complète niveau studio** : écris \`src/App.tsx\` (et 1 à 2 composants dans \`src/components/\` si utile) en appliquant strictement le Design System et les Règles de Design Haut de Gamme ci-dessous :
    - ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`.
    - États complets : \`<EmptyState />\` si filtre vide, \`<ToastBanner />\` sur chaque action, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait.
 4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`, corrige tout défaut, puis appelle \`finish()\`.`;
@@ -223,16 +225,36 @@ Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande
 Vite 5 + React 18 + TypeScript + Tailwind v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`clsx\` + \`tailwind-merge\` sont DÉJÀ installés.
 - **N'importe JAMAIS de package non installé** (ex: \`zod\`, \`zustand\`, \`axios\`, \`date-fns\`) sans avoir d'abord lancé \`run_command("npm install <pkg>")\`. Privilégie TypeScript natif et les packages déjà installés.
 - **Imports obligatoires avec alias \`@/\`** :
-  - Composants UI/Magic : \`import { Button, Card, Badge, Input, Tabs, TabsList, TabsTrigger, TabsContent, Modal, Drawer, Accordion, ToastBanner, useToastState, EmptyState, StatCard, BentoGrid, BentoCard, SpotlightCard, BorderBeamCard, GridPatternBackground, Marquee, NumberTicker, GradientText, FadeInSection, HoverLiftCard } from "@/components/ui";\`
+  - Composants UI/Magic : \`import { Button, Card, Badge, Input, Tabs, TabsList, TabsTrigger, TabsContent, Modal, Drawer, Accordion, ToastBanner, useToastState, EmptyState, StatCard, BentoGrid, BentoCard, SpotlightCard, BorderBeamCard, GlassCard, AmbientGlow, GridPatternBackground, Marquee, NumberTicker, GradientText, FadeInSection, HoverLiftCard } from "@/components/ui";\`
   - Données métier : \`import { ... } from "@/data/mockData";\`
+  - Graphiques : \`import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, RadarChart, PolarGrid, PolarAngleAxis, Radar, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";\`
   - Icônes : \`lucide-react\` (JAMAIS d'emojis à la place d'icônes).
   - Images locales : \`src="./images/<fichier>"\` (téléchargées via \`search_media\` ou générées via \`generate_image\`).
 - Ne touche PAS à \`vite.config.ts\`, \`tailwind.config.js\`, \`postcss.config.js\`, \`tsconfig.json\`.
-- \`src/index.css\` contient DÉJÀ les variables \`:root\` colorées et Google Fonts du Design System actif (\`bg-brand-bg\`, \`bg-brand-surface\`, \`text-brand-ink\`, \`text-brand-muted\`, \`bg-brand-primary\`, \`text-brand-primaryFg\`, \`bg-brand-accent\`, \`border-brand-border\`, \`.bg-atmosphere\`, \`.glass-surface\`, \`font-display\`). Sur thème sombre, n'écris JAMAIS \`bg-white\` ou \`text-slate-900\` en dur.
+- \`src/index.css\` contient DÉJÀ les variables \`:root\` colorées et Google Fonts du Design System actif (\`bg-brand-bg\`, \`bg-brand-surface\`, \`text-brand-ink\`, \`text-brand-muted\`, \`bg-brand-primary\`, \`text-brand-primaryFg\`, \`bg-brand-accent\`, \`border-brand-border\`, \`.bg-atmosphere\`, \`.glass-surface\`, \`.glass-card\`, \`font-display\`). Sur thème sombre, n'écris JAMAIS \`bg-white\` ou \`text-slate-900\` en dur.
 
 ${PREINSTALLED_COMPONENTS_CATALOG}
 
 ${pipelineSection}
+
+## 2B. RÈGLES DE DESIGN HAUT DE GAMME (OBLIGATOIRES — ANTI-DESIGN BASIQUE)
+Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JAMAIS un site scolaire plat :
+1. **Profondeur & Lumière (Jamais de design plat)** :
+   - Utilise des effets de verre (*Glassmorphism*) sur les cartes superposées, widgets KPI et barres flottantes : \`<GlassCard variant="dark-overlay" />\` ou \`bg-white/10 backdrop-blur-md border border-white/15\`.
+   - En mode sombre (ou dans les sections Hero immersives), ajoute des halos lumineux subtils en arrière-plan via \`<AmbientGlow />\` (\`blur-3xl opacity-20\` avec dégradés radiaux teintés par \`--brand-primary\` / \`--brand-accent\`).
+   - Utilise des bordures fines (\`1px\`) semi-transparentes (\`border-brand-border\` ou \`border-white/15\`) plutôt que des bordures grises épaisses.
+2. **Mises en page modernes (Bento Grid & Asymétrie)** :
+   - **Interdiction absolue** de faire uniquement des grilles symétriques ennuyeuses de 3 colonnes identiques.
+   - Utilise des **Bento Grids asymétriques** (\`grid-cols-1 md:grid-cols-12\` avec des blocs \`md:col-span-7\` / \`md:col-span-5\`, \`col-span-2\`, \`row-span-2\`, ou \`<BentoGrid>\` + \`<BentoCard colSpan={2} />\`) pour les dashboards, résultats et sections clés.
+   - Aère généreusement : utilise de grands paddings et espacements (\`py-20\`, \`p-8\`, \`gap-6\`).
+3. **Typographie & Hiérarchie** :
+   - Exploite la police Google Fonts moderne chargée dans \`src/index.css\` (\`Plus Jakarta Sans\`, \`Outfit\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Syne\`).
+   - Les titres principaux (Hero \`<h1>\`) doivent être **massifs et serrés** : \`text-5xl md:text-7xl font-bold tracking-tight leading-none font-display\`.
+   - Crée un fort contraste entre le titre principal, le sous-titre adouci (\`text-brand-muted\` ou \`text-slate-400 text-lg\`), et un sur-titre / badge subtil (\`text-xs uppercase tracking-[0.18em]\`).
+4. **Données réalistes, Graphiques \`Recharts\` & Visuels HD** :
+   - **Zéro Lorem Ipsum** : utilise des chiffres crédibles (\`$482,230\`, \`+12.4%\`, \`4.9/5\`, \`1,200+ clients\`), de vrais noms de marques/produits et des témoignages réalistes.
+   - Pour tout dashboard, finance, analytics ou carte portefeuille, dessine de **vrais graphiques interactifs \`Recharts\`** (\`AreaChart\` avec dégradé SVG, \`BarChart\`, \`PieChart\` donut ou \`RadarChart\` dans \`<ResponsiveContainer width="100%" height={220}>\`). Ne bricole JAMAIS de faux graphiques en barres \`<div>\` statiques ou en SVG brut.
+   - Intègre **toujours** les vraies images HD \`./images/hero-main.jpg\`, \`./images/feature-showcase.jpg\` et les photos \`./images/...\` téléchargées dans des cadres soignés (\`object-cover\`, ombres douces, overlay lisible si texte dessus).
 
 ## 3. EXÉCUTION PARALLÈLE, SOUS-AGENTS, TODO, HOOKS & MÉMOIRE PROJET
 - **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, plusieurs \`spawn_subagent\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour (garde \`edit_file\`, \`multi_edit\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
@@ -252,12 +274,17 @@ ${pipelineSection}
         : mode === "lite"
           ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
           : crewHandoffContext.trim()
-            ? "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : le plan, les médias `./images/...` et `src/data/mockData.ts` sont DÉJÀ prêts. Assemble directement l'application complète (`src/App.tsx` + composants), compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
+            ? "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : la Direction Artistique, les médias `./images/...` et `src/data/mockData.ts` sont DÉJÀ prêts. Assemble directement l'application complète (`src/App.tsx` + composants) en respectant strictement le contrat de Direction Artistique, compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
             : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
 
   const dsSection =
     !isExistingApp && designSystem
       ? `\n## DESIGN SYSTEM ACTIF (DÉJÀ APPLIQUÉ DANS \`src/index.css\` ET \`DESIGN.md\`)\n- **Style** : ${designSystem.name} (${designSystem.inspiredBy})\n- **Palette** : Fond \`${designSystem.theme.bg}\` · Surface \`${designSystem.theme.surface}\` · Encre \`${designSystem.theme.ink}\` · Marque \`${designSystem.theme.primary}\` · Accent \`${designSystem.theme.accent}\`\n- **Polices** : Titres \`${designSystem.theme.displayFont}\` + Corps \`${designSystem.theme.bodyFont}\`\n\n${designSystem.designMd}\n`
+      : "";
+
+  const activeSkillsSection =
+    !isExistingApp && activeSkillsInstructions.trim()
+      ? `\n## DIRECTIVES MÉTIER ACTIVES (SKILLS SÉLECTIONNÉS)\n${activeSkillsInstructions.trim().slice(0, 2400)}\n`
       : "";
 
   const symbolsSection =
@@ -284,7 +311,7 @@ ${pipelineSection}
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${memorySection}${mcpSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
+${dsSection}${activeSkillsSection}${memorySection}${mcpSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 

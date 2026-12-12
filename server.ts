@@ -524,10 +524,22 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[StudyCloud Server] Running on http://0.0.0.0:${PORT}`);
   });
+
+  httpServer.on('error', (err) => {
+    console.error('[StudyCloud Server] HTTP server error:', err);
+  });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[StudyCloud Server] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[StudyCloud Server] Uncaught exception:', err);
+});
 
 startServer().catch((err) => {
   console.error('[StudyCloud Server] Failed to start:', err);

@@ -399,10 +399,153 @@ export const DESIGN_SYSTEMS: Record<string, DesignSystemPreset> = {
       accent: "#06B6D4",
       border: "#1E293B",
     },
-    recommendedComponents: ["GridPatternBackground", "GradientText", "BorderBeamCard", "BentoGrid", "SpotlightCard", "Marquee", "NumberTicker", "Accordion", "ToastBanner"],
+    recommendedComponents: ["GridPatternBackground", "GradientText", "BorderBeamCard", "BentoGrid", "SpotlightCard", "GlassCard", "AmbientGlow", "Marquee", "NumberTicker", "Accordion", "ToastBanner"],
     designMd: `# DESIGN SYSTEM : AGENCE DIGITALE & PORTFOLIO AWARD
-- **Atmosphère** : Nuit marine \`#070B14\`, surfaces \`#0F172A\`, bleu électrique \`#3B82F6\` + cyan \`#06B6D4\`, titres \`Bricolage Grotesque\`.
-- **Anatomie** : Hero asymétrique sur \`<GridPatternBackground />\` avec \`<GradientText />\` + \`<Marquee />\` clients/stack + \`<BentoGrid />\` réalisations (détail en \`<Modal />\`) + Tarifs Mensuel/Annuel + FAQ \`<Accordion />\` + Devis validé avec \`<ToastBanner />\`.`,
+- **Atmosphère** : Nuit marine \`#070B14\`, surfaces \`#0F172A\`, bleu électrique \`#3B82F6\` + cyan \`#06B6D4\`, halos radiaux \`<AmbientGlow />\`, titres \`Bricolage Grotesque\`.
+- **Anatomie** : Hero asymétrique sur \`<GridPatternBackground />\` avec \`<GradientText />\` + carte flottante \`<GlassCard />\` + \`<Marquee />\` clients/stack + \`<BentoGrid />\` réalisations (\`col-span-2\` / \`row-span-2\`) + Tarifs Mensuel/Annuel + FAQ \`<Accordion />\` + Devis validé avec \`<ToastBanner />\`.`,
+  },
+
+  "wealth-novara": {
+    id: "wealth-novara",
+    name: "Conseil Patrimonial & Fintech Éditoriale",
+    inspiredBy: "Novara Wealth Advisory / Private Banking",
+    category: "saas",
+    theme: {
+      displayFont: "Plus Jakarta Sans",
+      bodyFont: "DM Sans",
+      bg: "#F3F8F9",
+      surface: "#FFFFFF",
+      ink: "#09212C",
+      muted: "#4A6673",
+      primary: "#0E7490",
+      primaryFg: "#FFFFFF",
+      accent: "#5EEAD4",
+      border: "#D5E6EA",
+    },
+    recommendedComponents: ["GlassCard", "AmbientGlow", "BentoGrid", "StatCard", "NumberTicker", "Tabs", "Modal", "Accordion", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : PATRIMOINE & FINANCE ÉDITORIALE (STYLE NOVARA)
+- **Atmosphère Hybride Haute Couture** : Hero plein cadre sombre océanique (\`#071A24\`) avec photo montagne/paysage en arrière-plan (\`object-cover\`) + voile dégradé sombre + **carte Glassmorphism flottante** (\`bg-white/10 backdrop-blur-md border border-white/15\`) contenant un **vrai graphique \`Recharts\` \`AreaChart\`** (portefeuille \`$482,230\`, \`+12.4%\`, sélecteur 12 mois + 3 mini-KPIs verre), puis transition fluide vers des sections claires aérées \`#F3F8F9\`.
+- **Anatomie Obligatoire** :
+  1. **Navbar vitrée** sur le Hero sombre : logo minimal + 5 liens texte nets + CTA pill turquoise clair (\`#A5F3FC\` texte \`#071A24\`).
+  2. **Hero 2 colonnes sur fond photo immersif** : à gauche sur-titre discret + titre massif \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` + 2 CTA (*Réserver un appel* + *Voir la démo*) + 3 piliers confiance ; à droite la **GlassCard Portefeuille interactive avec \`Recharts\` \`AreaChart\`**.
+  3. **Bandeau Services asymétrique** (5 cartes aérées \`bg-[#EAF3F5]/80\` avec icônes Lucide fines et flèche action ouvrant une \`<Modal />\` détail).
+  4. **Bento Split Éditorial** (\`col-span-8\` bannière photo plein cadre \`./images/feature-showcase.jpg\` avec texte & CTA + \`col-span-4\` carte témoignage carrousel interactif).
+  5. **Bandeau Preuve Sociale 4 KPIs** (\`1 200+ Clients\`, \`4.9/5 Note\`, \`750 M€ Gérés\`, \`15+ Ans\`) + Footer minimaliste.`,
+  },
+
+  "finance-cockpit": {
+    id: "finance-cockpit",
+    name: "Cockpit Finances Personnelles (Bento Glass Dark/Light)",
+    inspiredBy: "Personal Finance Cockpit / Monarch / Copilot",
+    category: "saas",
+    theme: {
+      displayFont: "Plus Jakarta Sans",
+      bodyFont: "DM Sans",
+      bg: "#07131E",
+      surface: "#0D1E2E",
+      ink: "#F0F9FF",
+      muted: "#8BA7BC",
+      primary: "#22D3EE",
+      primaryFg: "#042F2E",
+      accent: "#38BDF8",
+      border: "#1A3347",
+    },
+    recommendedComponents: ["GlassCard", "AmbientGlow", "BentoGrid", "StatCard", "NumberTicker", "Tabs", "Modal", "Input", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : COCKPIT FINANCES PERSONNELLES (BENTO GLASS)
+- **Atmosphère** : Océan nocturne \`#07131E\` avec halos radiaux cyan/turquoise (\`<AmbientGlow />\`, \`blur-3xl opacity-20\`), cartes verre \`bg-white/[0.06] backdrop-blur-md border border-white/10\` ET bouton fonctionnel **Thème Sombre / Clair** en haut à droite !
+- **Anatomie Bento Grid Obligatoire (\`grid-cols-1 lg:grid-cols-12 gap-6\`)** :
+  1. **Topbar Cockpit** : logo + navigation \`<Tabs />\` (*Tableau de bord / Structure / Coûts / Budget*) + sélecteur d'année (*2025 / 2026 / 2027*) qui recalcule les graphiques + bouton **+ Opération** (\`<Modal />\`) + toggle Clair/Sombre.
+  2. **Ligne 1 Bento (3 blocs asymétriques)** :
+     - \`lg:col-span-4\` : Carte **Solde & Flux total** (\`$2,102\` / \`$19,948\`) avec mini \`Recharts\` \`AreaChart\` + bloc **Objectifs (Goals)** avec barres de progression colorées (%).
+     - \`lg:col-span-5\` : Carte **Entrées (Inflow)** avec \`Recharts\` \`BarChart\` 12 mois (mois actifs surlignés en cyan lumineux).
+     - \`lg:col-span-3\` : Carte **Structure** avec \`Recharts\` \`RadarChart\` (5 axes : Épargne, Investissement, Quotidien, Loisirs, Réserve).
+  3. **Ligne 2 Bento** :
+     - \`lg:col-span-5\` : **Budget** avec donut \`Recharts\` \`PieChart\` (\`innerRadius\`) + barres de répartition.
+     - \`lg:col-span-4\` : **Coûts par catégorie** avec donut \`PieChart\` + légende chiffrée \`tabular-nums\`.
+     - \`lg:col-span-3\` : **Plans Annuels** avec \`BarChart\` comparatif + ajout transaction persisté \`localStorage\`.`,
+  },
+
+  "fashion-veora": {
+    id: "fashion-veora",
+    name: "Boutique Mode & Streetwear Éditoriale",
+    inspiredBy: "Véora / Gymshark / Minimal Lavender D2C",
+    category: "commerce",
+    theme: {
+      displayFont: "Outfit",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#FAF9FE",
+      surface: "#FFFFFF",
+      ink: "#151226",
+      muted: "#64617A",
+      primary: "#7C3AED",
+      primaryFg: "#FFFFFF",
+      accent: "#A78BFA",
+      border: "#EAE6F7",
+    },
+    recommendedComponents: ["HoverLiftCard", "GlassCard", "Tabs", "Drawer", "Modal", "Badge", "NumberTicker", "EmptyState", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : MODE & STREETWEAR ÉDITORIAL (STYLE VÉORA)
+- **Atmosphère** : Porcelaine ultra-pure \`#FAF9FE\`, cartes blanches nettes \`#FFFFFF\`, lavande-violet signature \`#7C3AED\` + accent pastel \`#A78BFA\`, typographie massive \`Outfit\`.
+- **Anatomie Obligatoire** :
+  1. **Navbar épurée** : logo géométrique + 5 liens centrés + icônes recherche live, favoris et panier avec badge compteur ouvrant le \`<Drawer />\`.
+  2. **Hero Éditorial 2 colonnes (\`py-16 lg:py-24\`)** : à gauche sur-titre discret + titre massif \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` avec mot-clé accentué en \`text-brand-primary\` + 2 CTA (*Découvrir la boutique* pill violet + *Voir la collection*) + 4 engagements en bas (Livraison, Paiement sécurisé, Retours, Support 24/7) ; à droite visuel mode HD plein cadre (\`./images/hero-main.jpg\`) sur forme lavande douce.
+  3. **Section Catégories visuelles (4 cartes carrées cliquables)** qui filtrent instantanément le catalogue (*Femme / Homme / Accessoires / Chaussures*).
+  4. **Grille Best Sellers (4 colonnes)** : cartes aérées avec fond studio clair, badge promo \`-20 %\`, cœur favori, prix + prix barré, étoiles + nombre d'avis, bouton **Ajouter** + clic pour \`<Modal />\` choix taille (S/M/L/XL).
+  5. **Bannière Éditoriale Sombre (\`bg-[#241547] text-white rounded-3xl\`)** : visuel \`./images/feature-showcase.jpg\` + promesse marque + 3 KPIs alignés à droite (\`10K+ Clients\`, \`500+ Pièces\`, \`Livraison Mondiale\`) + Footer structuré avec newsletter.`,
+  },
+
+  "agency-bili": {
+    id: "agency-bili",
+    name: "Agence Croissance Digitale Cinématique (Dark Amber)",
+    inspiredBy: "Bili. Digital Agency / Awwwards Dark Editorial",
+    category: "editorial",
+    theme: {
+      displayFont: "Outfit",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#0B0908",
+      surface: "#161210",
+      ink: "#FAF7F5",
+      muted: "#A89B93",
+      primary: "#F97316",
+      primaryFg: "#FFFFFF",
+      accent: "#FB923C",
+      border: "#2B221D",
+    },
+    recommendedComponents: ["GlassCard", "AmbientGlow", "BentoGrid", "SpotlightCard", "Marquee", "NumberTicker", "Modal", "Accordion", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : AGENCE CROISSANCE CINÉMATIQUE (STYLE BILI.)
+- **Atmosphère** : Obsidienne chaude \`#0B0908\` + halos lumineux ambre/orange brûlé (\`<AmbientGlow />\`, \`blur-3xl opacity-20\`) + cartes contraste élevé crème \`#FAF6F2\` et verre fumé \`bg-white/10 backdrop-blur-md border border-white/15\`.
+- **Anatomie Obligatoire** :
+  1. **Hero Cinématique Plein Cadre (\`rounded-3xl overflow-hidden\`)** : photo éditoriale sombre/ambrée en fond (\`./images/hero-main.jpg\`) avec dégradé lisible, navbar pilule flottante en haut, titre monumental \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` à gauche, **carte contact Glassmorphism flottante** à droite, et **2 tuiles KPI en bas à gauche** (1 crème \`500+ Projets\`, 1 verre \`98 % Rétention\`) + 2 CTA (*Démarrer un projet* + *Nos réalisations*).
+  2. **Ruban Partenaires (\`<Marquee />\`)** discret sur fond noir.
+  3. **Section À Propos en Bento Grid Asymétrique (\`grid-cols-1 lg:grid-cols-12 gap-6\`)** : grande image verticale \`lg:col-span-5\` (\`./images/feature-showcase.jpg\`) + \`lg:col-span-7\` texte stratégique + 2 blocs métriques contrastés (\`350+\` sur surface crème \`#FAF6F2\` texte sombre + \`400+\` sur visuel doré).
+  4. **Section Services (3 blocs asymétriques)** : 1 bloc crème, 1 bloc orange signature \`bg-brand-primary text-white\`, 1 bloc crème + clic ouvrant \`<Modal />\` étude de cas / devis + Footer.`,
+  },
+
+  "agency-cambased": {
+    id: "agency-cambased",
+    name: "Studio Produits Digitaux (Crisp White & Vermilion)",
+    inspiredBy: "Cambased / Product Studio / Clean Orange Agency",
+    category: "editorial",
+    theme: {
+      displayFont: "Plus Jakarta Sans",
+      bodyFont: "DM Sans",
+      bg: "#FFFFFF",
+      surface: "#F9FAFB",
+      ink: "#111827",
+      muted: "#4B5563",
+      primary: "#FF5C00",
+      primaryFg: "#FFFFFF",
+      accent: "#FB923C",
+      border: "#E5E7EB",
+    },
+    recommendedComponents: ["BentoGrid", "HoverLiftCard", "StatCard", "NumberTicker", "Tabs", "Modal", "Accordion", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : STUDIO PRODUITS DIGITAUX (STYLE CAMBASED)
+- **Atmosphère** : Blanc pur lumineux \`#FFFFFF\`, noir typographique net \`#111827\`, vermillon énergique \`#FF5C00\` en accent chirurgical (mot-clé du titre, CTA pill, formes géométriques douces, bandeau final).
+- **Anatomie Obligatoire** :
+  1. **Navbar blanche ultra-propre** : logo géométrique orange + liens simples + CTA orange *Nous contacter* (\`<Modal />\`).
+  2. **Hero Split Asymétrique (\`py-20\`)** : à gauche titre massif \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` avec ligne centrale en \`text-brand-primary\` + sous-titre aéré + bouton pill orange avec flèche circulaire ; à droite visuel produit/3D HD (\`./images/hero-main.jpg\`) sur forme courbe orange signature.
+  3. **Bandeau 3 Piliers Horizontaux** (Web / Mobile / UI-UX) séparés par filets fins \`divide-x\`.
+  4. **Section Équipe & Valeurs (2 colonnes)** : checklist 4 points orange + photo équipe (\`./images/feature-showcase.jpg\`) avec **badge flottant orange \`8+ Ans d'expérience\`**.
+  5. **Portfolio « Projets Sélectionnés »** filtrable par \`<Tabs />\` (3–6 études de cas cliquables en \`<Modal />\`) + **Bannière CTA plein cadre orange \`#FF5C00\`** + **Bandeau 4 KPIs en bas** (\`120+ Clients\`, \`250+ Projets\`, \`8+ Ans\`, \`25+ Experts\`).`,
   },
 };
 
@@ -415,10 +558,29 @@ export function resolveDesignSystemById(id: string): DesignSystemPreset | null {
  */
 export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
   const p = String(prompt || "").toLowerCase();
+  const pWithoutUiMode = p.replace(
+    /\b(?:dark|light|night)\s+mode\b|\bmode\s+(?:sombre|clair|nuit|dark|light|offline|hors-?ligne|plan|rapide|complet|[eé]dition)\b/gi,
+    " "
+  );
 
   // Correspondances explicites marques / styles majeurs
+  if (/\b(novara|patrimoine|wealth|gestion de patrimoine|conseil financier|banque priv[eé]e|private bank|asset management)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["wealth-novara"];
+  }
+  if (/\b(personal finance|finances? personnelles?|suivi des d[eé]penses|cockpit financier|budget mensuel|gestion de budget|finance dashboard)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["finance-cockpit"];
+  }
+  if (/\b(v[eé]ora|streetwear|hoodie|sneaker|pr[eê]t-[aà]-porter|boutique de mode|v[eê]tements? modernes?|fashion store)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["fashion-veora"];
+  }
+  if (/\b(bili|growth agency|agence de croissance|studio cr[eé]atif sombre|dark agency)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["agency-bili"];
+  }
+  if (/\b(cambased|solutions? digitales?|web\s+(?:and|&|et)\s+mobile\s+solutions?|agence produit|product agency|studio digital clair|agence web moderne)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["agency-cambased"];
+  }
   if (/\b(alibaba|amazon|jumia|aliexpress|cdiscount|marketplace|place de march[eé]|grossiste|fournisseur|multi-?vendeur|e-?commerce)\b/i.test(p)) {
-    // Distinguer grosse marketplace (Alibaba/Amazon/Jumia) vs petite boutique D2C
+    // Distinguer grosse marketplace (Alibaba/Amazon/Jumia) vs boutique D2C
     if (/\b(alibaba|amazon|jumia|aliexpress|marketplace|place de march[eé]|grossiste|fournisseur|multi-?vendeur)\b/i.test(p)) {
       return DESIGN_SYSTEMS["marketplace-alibaba"];
     }
@@ -428,6 +590,9 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
     return DESIGN_SYSTEMS["travel-airbnb"];
   }
   if (/\b(stripe|factur|paiement|abonnement|saas|crm|erp|analytics|analytique|tableau de bord|dashboard)\b/i.test(p)) {
+    if (/\b(finance|budget|d[eé]pense|tr[eé]sorerie|portefeuille|cashflow)\b/i.test(p)) {
+      return DESIGN_SYSTEMS["finance-cockpit"];
+    }
     if (/\b(sombre|dark|linear|vercel|ia\b|ai\b|dev|code)\b/i.test(p)) {
       return DESIGN_SYSTEMS["dark-linear"];
     }
@@ -439,8 +604,11 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
   if (/\b(apple|iphone|macbook|tech minimal|hardware|gadget|smartphone)\b/i.test(p)) {
     return DESIGN_SYSTEMS["apple-minimal"];
   }
-  if (/\b(luxe|mode|v[eê]tement|bijou|parfum|beaut[eé]|cosm[eé]tique|dior|chanel|mariage|haute couture)\b/i.test(p)) {
+  if (/\b(luxe|bijou|parfum|beaut[eé]|cosm[eé]tique|dior|chanel|mariage|haute couture)\b/i.test(p)) {
     return DESIGN_SYSTEMS["luxury-editorial"];
+  }
+  if (/\b(mode|v[eê]tements?|fashion|chaussures?|accessoires?)\b/i.test(pWithoutUiMode)) {
+    return DESIGN_SYSTEMS["fashion-veora"];
   }
   if (/\b(restaurant|caf[eé]|boulangerie|p[aâ]tisserie|pizza|burger|cuisine|traiteur|menu|plat|gastronomie|food)\b/i.test(p)) {
     return DESIGN_SYSTEMS["gastronomy-warm"];
@@ -468,6 +636,11 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
   }
   if (/\b(boutique|shop|magasin|panier|produit|vendre|vente)\b/i.test(p)) {
     return DESIGN_SYSTEMS["shopify-boutique"];
+  }
+  if (/\b(agence|agency|studio|marketing|branding|portfolio|startup)\b/i.test(p)) {
+    return /\b(clair|blanc|light|orange|propre|minimal|scalable|digital agency)\b/i.test(p) && !/\b(sombre|dark)\b/i.test(p)
+      ? DESIGN_SYSTEMS["agency-cambased"]
+      : DESIGN_SYSTEMS["agency-bili"];
   }
 
   return DESIGN_SYSTEMS["agency-portfolio"];

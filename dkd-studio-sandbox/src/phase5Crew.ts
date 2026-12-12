@@ -41,10 +41,21 @@ export interface CrewAgentState {
   detail?: string;
 }
 
+export interface ArtDirectionContract {
+  visualDepthStyle: "glassmorphism-dark" | "editorial-hybrid" | "clean-minimal-light" | "bento-cockpit";
+  heroLayout: "full-bleed-glass-overlay" | "split-asymmetric-showcase" | "cinematic-portrait" | "bento-dashboard-header";
+  bentoLayoutPlan: string;
+  ambientLighting: string;
+  typographyRule: string;
+  chartsRequired: string[];
+  kpiHighlights: string[];
+}
+
 export interface ProjectBlueprint {
   title: string;
   planSteps: string[];
   heroImagePrompt: string;
+  secondaryImagePrompt: string;
   stockMediaQuery: string;
   stockMediaPrefix: string;
   stockMediaCount: number;
@@ -56,6 +67,7 @@ export interface ProjectBlueprint {
   uiSections: string[];
   interactiveFeatures: string[];
   storageKey: string;
+  artDirection: ArtDirectionContract;
 }
 
 export interface Phase5CrewMediaItem {
@@ -69,6 +81,7 @@ export interface Phase5CrewOutcome {
   cancelled: boolean;
   blueprint: ProjectBlueprint | null;
   heroImagePath: string | null;
+  secondaryImagePath: string | null;
   mediaImages: Phase5CrewMediaItem[];
   mockDataWritten: boolean;
   mockDataSymbols: string;
@@ -83,26 +96,26 @@ export function createInitialCrewStates(): CrewAgentState[] {
   return [
     {
       id: "architect",
-      label: "Architecte",
-      role: "Plan & contrat de données",
+      label: "Architecte & DA",
+      role: "Direction Artistique & contrat",
       status: "pending",
     },
     {
       id: "media",
       label: "Médias & Visuels",
-      role: "Photos HD & Hero Flux",
+      role: "Photos HD & 2 visuels Flux",
       status: "pending",
     },
     {
       id: "data",
       label: "Données & Types",
-      role: "src/data/mockData.ts",
+      role: "mockData.ts + KPIs/Charts",
       status: "pending",
     },
     {
       id: "assembler_qa",
-      label: "Intégrateur & QA",
-      role: "App, Build & Chromium",
+      label: "Développeur & QA",
+      role: "UI Haut de Gamme & Chromium",
       status: "pending",
     },
   ];
@@ -172,13 +185,14 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
     return {
       title: cleanTitle,
       planSteps: [
-        "Définir l'architecture culinaire et le menu interactif",
-        "Télécharger les photos gastronomiques HD et créer la bannière Hero",
-        "Structurer la carte des plats, catégories et avis dans mockData.ts",
-        "Assembler l'interface, la réservation de table et le panier commande",
-        "Compiler, tester les boutons dans Chromium et valider l'aperçu",
+        "Verrouiller la direction artistique culinaire et l'architecture du menu",
+        "Télécharger les photos gastronomiques HD et générer 2 visuels éditoriaux Flux",
+        "Structurer la carte des plats, KPIs et avis clients dans mockData.ts",
+        "Assembler le Hero éditorial, le Bento Grid signature, la réservation et le panier",
+        "Compiler, tester dans Chromium et valider le rendu visuel final",
       ],
-      heroImagePrompt: `Editorial gourmet restaurant table spread for ${cleanTitle}, warm atmospheric lighting, artisanal dishes, shallow depth of field`,
+      heroImagePrompt: `Editorial gourmet restaurant table spread for ${cleanTitle}, warm atmospheric lighting, artisanal dishes, shallow depth of field, magazine cover quality`,
+      secondaryImagePrompt: `Atmospheric chef plating fine dining dish in warm modern restaurant kitchen, shallow depth of field, editorial lighting`,
       stockMediaQuery: "gourmet restaurant dish food",
       stockMediaPrefix: "dish",
       stockMediaCount: 6,
@@ -188,11 +202,11 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
       dataItemCount: 10,
       dataFieldsHint: "id, name, category, description, price, rating, prepTime, isChefSpecial, dietaryTags, image",
       uiSections: [
-        "Barre de navigation sticky avec accès rapide carte et panier",
-        "Hero éditorial plein cadre avec photo générée et CTA réservation",
-        "Carte interactive filtrable par catégorie et recherche instantanée",
-        "Modal fiche plat détaillée + tiroir panier de commande persistant",
-        "Section ambiance, horaires et formulaire de réservation de table",
+        "Barre de navigation vitrée (.glass-surface) avec accès carte, réservation et panier",
+        "Hero éditorial asymétrique plein impact avec visuel Flux et carte verre flottante",
+        "Bento Grid asymétrique (col-span-7 + col-span-5) des spécialités du chef",
+        "Carte interactive filtrable par catégorie, recherche live, modal détail et tiroir panier",
+        "Bannière ambiance plein cadre (feature-showcase) + avis clients + réservation de table",
       ],
       interactiveFeatures: [
         "Filtre par catégorie + recherche temps réel",
@@ -200,6 +214,15 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
         "Modal réservation de table avec persistance localStorage",
       ],
       storageKey: `dkd_${storageSlug}_v1`,
+      artDirection: {
+        visualDepthStyle: "editorial-hybrid",
+        heroLayout: "split-asymmetric-showcase",
+        bentoLayoutPlan: "Grille 12 colonnes asymétrique : plat signature col-span-7 + duo découvertes col-span-5, espacements py-20 et gap-6",
+        ambientLighting: "Fond atmosphérique chaleureux avec halo radial ambre subtil et cartes bordures 1px",
+        typographyRule: "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none en Playfair Display + corps Plus Jakarta Sans",
+        chartsRequired: [],
+        kpiHighlights: ["4.9/5 Avis Clients", "18 Plats Signature", "100 % Produits Frais", "12 Ans de Savoir-Faire"],
+      },
     };
   }
 
@@ -207,13 +230,14 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
     return {
       title: cleanTitle,
       planSteps: [
-        "Concevoir l'architecture e-commerce et le parcours d'achat",
-        "Télécharger les photos produits HD et générer la bannière Hero",
-        "Générer le catalogue produits, catégories et avis dans mockData.ts",
-        "Assembler la boutique, les filtres avancés, favoris et tiroir panier",
+        "Concevoir la direction artistique boutique (style Véora/D2C) et le parcours d'achat",
+        "Télécharger les photos produits HD et générer 2 visuels éditoriaux Flux",
+        "Générer le catalogue produits, catégories, KPIs et avis dans mockData.ts",
+        "Assembler le Hero éditorial, les catégories visuelles, la grille Best Sellers et le tiroir panier",
         "Compiler, tester dans Chromium et valider l'aperçu final",
       ],
-      heroImagePrompt: `Modern flagship commercial hero banner for ${cleanTitle}, sleek product showcase, crisp studio lighting, editorial layout`,
+      heroImagePrompt: `Modern high-fashion flagship commercial hero photography for ${cleanTitle}, clean studio lighting, sculptural pastel backdrop, editorial lookbook quality`,
+      secondaryImagePrompt: `Dark moody editorial brand campaign banner for ${cleanTitle}, two stylish models or flagship products, dramatic soft studio rim light, commercial photography`,
       stockMediaQuery: "electronics fashion accessories product",
       stockMediaPrefix: "prod",
       stockMediaCount: 6,
@@ -223,18 +247,27 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
       dataItemCount: 10,
       dataFieldsHint: "id, name, category, price, originalPrice, rating, reviewsCount, badge, stock, description, image",
       uiSections: [
-        "Header e-commerce avec recherche live, favoris et compteur panier",
-        "Bannière Hero promotionnelle avec visuel éditorial et offres phares",
-        "Barre de filtres par catégorie, tri par prix/note et grille produits",
-        "Modal fiche produit détaillée + tiroir panier avec calcul total/remise",
-        "Section réassurance, avis clients vérifiés et pied de page complet",
+        "Header e-commerce épuré avec recherche live, favoris et compteur panier",
+        "Hero éditorial 2 colonnes avec titre massif, mot-clé coloré, visuel Flux et bandeau 4 garanties",
+        "Section Catégories visuelles cliquables + Grille Best Sellers 4 colonnes avec filtres/tri",
+        "Modal fiche produit (variantes/taille/quantité) + tiroir panier avec code promo",
+        "Bannière éditoriale sombre plein cadre (feature-showcase) avec 3 KPIs forts + Footer complet",
       ],
       interactiveFeatures: [
-        "Recherche instantanée, filtres catégories et tri dynamique",
+        "Recherche instantanée, filtres catégories visuels et tri dynamique",
         "Ajout au panier, gestion quantités, favoris persistants en localStorage",
         "Tunnel de validation de commande simulé avec confirmation ToastBanner",
       ],
       storageKey: `dkd_${storageSlug}_v1`,
+      artDirection: {
+        visualDepthStyle: "clean-minimal-light",
+        heroLayout: "split-asymmetric-showcase",
+        bentoLayoutPlan: "Hero split + 4 cartes catégories visuelles + grille produits 4 colonnes aérée (gap-6) + bannière sombre éditoriale 8/4",
+        ambientLighting: "Surface porcelaine lumineuse, ombres portées douces et bannière campagne contrastée avec halo subtil",
+        typographyRule: "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none avec mot-clé accent en brand-primary",
+        chartsRequired: [],
+        kpiHighlights: ["10K+ Clients Satisfaits", "500+ Pièces Exclusives", "4.9/5 Note Moyenne", "Livraison 48h"],
+      },
     };
   }
 
@@ -242,13 +275,14 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
     return {
       title: cleanTitle,
       planSteps: [
-        "Concevoir le parcours de recherche et de réservation de séjours",
-        "Télécharger les photos d'hébergements HD et créer la bannière Hero",
-        "Préparer le catalogue des lieux, équipements et tarifs dans mockData.ts",
-        "Assembler les filtres, fiches détaillées, favoris et simulateur de séjour",
+        "Verrouiller la direction artistique voyage/séjours et le parcours de réservation",
+        "Télécharger les photos d'hébergements HD et générer 2 panoramas Flux",
+        "Préparer le catalogue des lieux, équipements, KPIs et avis dans mockData.ts",
+        "Assembler le Hero immersif, le Bento destinations, les filtres et le simulateur de séjour",
         "Compiler, tester l'interactivité dans Chromium et livrer l'aperçu",
       ],
-      heroImagePrompt: `Architectural luxury boutique hotel and destination panorama for ${cleanTitle}, golden hour natural light, editorial travel photography`,
+      heroImagePrompt: `Architectural luxury boutique hotel and alpine/coastal panorama for ${cleanTitle}, golden hour natural light, editorial travel photography`,
+      secondaryImagePrompt: `Serene mountain lake landscape overlooking modern sanctuary at sunrise for ${cleanTitle}, atmospheric depth, Leica editorial travel photo`,
       stockMediaQuery: "hotel villa interior architecture travel",
       stockMediaPrefix: "stay",
       stockMediaCount: 6,
@@ -258,11 +292,11 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
       dataItemCount: 10,
       dataFieldsHint: "id, title, location, category, pricePerNight, rating, guests, amenities, description, image",
       uiSections: [
-        "Navigation avec barre de recherche destination et favoris",
-        "Hero immersif avec visuel panoramique et filtres rapides",
-        "Grille de biens/séjours avec notes, badges et favoris interactifs",
-        "Modal détail avec calculateur de nuits/voyageurs et confirmation",
-        "Section garanties, destinations populaires et pied de page",
+        "Navigation vitrée avec barre de recherche destination et favoris",
+        "Hero panoramique plein cadre avec carte recherche GlassCard flottante",
+        "Bento Grid asymétrique des destinations phares + grille filtrable avec favoris",
+        "Modal détail avec calculateur interactif de nuits/voyageurs et confirmation",
+        "Bannière éditoriale plein cadre (feature-showcase) + avis vérifiés + pied de page",
       ],
       interactiveFeatures: [
         "Filtres par type, budget max et recherche par ville",
@@ -270,21 +304,36 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
         "Notifications ToastBanner et gestion des états vides",
       ],
       storageKey: `dkd_${storageSlug}_v1`,
+      artDirection: {
+        visualDepthStyle: "editorial-hybrid",
+        heroLayout: "full-bleed-glass-overlay",
+        bentoLayoutPlan: "Hero plein cadre + Bento asymétrique (col-span-7 + col-span-5) + grille séjours 3 colonnes aérées (py-20, gap-6)",
+        ambientLighting: "Voile contrasté sur photographie panoramique + GlassCard flottante bg-white/10 backdrop-blur-md",
+        typographyRule: "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none + sous-titres contrastés",
+        chartsRequired: [],
+        kpiHighlights: ["1 200+ Séjours Vérifiés", "4.9/5 Note Voyageurs", "35+ Destinations", "Support 24/7"],
+      },
     };
   }
 
   if (isSaas) {
+    const isFinance = /(finance|banque|budget|patrimoine|wealth|tr[eé]sorerie|invest|portefeuille|d[eé]pense|cashflow)/i.test(hay);
     return {
       title: cleanTitle,
       planSteps: [
-        "Définir l'architecture du tableau de bord et des vues métier",
-        "Préparer les visuels éditoriaux et icônes de l'espace de travail",
-        "Créer les indicateurs KPI, séries graphiques et dossiers dans mockData.ts",
-        "Assembler le cockpit interactif (graphiques Recharts, filtres, CRUD)",
+        "Définir la direction artistique cockpit Glassmorphism/Bento et les vues métier",
+        "Générer les visuels éditoriaux Flux et les assets locaux HD",
+        "Créer les KPIs crédibles, séries graphiques Recharts (Area/Bar/Pie/Radar) et dossiers dans mockData.ts",
+        "Assembler le cockpit Bento Grid interactif avec graphiques Recharts, filtres, CRUD et toggle thème",
         "Compiler, vérifier dans Chromium et livrer l'aperçu",
       ],
-      heroImagePrompt: `Sleek modern workspace and minimalist architectural office ambiance for ${cleanTitle}, clean daylight, refined visual tone`,
-      stockMediaQuery: "modern office workspace technology team",
+      heroImagePrompt: isFinance
+        ? `Dramatic misty mountain summit at twilight deep oceanic teal atmosphere for ${cleanTitle}, cinematic wealth editorial landscape, serene luxury mood`
+        : `Sleek dark futuristic architectural workspace and luminous glass surfaces for ${cleanTitle}, ambient cyan glow, editorial photography`,
+      secondaryImagePrompt: isFinance
+        ? `Person standing on scenic mountain overlook facing calm alpine lake at sunrise for ${cleanTitle}, aspirational financial clarity, editorial photography`
+        : `Minimalist executive design team reviewing analytics on wide studio display for ${cleanTitle}, crisp architectural daylight`,
+      stockMediaQuery: isFinance ? "mountain landscape architecture finance" : "modern office workspace technology team",
       stockMediaPrefix: "asset",
       stockMediaCount: 4,
       preferProducts: false,
@@ -293,31 +342,45 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
       dataItemCount: 10,
       dataFieldsHint: "id, title, category, status, owner, amount, progress, updatedAt, priority, image",
       uiSections: [
-        "Sidebar/navigation multi-vues avec recherche globale et action Créer",
-        "Bandeau KPI animé (StatCard + NumberTicker) et graphique Recharts",
-        "Tableau/grille filtrable par statut, priorité et recherche temps réel",
-        "Modal de création/édition complète avec persistance localStorage",
-        "Panneau détail latéral (Drawer) et journal d'activité récent",
+        "Topbar / App Shell vitré avec navigation multi-vues, sélecteur de période et action + Nouveau",
+        "Bento Grid asymétrique (col-span-4 / col-span-5 / col-span-3) avec GlassCard + AmbientGlow",
+        "Suite de graphiques Recharts réactifs (AreaChart dégradé, BarChart mensuel, PieChart donut ou RadarChart)",
+        "Tableau métier filtrable/triable avec chiffres tabular-nums, création/édition Modal et Drawer détail",
+        "Persistance localStorage complète + notifications ToastBanner sur chaque action",
       ],
       interactiveFeatures: [
-        "Navigation par onglets/vues + filtres multi-critères",
+        "Sélecteur de période (7j / 30j / 12 mois) recalculant KPIs et graphiques Recharts en direct",
         "Création, modification de statut et suppression persistées en localStorage",
-        "Graphiques Recharts réactifs + ToastBanner sur chaque action",
+        "Bento Grid interactif avec GlassCard, filtres multi-critères et ToastBanner",
       ],
       storageKey: `dkd_${storageSlug}_v1`,
+      artDirection: {
+        visualDepthStyle: isFinance ? "bento-cockpit" : "glassmorphism-dark",
+        heroLayout: isFinance ? "bento-dashboard-header" : "full-bleed-glass-overlay",
+        bentoLayoutPlan: "Bento Grid 12 colonnes asymétrique : Ligne 1 (col-span-4 solde+objectifs | col-span-5 BarChart flux | col-span-3 RadarChart/KPIs) + Ligne 2 (col-span-7 AreaChart + table | col-span-5 PieChart donut), gap-6 et p-6/p-8",
+        ambientLighting: "Halos radiaux subtils <AmbientGlow /> (blur-3xl opacity-20) + cartes GlassCard bg-white/10 backdrop-blur-md border border-white/15",
+        typographyRule: "Titres massifs tracking-tight leading-none + chiffres KPI en font-mono tabular-nums + sous-titres atténués",
+        chartsRequired: [
+          "AreaChart (courbe dégradée évolution mensuelle avec Tooltip personnalisé)",
+          "BarChart (flux/revenus par mois avec barres arrondies et mois actif mis en valeur)",
+          "PieChart (donut répartition par catégorie avec légende chiffrée) ou RadarChart (structure 5 axes)",
+        ],
+        kpiHighlights: ["$482,230 Volume Total", "+12.4 % Croissance", "93 % Objectifs Atteints", "4.9/5 Score Qualité"],
+      },
     };
   }
 
   return {
     title: cleanTitle,
     planSteps: [
-      "Structurer l'architecture, la navigation et les sections clés",
-      "Télécharger les visuels HD locaux et générer la bannière Hero",
-      "Rédiger les données réalistes en français dans src/data/mockData.ts",
-      "Assembler l'application React interactive et responsive",
-      "Compiler, vérifier dans Chromium et valider l'aperçu",
+      "Verrouiller la direction artistique studio (profondeur, Bento Grid, typographie massive)",
+      "Télécharger les visuels HD locaux et générer 2 visuels éditoriaux Flux",
+      "Rédiger les données crédibles, KPIs, réalisations et témoignages dans src/data/mockData.ts",
+      "Assembler le Hero cinématique, le Bento Grid asymétrique et les interactions complètes",
+      "Compiler, vérifier dans Chromium et valider l'aperçu final",
     ],
-    heroImagePrompt: `High-craft modern editorial hero photograph representing ${cleanTitle}, clean composition, crisp natural lighting, no text`,
+    heroImagePrompt: `Cinematic high-craft digital agency editorial hero visual for ${cleanTitle}, warm atmospheric studio rim lighting, sleek modern composition, no text`,
+    secondaryImagePrompt: `Creative design team collaborating in architectural glass studio with warm ambient lighting for ${cleanTitle}, editorial photography`,
     stockMediaQuery: "modern workspace design lifestyle",
     stockMediaPrefix: "media",
     stockMediaCount: 5,
@@ -327,18 +390,27 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
     dataItemCount: 9,
     dataFieldsHint: "id, title, category, summary, highlight, metric, tag, image",
     uiSections: [
-      "Navigation responsive avec recherche et action principale",
-      "Section Hero éditoriale avec image sur mesure et indicateurs clés",
-      "Grille principale interactive filtrable par catégorie",
-      "Modal de détail complet et formulaire/action interactive persistante",
-      "Section témoignages / FAQ en accordéon et pied de page soigné",
+      "Navigation vitrée (.glass-surface) minimaliste avec liens fluides et CTA principal",
+      "Hero cinématique asymétrique avec titre massif, visuel Flux HD et cartes KPI GlassCard flottantes",
+      "Ruban de confiance (Marquee) + Bento Grid asymétrique (col-span-5 + col-span-7) des réalisations/offres",
+      "Modal étude de cas détaillée + section Tarifs/Devis interactive persistée en localStorage",
+      "Bannière CTA plein impact + bandeau 4 KPIs crédibles + FAQ Accordion et Footer complet",
     ],
     interactiveFeatures: [
       "Recherche live + filtres par catégorie avec EmptyState",
-      "Favoris / sélection et soumission interactive persistée en localStorage",
+      "Études de cas en Modal + formulaire devis/contact persisté en localStorage",
       "Retours immédiats via ToastBanner sans aucun bouton mort",
     ],
     storageKey: `dkd_${storageSlug}_v1`,
+    artDirection: {
+      visualDepthStyle: "glassmorphism-dark",
+      heroLayout: "cinematic-portrait",
+      bentoLayoutPlan: "Bento Grid 12 colonnes asymétrique : photo verticale col-span-5 + récit et 2 cartes métriques contrastées col-span-7 (jamais 3 colonnes identiques), py-20 et gap-6",
+      ambientLighting: "Halos radiaux <AmbientGlow /> (blur-3xl opacity-20) + GlassCard bg-white/10 backdrop-blur-md border border-white/15",
+      typographyRule: "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none + fort contraste sous-titres",
+      chartsRequired: [],
+      kpiHighlights: ["500+ Projets Livrés", "98 % Rétention Client", "4.9/5 Note Moyenne", "8+ Ans d'Expertise"],
+    },
   };
 }
 
@@ -387,10 +459,21 @@ export function parseBlueprintFromLlmText(
   const mediaCount = Math.max(4, Math.min(6, Math.round(Number(parsed.stockMediaCount) || fb.stockMediaCount)));
   const itemCount = Math.max(8, Math.min(12, Math.round(Number(parsed.dataItemCount) || fb.dataItemCount)));
 
+  const rawAd = parsed.artDirection && typeof parsed.artDirection === "object" ? parsed.artDirection : {};
+  const allowedDepth = new Set(["glassmorphism-dark", "editorial-hybrid", "clean-minimal-light", "bento-cockpit"]);
+  const allowedHero = new Set(["full-bleed-glass-overlay", "split-asymmetric-showcase", "cinematic-portrait", "bento-dashboard-header"]);
+  const rawCharts = Array.isArray(rawAd.chartsRequired)
+    ? rawAd.chartsRequired.map((c: any) => String(c || "").trim()).filter(Boolean).slice(0, 5)
+    : [];
+  const rawKpis = Array.isArray(rawAd.kpiHighlights)
+    ? rawAd.kpiHighlights.map((k: any) => String(k || "").trim()).filter(Boolean).slice(0, 6)
+    : [];
+
   return {
     title: String(parsed.title || "").trim().slice(0, 72) || fb.title,
     planSteps: rawSteps.length >= 3 ? rawSteps : fb.planSteps,
     heroImagePrompt: String(parsed.heroImagePrompt || "").trim().slice(0, 360) || fb.heroImagePrompt,
+    secondaryImagePrompt: String(parsed.secondaryImagePrompt || "").trim().slice(0, 360) || fb.secondaryImagePrompt,
     stockMediaQuery: String(parsed.stockMediaQuery || "").trim().slice(0, 90) || fb.stockMediaQuery,
     stockMediaPrefix: sanitizeSlugPrefix(parsed.stockMediaPrefix, fb.stockMediaPrefix),
     stockMediaCount: mediaCount,
@@ -403,6 +486,19 @@ export function parseBlueprintFromLlmText(
     uiSections: rawSections.length >= 3 ? rawSections : fb.uiSections,
     interactiveFeatures: rawFeatures.length >= 2 ? rawFeatures : fb.interactiveFeatures,
     storageKey: sanitizeSlugPrefix(parsed.storageKey, fb.storageKey).replace(/-/g, "_"),
+    artDirection: {
+      visualDepthStyle: allowedDepth.has(String(rawAd.visualDepthStyle || ""))
+        ? (rawAd.visualDepthStyle as ArtDirectionContract["visualDepthStyle"])
+        : fb.artDirection.visualDepthStyle,
+      heroLayout: allowedHero.has(String(rawAd.heroLayout || ""))
+        ? (rawAd.heroLayout as ArtDirectionContract["heroLayout"])
+        : fb.artDirection.heroLayout,
+      bentoLayoutPlan: String(rawAd.bentoLayoutPlan || "").trim().slice(0, 260) || fb.artDirection.bentoLayoutPlan,
+      ambientLighting: String(rawAd.ambientLighting || "").trim().slice(0, 220) || fb.artDirection.ambientLighting,
+      typographyRule: String(rawAd.typographyRule || "").trim().slice(0, 220) || fb.artDirection.typographyRule,
+      chartsRequired: rawCharts.length > 0 ? rawCharts : fb.artDirection.chartsRequired,
+      kpiHighlights: rawKpis.length >= 2 ? rawKpis : fb.artDirection.kpiHighlights,
+    },
   };
 }
 
@@ -444,18 +540,21 @@ export function reconcileMockDataMediaPaths(params: {
   code: string;
   predictedPrefix: string;
   actualHeroPath: string | null;
+  actualSecondaryPath?: string | null;
   actualMediaPaths: string[];
 }): string {
-  const { code, predictedPrefix, actualHeroPath, actualMediaPaths } = params;
+  const { code, predictedPrefix, actualHeroPath, actualSecondaryPath = null, actualMediaPaths } = params;
   const safePrefix = sanitizeSlugPrefix(predictedPrefix, "item").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const fallbackImg = actualMediaPaths[0] || actualHeroPath || "";
+  const fallbackImg = actualMediaPaths[0] || actualHeroPath || actualSecondaryPath || "";
   if (!fallbackImg) return code;
 
   let out = code;
 
-  // 1. Réconcilier la bannière Hero
+  // 1. Réconcilier la bannière Hero et le visuel éditorial secondaire
   const resolvedHero = actualHeroPath || actualMediaPaths[0] || fallbackImg;
+  const resolvedSecondary = actualSecondaryPath || actualMediaPaths[1] || resolvedHero;
   out = out.replace(/\.\/images\/hero-main\.(?:jpg|jpeg|png|webp)/gi, resolvedHero);
+  out = out.replace(/\.\/images\/feature-showcase\.(?:jpg|jpeg|png|webp)/gi, resolvedSecondary);
 
   // 2. Réconcilier tous les chemins `./images/<prefix>-<N>.(jpg|png|webp)`
   if (actualMediaPaths.length > 0) {
@@ -466,7 +565,7 @@ export function reconcileMockDataMediaPaths(params: {
     });
 
     // 3. Remplacer toute autre référence `./images/<inexistant>.ext` vers une vraie image locale
-    const validSet = new Set([resolvedHero, ...actualMediaPaths]);
+    const validSet = new Set([resolvedHero, resolvedSecondary, ...actualMediaPaths]);
     out = out.replace(/\.\/images\/[a-z0-9._-]+\.(?:jpg|jpeg|png|webp)/gi, (found) => {
       if (validSet.has(found)) return found;
       return actualMediaPaths[0];
@@ -483,24 +582,34 @@ export function reconcileMockDataMediaPaths(params: {
 export function formatCrewHandoffContext(outcome: Phase5CrewOutcome): string {
   if (!outcome.activated || !outcome.blueprint) return "";
   const bp = outcome.blueprint;
+  const ad = bp.artDirection;
   const lines: string[] = [
-    "## PASSATION MULTI-AGENTS (PHASE 5 — DÉJÀ PRÊT SUR DISQUE)",
-    "Les 3 agents spécialisés en amont ont DÉJÀ exécuté en parallèle la planification, les médias et les données :",
-    `- **Agent 1 (Architecte)** : Plan validé (« ${bp.title} »). NE rappelle PAS \`set_plan\`.`,
+    "## PASSATION MULTI-AGENTS (ARCHITECTURE EN 2 ÉTAPES — DIRECTION ARTISTIQUE VERROUILLÉE)",
+    "L'Agent Architecte / Directeur Artistique, l'Agent Médias et l'Agent Données ont DÉJÀ préparé le socle sur disque :",
+    `- **Agent 1 (Architecte & Directeur Artistique)** : Plan validé (« ${bp.title} »). NE rappelle PAS \`set_plan\`.`,
+    `  * **Style de profondeur imposé** : \`${ad.visualDepthStyle}\` · Layout Hero : \`${ad.heroLayout}\``,
+    `  * **Plan Bento Grid (Asymétrie obligatoire)** : ${ad.bentoLayoutPlan}`,
+    `  * **Lumière & Profondeur** : ${ad.ambientLighting}`,
+    `  * **Typographie** : ${ad.typographyRule}`,
+    `  * **KPIs crédibles à mettre en scène** : ${ad.kpiHighlights.join(" · ")}`,
+    ...(ad.chartsRequired.length > 0
+      ? [`  * **Graphiques \`Recharts\` OBLIGATOIRES** : ${ad.chartsRequired.join(" | ")}`]
+      : []),
   ];
 
-  if (outcome.heroImagePath || outcome.mediaImages.length > 0) {
+  if (outcome.heroImagePath || outcome.secondaryImagePath || outcome.mediaImages.length > 0) {
     const mediaList = outcome.mediaImages.map((m) => `\`${m.src}\``).join(", ");
     lines.push(
       `- **Agent 2 (Médias & Visuels)** : Visuels HD DÉJÀ téléchargés dans \`public/images/\` (NE rappelle PAS \`search_media\` ni \`generate_image\`) :` +
         (outcome.heroImagePath ? `\n  * Bannière Hero : \`${outcome.heroImagePath}\`` : "") +
+        (outcome.secondaryImagePath ? `\n  * Visuel Éditorial / Section Mise en Avant : \`${outcome.secondaryImagePath}\`` : "") +
         (mediaList ? `\n  * Photos locales vérifiées : ${mediaList}` : "")
     );
   }
 
   if (outcome.mockDataWritten) {
     lines.push(
-      `- **Agent 3 (Données & Types)** : \`src/data/mockData.ts\` est DÉJÀ écrit sur disque avec des données réalistes en français et les chemins \`./images/...\` réels. NE le réécris PAS sauf ajustement mineur.\n` +
+      `- **Agent 3 (Données & Types)** : \`src/data/mockData.ts\` est DÉJÀ écrit sur disque avec des données réalistes en français, KPIs, séries graphiques et chemins \`./images/...\` réels. NE le réécris PAS sauf ajustement mineur.\n` +
         (outcome.mockDataSymbols
           ? `  Exports exacts disponibles dans \`@/data/mockData\` :\n\`\`\`ts\n${outcome.mockDataSymbols}\n\`\`\``
           : `  Importe directement depuis \`@/data/mockData\` (entité \`${bp.dataEntityName}\`, liste \`${bp.dataExportName}\`).`)
@@ -508,11 +617,11 @@ export function formatCrewHandoffContext(outcome: Phase5CrewOutcome): string {
   }
 
   lines.push(
-    `- **Contrat UI à assembler par toi (Agent 4 — Intégrateur & QA)** :`,
+    `- **Contrat UI à assembler par toi (Agent 4 — Développeur Senior & QA)** :`,
     `  * Sections attendues : ${bp.uiSections.join(" · ")}`,
     `  * Interactivité obligatoire : ${bp.interactiveFeatures.join(" · ")}`,
     `  * Clé \`localStorage\` conseillée : \`${bp.storageKey}\` (toujours dans \`try/catch\`)`,
-    `- **Ta mission immédiate** : écris directement les composants métier utiles + \`src/App.tsx\` 100 % complet (en lot parallèle si plusieurs fichiers), puis lance \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\` et \`finish()\`.`
+    `- **Ta mission immédiate** : respecte CHAQUE règle de Direction Artistique ci-dessus (verre \`<GlassCard />\`, halos \`<AmbientGlow />\`, Bento Grid asymétrique, typographie massive, vrais graphiques \`Recharts\` si demandés, toutes les images locales affichées en \`object-cover\`). Écris les composants métier + \`src/App.tsx\` 100 % complet, puis lance \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\` et \`finish()\`.`
   );
 
   return lines.join("\n");
@@ -575,6 +684,7 @@ export async function runPhase5SpecializedCrew(params: {
     cancelled: false,
     blueprint: null,
     heroImagePath: null,
+    secondaryImagePath: null,
     mediaImages: [],
     mockDataWritten: false,
     mockDataSymbols: "",
@@ -628,7 +738,7 @@ export async function runPhase5SpecializedCrew(params: {
         {
           role: "system",
           content:
-            "Tu es l'Agent Architecte de DKD Studio. Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON) décrivant le contrat d'une application React/TypeScript/Tailwind complète en français.",
+            "Tu es l'Agent Architecte & Directeur Artistique Senior de DKD Studio (niveau Dribbble/Figma/v0/Lovable). Avant la moindre ligne de code, tu conçois une Direction Artistique audacieuse (profondeur Glassmorphism, halos lumineux, Bento Grid asymétrique, typographie massive, graphiques Recharts, KPIs crédibles et 2 prompts visuels Flux). Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON).",
         },
         {
           role: "user",
@@ -640,7 +750,8 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
 {
   "title": "Titre concis en français (max 60 car.)",
   "planSteps": ["Étape 1 en français", "Étape 2", "Étape 3", "Étape 4", "Étape 5"],
-  "heroImagePrompt": "Concise English editorial photography prompt for hero banner, no text",
+  "heroImagePrompt": "Concise English editorial/commercial photography prompt for hero banner, studio lighting, atmospheric depth, no text",
+  "secondaryImagePrompt": "Concise English editorial visual prompt for secondary showcase banner or lifestyle section, no text",
   "stockMediaQuery": "2 to 4 simple English keywords for stock photos",
   "stockMediaPrefix": "short-slug-prefix",
   "stockMediaCount": 6,
@@ -651,7 +762,16 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
   "dataFieldsHint": "id, name, category, description, price, rating, badge, image, ...",
   "uiSections": ["Section 1", "Section 2", "Section 3", "Section 4", "Section 5"],
   "interactiveFeatures": ["Fonctionnalité interactive 1", "Fonctionnalité 2", "Fonctionnalité 3"],
-  "storageKey": "dkd_app_state_v1"
+  "storageKey": "dkd_app_state_v1",
+  "artDirection": {
+    "visualDepthStyle": "glassmorphism-dark | editorial-hybrid | clean-minimal-light | bento-cockpit",
+    "heroLayout": "full-bleed-glass-overlay | split-asymmetric-showcase | cinematic-portrait | bento-dashboard-header",
+    "bentoLayoutPlan": "Description précise d'une grille asymétrique col-span-2/row-span-2 ou 7/5 (jamais 3 colonnes identiques)",
+    "ambientLighting": "Halos radiaux blur-3xl opacity-20 + GlassCard backdrop-blur-md border-white/15",
+    "typographyRule": "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none + fort contraste sous-titres",
+    "chartsRequired": ["AreaChart ...", "BarChart ..."],
+    "kpiHighlights": ["$482,230 ...", "+12.4 % ...", "4.9/5 ...", "1 200+ ..."]
+  }
 }`,
         },
       ],
@@ -712,17 +832,21 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
     (_, i) => `./images/${blueprint.stockMediaPrefix}-${i + 1}.jpg`
   );
 
-  // --- Tâche Parallèle A : Agent 2 (Médias & Visuels) ---
+  // --- Tâche Parallèle A : Agent 2 (Médias & Visuels : Stock HD + 2 Visuels Flux en parallèle) ---
   const runMediaAgent = async (): Promise<{
     heroImagePath: string | null;
+    secondaryImagePath: string | null;
     mediaImages: Phase5CrewMediaItem[];
   }> => {
     let heroImagePath: string | null = null;
+    let secondaryImagePath: string | null = null;
     const mediaImages: Phase5CrewMediaItem[] = [];
     let stockCount = 0;
     let genCount = 0;
 
-    const [stockAssets, heroGen] = await Promise.all([
+    const emptyGen = Promise.resolve({ ok: false, base64: "", ext: "jpg" as const });
+
+    const [stockAssets, heroGen, secondaryGen] = await Promise.all([
       fetchStockMediaAssets({
         query: blueprint.stockMediaQuery,
         count: blueprint.stockMediaCount,
@@ -734,7 +858,14 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
             base64: "",
             ext: "jpg" as const,
           }))
-        : Promise.resolve({ ok: false, base64: "", ext: "jpg" as const }),
+        : emptyGen,
+      env.AI && blueprint.secondaryImagePrompt
+        ? generateWorkspaceImageBase64(env, blueprint.secondaryImagePrompt).catch(() => ({
+            ok: false,
+            base64: "",
+            ext: "jpg" as const,
+          }))
+        : emptyGen,
     ]);
 
     // Écriture des photos stock HD sur disque Linux
@@ -766,12 +897,27 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
       }
     }
 
+    // Écriture du visuel éditorial secondaire Flux sur disque Linux
+    if (secondaryGen.ok && secondaryGen.base64) {
+      const secFile = `public/images/feature-showcase.${secondaryGen.ext}`;
+      try {
+        await stub.writeBinaryFile(secFile, secondaryGen.base64, projectId);
+        genCount++;
+        secondaryImagePath = `./images/feature-showcase.${secondaryGen.ext}`;
+      } catch {
+        // ignore secondary write failure
+      }
+    }
+
     if (!heroImagePath && mediaImages.length > 0) {
       heroImagePath = mediaImages[0].src;
     }
+    if (!secondaryImagePath) {
+      secondaryImagePath = mediaImages[1]?.src || heroImagePath;
+    }
 
     onMediaCountDelta(stockCount, genCount);
-    const totalSaved = mediaImages.length + (genCount > 0 ? 1 : 0);
+    const totalSaved = mediaImages.length + genCount;
     updateCrew(
       "media",
       totalSaved > 0 ? "done" : "skipped",
@@ -783,11 +929,11 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
       ok: true,
       summary:
         totalSaved > 0
-          ? `${mediaImages.length} photo(s) HD${genCount > 0 ? " + Hero Flux" : ""} prêt(s)`
+          ? `${mediaImages.length} photo(s) HD${genCount > 0 ? ` + ${genCount} visuel(s) Flux` : ""} prêt(s)`
           : "Aucun média externe téléchargé",
     });
 
-    return { heroImagePath, mediaImages };
+    return { heroImagePath, secondaryImagePath, mediaImages };
   };
 
   // --- Tâche Parallèle B : Agent 3 (Données & Types `src/data/mockData.ts`) ---
@@ -820,11 +966,20 @@ Demande : "${prompt}"
 CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
 - Interface principale : \`export interface ${blueprint.dataEntityName}\` avec des champs plats et simples incluant : ${blueprint.dataFieldsHint}
 - Constante principale exportée : \`export const ${blueprint.dataExportName}: ${blueprint.dataEntityName}[]\` contenant **${blueprint.dataItemCount} éléments réalistes et variés en français**
-- Ajoute aussi les tableaux/constantes utiles pour l'UI : \`export const CATEGORIES: string[]\`, \`export const HERO_DATA = { ... }\` (avec \`image: "./images/hero-main.jpg"\`), et des KPIs/témoignages/FAQ pertinents si adaptés au domaine.
+- Exporte AUSSI :
+  1. \`export const CATEGORIES: string[]\`
+  2. \`export const HERO_DATA = { ... }\` (avec \`image: "./images/hero-main.jpg"\` et \`secondaryImage: "./images/feature-showcase.jpg"\`)
+  3. \`export const KPI_METRICS\` (4 KPIs chiffrés crédibles inspirés de : ${blueprint.artDirection.kpiHighlights.join(" · ")})
+  4. \`export const TESTIMONIALS\` (3 témoignages réalistes avec nom complet, rôle, entreprise et résultat chiffré)${
+    blueprint.artDirection.chartsRequired.length > 0
+      ? `\n  5. \`export const CHART_SERIES\` (12 mois réalistes \`{ month, inflow, outflow, value, target }\` prêts pour Recharts AreaChart/BarChart) et \`export const CATEGORY_BREAKDOWN\` (5–6 postes \`{ name, value, percent, color }\` prêts pour Recharts PieChart/RadarChart)`
+      : ""
+  }
 - Utilise EXCLUSIVEMENT ces chemins d'images locaux (répartis sur les ${blueprint.dataItemCount} éléments) :
   - Bannière Hero : \`./images/hero-main.jpg\`
+  - Visuel Éditorial / Mise en avant : \`./images/feature-showcase.jpg\`
   - Éléments : ${predictedMediaPaths.map((p) => `\`${p}\``).join(", ")}
-- N'utilise JAMAIS d'URL externes (unsplash, placeholder, etc.), JAMAIS d'icône JSX dans un fichier \`.ts\`, et garde TypeScript 100 % valide.
+- N'utilise JAMAIS d'URL externes (unsplash, placeholder, etc.), JAMAIS de Lorem Ipsum, JAMAIS d'icône JSX dans un fichier \`.ts\`, et garde TypeScript 100 % valide.
 
 Écris maintenant le fichier \`src/data/mockData.ts\` complet.`,
           },
@@ -854,6 +1009,7 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
       code: dataRes.code,
       predictedPrefix: blueprint.stockMediaPrefix,
       actualHeroPath: mediaRes.heroImagePath,
+      actualSecondaryPath: mediaRes.secondaryImagePath,
       actualMediaPaths,
     });
     const cleanCode = autoFixTypeScriptImports("src/data/mockData.ts", reconciled);
@@ -901,6 +1057,7 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
     cancelled: false,
     blueprint,
     heroImagePath: mediaRes.heroImagePath,
+    secondaryImagePath: mediaRes.secondaryImagePath,
     mediaImages: mediaRes.mediaImages,
     mockDataWritten,
     mockDataSymbols,

@@ -72,18 +72,27 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
   }
   h1, h2, h3, .font-display {
     font-family: var(--font-display), "Space Grotesk", system-ui, sans-serif;
+    text-wrap: balance;
   }
 }
 
 .bg-atmosphere {
   background-image:
-    radial-gradient(at 14% 8%, color-mix(in srgb, var(--brand-primary) 16%, transparent) 0px, transparent 52%),
-    radial-gradient(at 88% 16%, color-mix(in srgb, var(--brand-accent) 14%, transparent) 0px, transparent 48%);
+    radial-gradient(at 14% 8%, color-mix(in srgb, var(--brand-primary) 18%, transparent) 0px, transparent 52%),
+    radial-gradient(at 88% 16%, color-mix(in srgb, var(--brand-accent) 16%, transparent) 0px, transparent 48%);
 }
 
 .glass-surface {
-  background-color: color-mix(in srgb, var(--brand-surface) 82%, transparent);
-  backdrop-filter: blur(14px);
+  background-color: color-mix(in srgb, var(--brand-surface) 78%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.glass-card {
+  background-color: color-mix(in srgb, var(--brand-surface) 64%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--brand-ink) 12%, transparent);
 }
 
 @keyframes dkd-marquee {
@@ -121,7 +130,7 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
 export const PREINSTALLED_COMPONENTS_CATALOG = `### COMPOSANTS UI & MAGIC PRÉ-INSTALLÉS — IMPORT UNIQUE : \`from "@/components/ui"\`
 Importe TOUJOURS depuis \`"@/components/ui"\` (jamais \`./ui/...\` ni \`../ui/...\`) :
 - **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[] | string[]\`), \`Tabs\` (\`value?\`, \`defaultValue?\`, \`onValueChange?\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title?\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title?\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id?,question,answer}[]\`), \`useToastState()\` (\`const toast = useToastState(); toast.show("Message", "success")\`), \`ToastBanner\` (\`<ToastBanner />\`), \`EmptyState\` (\`icon?\`, \`title?\`, \`description?\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label?\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
-- **Magic UI & Animations** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title?\`, \`description?\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`, \`children?\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
+- **Magic UI & Profondeur** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title?\`, \`description?\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`GlassCard\` (\`variant?: "auto"|"dark-overlay"|"light-overlay"\`), \`AmbientGlow\` (\`position?: "top-left"|"top-right"|"center"|"bottom"\`, \`color?: "primary"|"accent"\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`, \`children?\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
 
 export function getGoldenReactTemplateFiles(projectName: string): Record<string, string> {
   const safeTitle = String(projectName || "DKD Studio App").replace(/[<>"]/g, "").slice(0, 60);
@@ -1701,6 +1710,50 @@ export const GradientText: React.FC<React.HTMLAttributes<HTMLSpanElement> & { ch
     {children}
   </span>
 );
+
+export const GlassCard: React.FC<
+  React.HTMLAttributes<HTMLDivElement> & {
+    variant?: "auto" | "dark-overlay" | "light-overlay";
+    children?: React.ReactNode;
+  }
+> = ({ variant = "auto", className, children, ...props }) => {
+  const variantCls =
+    variant === "dark-overlay"
+      ? "bg-white/10 backdrop-blur-md border border-white/15 text-white shadow-2xl shadow-black/25"
+      : variant === "light-overlay"
+        ? "bg-white/80 backdrop-blur-md border border-black/10 text-slate-900 shadow-xl shadow-black/5"
+        : "glass-card text-brand-ink shadow-xl shadow-brand-primary/5";
+  return (
+    <div className={cn("relative overflow-hidden rounded-2xl p-6 transition-all duration-300", variantCls, className)} {...props}>
+      {children}
+    </div>
+  );
+};
+
+export const AmbientGlow: React.FC<{
+  position?: "top-left" | "top-right" | "center" | "bottom";
+  color?: "primary" | "accent";
+  className?: string;
+}> = ({ position = "top-right", color = "primary", className }) => {
+  const posCls =
+    position === "top-left"
+      ? "-top-24 -left-24"
+      : position === "bottom"
+        ? "-bottom-28 left-1/2 -translate-x-1/2"
+        : position === "center"
+          ? "top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
+          : "-top-24 -right-24";
+  const colorVar = color === "accent" ? "var(--brand-accent)" : "var(--brand-primary)";
+  return (
+    <div
+      aria-hidden="true"
+      className={cn("pointer-events-none absolute w-[420px] h-[420px] rounded-full blur-3xl opacity-20", posCls, className)}
+      style={{
+        background: \`radial-gradient(circle, \${colorVar} 0%, transparent 70%)\`,
+      }}
+    />
+  );
+};
 `,
 
     // 14. MotionPrimitives (reduced-motion safe)
@@ -1825,6 +1878,8 @@ export {
   Marquee,
   NumberTicker,
   GradientText,
+  GlassCard,
+  AmbientGlow,
 } from "./MagicEffects";
 export { FadeInSection, StaggerGrid, StaggerItem, HoverLiftCard } from "./MotionPrimitives";
 export { Skeleton } from "./Skeleton";
