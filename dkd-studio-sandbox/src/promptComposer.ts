@@ -214,8 +214,9 @@ ${PREINSTALLED_COMPONENTS_CATALOG}
 
 ${pipelineSection}
 
-## 3. RÈGLE CHAT
-Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en français concis.`;
+## 3. EXÉCUTION PARALLÈLE & RÈGLE CHAT
+- **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour pour diviser le temps de création par 2 (garde \`edit_file\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
+- Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en français concis.`;
 
   const modeDirective =
     mode === "fix"

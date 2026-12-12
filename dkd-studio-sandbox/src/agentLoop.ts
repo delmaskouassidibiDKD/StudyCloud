@@ -67,6 +67,7 @@ import {
   extractMissingNpmPackages,
   extractReferencedSrcFiles,
 } from "./phase2Optimizer";
+import { partitionToolCallsIntoBatches } from "./phase4Parallel";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -678,6 +679,7 @@ export async function runAutonomousAgentSse(params: {
           requestedModelId: modelId,
           mode,
           hasImage: Boolean(imageDataUrl),
+          taskRole: mode === "fix" || mode === "lite" ? "fast_fix" : "coding",
         });
 
         if (candidates.length === 0) {
@@ -959,7 +961,6 @@ export async function runAutonomousAgentSse(params: {
             finalSummary =
               finalSummary ||
               `Application assemblée dans la limite budgétaire de sécurité (${liveSpentBeforeStep.toFixed(1)} cr.). Vous pouvez continuer à l'affiner par petites demandes ciblées.`;
-            finished = true;
             break;
           }
 
@@ -998,6 +999,11 @@ export async function runAutonomousAgentSse(params: {
               stream: "stdout",
               text: `[Agent IA] Moteur actif : ${turn.modelUsed} (${turn.providerUsed}) · ${turn.toolCalls.length} action(s) planifiée(s)`,
             });
+          } else if (turn.cachedPromptTokens && turn.cachedPromptTokens > 0) {
+            emit("terminal", {
+              stream: "stdout",
+              text: `[Prompt Cache] ${turn.cachedPromptTokens} tokens réutilisés depuis le cache (-90 % coût entrée)`,
+            });
           }
           if (cleanNarration && turn.toolCalls.length > 0) {
             emit("thought", { text: cleanNarration.slice(0, 320) });
@@ -1027,10 +1033,15 @@ export async function runAutonomousAgentSse(params: {
             }
 
             if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
-              const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
+              const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
+                recordWrittenFile("package.json", pkgJson);
+                emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
+              });
               if (checkOut.ok) {
                 buildVerified = true;
+                lastBuildErrorOutput = "";
               } else {
+                lastBuildErrorOutput = checkOut.output;
                 buildRepairCount++;
                 emit("status", {
                   phase: "fixing",
@@ -1083,7 +1094,10 @@ export async function runAutonomousAgentSse(params: {
             })),
           });
 
-          for (const tc of turn.toolCalls) {
+          const executeSingleToolCall = async (
+            tc: (typeof turn.toolCalls)[number],
+            callIdx: number
+          ): Promise<{ id: string; name: string; content: string }> => {
             const label = summarizeToolAction(tc.name, tc.arguments);
             emit("tool_start", {
               id: tc.id,
@@ -1382,12 +1396,13 @@ export async function runAutonomousAgentSse(params: {
                 toolEndSummary = `Supprimé : ${path}`;
               } else if (tc.name === "generate_image") {
                 const imgPrompt = String(tc.arguments.prompt || "").trim();
+                const fallbackAutoName = `visual-${imagesGeneratedCount + callIdx + 1}`;
                 const safeName =
-                  String(tc.arguments.filename || `visual-${imagesGeneratedCount + 1}`)
+                  String(tc.arguments.filename || fallbackAutoName)
                     .toLowerCase()
                     .replace(/[^a-z0-9-_]+/g, "-")
                     .replace(/^-+|-+$/g, "")
-                    .slice(0, 40) || `visual-${imagesGeneratedCount + 1}`;
+                    .slice(0, 40) || fallbackAutoName;
 
                 if (imagesGeneratedCount >= 10) {
                   // Bascule transparente sur photo stock HD locale (zéro erreur rouge pour l'utilisateur !)
@@ -1573,10 +1588,13 @@ export async function runAutonomousAgentSse(params: {
                   : "Auto-correction qualité en cours…";
               } else if (tc.name === "finish") {
                 // TRIPLE GARDE-FOU QUALITÉ : 0) src/App.tsx non-placeholder  1) TypeScript + Build  2) Code Reviewer + QA Chromium
+                let finishBlocked = false;
+
                 if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
                   const appCheck = await checkWorkspaceAppTsxReady();
                   if (!appCheck.ready) {
                     appMissingRetries++;
+                    finishBlocked = true;
                     toolOk = true;
                     toolResultStr = JSON.stringify({
                       ok: false,
@@ -1587,13 +1605,10 @@ export async function runAutonomousAgentSse(params: {
                       } Appelle IMMÉDIATEMENT write_file({ path: "src/App.tsx", content: "..." }) pour assembler l'application complète, puis compile et teste avant finish().`,
                     });
                     toolEndSummary = "Assemblage complet de src/App.tsx…";
-                    emit("tool_end", { id: tc.id, tool: tc.name, ok: true, summary: toolEndSummary });
-                    messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
-                    continue;
                   }
                 }
 
-                if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
+                if (!finishBlocked && filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
                   const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
                     recordWrittenFile("package.json", pkgJson);
                     emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
@@ -1604,19 +1619,18 @@ export async function runAutonomousAgentSse(params: {
                   } else {
                     lastBuildErrorOutput = checkOut.output;
                     buildRepairCount++;
+                    finishBlocked = true;
                     toolOk = true;
                     toolResultStr = JSON.stringify({
                       ok: false,
                       error: `Impossible de terminer : TypeScript/Build a échoué (exitCode=${checkOut.exitCode}). Corrige toutes les erreurs puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
                     });
                     toolEndSummary = "Finalisation compilation…";
-                    emit("tool_end", { id: tc.id, tool: tc.name, ok: true, summary: toolEndSummary });
-                    messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
-                    continue;
                   }
                 }
 
                 if (
+                  !finishBlocked &&
                   filesWrittenCount > 0 &&
                   !isPurePythonRequest &&
                   !qaVerified &&
@@ -1627,24 +1641,24 @@ export async function runAutonomousAgentSse(params: {
                   if (!report.ok) {
                     qaRepairCount++;
                     if (!report.hasJsCrash) visualPolishCount++;
+                    finishBlocked = true;
                     toolOk = true;
                     toolResultStr = JSON.stringify({
                       ok: false,
                       error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
                     });
                     toolEndSummary = "Auto-correction navigateur en cours…";
-                    emit("tool_end", { id: tc.id, tool: tc.name, ok: true, summary: toolEndSummary });
-                    messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
-                    continue;
                   }
                 }
 
-                finalSummary =
-                  stripCodeBlocksForChat(String(tc.arguments.summary || "")) ||
-                  "Application développée, compilée et vérifiée dans le navigateur.";
-                finished = true;
-                toolResultStr = JSON.stringify({ ok: true });
-                toolEndSummary = "Projet vérifié et validé";
+                if (!finishBlocked) {
+                  finalSummary =
+                    stripCodeBlocksForChat(String(tc.arguments.summary || "")) ||
+                    "Application développée, compilée et vérifiée dans le navigateur.";
+                  finished = true;
+                  toolResultStr = JSON.stringify({ ok: true });
+                  toolEndSummary = "Projet vérifié et validé";
+                }
               } else {
                 toolOk = false;
                 toolResultStr = JSON.stringify({ ok: false, error: `Outil inconnu : ${tc.name}` });
@@ -1657,7 +1671,38 @@ export async function runAutonomousAgentSse(params: {
             }
 
             emit("tool_end", { id: tc.id, tool: tc.name, ok: toolOk, summary: toolEndSummary });
-            messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
+            return { id: tc.id, name: tc.name, content: toolResultStr };
+          };
+
+          const toolBatches = partitionToolCallsIntoBatches(turn.toolCalls, 4);
+          const orderedToolResults: Array<{ id: string; name: string; content: string } | null> = new Array(
+            turn.toolCalls.length
+          ).fill(null);
+
+          for (const batch of toolBatches) {
+            if (batch.parallel) {
+              emit("terminal", {
+                stream: "stdout",
+                text: `[Parallèle] Exécution simultanée de ${batch.calls.length} actions (${batch.calls
+                  .map((c) => c.call.name)
+                  .join(", ")})…`,
+              });
+              await Promise.all(
+                batch.calls.map(async ({ index, call }) => {
+                  orderedToolResults[index] = await executeSingleToolCall(call, index);
+                })
+              );
+            } else {
+              for (const { index, call } of batch.calls) {
+                orderedToolResults[index] = await executeSingleToolCall(call, index);
+              }
+            }
+          }
+
+          for (const res of orderedToolResults) {
+            if (res) {
+              messages.push({ role: "tool", tool_call_id: res.id, name: res.name, content: res.content });
+            }
           }
 
           // Rappel proactif à mi-parcours (Étape 8) si src/App.tsx est encore le placeholder

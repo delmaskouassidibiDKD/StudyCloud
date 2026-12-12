@@ -715,6 +715,156 @@ Cannot find module 'node:fs'
   );
 });
 
+test('Phase 4 — partitionToolCallsIntoBatches parallélise lectures/médias/write_file distincts avec barrières et anti-conflits', async () => {
+  const { partitionToolCallsIntoBatches } = await import('../dkd-studio-sandbox/src/phase4Parallel');
+
+  const toolCalls = [
+    { id: 'c0', name: 'set_plan', arguments: { title: 'Shop', steps: ['A', 'B'] } },
+    { id: 'c1', name: 'search_media', arguments: { query: 'shoes', prefix: 'shoe' } },
+    { id: 'c2', name: 'generate_image', arguments: { prompt: 'hero banner', filename: 'hero-main' } },
+    { id: 'c3', name: 'write_file', arguments: { path: 'src/data/mockData.ts', content: 'export const x = 1;' } },
+    { id: 'c4', name: 'write_file', arguments: { path: 'src/components/Navbar.tsx', content: 'export const Navbar = () => null;' } },
+    // 5ème appel indépendant -> doit être coupé par maxConcurrency = 4
+    { id: 'c5', name: 'write_file', arguments: { path: 'src/components/Footer.tsx', content: 'export const Footer = () => null;' } },
+    // Conflit même chemin que c5 (lecture après écriture) -> nouveau lot
+    { id: 'c6', name: 'read_file', arguments: { path: 'src/components/Footer.tsx' } },
+    // Barrière séquentielle obligatoire
+    { id: 'c7', name: 'run_command', arguments: { command: 'npm run build' } },
+    { id: 'c8', name: 'finish', arguments: { summary: 'Terminé' } },
+  ];
+
+  const batches = partitionToolCallsIntoBatches(toolCalls, 4);
+
+  // Batch 0: set_plan (séquentiel)
+  assert.equal(batches[0].parallel, false);
+  assert.deepEqual(batches[0].calls.map((x) => x.index), [0]);
+
+  // Batch 1: c1..c4 en parallèle (cap à 4)
+  assert.equal(batches[1].parallel, true);
+  assert.deepEqual(batches[1].calls.map((x) => x.index), [1, 2, 3, 4]);
+
+  // Batch 2: c5 isolé car c6 lit le même fichier Footer.tsx
+  assert.equal(batches[2].parallel, false);
+  assert.deepEqual(batches[2].calls.map((x) => x.index), [5]);
+
+  // Batch 3: c6 seul avant barrière run_command
+  assert.equal(batches[3].parallel, false);
+  assert.deepEqual(batches[3].calls.map((x) => x.index), [6]);
+
+  // Batch 4 & 5: run_command et finish strictement séquentiels
+  assert.equal(batches[4].parallel, false);
+  assert.deepEqual(batches[4].calls.map((x) => x.index), [7]);
+  assert.equal(batches[5].parallel, false);
+  assert.deepEqual(batches[5].calls.map((x) => x.index), [8]);
+
+  // Vérifier la conservation stricte de tous les indices 0..8
+  const flattenedIndices = batches.flatMap((b) => b.calls.map((c) => c.index));
+  assert.deepEqual(flattenedIndices, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test('Phase 4 — buildAnthropicCachedFields & computeEffectivePromptTokens activent le Prompt Caching et la remise -90 %', async () => {
+  const { buildAnthropicCachedFields, computeEffectivePromptTokens } = await import(
+    '../dkd-studio-sandbox/src/phase4Parallel'
+  );
+
+  // Remise 90 % sur les tokens lus depuis le cache
+  const effective = computeEffectivePromptTokens({
+    inputTokens: 1000,
+    cacheCreationTokens: 500,
+    cacheReadTokens: 10000,
+  });
+  assert.equal(effective, 2500, '1000 + 500 + 10% de 10000 doit valoir 2500 tokens effectifs');
+
+  const longSystem = 'S'.repeat(1500);
+  const tools = [
+    { name: 'read_file', description: 'Lire', input_schema: { type: 'object' } },
+    { name: 'write_file', description: 'Écrire', input_schema: { type: 'object' } },
+  ];
+  const messages: Array<{ role: 'user' | 'assistant'; content: any }> = [
+    { role: 'user', content: 'U'.repeat(400) },
+    { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '{"ok":true}' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Suite' }] },
+    { role: 'user', content: 'Dernier tour' },
+  ];
+
+  const cached = buildAnthropicCachedFields({ systemText: longSystem, tools, messages });
+  assert.ok(Array.isArray(cached.system), 'Un system prompt >= 1024 car. doit être converti en bloc caché');
+  assert.deepEqual((cached.system as any)[0].cache_control, { type: 'ephemeral' });
+  assert.equal(cached.tools?.[0].cache_control, undefined, 'Seul le dernier outil doit porter cache_control');
+  assert.deepEqual(cached.tools?.[1].cache_control, { type: 'ephemeral' });
+
+  // L'avant-dernier message user (index 2) doit recevoir le point de cache conversationnel sans muter l'entrée
+  assert.deepEqual(cached.messages[2].content[0].cache_control, { type: 'ephemeral' });
+  assert.equal(messages[2].content[0].cache_control, undefined, 'Le tableau original ne doit pas être muté');
+});
+
+test('Phase 4 — selectCandidateModels route selon le rôle (coding -> GPT-OSS 120B, fast_fix/lite -> GLM 4.7 Flash, vision -> Gemma 4)', async () => {
+  const { selectCandidateModels, WORKERS_AI_MODELS } = await import('../dkd-studio-sandbox/src/llmProvider');
+
+  const makeModel = (id: string, provider: any, supportsVision = false) => ({
+    id,
+    modelId: id,
+    name: id,
+    provider,
+    apiUrl: 'https://example.invalid',
+    apiToken: 'tok',
+    accountId: 'acc',
+    contextWindow: 128000,
+    outputLimit: 16384,
+    tokensPerCredit: 1000,
+    supportsVision,
+    supportsTools: true,
+  });
+
+  const cfOnlyCatalog = [
+    makeModel(WORKERS_AI_MODELS.STRUCTURED_FAST, 'cloudflare', false),
+    makeModel(WORKERS_AI_MODELS.REASONING_CODE, 'cloudflare', false),
+    makeModel(WORKERS_AI_MODELS.TUTOR_VISION, 'cloudflare', true),
+  ];
+
+  // Mode coding sur Workers AI : GPT-OSS 120B doit passer AVANT GLM 4.7 Flash
+  const codingOrder = selectCandidateModels({
+    catalog: cfOnlyCatalog,
+    mode: 'agent',
+    hasImage: false,
+    taskRole: 'coding',
+  });
+  assert.equal(codingOrder[0].id, WORKERS_AI_MODELS.REASONING_CODE, 'coding doit privilégier GPT-OSS 120B');
+
+  // Mode fast_fix / lite : GLM 4.7 Flash doit passer en premier pour la vitesse
+  const fastOrder = selectCandidateModels({
+    catalog: cfOnlyCatalog,
+    mode: 'fix',
+    hasImage: false,
+    taskRole: 'fast_fix',
+  });
+  assert.equal(fastOrder[0].id, WORKERS_AI_MODELS.STRUCTURED_FAST, 'fast_fix doit privilégier GLM 4.7 Flash');
+
+  // Image jointe : Gemma 4 Vision doit passer en premier
+  const visionOrder = selectCandidateModels({
+    catalog: cfOnlyCatalog,
+    mode: 'agent',
+    hasImage: true,
+    taskRole: 'coding',
+  });
+  assert.equal(visionOrder[0].id, WORKERS_AI_MODELS.TUTOR_VISION, 'Une capture jointe doit privilégier un modèle Vision');
+
+  // Avec modèle Frontier externe configuré : il passe en tête en mode agent/coding
+  const mixedCatalog = [
+    makeModel('anthropic/claude-sonnet-4', 'openrouter', true),
+    ...cfOnlyCatalog,
+  ];
+  const frontierOrder = selectCandidateModels({
+    catalog: mixedCatalog,
+    mode: 'agent',
+    hasImage: false,
+    taskRole: 'coding',
+  });
+  assert.equal(frontierOrder[0].id, 'anthropic/claude-sonnet-4', 'Un modèle Frontier externe doit mener en mode agent');
+});
+
+
 
 
 

@@ -1,5 +1,6 @@
 import { Env, StudioModelConfig } from "./types";
 import { normalizeAnthropicMessages, parseToolArgumentsWithTruncationCheck } from "./phase1Guards";
+import { buildAnthropicCachedFields, computeEffectivePromptTokens } from "./phase4Parallel";
 
 const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 const DASHBOARD_CONFIG_URL =
@@ -94,6 +95,7 @@ export interface LlmTurnResult {
   tokensPerCredit: number;
   promptTokens: number;
   completionTokens: number;
+  cachedPromptTokens?: number;
 }
 
 let cachedDashboard: { fetchedAt: number; data: any } | null = null;
@@ -378,13 +380,16 @@ export async function resolveStudioCatalog(env: Env): Promise<{
  * Si un modèle Frontier externe (Claude / Gemini / DeepSeek / OpenRouter) est configuré,
  * Agent Delmas le priorise automatiquement puis bascule sur Workers AI 120B / Gemma 4.
  */
+export type AgentTaskRole = "architect" | "coding" | "fast_fix";
+
 export function selectCandidateModels(params: {
   catalog: StudioModelConfig[];
   requestedModelId: string;
   mode: string;
   hasImage: boolean;
+  taskRole?: AgentTaskRole;
 }): StudioModelConfig[] {
-  const { catalog, requestedModelId, mode, hasImage } = params;
+  const { catalog, requestedModelId, mode, hasImage, taskRole } = params;
   const req = String(requestedModelId || "agent-delmas").trim();
 
   if (req && req !== "agent-delmas") {
@@ -404,17 +409,20 @@ export function selectCandidateModels(params: {
     ordered.push(...externals.filter((m) => m.supportsVision));
     if (cfVision) ordered.push(cfVision);
     if (cfCode) ordered.push(cfCode);
-  } else if (mode === "lite") {
+  } else if (mode === "lite" || taskRole === "fast_fix") {
+    // Retouches rapides / corrections ciblées : rapide & économique en crédits
     if (cfFast) ordered.push(cfFast);
     if (cfCode) ordered.push(cfCode);
-    ordered.push(...externals);
-  } else {
-    // Mode Agent Complet : priorité aux modèles Frontier configurés dans le tableau de bord,
-    // puis sur Workers AI : Gemma 4 26B (256K + tool calling natif + design) -> GLM 4.7 Flash (agent multi-tours ultra-fiable) -> GPT-OSS 120B
     ordered.push(...externals);
     if (cfVision) ordered.push(cfVision);
-    if (cfFast) ordered.push(cfFast);
+  } else {
+    // Mode Agent Complet (architect / coding) :
+    // 1. Modèles Frontier externes configurés (Claude Sonnet 4 / Gemini 2.5 Pro / DeepSeek V3)
+    // 2. Sur Workers AI : GPT-OSS 120B (architecture & TypeScript complexe) -> Gemma 4 26B (256K & UI) -> GLM 4.7 Flash
+    ordered.push(...externals);
     if (cfCode) ordered.push(cfCode);
+    if (cfVision) ordered.push(cfVision);
+    if (cfFast) ordered.push(cfFast);
   }
 
   const seen = new Set<string>();
@@ -653,20 +661,28 @@ async function callAnthropicMessages(params: {
 
   // Fusion stricte des `tool_result` consécutifs dans un seul message `user` (évite HTTP 400 Anthropic)
   const anthMessages = normalizeAnthropicMessages(messages, safeParseJsonArgs);
+  const mappedTools = tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.parameters,
+  }));
+
+  // Phase 4 — Prompt Caching Anthropic : met en cache systemPrompt + 18 outils + préfixe conversationnel (-70 % à -90 % coût)
+  const cachedFields = buildAnthropicCachedFields({
+    systemText,
+    tools: mappedTools,
+    messages: anthMessages,
+  });
 
   const anthBody: Record<string, any> = {
     model: model.modelId,
     max_tokens: Math.min(model.outputLimit || 16384, 16384),
     temperature,
-    system: systemText,
-    messages: anthMessages,
+    system: cachedFields.system,
+    messages: cachedFields.messages,
   };
-  if (tools.length > 0) {
-    anthBody.tools = tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      input_schema: t.parameters,
-    }));
+  if (cachedFields.tools && cachedFields.tools.length > 0) {
+    anthBody.tools = cachedFields.tools;
   }
 
   const res = await fetchWithTimeoutAndRetry(model.apiUrl, {
@@ -701,14 +717,22 @@ async function callAnthropicMessages(params: {
     }
   }
 
+  const cacheReadTokens = Number(data?.usage?.cache_read_input_tokens || 0);
+  const effectivePromptTokens = computeEffectivePromptTokens({
+    inputTokens: Number(data?.usage?.input_tokens || 0),
+    cacheReadTokens,
+    cacheCreationTokens: Number(data?.usage?.cache_creation_input_tokens || 0),
+  });
+
   return {
     text: textParts.join("\n").trim(),
     toolCalls,
     modelUsed: model.modelId,
     providerUsed: model.provider,
     tokensPerCredit: model.tokensPerCredit,
-    promptTokens: Number(data?.usage?.input_tokens || 0),
+    promptTokens: effectivePromptTokens,
     completionTokens: Number(data?.usage?.output_tokens || 0),
+    cachedPromptTokens: cacheReadTokens,
   };
 }
 
@@ -892,9 +916,22 @@ export async function runLlmAgentTurn(params: {
         headers["X-Title"] = "DKD Studio — StudyCloud";
       }
 
+      // Phase 4 — Activer le Prompt Caching Anthropic via OpenRouter pour les modèles Claude
+      const isOpenRouterClaude = model.provider === "openrouter" && /claude/i.test(model.modelId);
+      const restMessages = isOpenRouterClaude
+        ? payloadMessages.map((m, idx) =>
+            idx === 0 && m.role === "system" && typeof m.content === "string" && m.content.length >= 1024
+              ? {
+                  ...m,
+                  content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }],
+                }
+              : m
+          )
+        : payloadMessages;
+
       const restPayload: Record<string, any> = {
         model: model.modelId,
-        messages: payloadMessages,
+        messages: restMessages,
         temperature,
         max_tokens: Math.min(model.outputLimit || 16384, 16384),
       };
@@ -945,14 +982,24 @@ export async function runLlmAgentTurn(params: {
       }
 
       if (finalText || toolCalls.length > 0) {
+        const rawPromptTokens = Number(data?.usage?.prompt_tokens || 0);
+        const cachedTokens = Number(
+          data?.usage?.prompt_tokens_details?.cached_tokens || data?.usage?.cache_read_input_tokens || 0
+        );
+        const uncachedTokens = Math.max(0, rawPromptTokens - cachedTokens);
+        const effectivePromptTokens =
+          cachedTokens > 0
+            ? computeEffectivePromptTokens({ inputTokens: uncachedTokens, cacheReadTokens: cachedTokens })
+            : rawPromptTokens;
         return {
           text: finalText,
           toolCalls,
           modelUsed: model.modelId,
           providerUsed: model.provider,
           tokensPerCredit: model.tokensPerCredit,
-          promptTokens: Number(data?.usage?.prompt_tokens || 0),
+          promptTokens: effectivePromptTokens,
           completionTokens: Number(data?.usage?.completion_tokens || 0),
+          cachedPromptTokens: cachedTokens,
         };
       }
       lastErr = `${model.modelId}: réponse vide`;
