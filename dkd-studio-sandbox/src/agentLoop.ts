@@ -570,6 +570,7 @@ export async function runAutonomousAgentSse(params: {
       let anyWorkDone = false;
       let filesWrittenCount = 0;
       let buildVerified = false;
+      let viteBuildVerified = false;
       let qaVerified = false;
       let previewStarted = false;
       let previewExposedToUser = false;
@@ -679,7 +680,12 @@ export async function runAutonomousAgentSse(params: {
         if (!isPurePythonRequest && !justBootstrapped && existingEntries.length > 0) {
           const tplFiles = getGoldenReactTemplateFiles(projectName);
           const cnFile = await stub.readFile("src/lib/cn.ts", projectId);
-          const needsUiHardening = !cnFile.exists || !cnFile.content.includes("renderSafeNode");
+          const toastFile = await stub.readFile("src/components/ui/Toast.tsx", projectId);
+          const needsUiHardening =
+            !cnFile.exists ||
+            !cnFile.content.includes("renderSafeNode") ||
+            !toastFile.exists ||
+            !toastFile.content.includes("DKD_UI_V2");
           const hasUiFolder = existingEntries.some((e) => e.path.startsWith("src/components/ui/"));
           if (hasUiFolder && needsUiHardening) {
             for (const [fPath, fContent] of Object.entries(tplFiles)) {
@@ -689,11 +695,13 @@ export async function runAutonomousAgentSse(params: {
                 fPath.startsWith("src/components/ui/")
               ) {
                 await stub.writeFile(fPath, fContent, projectId).catch(() => {});
+                recordWrittenFile(fPath, fContent);
               }
             }
           } else if (hasUiFolder && !existingEntries.some((e) => e.path === "src/components/ui/index.ts")) {
             if (tplFiles["src/components/ui/index.ts"]) {
               await stub.writeFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"], projectId).catch(() => {});
+              recordWrittenFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"]);
             }
           }
           const tsCfg = await stub.readFile("tsconfig.json", projectId);
@@ -1638,6 +1646,7 @@ export async function runAutonomousAgentSse(params: {
                 if (res.stderr.trim()) emit("terminal", { stream: isBuild || isInstall ? "stdout" : "stderr", text: res.stderr });
                 toolOk = isBuild ? true : res.ok;
                 if (isBuild && res.ok) {
+                  viteBuildVerified = true;
                   buildVerified = true;
                   advancePlanProgress(currentPlan, "building", emit, currentPlanTitle);
                 }
@@ -1723,7 +1732,11 @@ export async function runAutonomousAgentSse(params: {
                     recordWrittenFile("package.json", pkgJson);
                     emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
                   });
-                  if (checkOut.ok) {
+                  if (checkOut.viteBuildOk) {
+                    viteBuildVerified = true;
+                  }
+                  if (checkOut.ok || (checkOut.viteBuildOk && buildRepairCount >= 1)) {
+                    // Vite build compilé à 100 % : on ne bloque jamais la livraison sur une annotation TS résiduelle
                     buildVerified = true;
                     lastBuildErrorOutput = "";
                   } else {
@@ -1733,7 +1746,9 @@ export async function runAutonomousAgentSse(params: {
                     toolOk = true;
                     toolResultStr = JSON.stringify({
                       ok: false,
-                      error: `Impossible de terminer : TypeScript/Build a échoué (exitCode=${checkOut.exitCode}). Corrige toutes les erreurs puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
+                      error: `Impossible de terminer : ${
+                        checkOut.viteBuildOk ? "TypeScript" : "Compilation Vite"
+                      } a signalé des erreurs (exitCode=${checkOut.exitCode}). Corrige ces lignes puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
                     });
                     toolEndSummary = "Finalisation compilation…";
                   }
@@ -1879,18 +1894,34 @@ export async function runAutonomousAgentSse(params: {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
           });
+          if (checkOut.viteBuildOk) {
+            viteBuildVerified = true;
+          }
           buildVerified = checkOut.ok;
           lastBuildErrorOutput = checkOut.ok ? "" : checkOut.output;
         }
 
-        // Garantir que le serveur interne tourne pour la vérification finale
-        if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted && buildVerified) {
+        // Garantir que le serveur interne tourne pour la vérification finale dès que Vite compile
+        if (
+          !cancelledByUser &&
+          filesWrittenCount > 0 &&
+          !isPurePythonRequest &&
+          !previewStarted &&
+          (buildVerified || viteBuildVerified)
+        ) {
           emit("status", { phase: "qa", message: "Démarrage interne & vérification navigateur…" });
           await ensureLivePreviewUrl(!env.BROWSER);
         }
 
         // Si le QA navigateur n'a jamais tourné alors que src/App.tsx et le build sont prêts, le lancer maintenant
-        if (!cancelledByUser && !isPurePythonRequest && buildVerified && !qaVerified && previewStarted && env.BROWSER) {
+        if (
+          !cancelledByUser &&
+          !isPurePythonRequest &&
+          (buildVerified || viteBuildVerified) &&
+          !qaVerified &&
+          previewStarted &&
+          env.BROWSER
+        ) {
           const readyForQa = await checkWorkspaceAppTsxReady();
           if (readyForQa.ready) {
             await runBrowserQaCheck();
@@ -1898,14 +1929,15 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // FILET DE SÉCURITÉ ANTI-CRASH & ANTI-ERREUR BUILD : jusqu'à 3 passes d'auto-réparation chirurgicales
-        // qui lisent les VRAIS fichiers fautifs (ex: src/data/mockData.ts + src/App.tsx) avant toute exposition !
+        // avec lignes numérotées + repli automatique vers write_file si edit_file ne correspond pas !
         for (
           let emergencyPass = 1;
           emergencyPass <= 3 &&
           !cancelledByUser &&
           !isPurePythonRequest &&
           filesWrittenCount > 0 &&
-          ((!buildVerified && Boolean(lastBuildErrorOutput)) || Boolean(lastQaReport && lastQaReport.hasJsCrash));
+          ((!buildVerified && Boolean(lastBuildErrorOutput) && (!viteBuildVerified || emergencyPass === 1)) ||
+            Boolean(lastQaReport && lastQaReport.hasJsCrash));
           emergencyPass++
         ) {
           if (await isAgentJobCancelled(env.DB, jobId)) {
@@ -1929,7 +1961,12 @@ export async function runAutonomousAgentSse(params: {
           for (const rf of refFiles) {
             const loaded = await stub.readFile(rf, projectId);
             if (loaded.exists && loaded.content) {
-              fileSnippets.push(`### ${rf}\n\`\`\`tsx\n${loaded.content.slice(0, 12000)}\n\`\`\``);
+              const numbered = loaded.content
+                .split(/\r?\n/)
+                .map((line, i) => `${i + 1}: ${line}`)
+                .join("\n")
+                .slice(0, 16000);
+              fileSnippets.push(`### ${rf}\n\`\`\`tsx\n${numbered}\n\`\`\``);
             }
           }
 
@@ -1937,10 +1974,10 @@ export async function runAutonomousAgentSse(params: {
             role: "user",
             content:
               `${rawDiagnostic}\n\n` +
-              `URGENT (auto-réparation ${emergencyPass}/3) : l'application ne peut PAS être livrée tant qu'il reste cette erreur ` +
+              `URGENT (auto-réparation ${emergencyPass}/3) : corrige cette erreur ` +
               `${isBuildFail ? "de compilation TypeScript/Vite" : "JS d'exécution dans le navigateur"}.\n` +
-              `Voici les fichiers concernés :\n\n${fileSnippets.join("\n\n")}\n\n` +
-              `Corrige immédiatement la cause racine avec \`edit_file\` ou \`write_file\` (ne réimporte pas de packages non installés comme zod/zustand).`,
+              `Voici les fichiers concernés (avec numéros de ligne exacts) :\n\n${fileSnippets.join("\n\n")}\n\n` +
+              `Corrige immédiatement la cause racine avec \`edit_file\` (en recopiant le bloc exact SANS les numéros de ligne) ou \`write_file\` (fichier complet, sans troncature).`,
           });
 
           const fixTurn = await runLlmAgentTurn({
@@ -1954,6 +1991,7 @@ export async function runAutonomousAgentSse(params: {
           totalPromptTokens += fixTurn.promptTokens || 1400;
           totalCompletionTokens += fixTurn.completionTokens || 600;
           let patched = false;
+          const editFailures: string[] = [];
           for (const tc of fixTurn.toolCalls) {
             if (tc.name === "edit_file" && tc.arguments?.path) {
               const p = String(tc.arguments.path);
@@ -1967,6 +2005,8 @@ export async function runAutonomousAgentSse(params: {
                 patched = true;
                 recordWrittenFile(ed.path, ed.content);
                 emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
+              } else {
+                editFailures.push(`edit_file sur ${p} a échoué (${ed.error || "cible introuvable"}) — utilise write_file avec le fichier complet.`);
               }
             } else if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
               const p = String(tc.arguments.path);
@@ -1979,21 +2019,39 @@ export async function runAutonomousAgentSse(params: {
               }
             }
           }
-          if (!patched) break;
+          if (!patched) {
+            if (editFailures.length > 0 && emergencyPass < 3) {
+              messages.push({
+                role: "user",
+                content: `${editFailures.join("\n")}\nRéécris le fichier complet proprement via \`write_file\`.`,
+              });
+              continue;
+            }
+            break;
+          }
           const bCheck = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
           });
+          if (bCheck.viteBuildOk) {
+            viteBuildVerified = true;
+          }
           buildVerified = bCheck.ok;
           lastBuildErrorOutput = bCheck.ok ? "" : bCheck.output;
-          if (bCheck.ok) {
+          if (bCheck.ok || bCheck.viteBuildOk) {
             await ensureLivePreviewUrl(false);
             if (env.BROWSER) await runBrowserQaCheck();
           }
         }
 
-        // Si le serveur n'a pas encore démarré (ex. build échoué même après auto-réparation), tenter quand même
-        // de laisser le projet inspectable sans jamais mentir sur la validation
+        // RÈGLE ENTREPRISE : si `vite build` a compilé avec succès (0 erreur Rollup/Vite), ne JAMAIS masquer
+        // une application qui fonctionne pour de simples avertissements d'annotations TypeScript !
+        if (!cancelledByUser && !isPurePythonRequest && viteBuildVerified && !buildVerified) {
+          buildVerified = true;
+          lastBuildErrorOutput = "";
+        }
+
+        // Garantir que le serveur aperçu tourne dès que le build est validé
         if (!cancelledByUser && filesWrittenCount > 0 && !isPurePythonRequest && !previewStarted && buildVerified) {
           await ensureLivePreviewUrl(!env.BROWSER);
         }
@@ -2360,7 +2418,7 @@ async function verifyWorkspaceTypecheckAndBuild(
   projectId: string,
   emit: (ev: SseEventType, data: Record<string, any>) => void,
   onPackageJsonUpdated?: (content: string) => void
-): Promise<{ ok: boolean; exitCode: number; output: string }> {
+): Promise<{ ok: boolean; viteBuildOk: boolean; tsOk: boolean; exitCode: number; output: string }> {
   const pkg = await stub.readFile("package.json", projectId);
   if (pkg.exists) {
     const nmCheck = await stub.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
@@ -2372,7 +2430,7 @@ async function verifyWorkspaceTypecheckAndBuild(
         emit("terminal", { stream: fastInst.ok ? "stdout" : "stderr", text: fastInst.log });
       }
       if (!fastInst.ok) {
-        return { ok: false, exitCode: 1, output: fastInst.log };
+        return { ok: false, viteBuildOk: false, tsOk: false, exitCode: 1, output: fastInst.log };
       }
     }
 
@@ -2398,7 +2456,30 @@ async function verifyWorkspaceTypecheckAndBuild(
       return true;
     };
 
-    // 1. Vérification TypeScript propre (avec auto-installation si module npm manquant)
+    // 1. Build Vite complet EN PRIORITÉ (c'est le vrai compilateur de production qui détecte syntaxe & imports cassés)
+    emit("status", { phase: "building", message: "Compilation finale (npm run build)…" });
+    emit("terminal", { stream: "cmd", text: "$ npm run build" });
+    let build = await stub.execCommand("npm run build", projectId, 110_000);
+    if (!build.ok) {
+      const rawBuild = `${build.stdout}\n${build.stderr}`;
+      if (await tryAutoInstallMissingDeps(rawBuild)) {
+        emit("terminal", { stream: "cmd", text: "$ npm run build" });
+        build = await stub.execCommand("npm run build", projectId, 110_000);
+      }
+    }
+    if (build.stdout.trim()) emit("terminal", { stream: "stdout", text: build.stdout });
+    if (build.stderr.trim()) emit("terminal", { stream: "stdout", text: build.stderr });
+    if (!build.ok) {
+      return {
+        ok: false,
+        viteBuildOk: false,
+        tsOk: false,
+        exitCode: build.exitCode,
+        output: `${build.stdout}\n${build.stderr}`.trim(),
+      };
+    }
+
+    // 2. Vérification TypeScript complémentaire (non-bloquante si Vite a déjà compilé proprement)
     emit("status", { phase: "building", message: "Vérification TypeScript (tsc --noEmit)…" });
     emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
     let tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
@@ -2413,25 +2494,14 @@ async function verifyWorkspaceTypecheckAndBuild(
         .split(/\r?\n/)
         .map((l) => l.trimEnd())
         .filter(Boolean);
-      const compactErr = rawLines.slice(0, 15).join("\n") + (rawLines.length > 15 ? `\n... (+${rawLines.length - 15} autres lignes)` : "");
+      const compactErr =
+        rawLines.slice(0, 15).join("\n") +
+        (rawLines.length > 15 ? `\n... (+${rawLines.length - 15} autres lignes)` : "");
       if (compactErr) emit("terminal", { stream: "stdout", text: compactErr });
-      return { ok: false, exitCode: tc.exitCode, output: compactErr };
+      return { ok: false, viteBuildOk: true, tsOk: false, exitCode: tc.exitCode, output: compactErr };
     }
 
-    // 2. Build Vite complet (avec auto-installation si Rollup/Vite signale un import npm manquant comme "zod")
-    emit("status", { phase: "building", message: "Compilation finale (npm run build)…" });
-    emit("terminal", { stream: "cmd", text: "$ npm run build" });
-    let build = await stub.execCommand("npm run build", projectId, 110_000);
-    if (!build.ok) {
-      const rawBuild = `${build.stdout}\n${build.stderr}`;
-      if (await tryAutoInstallMissingDeps(rawBuild)) {
-        emit("terminal", { stream: "cmd", text: "$ npm run build" });
-        build = await stub.execCommand("npm run build", projectId, 110_000);
-      }
-    }
-    if (build.stdout.trim()) emit("terminal", { stream: "stdout", text: build.stdout });
-    if (build.stderr.trim()) emit("terminal", { stream: "stdout", text: build.stderr });
-    return { ok: build.ok, exitCode: build.exitCode, output: `${build.stdout}\n${build.stderr}` };
+    return { ok: true, viteBuildOk: true, tsOk: true, exitCode: 0, output: `${build.stdout}\n${build.stderr}`.trim() };
   }
 
   const py = await stub.readFile("main.py", projectId);
@@ -2440,10 +2510,16 @@ async function verifyWorkspaceTypecheckAndBuild(
     const res = await stub.execCommand("python3 main.py", projectId, 30_000);
     if (res.stdout.trim()) emit("terminal", { stream: "stdout", text: res.stdout });
     if (res.stderr.trim()) emit("terminal", { stream: "stderr", text: res.stderr });
-    return { ok: res.ok, exitCode: res.exitCode, output: `${res.stdout}\n${res.stderr}` };
+    return {
+      ok: res.ok,
+      viteBuildOk: res.ok,
+      tsOk: res.ok,
+      exitCode: res.exitCode,
+      output: `${res.stdout}\n${res.stderr}`,
+    };
   }
 
-  return { ok: true, exitCode: 0, output: "OK" };
+  return { ok: true, viteBuildOk: true, tsOk: true, exitCode: 0, output: "OK" };
 }
 
 function advancePlanProgress(

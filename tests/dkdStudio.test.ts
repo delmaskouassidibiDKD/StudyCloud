@@ -1158,3 +1158,173 @@ test('Phase 6 — composeAgentPrompts injecte le contexte backend SQLite uniquem
   );
 });
 
+test('Regression UI v2 — Golden Template compile sans erreur TS sur les 4 motifs exacts qui bloquaient l’aperçu', async () => {
+  const { getGoldenReactTemplateFiles } = await import('../dkd-studio-sandbox/src/goldenTemplate');
+  const ts = await import('typescript');
+
+  const files = getGoldenReactTemplateFiles('Vitrine Moderne');
+  assert.ok((files['src/components/ui/Toast.tsx'] || '').includes('DKD_UI_V2 = true'), 'Toast.tsx doit exposer le marqueur DKD_UI_V2');
+
+  // Reproduit EXACTEMENT les 4 appels qui provoquaient les erreurs TS2741 / TS2339 / TS2739 + variantes courantes
+  const syntheticApp = `
+import React, { useState } from 'react';
+import {
+  GridPatternBackground,
+  useToastState,
+  ToastBanner,
+  Button,
+  Badge,
+  Modal,
+  Tabs,
+  StatCard,
+  FadeInSection,
+} from '@/components/ui';
+
+export default function App() {
+  const toast = useToastState();
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState('accueil');
+
+  const handleSubmit = () => {
+    toast.show('Message envoyé avec succès !', 'success');
+    toast.show('Nous revenons vers vous très vite.', 'info');
+    toast.error('Exemple alerte');
+  };
+
+  return (
+    <div className="relative min-h-screen">
+      <GridPatternBackground variant="dots" className="absolute inset-0 opacity-40" />
+      <FadeInSection delay={0.1}>
+        <Badge variant="default">Nouveau</Badge>
+        <Button variant="default" size="md" onClick={handleSubmit}>Envoyer</Button>
+        <Button variant="destructive" onClick={() => setOpen(true)}>Ouvrir</Button>
+        <StatCard title="Clients" value="1 240" change="+18%" />
+        <Tabs
+          tabs={[{ id: 'accueil', label: 'Accueil' }, { id: 'contact', label: 'Contact' }]}
+          activeTab={tab}
+          onChange={setTab}
+        />
+      </FadeInSection>
+      <Modal open={open} onOpenChange={setOpen} title="Confirmation">
+        <p>Contenu</p>
+      </Modal>
+      <ToastBanner />
+    </div>
+  );
+}
+`;
+
+  const virtualFiles = new Map<string, string>();
+  for (const [rel, content] of Object.entries(files)) {
+    if (rel.startsWith('src/')) {
+      virtualFiles.set(`/${rel}`, content);
+    }
+  }
+  virtualFiles.set('/src/App.tsx', syntheticApp);
+
+  const compilerOptions: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2020,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.ReactJSX,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    baseUrl: '/',
+    paths: { '@/*': ['src/*'] },
+    types: [],
+  };
+
+  const defaultHost = ts.createCompilerHost(compilerOptions);
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const rootNodeModules = path.resolve(process.cwd(), 'node_modules');
+
+  const customHost: ts.CompilerHost = {
+    ...defaultHost,
+    fileExists: (fileName) => {
+      if (virtualFiles.has(fileName)) return true;
+      if (fileName.startsWith('/node_modules/')) {
+        return fs.existsSync(path.join(rootNodeModules, fileName.slice('/node_modules/'.length)));
+      }
+      return defaultHost.fileExists(fileName);
+    },
+    readFile: (fileName) => {
+      if (virtualFiles.has(fileName)) return virtualFiles.get(fileName);
+      if (fileName.startsWith('/node_modules/')) {
+        const realPath = path.join(rootNodeModules, fileName.slice('/node_modules/'.length));
+        if (fs.existsSync(realPath)) return fs.readFileSync(realPath, 'utf8');
+      }
+      return defaultHost.readFile(fileName);
+    },
+    resolveModuleNames: (moduleNames, containingFile) => {
+      return moduleNames.map((modName) => {
+        // Résolution des alias @/* et relatifs dans notre FS virtuel
+        if (modName.startsWith('@/') || modName.startsWith('./') || modName.startsWith('../')) {
+          const base = modName.startsWith('@/')
+            ? `/src/${modName.slice(2)}`
+            : path.posix.resolve(path.posix.dirname(containingFile), modName);
+          const candidates = [
+            base,
+            `${base}.ts`,
+            `${base}.tsx`,
+            `${base}/index.ts`,
+            `${base}/index.tsx`,
+          ];
+          for (const cand of candidates) {
+            if (virtualFiles.has(cand)) {
+              return { resolvedFileName: cand, extension: cand.endsWith('.tsx') ? ts.Extension.Tsx : ts.Extension.Ts };
+            }
+          }
+        }
+        // Résolution des dépendances réelles installées (react, framer-motion, lucide-react...)
+        const res = ts.resolveModuleName(
+          modName,
+          path.join(process.cwd(), 'src', 'App.tsx'),
+          { ...compilerOptions, baseUrl: process.cwd(), paths: undefined },
+          defaultHost
+        );
+        return res.resolvedModule;
+      });
+    },
+  };
+
+  const program = ts.createProgram(['/src/App.tsx'], compilerOptions, customHost);
+  const diagnostics = ts.getPreEmitDiagnostics(program).filter((d) => {
+    const fn = d.file?.fileName || '';
+    return fn.startsWith('/src/');
+  });
+
+  const formatted = diagnostics.map((d) => {
+    const msg = ts.flattenDiagnosticMessageText(d.messageText, '\n');
+    return `${d.file?.fileName}: TS${d.code} ${msg}`;
+  });
+  assert.deepEqual(
+    formatted,
+    [],
+    `Aucune erreur TypeScript ne doit survenir sur les 4 motifs UI corrigés :\n${formatted.join('\n')}`
+  );
+});
+
+test('Regression Preview — bundleProjectToHtml expose useReducedMotion, le thème brand, recharts et DKD_PREVIEW_AUTOFIX', async () => {
+  const { bundleProjectToHtml } = await import('../src/components/dkd-studio/previewBundler');
+  const html = bundleProjectToHtml({
+    projectName: 'Vitrine Test',
+    files: {
+      'src/App.tsx': `import React from 'react';
+import { useReducedMotion } from 'framer-motion';
+export default function App() {
+  const reduced = useReducedMotion();
+  return <div className="bg-brand-bg text-brand-text">{reduced ? 'R' : 'OK'}</div>;
+}`,
+      'src/index.css': `:root { --brand-primary: #6366f1; --brand-bg: #0b0f19; }`,
+    },
+  });
+
+  assert.ok(html.includes('useReducedMotion'), 'Le shim framer-motion doit exposer useReducedMotion');
+  assert.ok(html.includes('--brand-primary'), 'La config Tailwind locale doit mapper les variables --brand-*');
+  assert.ok(html.includes("specifier === 'recharts'"), 'Le bundler local doit inclure le shim recharts');
+  assert.ok(html.includes('DKD_PREVIEW_AUTOFIX'), 'La boundary d’erreur locale doit offrir le bouton autofix');
+});
+
+

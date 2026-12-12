@@ -231,15 +231,55 @@ function buildReactProjectBundle(
   ${bridge}
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    if (window.tailwind) {
+      window.tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              display: ['var(--font-display)', '"Space Grotesk"', '"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              serif: ['"Playfair Display"', '"Instrument Serif"', 'Georgia', 'serif'],
+              sans: ['var(--font-body)', '"Plus Jakarta Sans"', '"DM Sans"', 'system-ui', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'monospace']
+            },
+            colors: {
+              brand: {
+                bg: 'color-mix(in srgb, var(--brand-bg, #F6F8FC) calc(<alpha-value> * 100%), transparent)',
+                surface: 'color-mix(in srgb, var(--brand-surface, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
+                ink: 'color-mix(in srgb, var(--brand-ink, #0F172A) calc(<alpha-value> * 100%), transparent)',
+                muted: 'color-mix(in srgb, var(--brand-muted, #475569) calc(<alpha-value> * 100%), transparent)',
+                primary: 'color-mix(in srgb, var(--brand-primary, #2563EB) calc(<alpha-value> * 100%), transparent)',
+                primaryFg: 'color-mix(in srgb, var(--brand-primary-fg, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
+                accent: 'color-mix(in srgb, var(--brand-accent, #0D9488) calc(<alpha-value> * 100%), transparent)',
+                border: 'color-mix(in srgb, var(--brand-border, #E2E8F0) calc(<alpha-value> * 100%), transparent)'
+              }
+            }
+          }
+        }
+      };
+    }
+  </script>
   <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone@7.26.10/babel.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.10/babel.min.js';document.head.appendChild(s);"></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
   <style>
+    :root {
+      --font-display: "Space Grotesk";
+      --font-body: "Plus Jakarta Sans";
+      --brand-bg: #F6F8FC;
+      --brand-surface: #FFFFFF;
+      --brand-ink: #0F172A;
+      --brand-muted: #475569;
+      --brand-primary: #2563EB;
+      --brand-primary-fg: #FFFFFF;
+      --brand-accent: #0D9488;
+      --brand-border: #E2E8F0;
+    }
     html, body, #root { min-height: 100%; margin: 0; }
-    body { font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+    body { font-family: var(--font-body), 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; background-color: var(--brand-bg); color: var(--brand-ink); -webkit-font-smoothing: antialiased; }
   </style>
   ${styleTag}
 </head>
@@ -348,11 +388,36 @@ function buildReactProjectBundle(
     var motionShimModule = {
       __esModule: true,
       motion: motionTagProxy,
+      m: motionTagProxy,
       AnimatePresence: function(props) { return props.children || null; },
+      MotionConfig: function(props) { return props.children || null; },
+      LayoutGroup: function(props) { return props.children || null; },
+      useReducedMotion: function() { return false; },
+      useMotionValue: function(init) { return { get: function() { return init; }, set: function() {} }; },
+      useSpring: function(val) { return val; },
+      useAnimation: function() { return { start: function() { return Promise.resolve(); }, stop: function() {} }; },
       useScroll: function() { return { scrollY: { get: function() { return 0; } }, scrollYProgress: { get: function() { return 0; } } }; },
       useTransform: function() { return 0; },
       useInView: function() { return true; }
     };
+
+    var rechartsProxy = new Proxy({}, {
+      get: function(_t, prop) {
+        if (prop === '__esModule') return true;
+        if (typeof prop !== 'string') return undefined;
+        return function RechartsShim(props) {
+          if (prop === 'ResponsiveContainer') {
+            return React.createElement('div', { style: { width: '100%', minHeight: props.height || 220 } }, props.children || null);
+          }
+          if (/Chart$/i.test(prop)) {
+            return React.createElement('div', {
+              style: { width: '100%', minHeight: 180, borderRadius: 12, border: '1px dashed rgba(148,163,184,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, opacity: 0.75, padding: 16 }
+            }, 'Graphique interactif prêt sur le serveur Linux en direct');
+          }
+          return null;
+        };
+      }
+    });
 
     // Shims utilitaires courants (clsx, tailwind-merge)
     function clsxShim() {
@@ -426,6 +491,7 @@ function buildReactProjectBundle(
       if (specifier === 'react-dom/client') return window.ReactDOM;
       if (specifier === 'lucide-react') return lucideProxy;
       if (specifier === 'framer-motion' || specifier === 'motion/react') return motionShimModule;
+      if (specifier === 'recharts') return rechartsProxy;
       if (specifier === 'clsx') return clsxModule;
       if (specifier === 'tailwind-merge') return twMergeModule;
       if (/\\.css$/i.test(specifier)) return {};
@@ -466,13 +532,19 @@ function buildReactProjectBundle(
       }
       render() {
         if (this.state.error) {
+          var msgStr = String(this.state.error.message || this.state.error);
           return React.createElement('div', {
             style: { minHeight: '100vh', background: '#0b0e17', color: '#f8fafc', padding: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }
           }, React.createElement('div', {
             style: { maxWidth: '520px', width: '100%', background: '#151925', border: '1px solid rgba(244,63,94,0.4)', borderRadius: '16px', padding: '20px' }
           },
             React.createElement('div', { style: { fontSize: '13px', fontWeight: 700, color: '#fb7185', marginBottom: '8px' } }, 'Erreur d’exécution React'),
-            React.createElement('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', color: '#e2e8f0', background: '#0c101b', padding: '12px', borderRadius: '10px', overflow: 'auto' } }, String(this.state.error.message || this.state.error))
+            React.createElement('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', color: '#e2e8f0', background: '#0c101b', padding: '12px', borderRadius: '10px', overflow: 'auto', marginBottom: '12px' } }, msgStr),
+            React.createElement('button', {
+              type: 'button',
+              onClick: function() { try { window.parent.postMessage({ type: 'DKD_PREVIEW_AUTOFIX', error: 'Erreur React: ' + msgStr }, '*'); } catch(e) {} },
+              style: { padding: '8px 14px', borderRadius: '10px', background: '#2563eb', color: '#ffffff', fontSize: '12px', fontWeight: 600, border: 'none', cursor: 'pointer' }
+            }, 'Corriger avec Agent Delmas')
           ));
         }
         return this.props.children;

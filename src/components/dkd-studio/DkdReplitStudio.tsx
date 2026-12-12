@@ -532,14 +532,33 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             setPreviewNonce((n) => n + 1);
             setDesktopRightPanel('preview');
           } else if (isFirst && effectiveFiles && Object.keys(effectiveFiles).length > 0) {
-            // Job déjà terminé et serveur aperçu en veille : hydrater proprement le conteneur
+            // Job déjà terminé et serveur aperçu en veille : hydrater puis démarrer automatiquement le serveur privé de l'utilisateur
             hydrateSandboxProject(targetProjectId, effectiveFiles)
-              .then((h) => {
+              .then(async (h) => {
                 if (!isMountedRef.current) return;
                 setSandboxOnline(true);
                 if (h.previewUrl) {
                   setLivePreviewUrl(h.previewUrl);
                   setPreviewNonce((n) => n + 1);
+                  return;
+                }
+                const isWebProj =
+                  Boolean(effectiveFiles['package.json']) || Boolean(effectiveFiles['index.html']);
+                if (isWebProj && autoStartPreviewProjectRef.current !== targetProjectId) {
+                  autoStartPreviewProjectRef.current = targetProjectId;
+                  setIsStartingPreview(true);
+                  try {
+                    const srv = await startSandboxPreview(targetProjectId, effectiveFiles);
+                    if (isMountedRef.current && srv.ok && srv.previewUrl) {
+                      setLivePreviewUrl(srv.previewUrl);
+                      setLivePreviewPort(srv.port);
+                      setPreviewNonce((n) => n + 1);
+                    }
+                  } catch {
+                    // Secours manuel via bouton Démarrer
+                  } finally {
+                    if (isMountedRef.current) setIsStartingPreview(false);
+                  }
                 }
               })
               .catch(() => {});
@@ -1225,6 +1244,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                     : undefined,
               };
 
+              const fallbackFilesForAutoStart = mergeSyncedFiles(targetProj.files, ev.files, {
+                deletedPaths: explicitDeletes,
+              });
+
               setProject((prev) => {
                 const base = prev || targetProj;
                 // FUSION ANTI-PERTE : ne JAMAIS remplacer 28 fichiers par 2 ou 0 fichier si le conteneur a redémarré !
@@ -1246,6 +1269,31 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   chatHistory: [...base.chatHistory, assistantMsg],
                 };
               });
+
+              // Si l'aperçu privé isolé de l'utilisateur n'était pas encore attaché mais que les fichiers Web sont prêts,
+              // le démarrer automatiquement pour afficher immédiatement l'application !
+              if (!ev.previewUrl && Object.keys(fallbackFilesForAutoStart).length > 0) {
+                const appCode = String(fallbackFilesForAutoStart['src/App.tsx'] || '');
+                const hasRealWebApp =
+                  (appCode.length >= 450 && !appCode.includes('Initialisation de votre application')) ||
+                  (Boolean(fallbackFilesForAutoStart['index.html']) && !fallbackFilesForAutoStart['package.json']);
+                if (hasRealWebApp) {
+                  setIsStartingPreview(true);
+                  startSandboxPreview(targetProj.id, fallbackFilesForAutoStart)
+                    .then((srv) => {
+                      if (isMountedRef.current && srv.ok && srv.previewUrl) {
+                        setLivePreviewUrl(srv.previewUrl);
+                        setLivePreviewPort(srv.port);
+                        setPreviewNonce((n) => n + 1);
+                        setDesktopRightPanel('preview');
+                      }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                      if (isMountedRef.current) setIsStartingPreview(false);
+                    });
+                }
+              }
 
               if (ev.credits) {
                 setCredits((prev) => ({

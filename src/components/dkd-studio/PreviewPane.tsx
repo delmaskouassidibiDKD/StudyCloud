@@ -42,7 +42,7 @@ type ViewportMode = 'desktop' | 'tablet' | 'mobile';
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   compiledHtml,
   livePreviewUrl = null,
-  livePreviewPort = null,
+  livePreviewPort: _livePreviewPort = null,
   isStartingPreview = false,
   isAgentBuilding = false,
   agentBuildPhase = '',
@@ -153,9 +153,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-[11px] text-neutral-300 truncate">
+        <div
+          className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-[11px] text-neutral-300 truncate"
+          title={effectiveLiveUrl ? 'Aperçu privé en direct isolé pour votre compte' : 'Prévisualisation instantanée'}
+        >
           {effectiveLiveUrl ? (
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Serveur Linux en direct" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Serveur privé en direct" />
           ) : (
             <BlueGlobeIcon className="w-3.5 h-3.5 shrink-0" />
           )}
@@ -163,8 +166,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             {isPublished && publishedUrl
               ? publishedUrl.replace(/^https?:\/\//, '')
               : effectiveLiveUrl
-                ? `localhost:${livePreviewPort || 5173} · ${displaySlug}`
-                : `dkd-studio / ${displaySlug}`}
+                ? `aperçu-privé · ${displaySlug}`
+                : `aperçu-local · ${displaySlug}`}
           </span>
         </div>
 

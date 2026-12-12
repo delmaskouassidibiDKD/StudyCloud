@@ -120,8 +120,8 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
  */
 export const PREINSTALLED_COMPONENTS_CATALOG = `### COMPOSANTS UI & MAGIC PRÉ-INSTALLÉS — IMPORT UNIQUE : \`from "@/components/ui"\`
 Importe TOUJOURS depuis \`"@/components/ui"\` (jamais \`./ui/...\` ni \`../ui/...\`) :
-- **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[] | string[]\`), \`Tabs\` (\`value?\`, \`defaultValue?\`, \`onValueChange?\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id,question,answer}[]\`), \`useToastState\`, \`ToastBanner\`, \`EmptyState\` (\`icon?\`, \`title\`, \`description\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
-- **Magic UI & Animations** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title\`, \`description\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
+- **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[] | string[]\`), \`Tabs\` (\`value?\`, \`defaultValue?\`, \`onValueChange?\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title?\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title?\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id?,question,answer}[]\`), \`useToastState()\` (\`const toast = useToastState(); toast.show("Message", "success")\`), \`ToastBanner\` (\`<ToastBanner />\`), \`EmptyState\` (\`icon?\`, \`title?\`, \`description?\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label?\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
+- **Magic UI & Animations** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title?\`, \`description?\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`, \`children?\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
 
 export function getGoldenReactTemplateFiles(projectName: string): Record<string, string> {
   const safeTitle = String(projectName || "DKD Studio App").replace(/[<>"]/g, "").slice(0, 60);
@@ -474,53 +474,61 @@ export function renderSafeNode(node: any): React.ReactNode {
 }
 `,
 
-    // 1. Button (shadcn + glow + loading)
+    // 1. Button (shadcn + glow + loading — tolérant aux alias standard)
     "src/components/ui/Button.tsx": `import React from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/cn";
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "accent" | "glow" | "secondary" | "outline" | "ghost" | "danger";
-  size?: "sm" | "md" | "lg";
+  variant?: "primary" | "accent" | "glow" | "secondary" | "outline" | "ghost" | "danger" | "default" | "destructive" | "link" | (string & {});
+  size?: "sm" | "md" | "lg" | "icon" | "default" | (string & {});
   isLoading?: boolean;
+  loading?: boolean;
 }
 
 export const Button: React.FC<ButtonProps> = ({
   variant = "primary",
   size = "md",
   isLoading = false,
+  loading = false,
   disabled,
   className,
   children,
   ...props
 }) => {
-  const sizes = {
+  const busy = Boolean(isLoading || loading);
+  const sizes: Record<string, string> = {
     sm: "h-8 px-3.5 text-xs rounded-lg gap-1.5",
     md: "h-10 px-4 text-sm rounded-xl gap-2",
+    default: "h-10 px-4 text-sm rounded-xl gap-2",
     lg: "h-12 px-6 text-sm rounded-xl gap-2",
+    icon: "h-10 w-10 p-0 text-sm rounded-xl",
   };
   const variantClasses: Record<string, string> = {
     primary: "bg-brand-primary text-brand-primaryFg hover:opacity-90 shadow-md shadow-brand-primary/20 border border-transparent",
+    default: "bg-brand-primary text-brand-primaryFg hover:opacity-90 shadow-md shadow-brand-primary/20 border border-transparent",
     accent: "bg-brand-accent text-white hover:opacity-90 shadow-md shadow-brand-accent/20 border border-transparent",
     glow: "bg-gradient-to-r from-brand-primary to-brand-accent text-brand-primaryFg hover:opacity-95 shadow-lg shadow-brand-primary/30 border border-transparent",
     secondary: "bg-brand-surface text-brand-ink hover:opacity-90 border border-brand-border shadow-sm",
     outline: "bg-transparent text-brand-ink hover:bg-brand-primary/10 border border-brand-border",
     ghost: "bg-transparent text-brand-ink hover:bg-brand-primary/10 border border-transparent",
+    link: "bg-transparent text-brand-primary underline-offset-4 hover:underline border border-transparent px-1",
     danger: "bg-rose-600 text-white hover:bg-rose-700 border border-rose-600",
+    destructive: "bg-rose-600 text-white hover:bg-rose-700 border border-rose-600",
   };
   return (
     <button
-      disabled={disabled || isLoading}
-      aria-busy={isLoading || undefined}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
       className={cn(
         "inline-flex items-center justify-center font-semibold transition-all duration-200 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-brand-bg disabled:opacity-50 disabled:pointer-events-none",
-        variantClasses[variant],
-        sizes[size],
+        variantClasses[variant] || variantClasses.primary,
+        sizes[size] || sizes.md,
         className
       )}
       {...props}
     >
-      {isLoading && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+      {busy && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
       {children}
     </button>
   );
@@ -603,7 +611,7 @@ export const CardFooter: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
 import { cn } from "../../lib/cn";
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
-  variant?: "primary" | "accent" | "neutral" | "success" | "warning" | "danger" | "info";
+  variant?: "primary" | "accent" | "neutral" | "success" | "warning" | "danger" | "info" | "default" | "secondary" | "outline" | "destructive" | (string & {});
   dot?: boolean;
 }
 
@@ -614,20 +622,24 @@ export const Badge: React.FC<BadgeProps> = ({
   children,
   ...props
 }) => {
-  const styles = {
+  const styles: Record<string, string> = {
     primary: "bg-brand-primary/15 text-brand-primary border-brand-primary/25",
+    default: "bg-brand-primary/15 text-brand-primary border-brand-primary/25",
     accent: "bg-brand-accent/15 text-brand-accent border-brand-accent/30",
     neutral: "bg-brand-surface text-brand-muted border-brand-border",
+    secondary: "bg-brand-surface text-brand-muted border-brand-border",
+    outline: "bg-transparent text-brand-ink border-brand-border",
     success: "bg-emerald-500/15 text-emerald-600 border-emerald-500/30",
     warning: "bg-amber-500/15 text-amber-600 border-amber-500/30",
     danger: "bg-rose-500/15 text-rose-600 border-rose-500/30",
+    destructive: "bg-rose-500/15 text-rose-600 border-rose-500/30",
     info: "bg-sky-500/15 text-sky-600 border-sky-500/30",
   };
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border",
-        styles[variant],
+        styles[variant] || styles.primary,
         className
       )}
       {...props}
@@ -647,11 +659,14 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   label?: string;
   error?: string;
   icon?: any;
+  leftIcon?: any;
+  rightIcon?: any;
 }
 
-export const Input: React.FC<InputProps> = ({ label, error, icon, className, id, ...props }) => {
+export const Input: React.FC<InputProps> = ({ label, error, icon, leftIcon, rightIcon, className, id, ...props }) => {
   const inputId = id || (label ? \`input-\${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}\` : undefined);
-  const safeIcon = renderSafeIcon(icon, "w-4 h-4 shrink-0");
+  const safeIcon = renderSafeIcon(icon ?? leftIcon, "w-4 h-4 shrink-0");
+  const safeRightIcon = renderSafeIcon(rightIcon, "w-4 h-4 shrink-0");
   return (
     <div className="w-full space-y-1.5">
       {label && (
@@ -667,11 +682,13 @@ export const Input: React.FC<InputProps> = ({ label, error, icon, className, id,
           className={cn(
             "w-full h-10 rounded-xl border border-brand-border bg-brand-surface px-3.5 text-sm text-brand-ink placeholder:text-brand-muted/70 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary/40 focus-visible:border-brand-primary",
             safeIcon && "pl-9",
+            safeRightIcon && "pr-9",
             error && "border-rose-500 focus-visible:ring-rose-500/30",
             className
           )}
           {...props}
         />
+        {safeRightIcon && <span className="absolute right-3 text-brand-muted pointer-events-none">{safeRightIcon}</span>}
       </div>
       {error && <p className="text-xs text-rose-500 font-medium">{error}</p>}
     </div>
@@ -765,15 +782,17 @@ export const Tabs: React.FC<{
   value?: string;
   defaultValue?: string;
   onValueChange?: (val: string) => void;
+  onChange?: (val: string) => void;
   className?: string;
-  children: React.ReactNode;
-}> = ({ value, defaultValue = "", onValueChange, className, children }) => {
+  children?: React.ReactNode;
+}> = ({ value, defaultValue = "", onValueChange, onChange, className, children }) => {
   const groupId = useId();
   const [internalVal, setInternalVal] = useState(defaultValue);
   const currentVal = value !== undefined ? value : internalVal;
   const handleChange = (next: string) => {
     setInternalVal(next);
     onValueChange?.(next);
+    onChange?.(next);
   };
   return (
     <TabsContext.Provider value={{ value: currentVal, onValueChange: handleChange, groupId }}>
@@ -795,27 +814,31 @@ export const TabsList: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({ class
   </div>
 );
 
-export const TabsTrigger: React.FC<{
-  value: string;
-  className?: string;
-  children: React.ReactNode;
-}> = ({ value, className, children }) => {
+export const TabsTrigger: React.FC<
+  Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "value"> & {
+    value: string;
+    children?: React.ReactNode;
+  }
+> = ({ value, className, children, onClick, ...props }) => {
   const ctx = useContext(TabsContext);
-  if (!ctx) return null;
-  const active = ctx.value === value;
+  const active = ctx ? ctx.value === value : false;
   return (
     <button
       type="button"
       role="tab"
       aria-selected={active}
-      onClick={() => ctx.onValueChange(value)}
+      onClick={(e) => {
+        ctx?.onValueChange(value);
+        onClick?.(e);
+      }}
       className={cn(
         "relative px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary",
         active ? "text-brand-primaryFg" : "text-brand-muted hover:text-brand-ink",
         className
       )}
+      {...props}
     >
-      {active && (
+      {active && ctx && (
         <motion.span
           layoutId={\`tab-pill-\${ctx.groupId}\`}
           transition={{ type: "spring", stiffness: 420, damping: 32 }}
@@ -830,7 +853,7 @@ export const TabsTrigger: React.FC<{
 export const TabsContent: React.FC<{
   value: string;
   className?: string;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }> = ({ value, className, children }) => {
   const ctx = useContext(TabsContext);
   if (!ctx || ctx.value !== value) return null;
@@ -848,34 +871,50 @@ export const TabsContent: React.FC<{
 };
 `,
 
-    // 6. Modal (Animated Framer Motion Dialog)
+    // 6. Modal (Animated Framer Motion Dialog — tolérant open/isOpen & onClose/onOpenChange)
     "src/components/ui/Modal.tsx": `import React, { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
 import { cn } from "../../lib/cn";
 
-interface ModalProps {
+export interface ModalProps {
   open?: boolean;
   isOpen?: boolean;
-  onClose: () => void;
-  title: string;
-  description?: string;
-  size?: "md" | "lg" | "xl";
-  children: React.ReactNode;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  title?: React.ReactNode;
+  description?: React.ReactNode;
+  size?: "sm" | "md" | "lg" | "xl" | (string & {});
+  className?: string;
+  children?: React.ReactNode;
 }
 
-export const Modal: React.FC<ModalProps> = ({ open, isOpen, onClose, title, description, size = "md", children }) => {
+export const Modal: React.FC<ModalProps> = ({
+  open,
+  isOpen,
+  onClose,
+  onOpenChange,
+  title,
+  description,
+  size = "md",
+  className,
+  children,
+}) => {
   const visible = Boolean(open ?? isOpen);
+  const handleClose = () => {
+    onClose?.();
+    onOpenChange?.(false);
+  };
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") handleClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, onClose]);
+  }, [visible]);
 
-  const widths = { md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" };
+  const widths: Record<string, string> = { sm: "max-w-md", md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" };
 
   return (
     <AnimatePresence>
@@ -886,7 +925,7 @@ export const Modal: React.FC<ModalProps> = ({ open, isOpen, onClose, title, desc
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
-            onClick={onClose}
+            onClick={handleClose}
           />
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
@@ -895,17 +934,18 @@ export const Modal: React.FC<ModalProps> = ({ open, isOpen, onClose, title, desc
             transition={{ duration: 0.2 }}
             className={cn(
               "relative z-10 w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-brand-surface text-brand-ink border border-brand-border shadow-2xl",
-              widths[size]
+              widths[size] || widths.md,
+              className
             )}
           >
             <div className="px-5 py-4 border-b border-brand-border flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-display font-bold">{title}</h3>
+                {title && <h3 className="text-base font-display font-bold">{title}</h3>}
                 {description && <p className="text-xs text-brand-muted mt-0.5">{description}</p>}
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 aria-label="Fermer"
                 className="p-1.5 rounded-lg text-brand-muted hover:bg-brand-primary/10 hover:text-brand-ink cursor-pointer"
               >
@@ -926,26 +966,40 @@ export const Modal: React.FC<ModalProps> = ({ open, isOpen, onClose, title, desc
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
 
-interface DrawerProps {
+export interface DrawerProps {
   open?: boolean;
   isOpen?: boolean;
-  onClose: () => void;
-  title: string;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  title?: React.ReactNode;
   side?: "right" | "left";
   footer?: React.ReactNode;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }
 
-export const Drawer: React.FC<DrawerProps> = ({ open, isOpen, onClose, title, side = "right", footer, children }) => {
+export const Drawer: React.FC<DrawerProps> = ({
+  open,
+  isOpen,
+  onClose,
+  onOpenChange,
+  title,
+  side = "right",
+  footer,
+  children,
+}) => {
   const visible = Boolean(open ?? isOpen);
+  const handleClose = () => {
+    onClose?.();
+    onOpenChange?.(false);
+  };
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") handleClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, onClose]);
+  }, [visible]);
 
   const initialX = side === "right" ? "100%" : "-100%";
 
@@ -957,7 +1011,7 @@ export const Drawer: React.FC<DrawerProps> = ({ open, isOpen, onClose, title, si
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onClose}
+            onClick={handleClose}
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
           />
           <motion.aside
@@ -970,10 +1024,10 @@ export const Drawer: React.FC<DrawerProps> = ({ open, isOpen, onClose, title, si
             }\`}
           >
             <div className="px-5 py-4 border-b border-brand-border flex items-center justify-between gap-3 shrink-0">
-              <h3 className="text-base font-display font-bold">{title}</h3>
+              <h3 className="text-base font-display font-bold">{title || ""}</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 aria-label="Fermer le panneau"
                 className="p-1.5 rounded-lg text-brand-muted hover:bg-brand-primary/10 hover:text-brand-ink cursor-pointer"
               >
@@ -1004,7 +1058,11 @@ export interface AccordionItem {
   content?: string;
 }
 
-export const Accordion: React.FC<{ items?: AccordionItem[]; className?: string }> = ({ items = [], className }) => {
+export const Accordion: React.FC<{ items?: AccordionItem[]; className?: string; children?: React.ReactNode }> = ({
+  items = [],
+  className,
+  children,
+}) => {
   const normalized = (Array.isArray(items) ? items : []).map((it, idx) => ({
     id: String(it?.id ?? \`acc-\${idx}\`),
     question: String(it?.question ?? it?.title ?? ""),
@@ -1053,81 +1111,190 @@ export const Accordion: React.FC<{ items?: AccordionItem[]; className?: string }
           </div>
         );
       })}
+      {children}
     </div>
   );
 };
 `,
 
-    // 9. Toast
-    "src/components/ui/Toast.tsx": `import React, { useCallback, useState } from "react";
+    // 9. Toast (DKD_UI_V2 — Store global synchronisé + alias universels show/showToast/success/error/info + <ToastBanner /> sans props)
+    "src/components/ui/Toast.tsx": `import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, Info, AlertCircle, X } from "lucide-react";
+
+// Marqueur DKD_UI_V2 pour mise à niveau automatique des projets existants
+export const DKD_UI_V2 = true;
+
+export type ToastVariant = "success" | "info" | "error" | "warning" | (string & {});
 
 export interface ToastItem {
   id: string;
   message: string;
-  variant?: "success" | "info" | "error";
+  variant?: ToastVariant;
+  type?: ToastVariant;
+}
+
+type ToastListener = (items: ToastItem[]) => void;
+let globalToasts: ToastItem[] = [];
+const toastListeners = new Set<ToastListener>();
+
+function emitGlobalToasts() {
+  const snapshot = [...globalToasts];
+  toastListeners.forEach((fn) => {
+    try { fn(snapshot); } catch {}
+  });
+}
+
+function pushGlobalToast(message: string, variant: ToastVariant = "success") {
+  const id = \`t_\${Date.now()}_\${Math.random().toString(36).slice(2, 6)}\`;
+  const text = typeof message === "string" ? message : String((message as any)?.message ?? (message as any)?.title ?? message ?? "");
+  globalToasts = [...globalToasts.slice(-3), { id, message: text, variant }];
+  emitGlobalToasts();
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => {
+      dismissGlobalToast(id);
+    }, 3600);
+  }
+  return id;
+}
+
+function dismissGlobalToast(id: string) {
+  globalToasts = globalToasts.filter((t) => t.id !== id);
+  emitGlobalToasts();
+}
+
+function clearGlobalToasts() {
+  globalToasts = [];
+  emitGlobalToasts();
 }
 
 export function useToastState() {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>(() => [...globalToasts]);
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  useEffect(() => {
+    const listener: ToastListener = (next) => setToasts(next);
+    toastListeners.add(listener);
+    return () => {
+      toastListeners.delete(listener);
+    };
   }, []);
 
-  const showToast = useCallback(
-    (message: string, variant: ToastItem["variant"] = "success") => {
-      const id = \`t_\${Date.now()}_\${Math.random().toString(36).slice(2, 6)}\`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
-    },
-    []
-  );
+  const dismissToast = useCallback((id: string) => {
+    dismissGlobalToast(id);
+  }, []);
 
-  return { toasts, showToast, dismissToast };
+  const showToast = useCallback((message: any, variant: ToastVariant = "success") => {
+    if (message && typeof message === "object" && !Array.isArray(message)) {
+      const msg = String(message.message ?? message.title ?? message.description ?? "");
+      const v = message.variant ?? message.type ?? variant;
+      return pushGlobalToast(msg, v);
+    }
+    return pushGlobalToast(String(message ?? ""), variant);
+  }, []);
+
+  const success = useCallback((message: string) => pushGlobalToast(message, "success"), []);
+  const info = useCallback((message: string) => pushGlobalToast(message, "info"), []);
+  const error = useCallback((message: string) => pushGlobalToast(message, "error"), []);
+  const warning = useCallback((message: string) => pushGlobalToast(message, "warning"), []);
+  const clear = useCallback(() => clearGlobalToasts(), []);
+
+  return {
+    toasts,
+    showToast,
+    show: showToast,
+    toast: showToast,
+    addToast: showToast,
+    notify: showToast,
+    success,
+    info,
+    error,
+    warning,
+    dismissToast,
+    dismiss: dismissToast,
+    onDismiss: dismissToast,
+    removeToast: dismissToast,
+    clear,
+  };
 }
 
-export const ToastBanner: React.FC<{ toasts: ToastItem[]; onDismiss: (id: string) => void }> = ({
-  toasts,
+export interface ToastBannerProps {
+  toasts?: ToastItem[];
+  onDismiss?: (id: string) => void;
+  dismissToast?: (id: string) => void;
+  dismiss?: (id: string) => void;
+  message?: string;
+  variant?: ToastVariant;
+  className?: string;
+}
+
+export const ToastBanner: React.FC<ToastBannerProps> = ({
+  toasts: propToasts,
   onDismiss,
-}) => (
-  <div
-    aria-live="polite"
-    className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
-  >
-    <AnimatePresence>
-      {toasts.map((t) => (
-        <motion.div
-          key={t.id}
-          initial={{ opacity: 0, y: 16, scale: 0.96 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 10, scale: 0.96 }}
-          className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-brand-border bg-brand-surface text-brand-ink px-4 py-3 shadow-xl"
-        >
-          {t.variant === "error" ? (
-            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-          ) : t.variant === "info" ? (
-            <Info className="w-4 h-4 text-brand-primary shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-          )}
-          <span className="text-xs sm:text-sm font-medium flex-1">{t.message}</span>
-          <button
-            type="button"
-            onClick={() => onDismiss(t.id)}
-            aria-label="Fermer la notification"
-            className="p-1 text-brand-muted hover:text-brand-ink cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </motion.div>
-      ))}
-    </AnimatePresence>
-  </div>
-);
+  dismissToast,
+  dismiss,
+  message,
+  variant = "success",
+}) => {
+  const [subscribed, setSubscribed] = useState<ToastItem[]>(() => [...globalToasts]);
+
+  useEffect(() => {
+    if (propToasts !== undefined) return;
+    const listener: ToastListener = (next) => setSubscribed(next);
+    toastListeners.add(listener);
+    setSubscribed([...globalToasts]);
+    return () => {
+      toastListeners.delete(listener);
+    };
+  }, [propToasts]);
+
+  const items: ToastItem[] =
+    propToasts !== undefined
+      ? propToasts
+      : message
+        ? [{ id: "inline-toast", message, variant }]
+        : subscribed;
+
+  const handleDismiss = onDismiss || dismissToast || dismiss || dismissGlobalToast;
+
+  return (
+    <div
+      aria-live="polite"
+      className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+    >
+      <AnimatePresence>
+        {items.map((t) => {
+          const v = t.variant || t.type || "success";
+          return (
+            <motion.div
+              key={t.id}
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.96 }}
+              className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-brand-border bg-brand-surface text-brand-ink px-4 py-3 shadow-xl"
+            >
+              {v === "error" || v === "danger" ? (
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+              ) : v === "info" || v === "warning" ? (
+                <Info className="w-4 h-4 text-brand-primary shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              )}
+              <span className="text-xs sm:text-sm font-medium flex-1">{t.message}</span>
+              <button
+                type="button"
+                onClick={() => handleDismiss(t.id)}
+                aria-label="Fermer la notification"
+                className="p-1 text-brand-muted hover:text-brand-ink cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
+    </div>
+  );
+};
 `,
 
     // 10. EmptyState (Senior Frontend standard)
@@ -1138,12 +1305,14 @@ import { cn, renderSafeIcon } from "../../lib/cn";
 
 export const EmptyState: React.FC<{
   icon?: any;
-  title: string;
-  description: string;
+  title?: React.ReactNode;
+  description?: React.ReactNode;
   actionLabel?: string;
   onAction?: () => void;
+  action?: React.ReactNode;
   className?: string;
-}> = ({ icon, title, description, actionLabel, onAction, className }) => {
+  children?: React.ReactNode;
+}> = ({ icon, title = "Aucun résultat", description = "", actionLabel, onAction, action, className, children }) => {
   const safeIcon = renderSafeIcon(icon, "w-6 h-6 shrink-0");
   return (
     <div
@@ -1156,14 +1325,16 @@ export const EmptyState: React.FC<{
         {safeIcon || <Inbox className="w-6 h-6" />}
       </div>
       <div className="space-y-1 max-w-sm">
-        <h3 className="text-base font-display font-bold text-brand-ink">{title}</h3>
-        <p className="text-sm text-brand-muted">{description}</p>
+        {title && <h3 className="text-base font-display font-bold text-brand-ink">{title}</h3>}
+        {description && <p className="text-sm text-brand-muted">{description}</p>}
       </div>
       {actionLabel && onAction && (
         <Button variant="primary" size="sm" onClick={onAction} className="mt-1">
           {actionLabel}
         </Button>
       )}
+      {action}
+      {children}
     </div>
   );
 };
@@ -1176,17 +1347,36 @@ import { NumberTicker } from "./MagicEffects";
 import { cn, renderSafeIcon } from "../../lib/cn";
 
 export const StatCard: React.FC<{
-  label: string;
-  value: number | string;
+  label?: React.ReactNode;
+  title?: React.ReactNode;
+  value?: number | string;
   prefix?: string;
   suffix?: string;
-  trend?: string;
+  trend?: string | number;
+  change?: string | number;
   trendUp?: boolean;
   icon?: any;
   subtitle?: string;
+  description?: string;
   className?: string;
-}> = ({ label, value, prefix, suffix, trend, trendUp = true, icon, subtitle, className }) => {
+}> = ({
+  label,
+  title,
+  value = 0,
+  prefix,
+  suffix,
+  trend,
+  change,
+  trendUp = true,
+  icon,
+  subtitle,
+  description,
+  className,
+}) => {
   const safeIcon = renderSafeIcon(icon, "w-5 h-5 shrink-0");
+  const displayLabel = label ?? title ?? "";
+  const displayTrend = trend ?? change;
+  const displaySub = subtitle ?? description;
   return (
     <div
       className={cn(
@@ -1195,7 +1385,7 @@ export const StatCard: React.FC<{
       )}
     >
       <div className="flex items-start justify-between gap-3">
-        <span className="text-xs font-semibold uppercase tracking-wider text-brand-muted">{label}</span>
+        <span className="text-xs font-semibold uppercase tracking-wider text-brand-muted">{displayLabel}</span>
         {safeIcon && (
           <span className="w-9 h-9 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center shrink-0">
             {safeIcon}
@@ -1210,7 +1400,7 @@ export const StatCard: React.FC<{
             \`\${prefix || ""}\${value ?? ""}\${suffix || ""}\`
           )}
         </span>
-        {trend && (
+        {displayTrend !== undefined && displayTrend !== "" && (
           <span
             className={cn(
               "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold",
@@ -1218,11 +1408,11 @@ export const StatCard: React.FC<{
             )}
           >
             {trendUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-            {trend}
+            {String(displayTrend)}
           </span>
         )}
       </div>
-      {subtitle && <p className="mt-1.5 text-xs text-brand-muted">{subtitle}</p>}
+      {displaySub && <p className="mt-1.5 text-xs text-brand-muted">{displaySub}</p>}
     </div>
   );
 };
@@ -1234,24 +1424,31 @@ import { ArrowUpRight } from "lucide-react";
 import { cn, renderSafeIcon } from "../../lib/cn";
 import { Badge } from "./Badge";
 
-export const BentoGrid: React.FC<{ children: React.ReactNode; className?: string }> = ({
+export const BentoGrid: React.FC<React.HTMLAttributes<HTMLDivElement> & { children?: React.ReactNode }> = ({
   children,
   className,
-}) => <div className={cn("grid grid-cols-1 md:grid-cols-12 gap-5", className)}>{children}</div>;
+  ...props
+}) => (
+  <div className={cn("grid grid-cols-1 md:grid-cols-12 gap-5", className)} {...props}>
+    {children}
+  </div>
+);
 
 const SPAN_CLASSES: Record<number, string> = {
+  3: "md:col-span-3",
   4: "md:col-span-4",
   5: "md:col-span-5",
   6: "md:col-span-6",
   7: "md:col-span-7",
   8: "md:col-span-8",
+  9: "md:col-span-9",
   12: "md:col-span-12",
 };
 
 export const BentoCard: React.FC<{
-  colSpan?: 4 | 5 | 6 | 7 | 8 | 12;
-  title: string;
-  description: string;
+  colSpan?: number;
+  title?: React.ReactNode;
+  description?: React.ReactNode;
   badge?: string;
   image?: string;
   icon?: any;
@@ -1275,7 +1472,7 @@ export const BentoCard: React.FC<{
         <div className="relative h-48 sm:h-56 w-full overflow-hidden border-b border-brand-border/60">
           <img
             src={image}
-            alt={title}
+            alt={typeof title === "string" ? title : "Visuel"}
             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-brand-surface/70 via-transparent to-transparent" />
@@ -1283,16 +1480,18 @@ export const BentoCard: React.FC<{
       )}
       <div className="p-6 flex-1 flex flex-col justify-between gap-4">
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            {safeIcon && (
-              <span className="w-10 h-10 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
-                {safeIcon}
-              </span>
-            )}
-            {badge && <Badge variant="accent">{badge}</Badge>}
-          </div>
-          <h3 className="text-lg sm:text-xl font-display font-bold text-brand-ink tracking-tight">{title}</h3>
-          <p className="text-sm text-brand-muted leading-relaxed">{description}</p>
+          {(safeIcon || badge) && (
+            <div className="flex items-center justify-between gap-2">
+              {safeIcon && (
+                <span className="w-10 h-10 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
+                  {safeIcon}
+                </span>
+              )}
+              {badge && <Badge variant="accent">{badge}</Badge>}
+            </div>
+          )}
+          {title && <h3 className="text-lg sm:text-xl font-display font-bold text-brand-ink tracking-tight">{title}</h3>}
+          {description && <p className="text-sm text-brand-muted leading-relaxed">{description}</p>}
           {children}
         </div>
         {cta && (
@@ -1347,55 +1546,70 @@ export const SpotlightCard: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
   );
 };
 
-export const BorderBeamCard: React.FC<{ children: React.ReactNode; className?: string }> = ({
+export const BorderBeamCard: React.FC<React.HTMLAttributes<HTMLDivElement> & { children?: React.ReactNode }> = ({
   children,
   className,
+  ...props
 }) => (
   <div
     className={cn(
       "relative rounded-2xl p-[1.5px] bg-gradient-to-r from-brand-primary via-brand-accent to-brand-primary animate-border-flow shadow-lg shadow-brand-primary/15",
       className
     )}
+    {...props}
   >
     <div className="rounded-[14.5px] bg-brand-surface text-brand-ink h-full w-full overflow-hidden">{children}</div>
   </div>
 );
 
-export const GridPatternBackground: React.FC<{
-  variant?: "grid" | "dots";
-  className?: string;
-  children: React.ReactNode;
-}> = ({ variant = "grid", className, children }) => (
-  <div className={cn("relative overflow-hidden", className)}>
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 opacity-40"
-      style={
-        variant === "dots"
-          ? {
-              backgroundImage: "radial-gradient(var(--brand-border) 1.2px, transparent 1.2px)",
-              backgroundSize: "24px 24px",
-              maskImage: "radial-gradient(ellipse 80% 70% at 50% 30%, black 40%, transparent 100%)",
-            }
-          : {
-              backgroundImage:
-                "linear-gradient(to right, var(--brand-border) 1px, transparent 1px), linear-gradient(to bottom, var(--brand-border) 1px, transparent 1px)",
-              backgroundSize: "44px 44px",
-              maskImage: "radial-gradient(ellipse 85% 75% at 50% 25%, black 35%, transparent 100%)",
-            }
-      }
-    />
-    <div className="relative z-10">{children}</div>
-  </div>
-);
+export const GridPatternBackground: React.FC<
+  React.HTMLAttributes<HTMLDivElement> & {
+    variant?: "grid" | "dots" | (string & {});
+    children?: React.ReactNode;
+  }
+> = ({ variant = "grid", className, children, ...props }) => {
+  const patternStyle =
+    variant === "dots"
+      ? {
+          backgroundImage: "radial-gradient(var(--brand-border) 1.2px, transparent 1.2px)",
+          backgroundSize: "24px 24px",
+          maskImage: "radial-gradient(ellipse 80% 70% at 50% 30%, black 40%, transparent 100%)",
+        }
+      : {
+          backgroundImage:
+            "linear-gradient(to right, var(--brand-border) 1px, transparent 1px), linear-gradient(to bottom, var(--brand-border) 1px, transparent 1px)",
+          backgroundSize: "44px 44px",
+          maskImage: "radial-gradient(ellipse 85% 75% at 50% 25%, black 35%, transparent 100%)",
+        };
+
+  // Mode calque auto-fermant (<GridPatternBackground variant="dots" className="absolute inset-0" />)
+  if (children === undefined || children === null) {
+    return (
+      <div
+        aria-hidden="true"
+        className={cn("pointer-events-none absolute inset-0 opacity-40", className)}
+        style={patternStyle}
+        {...props}
+      />
+    );
+  }
+
+  return (
+    <div className={cn("relative overflow-hidden", className)} {...props}>
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-40" style={patternStyle} />
+      <div className="relative z-10">{children}</div>
+    </div>
+  );
+};
 
 export const Marquee: React.FC<{
   items?: any[];
   durationSeconds?: number;
   className?: string;
-}> = ({ items = [], durationSeconds = 26, className }) => {
+  children?: React.ReactNode;
+}> = ({ items = [], durationSeconds = 26, className, children }) => {
   const safeItems = Array.isArray(items) ? items : [];
-  if (safeItems.length === 0) return null;
+  if (safeItems.length === 0 && !children) return null;
   return (
     <div
       className={cn("relative overflow-hidden w-full", className)}
@@ -1407,29 +1621,36 @@ export const Marquee: React.FC<{
         className="animate-dkd-marquee gap-4 items-center"
         style={{ ["--marquee-duration" as any]: \`\${durationSeconds}s\` }}
       >
-        {[...safeItems, ...safeItems].map((item, idx) => (
-          <div key={idx} className="shrink-0">
-            {typeof item === "string" || typeof item === "number" ? (
-              <span className="inline-flex items-center px-3.5 py-1.5 rounded-full border border-brand-border bg-brand-surface text-brand-ink text-xs sm:text-sm font-medium whitespace-nowrap shadow-sm">
-                {item}
-              </span>
-            ) : (
-              renderSafeNode(item)
-            )}
-          </div>
-        ))}
+        {safeItems.length > 0 ? (
+          [...safeItems, ...safeItems].map((item, idx) => (
+            <div key={idx} className="shrink-0">
+              {typeof item === "string" || typeof item === "number" ? (
+                <span className="inline-flex items-center px-3.5 py-1.5 rounded-full border border-brand-border bg-brand-surface text-brand-ink text-xs sm:text-sm font-medium whitespace-nowrap shadow-sm">
+                  {item}
+                </span>
+              ) : (
+                renderSafeNode(item)
+              )}
+            </div>
+          ))
+        ) : (
+          <>
+            <div className="flex items-center gap-4 shrink-0">{children}</div>
+            <div className="flex items-center gap-4 shrink-0">{children}</div>
+          </>
+        )}
       </div>
     </div>
   );
 };
 
 export const NumberTicker: React.FC<{
-  value: number | string;
+  value?: number | string;
   prefix?: string;
   suffix?: string;
   decimals?: number;
   className?: string;
-}> = ({ value, prefix = "", suffix = "", decimals = 0, className }) => {
+}> = ({ value = 0, prefix = "", suffix = "", decimals = 0, className }) => {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref, { once: true, amount: "some" });
   const numericTarget = typeof value === "number" ? value : Number(String(value ?? "0").replace(/[^0-9.-]/g, ""));
@@ -1465,15 +1686,17 @@ export const NumberTicker: React.FC<{
   );
 };
 
-export const GradientText: React.FC<{ children: React.ReactNode; className?: string }> = ({
+export const GradientText: React.FC<React.HTMLAttributes<HTMLSpanElement> & { children?: React.ReactNode }> = ({
   children,
   className,
+  ...props
 }) => (
   <span
     className={cn(
       "bg-gradient-to-r from-brand-primary via-brand-accent to-brand-primary bg-clip-text text-transparent",
       className
     )}
+    {...props}
   >
     {children}
   </span>
@@ -1486,13 +1709,17 @@ import { motion, useReducedMotion } from "framer-motion";
 import { cn } from "../../lib/cn";
 
 export const FadeInSection: React.FC<{
-  children: React.ReactNode;
+  children?: React.ReactNode;
   className?: string;
   delay?: number;
-}> = ({ children, className, delay = 0 }) => {
+  id?: string;
+  style?: React.CSSProperties;
+}> = ({ children, className, delay = 0, id, style }) => {
   const reduced = useReducedMotion();
   return (
     <motion.div
+      id={id}
+      style={style}
       initial={reduced ? { opacity: 1 } : { opacity: 0, y: 18 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: "some" }}
@@ -1505,10 +1732,14 @@ export const FadeInSection: React.FC<{
 };
 
 export const StaggerGrid: React.FC<{
-  children: React.ReactNode;
+  children?: React.ReactNode;
   className?: string;
-}> = ({ children, className }) => (
+  id?: string;
+  style?: React.CSSProperties;
+}> = ({ children, className, id, style }) => (
   <motion.div
+    id={id}
+    style={style}
     initial="hidden"
     whileInView="visible"
     viewport={{ once: true, amount: "some" }}
@@ -1523,10 +1754,12 @@ export const StaggerGrid: React.FC<{
 );
 
 export const StaggerItem: React.FC<{
-  children: React.ReactNode;
+  children?: React.ReactNode;
   className?: string;
-}> = ({ children, className }) => (
+  style?: React.CSSProperties;
+}> = ({ children, className, style }) => (
   <motion.div
+    style={style}
     variants={{
       hidden: { opacity: 0, y: 16 },
       visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] } },
@@ -1538,11 +1771,13 @@ export const StaggerItem: React.FC<{
 );
 
 export const HoverLiftCard: React.FC<{
-  children: React.ReactNode;
+  children?: React.ReactNode;
   className?: string;
   onClick?: () => void;
-}> = ({ children, className, onClick }) => (
+  style?: React.CSSProperties;
+}> = ({ children, className, onClick, style }) => (
   <motion.div
+    style={style}
     whileHover={{ y: -4 }}
     transition={{ type: "spring", stiffness: 320, damping: 24 }}
     onClick={onClick}
