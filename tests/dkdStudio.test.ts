@@ -1327,4 +1327,137 @@ export default function App() {
   assert.ok(html.includes('DKD_PREVIEW_AUTOFIX'), 'La boundary d’erreur locale doit offrir le bouton autofix');
 });
 
+test('Regression 401 Preview — createPreviewToken & verifyPreviewToken persistent la clé HMAC dans D1 sans secret env (zéro 401 inter-isolates)', async () => {
+  const { createPreviewToken, verifyPreviewToken } = await import('../dkd-studio-sandbox/src/auth');
+  const d1Store = new Map<string, string>();
+  const mockDb: any = {
+    prepare(sql: string) {
+      return {
+        bind(...args: any[]) {
+          return {
+            async run() {
+              if (sql.includes('INSERT OR IGNORE') && !d1Store.has(args[0])) {
+                d1Store.set(String(args[0]), String(args[1]));
+              }
+              return { success: true };
+            },
+            async first() {
+              if (sql.includes('SELECT value')) {
+                const v = d1Store.get(String(args[0]));
+                return v ? { value: v } : null;
+              }
+              return null;
+            },
+          };
+        },
+        async run() {
+          return { success: true };
+        },
+      };
+    },
+  };
+
+  // Env SANS PREVIEW_SIGNING_SECRET / JWT_SECRET / CF_AI_TOKEN (cas exact du bug 401 en prod !)
+  const envNoSecrets: any = { DB: mockDb };
+  const token = await createPreviewToken(envNoSecrets, 'proj_demo_401', 'user_delmas');
+  assert.ok(d1Store.has('preview_hmac_secret'), 'La clé HMAC doit être persistée dans D1 automatiquement');
+
+  const check = await verifyPreviewToken(envNoSecrets, 'proj_demo_401', token);
+  assert.equal(check.valid, true, 'Le jeton signé via D1 doit être vérifié sans 401');
+  assert.equal(check.userId, 'user_delmas');
+
+  const wrongProj = await verifyPreviewToken(envNoSecrets, 'autre_projet', token);
+  assert.equal(wrongProj.valid, false, 'Un jeton d’un autre projet doit rester rejeté');
+});
+
+test('Phase 7 Claude Code — computeCompactUnifiedDiff, sliceFileWithLineNumbers, STUDIO.md memory & Auto-Compact sémantique', async () => {
+  const {
+    computeCompactUnifiedDiff,
+    sliceFileWithLineNumbers,
+    extractProjectMemoryFromFiles,
+    mergeStudioMemoryDocument,
+    runSemanticAutoCompact,
+  } = await import('../dkd-studio-sandbox/src/phase7ClaudeCode');
+  const { composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+
+  // 1. Diff chirurgical (+/-)
+  const diff = computeCompactUnifiedDiff(
+    'src/App.tsx',
+    'const a = 1;\nconst b = 2;\nconst c = 3;\n',
+    'const a = 1;\nconst b = 42;\nconst d = 99;\nconst c = 3;\n',
+    'edit'
+  );
+  assert.equal(diff.addedLines, 2);
+  assert.equal(diff.removedLines, 1);
+  assert.ok(diff.preview.includes('- const b = 2;'));
+  assert.ok(diff.preview.includes('+ const b = 42;'));
+
+  // 2. Lecture numérotée par tranche (start_line..end_line)
+  const bigFile = Array.from({ length: 120 }, (_, i) => `line_${i + 1}`).join('\n');
+  const slice = sliceFileWithLineNumbers(bigFile, 10, 15);
+  assert.equal(slice.fromLine, 10);
+  assert.equal(slice.toLine, 15);
+  assert.equal(slice.totalLines, 120);
+  assert.ok(slice.text.includes('10: line_10'));
+  assert.ok(slice.text.includes('15: line_15'));
+  assert.ok(!slice.text.includes('16: line_16'));
+
+  // 3. Mémoire persistante STUDIO.md + injection PromptComposer
+  const mem1 = mergeStudioMemoryDocument({
+    existingMemory: '',
+    projectName: 'StudyCloud CRM',
+    section: 'Architecture',
+    note: 'Toujours utiliser React Query pour les listes paginées.',
+  });
+  const mem2 = mergeStudioMemoryDocument({
+    existingMemory: mem1,
+    projectName: 'StudyCloud CRM',
+    section: 'Design',
+    note: 'Conserver la palette indigo sombre #0B0F19.',
+  });
+  const extractedMem = extractProjectMemoryFromFiles({ 'STUDIO.md': mem2 });
+  assert.ok(extractedMem.includes('React Query'));
+  assert.ok(extractedMem.includes('#0B0F19'));
+
+  const composed = composeAgentPrompts({
+    projectName: 'StudyCloud CRM',
+    template: 'web-react',
+    prompt: 'Ajoute un filtre par statut',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: true,
+    projectMemoryMd: extractedMem,
+    designSystem: null,
+    existingEntries: [{ path: 'STUDIO.md', size: mem2.length }],
+    matchedPublicApis: [],
+  });
+  assert.ok(composed.userPrompt.includes('MÉMOIRE PERSISTANTE DU PROJET (STUDIO.md'));
+  assert.ok(composed.userPrompt.includes('React Query'));
+
+  // 4. Auto-Compact sémantique (secours déterministe sans appel réseau)
+  const longHistory: any[] = [
+    { role: 'system', content: 'System prompt' },
+    { role: 'user', content: 'Initial request' },
+  ];
+  for (let i = 0; i < 14; i++) {
+    longHistory.push({ role: 'assistant', content: `Étape ${i} ` + 'x'.repeat(2400) });
+    longHistory.push({ role: 'user', content: `Retour ${i} ` + 'y'.repeat(2400) });
+  }
+  const compactRes = await runSemanticAutoCompact({
+    env: {} as any,
+    candidates: [],
+    messages: longHistory,
+    writtenFiles: ['src/App.tsx', 'STUDIO.md'],
+    tokenThreshold: 5000,
+    keepRecent: 4,
+  });
+  assert.equal(compactRes.compacted, true);
+  assert.ok(compactRes.afterTokens < compactRes.beforeTokens);
+  assert.ok(
+    longHistory.some((m) => typeof m.content === 'string' && m.content.includes('<compacted_session_state>')),
+    'Le bloc <compacted_session_state> doit remplacer les anciens tours'
+  );
+});
+
+
 

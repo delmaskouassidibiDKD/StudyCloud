@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
   FileCode2,
+  GitBranch,
   Image as ImageIcon,
+  Layers,
   LayoutGrid,
   Loader2,
   Mic,
@@ -24,6 +27,7 @@ import {
   StudioActivityItem,
   StudioChatMessage,
   StudioCreditsState,
+  StudioFileDiff,
   StudioLiveAgentState,
   StudioModelOption,
   StudioQaReport,
@@ -86,6 +90,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
+  const [expandedDiffKeys, setExpandedDiffKeys] = useState<Record<string, boolean>>({});
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
+  const [liveThinkingOpen, setLiveThinkingOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -95,7 +102,15 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length, isRunning, statusNote, liveState?.activities.length, liveState?.lastThought]);
+  }, [
+    messages.length,
+    isRunning,
+    statusNote,
+    liveState?.activities.length,
+    liveState?.lastThought,
+    liveState?.streamingText,
+    liveState?.streamingThinking,
+  ]);
 
   const currentModelObj =
     models.find((m) => m.id === selectedModel) ||
@@ -158,6 +173,92 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     } catch {
       setIsListening(false);
     }
+  };
+
+  const renderDiffChips = (diffs: StudioFileDiff[], scopeKey: string) => {
+    const visibleDiffs = diffs.filter((d) => d.path && !d.path.startsWith('src/components/ui/'));
+    if (visibleDiffs.length === 0) return null;
+    const latestByPath = new Map<string, StudioFileDiff>();
+    for (const d of visibleDiffs) latestByPath.set(d.path, d);
+    const list = Array.from(latestByPath.values());
+
+    return (
+      <div className="mt-2 space-y-1.5">
+        <div className="flex flex-wrap gap-1">
+          {list.slice(0, 6).map((d) => {
+            const key = `${scopeKey}:${d.path}`;
+            const isOpen = Boolean(expandedDiffKeys[key]);
+            return (
+              <div
+                key={key}
+                className="inline-flex items-center rounded-md bg-[#121215] border border-neutral-800 text-[10px] font-mono overflow-hidden"
+              >
+                <button
+                  type="button"
+                  onClick={() => onJumpToFile(d.path)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-neutral-300 hover:text-white hover:bg-neutral-800 cursor-pointer transition-colors"
+                  title={`Ouvrir ${d.path}`}
+                >
+                  <FileCode2 className="w-3 h-3 text-sky-400 shrink-0" />
+                  <span className="truncate max-w-[125px]">{d.path.replace(/^src\//, '')}</span>
+                </button>
+                {d.preview && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedDiffKeys((prev) => ({ ...prev, [key]: !prev[key] }))}
+                    className={`px-1.5 py-0.5 border-l border-neutral-800 flex items-center gap-1 cursor-pointer transition-colors ${
+                      isOpen ? 'bg-neutral-800 text-white' : 'hover:bg-neutral-800/70'
+                    }`}
+                    title="Afficher le diff chirurgical (+/-)"
+                  >
+                    {d.addedLines > 0 && <span className="text-emerald-400">+{d.addedLines}</span>}
+                    {d.removedLines > 0 && <span className="text-rose-400">-{d.removedLines}</span>}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {list.length > 6 && (
+            <span className="px-1.5 py-0.5 text-[10px] text-neutral-500 font-mono">+{list.length - 6}</span>
+          )}
+        </div>
+
+        {list.map((d) => {
+          const key = `${scopeKey}:${d.path}`;
+          if (!expandedDiffKeys[key] || !d.preview) return null;
+          return (
+            <div
+              key={`${key}:panel`}
+              className="rounded-lg bg-[#0d0d10] border border-neutral-800 overflow-hidden text-[10px] font-mono"
+            >
+              <div className="px-2.5 py-1 bg-[#141418] border-b border-neutral-800 flex items-center justify-between gap-2 text-neutral-400">
+                <span className="truncate">{d.path}</span>
+                <span className="shrink-0 flex items-center gap-1.5">
+                  <span className="text-emerald-400">+{d.addedLines}</span>
+                  <span className="text-rose-400">-{d.removedLines}</span>
+                </span>
+              </div>
+              <pre className="p-2 overflow-x-auto max-h-48 leading-relaxed">
+                {d.preview.split('\n').map((line, idx) => {
+                  const cls = line.startsWith('+ ')
+                    ? 'text-emerald-300 bg-emerald-500/10 block px-1'
+                    : line.startsWith('- ')
+                      ? 'text-rose-300 bg-rose-500/10 block px-1'
+                      : line.startsWith('@@')
+                        ? 'text-sky-400 block px-1'
+                        : 'text-neutral-400 block px-1';
+                  return (
+                    <span key={idx} className={cls}>
+                      {line}
+                    </span>
+                  );
+                })}
+              </pre>
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const renderQaCard = (qa: StudioQaReport) => {
@@ -347,39 +448,75 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                     </div>
                   )}
 
+                  {/* Raisonnement pliable (Phase 7 — Claude Code Thinking) */}
+                  {msg.role === 'assistant' && msg.thinkingSummary && (
+                    <div className="mb-2 rounded-xl bg-[#121215] border border-neutral-800/80 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedThinkingIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                        }
+                        className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800/40 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <Brain className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <span>Raisonnement interne</span>
+                        </span>
+                        {expandedThinkingIds[msg.id] ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {expandedThinkingIds[msg.id] && (
+                        <div className="px-2.5 pb-2 pt-1 border-t border-neutral-800/70 text-[11px] text-neutral-400 whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed">
+                          {msg.thinkingSummary}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {cleanText && <div className="whitespace-pre-wrap break-words">{cleanText}</div>}
 
-                  {msg.role === 'assistant' && msg.operations && msg.operations.length > 0 && (() => {
-                    const uniqueWritten = Array.from(
-                      new Set(
-                        msg.operations
-                          .filter((op) => op.action === 'write' && op.path && !op.path.startsWith('src/components/ui/'))
-                          .map((op) => op.path)
-                      )
-                    );
-                    if (uniqueWritten.length === 0) return null;
-                    return (
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {uniqueWritten.slice(0, 5).map((filePath) => (
-                          <button
-                            key={filePath}
-                            type="button"
-                            onClick={() => onJumpToFile(filePath)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#121215] hover:bg-neutral-800 border border-neutral-800 text-[10px] font-mono text-neutral-300 hover:text-white cursor-pointer transition-colors"
-                            title={`Ouvrir ${filePath}`}
-                          >
-                            <FileCode2 className="w-3 h-3 text-sky-400 shrink-0" />
-                            <span className="truncate max-w-[140px]">{filePath.replace(/^src\//, '')}</span>
-                          </button>
-                        ))}
-                        {uniqueWritten.length > 5 && (
-                          <span className="px-1.5 py-0.5 text-[10px] text-neutral-500 font-mono">
-                            +{uniqueWritten.length - 5}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
+                  {msg.role === 'assistant' && msg.fileDiffs && msg.fileDiffs.length > 0
+                    ? renderDiffChips(msg.fileDiffs, msg.id)
+                    : msg.role === 'assistant' &&
+                      msg.operations &&
+                      msg.operations.length > 0 &&
+                      (() => {
+                        const uniqueWritten = Array.from(
+                          new Set(
+                            msg.operations
+                              .filter(
+                                (op) =>
+                                  op.action === 'write' && op.path && !op.path.startsWith('src/components/ui/')
+                              )
+                              .map((op) => op.path)
+                          )
+                        );
+                        if (uniqueWritten.length === 0) return null;
+                        return (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {uniqueWritten.slice(0, 5).map((filePath) => (
+                              <button
+                                key={filePath}
+                                type="button"
+                                onClick={() => onJumpToFile(filePath)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#121215] hover:bg-neutral-800 border border-neutral-800 text-[10px] font-mono text-neutral-300 hover:text-white cursor-pointer transition-colors"
+                                title={`Ouvrir ${filePath}`}
+                              >
+                                <FileCode2 className="w-3 h-3 text-sky-400 shrink-0" />
+                                <span className="truncate max-w-[140px]">{filePath.replace(/^src\//, '')}</span>
+                              </button>
+                            ))}
+                            {uniqueWritten.length > 5 && (
+                              <span className="px-1.5 py-0.5 text-[10px] text-neutral-500 font-mono">
+                                +{uniqueWritten.length - 5}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                   {msg.role === 'assistant' && msg.qaReport && renderQaCard(msg.qaReport)}
 
@@ -508,11 +645,87 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               </div>
             )}
 
-            {/* Narration courte en direct */}
-            {liveState?.lastThought && (
-              <p className="text-[11px] text-neutral-400 italic leading-relaxed px-1">
-                {sanitizeChatNarration(liveState.lastThought)}
+            {/* Phase 7 — Badge Auto-Compact sémantique */}
+            {liveState?.lastCompact && liveState.lastCompact.savedTokens > 0 && (
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-violet-500/10 border border-violet-500/25 text-[10px] text-violet-200 font-mono">
+                <Layers className="w-3 h-3 text-violet-400 shrink-0" />
+                <span>
+                  Auto-Compact · -{Math.max(1, Math.round(liveState.lastCompact.savedTokens / 1000))}k tokens économisés
+                </span>
+              </div>
+            )}
+
+            {/* Phase 7 — Sous-agents dynamiques isolés (Explore / Debug / Plan / Refactor) */}
+            {liveState?.subagents && liveState.subagents.length > 0 && (
+              <div className="space-y-1">
+                {liveState.subagents.map((sa) => (
+                  <div
+                    key={sa.id}
+                    className={`rounded-lg px-2.5 py-1.5 border text-[10px] ${
+                      sa.status === 'running'
+                        ? 'bg-violet-500/10 border-violet-500/35 text-violet-100'
+                        : 'bg-[#111114] border-emerald-500/25 text-neutral-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="flex items-center gap-1.5 truncate">
+                        {sa.status === 'running' ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-violet-400 shrink-0" />
+                        ) : (
+                          <GitBranch className="w-3 h-3 text-emerald-400 shrink-0" />
+                        )}
+                        <span className="uppercase tracking-wider text-[9px] text-violet-300">
+                          Sub-agent {sa.role}
+                        </span>
+                      </span>
+                      {sa.filesInspected && sa.filesInspected.length > 0 && (
+                        <span className="text-[9px] text-neutral-400 font-mono shrink-0">
+                          {sa.filesInspected.length} fichier{sa.filesInspected.length > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-neutral-400 truncate mt-0.5">
+                      {sa.detail || sa.summary || sa.task}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Phase 7 — Thinking / Reasoning en direct (pliable) */}
+            {liveState?.streamingThinking && (
+              <div className="rounded-xl bg-[#111115] border border-violet-500/25 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setLiveThinkingOpen((o) => !o)}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px] text-violet-300 hover:bg-violet-500/10 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <Brain className="w-3 h-3 text-violet-400 shrink-0" />
+                    <span>Réflexion en direct…</span>
+                  </span>
+                  {liveThinkingOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </button>
+                {liveThinkingOpen && (
+                  <div className="px-2.5 pb-2 pt-1 border-t border-neutral-800/70 text-[10px] text-neutral-400 whitespace-pre-wrap max-h-36 overflow-y-auto font-mono leading-relaxed">
+                    {liveState.streamingThinking.slice(-1600)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Phase 7 — Texte streamé token-par-token ou narration courte en direct */}
+            {(liveState?.streamingText || liveState?.lastThought) && (
+              <p className="text-[11px] text-neutral-300 leading-relaxed px-1 whitespace-pre-wrap">
+                {sanitizeChatNarration(liveState.streamingText || liveState.lastThought)}
               </p>
+            )}
+
+            {liveState?.activeToolProgress && (
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#111114] border border-neutral-800/80 text-[10px] font-mono text-sky-300">
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                <span>Préparation outil : {liveState.activeToolProgress}…</span>
+              </div>
             )}
 
             {/* Journal des fichiers / commandes en direct */}
@@ -521,6 +734,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                 {liveState.activities.map(renderActivityRow)}
               </div>
             )}
+
+            {/* Diffs chirurgicaux (+/-) en direct */}
+            {liveState?.fileDiffs && liveState.fileDiffs.length > 0 && renderDiffChips(liveState.fileDiffs, 'live')}
 
             {/* Aperçu du rapport QA Chromium en direct */}
             {liveState?.latestQa && renderQaCard(liveState.latestQa)}

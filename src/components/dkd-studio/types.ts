@@ -55,6 +55,33 @@ export interface StudioCrewAgentState {
   detail?: string;
 }
 
+export interface StudioFileDiff {
+  path: string;
+  action: 'create' | 'edit' | 'delete';
+  addedLines: number;
+  removedLines: number;
+  preview: string;
+}
+
+export interface StudioSubagentState {
+  id: string;
+  role: 'explore' | 'debug' | 'plan' | 'refactor';
+  task: string;
+  status: 'running' | 'done' | 'error';
+  detail?: string;
+  filesInspected?: string[];
+  turnsUsed?: number;
+  summary?: string;
+}
+
+export interface StudioCompactInfo {
+  beforeTokens: number;
+  afterTokens: number;
+  savedTokens: number;
+  usedLlm: boolean;
+  summary?: string;
+}
+
 export interface StudioLiveAgentState {
   phase: string;
   statusMessage: string;
@@ -62,6 +89,12 @@ export interface StudioLiveAgentState {
   planSteps: StudioPlanStep[];
   activities: StudioActivityItem[];
   lastThought: string;
+  streamingThinking?: string;
+  streamingText?: string;
+  activeToolProgress?: string;
+  subagents?: StudioSubagentState[];
+  fileDiffs?: StudioFileDiff[];
+  lastCompact?: StudioCompactInfo | null;
   latestQa?: StudioQaReport | null;
   liveCreditsSpent?: number;
   liveCreditsBudgetCap?: number;
@@ -78,6 +111,9 @@ export interface StudioChatMessage {
   mode?: 'agent' | 'lite' | 'plan' | 'fix';
   modelDisplay?: string;
   operations?: Array<{ action: 'write' | 'delete'; path: string }>;
+  fileDiffs?: StudioFileDiff[];
+  thinkingSummary?: string;
+  subagents?: StudioSubagentState[];
   commands?: Array<{ cmd: string; ok: boolean; output: string }>;
   planTitle?: string;
   planSteps?: StudioPlanStep[];

@@ -150,6 +150,27 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
     await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 
+    // Pré-installer le cookie d'aperçu strictement sur l'origine et le chemin /preview/<projectId>
+    // afin que TOUS les modules ES Vite, CSS, images et appels /api/* passent sans jamais lever de 401.
+    try {
+      const parsedPreview = new URL(previewUrl);
+      const pt = parsedPreview.searchParams.get("pt") || "";
+      const m = parsedPreview.pathname.match(/^\/preview\/([^/]+)/);
+      if (pt && m?.[1]) {
+        await page.setCookie({
+          name: `dkd_pv_${m[1]}`,
+          value: encodeURIComponent(pt),
+          url: parsedPreview.origin,
+          path: `/preview/${m[1]}`,
+          secure: parsedPreview.protocol === "https:",
+          httpOnly: true,
+          sameSite: "None",
+        });
+      }
+    } catch {
+      // Non-bloquant : le paramètre ?pt= reste dans l'URL
+    }
+
     page.on("console", (msg: any) => {
       try {
         if (msg.type() === "error") {

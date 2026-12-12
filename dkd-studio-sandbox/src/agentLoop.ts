@@ -75,6 +75,15 @@ import {
   shouldRunPhase5Crew,
 } from "./phase5Crew";
 import { getFullStackSqliteBackendFiles, needsFullStackBackend } from "./phase6Enterprise";
+import {
+  computeCompactUnifiedDiff,
+  extractProjectMemoryFromFiles,
+  mergeStudioMemoryDocument,
+  runIsolatedSubagent,
+  runSemanticAutoCompact,
+  sliceFileWithLineNumbers,
+  SubagentRole,
+} from "./phase7ClaudeCode";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -161,11 +170,14 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
   {
     name: "read_file",
-    description: "Lit le contenu d'un fichier dans /workspace.",
+    description:
+      "Lit le contenu numéroté d'un fichier dans /workspace. Sur un gros fichier, passe start_line et end_line pour lire une tranche précise.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "Chemin relatif (ex: src/App.tsx)." },
+        start_line: { type: "number", description: "Ligne de début (1-indexed, optionnel)." },
+        end_line: { type: "number", description: "Ligne de fin (1-indexed, optionnel)." },
       },
       required: ["path"],
     },
@@ -267,6 +279,45 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: "spawn_subagent",
+    description:
+      "Lance un sous-agent autonome à contexte isolé (en lecture seule) pour explorer le projet, diagnostiquer un bug ou concevoir un plan sans saturer la fenêtre de contexte principale.",
+    parameters: {
+      type: "object",
+      properties: {
+        role: {
+          type: "string",
+          enum: ["explore", "debug", "plan", "refactor"],
+          description: "Spécialité du sous-agent (explore, debug, plan ou refactor).",
+        },
+        task: {
+          type: "string",
+          description: "Mission précise à confier au sous-agent.",
+        },
+      },
+      required: ["role", "task"],
+    },
+  },
+  {
+    name: "update_memory",
+    description:
+      "Enregistre une décision d'architecture, convention ou préférence durable dans STUDIO.md (relu automatiquement à chaque future session).",
+    parameters: {
+      type: "object",
+      properties: {
+        section: {
+          type: "string",
+          description: "Nom de la section (ex: Architecture, Design, Préférences, API).",
+        },
+        note: {
+          type: "string",
+          description: "Règle ou décision concise à retenir pour le projet.",
+        },
+      },
+      required: ["note"],
+    },
+  },
+  {
     name: "finish",
     description: "Termine UNIQUEMENT après `npm run build` OK, `start_preview()` OK et `inspect_and_test_preview()` validé.",
     parameters: {
@@ -340,6 +391,10 @@ function summarizeToolAction(toolName: string, args: Record<string, any>): strin
       return "Démarrage du serveur d'aperçu Linux";
     case "inspect_and_test_preview":
       return "Test QA Navigateur (clics + console + inspection visuelle)";
+    case "spawn_subagent":
+      return `Sous-agent ${String(args.role || "explore")} : ${String(args.task || "").slice(0, 48)}`;
+    case "update_memory":
+      return `Mémoire projet (STUDIO.md) : ${String(args.section || "Conventions")}`;
     case "finish":
       return "Finalisation & validation";
     default:
@@ -856,6 +911,19 @@ export async function runAutonomousAgentSse(params: {
         // Carte compacte des symboles exportés du projet existant (0 appel conteneur, 0 ms)
         const existingSymbolsSummary = isExistingApp ? buildWorkspaceSymbolsMap(authoritativeFiles) : "";
 
+        // Phase 7 — Mémoire persistante projet (STUDIO.md / CLAUDE.md)
+        const projectMemoryMd = extractProjectMemoryFromFiles(authoritativeFiles);
+
+        // Phase 7 — Checkpoint automatique avant modifications pour Rewind 1-clic
+        if (Object.keys(authoritativeFiles).length > 0) {
+          emit("checkpoint", {
+            id: `cp_${Date.now().toString(36)}`,
+            label: `Avant : ${prompt.slice(0, 46)}${prompt.length > 46 ? "…" : ""}`,
+            createdAt: Date.now(),
+            filesCount: Object.keys(authoritativeFiles).length,
+          });
+        }
+
         // Détection du mini-backend Full-Stack SQLite actif dans le workspace
         const hasFullStackBackend = Boolean(
           !isPurePythonRequest &&
@@ -871,6 +939,7 @@ export async function runAutonomousAgentSse(params: {
           isPurePython: isPurePythonRequest,
           isExistingApp,
           existingSymbolsSummary,
+          projectMemoryMd,
           crewHandoffContext,
           hasFullStackBackend,
           designSystem: matchedDs,
@@ -1083,7 +1152,55 @@ export async function runAutonomousAgentSse(params: {
           }
 
           stepsExecuted = step;
-          compactAgentConversationHistory(messages, 6);
+
+          // Phase 7 — Auto-Compact sémantique dès que le contexte approche du plafond
+          const compactRes = await runSemanticAutoCompact({
+            env,
+            candidates: selectCandidateModels({
+              catalog: models,
+              requestedModelId: modelId,
+              mode: "lite",
+              hasImage: false,
+              taskRole: "fast_fix",
+            }),
+            messages,
+            writtenFiles: Object.keys(authoritativeFiles),
+            tokenThreshold: 26_000,
+            keepRecent: 6,
+          });
+          if (compactRes.compacted) {
+            const savedK = Math.max(1, Math.round((compactRes.beforeTokens - compactRes.afterTokens) / 1000));
+            emit("compact", {
+              beforeTokens: compactRes.beforeTokens,
+              afterTokens: compactRes.afterTokens,
+              savedTokens: Math.max(0, compactRes.beforeTokens - compactRes.afterTokens),
+              usedLlm: compactRes.usedLlm,
+              summary: compactRes.summary.slice(0, 320),
+            });
+            emit("terminal", {
+              stream: "stdout",
+              text: `[Auto-Compact] Contexte compressé (-${savedK}k tokens · ${compactRes.afterTokens} tokens actifs)`,
+            });
+          }
+
+          // Phase 7 — Streaming temps réel (thinking_delta, text_delta, tool_progress)
+          let streamedThinkingBuf = "";
+          let streamedTextBuf = "";
+          let lastThinkingFlush = 0;
+          let lastTextFlush = 0;
+          const flushStreamBuffers = (force = false) => {
+            const now = Date.now();
+            if (streamedThinkingBuf && (force || streamedThinkingBuf.length >= 28 || now - lastThinkingFlush >= 140)) {
+              emit("thinking_delta", { text: streamedThinkingBuf, step });
+              streamedThinkingBuf = "";
+              lastThinkingFlush = now;
+            }
+            if (streamedTextBuf && (force || streamedTextBuf.length >= 24 || now - lastTextFlush >= 120)) {
+              emit("text_delta", { text: streamedTextBuf, step });
+              streamedTextBuf = "";
+              lastTextFlush = now;
+            }
+          };
 
           const turn = await runLlmAgentTurn({
             env,
@@ -1091,7 +1208,23 @@ export async function runAutonomousAgentSse(params: {
             messages,
             tools: AGENT_TOOLS,
             temperature: mode === "fix" ? 0.15 : 0.25,
+            onStreamEvent: (sev) => {
+              if (sev.type === "thinking_delta" && sev.text) {
+                streamedThinkingBuf += sev.text;
+                flushStreamBuffers(false);
+              } else if (sev.type === "text_delta" && sev.text) {
+                streamedTextBuf += sev.text;
+                flushStreamBuffers(false);
+              } else if (sev.type === "tool_progress" && sev.toolName) {
+                flushStreamBuffers(true);
+                emit("tool_progress", { tool: sev.toolName, step });
+              }
+            },
           });
+          flushStreamBuffers(true);
+          if (turn.thinking && !lastThinkingFlush) {
+            emit("thinking_delta", { text: turn.thinking.slice(0, 2400), step });
+          }
 
           lastModelUsed = turn.modelUsed;
           lastTokensPerCredit = turn.tokensPerCredit || 1000;
@@ -1421,11 +1554,137 @@ export async function runAutonomousAgentSse(params: {
               } else if (tc.name === "read_file") {
                 const path = String(tc.arguments.path || "");
                 const f = await stub.readFile(path, projectId);
-                toolResultStr = f.exists
-                  ? JSON.stringify({ ok: true, path, size: f.size, content: f.content.slice(0, 26000) })
-                  : JSON.stringify({ ok: false, path, error: "Fichier introuvable" });
-                toolOk = f.exists;
-                toolEndSummary = f.exists ? `Lu : ${path}` : `Introuvable : ${path}`;
+                if (f.exists) {
+                  const hasRange =
+                    tc.arguments.start_line !== undefined || tc.arguments.end_line !== undefined;
+                  const sliced = sliceFileWithLineNumbers(
+                    f.content,
+                    tc.arguments.start_line,
+                    tc.arguments.end_line,
+                    26_000
+                  );
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    path,
+                    size: f.size,
+                    totalLines: sliced.totalLines,
+                    range: `${sliced.fromLine}-${sliced.toLine}`,
+                    truncated: sliced.truncated,
+                    content: hasRange ? sliced.text : f.content.slice(0, 26000),
+                  });
+                  toolOk = true;
+                  toolEndSummary = hasRange
+                    ? `Lu : ${path} (L${sliced.fromLine}-${sliced.toLine})`
+                    : `Lu : ${path}`;
+                } else {
+                  toolResultStr = JSON.stringify({ ok: false, path, error: "Fichier introuvable" });
+                  toolOk = false;
+                  toolEndSummary = `Introuvable : ${path}`;
+                }
+              } else if (tc.name === "spawn_subagent") {
+                const rawRole = String(tc.arguments.role || "explore").toLowerCase();
+                const subRole: SubagentRole =
+                  rawRole === "debug" || rawRole === "plan" || rawRole === "refactor"
+                    ? rawRole
+                    : "explore";
+                const subTask = String(tc.arguments.task || prompt).trim().slice(0, 800);
+                const subId = `sub_${Date.now().toString(36)}_${callIdx}`;
+                emit("subagent_update", {
+                  id: subId,
+                  role: subRole,
+                  task: subTask,
+                  status: "running",
+                });
+                const subCandidates = selectCandidateModels({
+                  catalog: models,
+                  requestedModelId: modelId,
+                  mode: subRole === "plan" ? "plan" : "lite",
+                  hasImage: false,
+                  taskRole: subRole === "plan" ? "architect" : "fast_fix",
+                });
+                const subRes = await runIsolatedSubagent({
+                  env,
+                  candidates: subCandidates,
+                  role: subRole,
+                  task: subTask,
+                  projectId,
+                  readOnlyBridge: {
+                    listFiles: async (dir) => {
+                      const entries = await stub.listFiles(projectId, dir);
+                      return entries.map((e: any) => String(e.path || e));
+                    },
+                    searchCode: async (q, dir) => stub.searchCode(q, dir, projectId),
+                    readFile: async (p) => stub.readFile(p, projectId),
+                    typecheck: async () => {
+                      const r = await stub.execCommand("npx tsc --noEmit", projectId, 35_000);
+                      return { ok: r.exitCode === 0, output: `${r.stdout}\n${r.stderr}`.trim() };
+                    },
+                    getServerLogs: async () => ({ logs: await stub.getServerLogs(projectId) }),
+                  },
+                  onProgress: (msg) => {
+                    emit("subagent_update", {
+                      id: subId,
+                      role: subRole,
+                      task: subTask,
+                      status: "running",
+                      detail: msg,
+                    });
+                  },
+                });
+                totalPromptTokens += subRes.promptTokens;
+                totalCompletionTokens += subRes.completionTokens;
+                emit("subagent_update", {
+                  id: subId,
+                  role: subRole,
+                  task: subTask,
+                  status: subRes.ok ? "done" : "error",
+                  filesInspected: subRes.filesInspected,
+                  turnsUsed: subRes.turnsUsed,
+                  summary: subRes.summary.slice(0, 260),
+                });
+                toolOk = subRes.ok;
+                toolResultStr = JSON.stringify({
+                  ok: subRes.ok,
+                  role: subRes.role,
+                  filesInspected: subRes.filesInspected,
+                  turnsUsed: subRes.turnsUsed,
+                  report: subRes.summary,
+                });
+                toolEndSummary = `Sous-agent ${subRole} terminé (${subRes.filesInspected.length} fichier(s))`;
+              } else if (tc.name === "update_memory") {
+                const section = String(tc.arguments.section || "Conventions & Architecture").trim();
+                const note = String(tc.arguments.note || "").trim();
+                if (!note) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({ ok: false, error: "Paramètre 'note' manquant." });
+                  toolEndSummary = "Note mémoire vide";
+                } else {
+                  const prevMem = authoritativeFiles["STUDIO.md"] || "";
+                  const updatedMem = mergeStudioMemoryDocument({
+                    existingMemory: prevMem,
+                    projectName,
+                    section,
+                    note,
+                  });
+                  const wr = await stub.writeFile("STUDIO.md", updatedMem, projectId);
+                  const diff = computeCompactUnifiedDiff(
+                    wr.path,
+                    prevMem,
+                    updatedMem,
+                    prevMem ? "edit" : "create"
+                  );
+                  recordWrittenFile(wr.path, updatedMem);
+                  emit("file_write", {
+                    path: wr.path,
+                    content: updatedMem,
+                    action: prevMem ? "edit" : "create",
+                    size: wr.size,
+                    diff,
+                  });
+                  toolOk = true;
+                  toolResultStr = JSON.stringify({ ok: true, path: "STUDIO.md", section });
+                  toolEndSummary = `Mémoire mise à jour (STUDIO.md · ${section})`;
+                }
               } else if (tc.name === "write_file") {
                 const path = String(tc.arguments.path || "").trim();
                 const rawContent = String(tc.arguments.content ?? "");
@@ -1453,13 +1712,17 @@ export async function runAutonomousAgentSse(params: {
                 } else {
                   // Auto-correction déterministe des imports relatifs cassés (./ui/..., ../data/...) -> @/...
                   const content = autoFixTypeScriptImports(path, rawContent);
+                  const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
+                  const beforeContent = authoritativeFiles[cleanKey];
+                  const fileAction: "create" | "edit" = beforeContent !== undefined ? "edit" : "create";
                   emit("status", { phase: "coding", message: `Écriture de ${path}…` });
                   const wr = await stub.writeFile(path, content, projectId);
+                  const diff = computeCompactUnifiedDiff(wr.path, beforeContent, content, fileAction);
                   filesWrittenCount++;
                   buildVerified = false;
                   qaVerified = false;
                   recordWrittenFile(wr.path, content);
-                  emit("file_write", { path: wr.path, content, action: "create", size: wr.size });
+                  emit("file_write", { path: wr.path, content, action: fileAction, size: wr.size, diff });
                   if (wr.path === "src/App.tsx" || wr.path.startsWith("src/data/")) {
                     advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
                   }
@@ -1470,7 +1733,7 @@ export async function runAutonomousAgentSse(params: {
                     size: wr.size,
                     ...(exportedTypes ? { exportedTypes } : {}),
                   });
-                  toolEndSummary = `Écrit : ${wr.path} (${wr.size} o)`;
+                  toolEndSummary = `Écrit : ${wr.path} (+${diff.addedLines}${diff.removedLines ? ` -${diff.removedLines}` : ""})`;
                 }
               } else if (tc.name === "edit_file") {
                 const path = String(tc.arguments.path || "").trim();
@@ -1487,16 +1750,19 @@ export async function runAutonomousAgentSse(params: {
                   toolEndSummary = `Ajustement requis (limite tokens) : ${path || "fichier"}`;
                 } else {
                   emit("status", { phase: "coding", message: `Modification de ${path}…` });
+                  const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
+                  const beforeContent = authoritativeFiles[cleanKey];
                   const ed = await stub.editFile(path, target, replacement, projectId);
                   if (ed.ok) {
                     toolOk = true;
                     filesWrittenCount++;
                     buildVerified = false;
                     qaVerified = false;
+                    const diff = computeCompactUnifiedDiff(ed.path, beforeContent, ed.content, "edit");
                     recordWrittenFile(ed.path, ed.content);
-                    emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
+                    emit("file_write", { path: ed.path, content: ed.content, action: "edit", diff });
                     toolResultStr = JSON.stringify({ ok: true, path: ed.path });
-                    toolEndSummary = `Modifié : ${ed.path}`;
+                    toolEndSummary = `Modifié : ${ed.path} (+${diff.addedLines} -${diff.removedLines})`;
                   } else {
                     // Ne pas afficher d'icône rouge anxiogène à l'utilisateur pendant l'auto-réparation :
                     // l'agent reçoit l'extrait numéroté exact pour réussir immédiatement au tour suivant.
@@ -1507,11 +1773,14 @@ export async function runAutonomousAgentSse(params: {
                 }
               } else if (tc.name === "delete_file") {
                 const path = String(tc.arguments.path || "");
+                const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
+                const beforeContent = authoritativeFiles[cleanKey];
+                const diff = computeCompactUnifiedDiff(path, beforeContent, "", "delete");
                 await stub.deleteFile(path, projectId);
                 recordDeletedFile(path);
-                emit("file_write", { path, content: "", action: "delete" });
+                emit("file_write", { path, content: "", action: "delete", diff });
                 toolResultStr = JSON.stringify({ ok: true, path });
-                toolEndSummary = `Supprimé : ${path}`;
+                toolEndSummary = `Supprimé : ${path} (-${diff.removedLines})`;
               } else if (tc.name === "generate_image") {
                 const imgPrompt = String(tc.arguments.prompt || "").trim();
                 const fallbackAutoName = `visual-${imagesGeneratedCount + callIdx + 1}`;

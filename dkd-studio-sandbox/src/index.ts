@@ -96,6 +96,7 @@ export default {
       if (!projectId) return new Response("Projet invalide", { status: 400 });
 
       const queryPt = url.searchParams.get("pt") || "";
+      const headerPt = (request.headers.get("X-DKD-Preview-Token") || "").trim();
       const cookies = parseCookies(request.headers.get("Cookie"));
       const cookieKey = `dkd_pv_${projectId}`;
       const refererPt = extractPreviewTokenFromReferer(
@@ -103,31 +104,44 @@ export default {
         url.origin,
         projectId
       );
-      const pt = queryPt || cookies[cookieKey] || refererPt || "";
+      const pt = queryPt || headerPt || cookies[cookieKey] || refererPt || "";
 
       // Vérifier cryptographiquement la signature HMAC + propriété réelle du projet par l'utilisateur
       const verified = pt ? await verifyPreviewToken(env, projectId, pt) : { valid: false, userId: "" };
       if (!verified.valid || !verified.userId) {
-        return new Response("Session d'aperçu invalide ou expirée. Actualisez depuis DKD Studio.", { status: 401 });
+        return new Response("Session d'aperçu invalide ou expirée. Actualisez depuis DKD Studio.", {
+          status: 401,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "private, no-store",
+          },
+        });
       }
       const previewOwnership = await verifyProjectOwnership(env.DB, projectId, verified.userId);
       if (!previewOwnership.allowed) {
-        return new Response("Accès refusé à cet aperçu.", { status: 403 });
+        return new Response("Accès refusé à cet aperçu.", {
+          status: 403,
+          headers: { "Cache-Control": "private, no-store" },
+        });
       }
 
       const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox;
       try {
         await stub.assertOwner(verified.userId, projectId);
       } catch {
-        return new Response("Accès refusé à cet aperçu.", { status: 403 });
+        return new Response("Accès refusé à cet aperçu.", {
+          status: 403,
+          headers: { "Cache-Control": "private, no-store" },
+        });
       }
       const upstream = await stub.fetch(request);
 
-      if (queryPt) {
+      const activePt = queryPt || headerPt;
+      if (activePt) {
         const headers = new Headers(upstream.headers);
         headers.append(
           "Set-Cookie",
-          `${cookieKey}=${encodeURIComponent(queryPt)}; Path=/preview/${projectId}; SameSite=None; Secure; HttpOnly; Partitioned; Max-Age=21600`
+          `${cookieKey}=${encodeURIComponent(activePt)}; Path=/preview/${projectId}; SameSite=None; Secure; HttpOnly; Partitioned; Max-Age=21600`
         );
         return new Response(upstream.body, {
           status: upstream.status,
@@ -459,6 +473,13 @@ export default {
         return json({ success: srv.ok, previewUrl, ...srv }, srv.ok ? 200 : 500, cors);
       }
 
+      // GET /api/sandbox/:projectId/preview/token (Rafraîchir instantanément un jeton d'aperçu signé)
+      if (action === "preview/token" && request.method === "GET") {
+        const pt = await createPreviewToken(env, projectId, auth.userId);
+        const previewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+        return json({ success: true, previewUrl }, 200, cors);
+      }
+
       // POST /api/sandbox/:projectId/preview/stop
       if (action === "preview/stop" && request.method === "POST") {
         await stub.stopDevServer(projectId);
@@ -472,15 +493,20 @@ export default {
           return json({ success: true, job: null }, 200, cors);
         }
 
-        // Rafraîchir un jeton HMAC d'aperçu si un serveur tourne ou si le job a un previewPort
+        // Toujours signer un jeton HMAC frais si un aperçu existe ou si le serveur tourne
         let livePreviewUrl = job.previewUrl;
         try {
           const st = await stub.getServerStatus();
-          if (st.running && st.port) {
+          if ((st.running && st.port) || job.previewUrl) {
             const pt = await createPreviewToken(env, projectId, auth.userId);
             livePreviewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
           }
-        } catch {}
+        } catch {
+          if (job.previewUrl) {
+            const pt = await createPreviewToken(env, projectId, auth.userId);
+            livePreviewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+          }
+        }
 
         // Retourner les fichiers live fusionnés avec R2/D1 (jamais de snapshot tronqué !)
         let files: Record<string, string> | undefined;

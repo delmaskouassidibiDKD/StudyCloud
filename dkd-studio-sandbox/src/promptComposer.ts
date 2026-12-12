@@ -154,6 +154,7 @@ export function composeAgentPrompts(params: {
   isPurePython: boolean;
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
+  projectMemoryMd?: string;
   crewHandoffContext?: string;
   hasFullStackBackend?: boolean;
   designSystem: DesignSystemPreset | null;
@@ -168,6 +169,7 @@ export function composeAgentPrompts(params: {
     isPurePython,
     isExistingApp = false,
     existingSymbolsSummary = "",
+    projectMemoryMd = "",
     crewHandoffContext = "",
     hasFullStackBackend = false,
     designSystem,
@@ -219,8 +221,10 @@ ${PREINSTALLED_COMPONENTS_CATALOG}
 
 ${pipelineSection}
 
-## 3. EXÉCUTION PARALLÈLE & RÈGLE CHAT
-- **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour pour diviser le temps de création par 2 (garde \`edit_file\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
+## 3. EXÉCUTION PARALLÈLE, SOUS-AGENTS & MÉMOIRE PROJET
+- **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, plusieurs \`spawn_subagent\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour (garde \`edit_file\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
+- **Lecture chirurgicale & Sous-agents isolés** : sur un gros fichier, passe \`start_line\`/\`end_line\` à \`read_file\`. Pour explorer un gros projet ou diagnostiquer un bug complexe sans saturer ton contexte, appelle \`spawn_subagent(role="explore"|"debug"|"plan"|"refactor", task=...)\`.
+- **Mémoire persistante (\`STUDIO.md\`)** : si l'utilisateur exprime une convention durable ou une décision d'architecture importante, enregistre-la avec \`update_memory\`.
 - Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en français concis.`;
 
   const modeDirective =
@@ -246,6 +250,10 @@ ${pipelineSection}
       ? `\n## CARTE DES EXPORTS EXISTANTS (NE PAS CASSER CES CONTRATS)\n${existingSymbolsSummary.trim()}\n`
       : "";
 
+  const memorySection = projectMemoryMd.trim()
+    ? `\n## MÉMOIRE PERSISTANTE DU PROJET (STUDIO.md — RESPECTE CES CONVENTIONS)\n${projectMemoryMd.trim()}\n`
+    : "";
+
   const crewSection = crewHandoffContext.trim() ? `\n${crewHandoffContext.trim()}\n` : "";
 
   const backendSection = hasFullStackBackend ? `\n${buildFullStackBackendPromptContext()}\n` : "";
@@ -257,7 +265,7 @@ ${pipelineSection}
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
+${dsSection}${memorySection}${symbolsSection}${crewSection}${backendSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 

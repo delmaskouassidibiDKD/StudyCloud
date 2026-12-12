@@ -38,6 +38,7 @@ const PARALLEL_READ_AND_MEDIA_TOOLS = new Set([
   "list_public_apis",
   "get_server_logs",
   "load_skill",
+  "spawn_subagent",
 ]);
 
 function normalizePathKey(raw: unknown): string {

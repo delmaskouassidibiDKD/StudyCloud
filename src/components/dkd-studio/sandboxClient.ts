@@ -1,6 +1,15 @@
 import { getAuthHeaders } from '../../services/cloudStorageService';
 import { getCurrentUserId } from '../../services/userSync';
-import { StudioCreditsState, StudioCrewAgentState, StudioModelOption, StudioPlanStep, StudioQaReport } from './types';
+import {
+  StudioCompactInfo,
+  StudioCreditsState,
+  StudioCrewAgentState,
+  StudioFileDiff,
+  StudioModelOption,
+  StudioPlanStep,
+  StudioQaReport,
+  StudioSubagentState,
+} from './types';
 
 export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
 
@@ -138,6 +147,20 @@ export async function startSandboxPreview(
   };
 }
 
+export async function refreshSandboxPreviewToken(projectId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/preview/token`, {
+      method: 'GET',
+      headers: buildHeaders(false),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.success && typeof data.previewUrl === 'string' ? data.previewUrl : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function stopSandboxPreview(projectId: string): Promise<void> {
   await fetch(`${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/preview/stop`, {
     method: 'POST',
@@ -198,9 +221,21 @@ export interface AgentSseCallbacks {
   onStatus?: (phase: string, message: string) => void;
   onPlan?: (title: string, steps: StudioPlanStep[]) => void;
   onThought?: (text: string) => void;
+  onThinkingDelta?: (ev: { text: string; step?: number }) => void;
+  onTextDelta?: (ev: { text: string; step?: number }) => void;
+  onToolProgress?: (ev: { tool: string; step?: number }) => void;
+  onSubagentUpdate?: (ev: StudioSubagentState) => void;
+  onCompact?: (ev: StudioCompactInfo) => void;
+  onCheckpoint?: (ev: { id: string; label: string; createdAt: number; filesCount: number }) => void;
   onToolStart?: (ev: { id: string; tool: string; label: string; path?: string; command?: string }) => void;
   onToolEnd?: (ev: { id: string; tool: string; ok: boolean; summary: string }) => void;
-  onFileWrite?: (ev: { path: string; content: string; action: 'create' | 'edit' | 'delete'; size?: number }) => void;
+  onFileWrite?: (ev: {
+    path: string;
+    content: string;
+    action: 'create' | 'edit' | 'delete';
+    size?: number;
+    diff?: StudioFileDiff;
+  }) => void;
   onTerminal?: (ev: { stream: 'cmd' | 'stdout' | 'stderr'; text: string }) => void;
   onPreviewReady?: (ev: { url: string; port: number; command?: string }) => void;
   onQaReport?: (report: StudioQaReport) => void;
@@ -302,6 +337,30 @@ export async function streamSandboxAgent(
         break;
       case 'thought':
         if (payload.text) callbacks.onThought?.(String(payload.text));
+        break;
+      case 'thinking_delta':
+        if (payload.text) callbacks.onThinkingDelta?.({ text: String(payload.text), step: payload.step });
+        break;
+      case 'text_delta':
+        if (payload.text) callbacks.onTextDelta?.({ text: String(payload.text), step: payload.step });
+        break;
+      case 'tool_progress':
+        if (payload.tool) callbacks.onToolProgress?.({ tool: String(payload.tool), step: payload.step });
+        break;
+      case 'subagent_update':
+        if (payload.id) callbacks.onSubagentUpdate?.(payload as StudioSubagentState);
+        break;
+      case 'compact':
+        callbacks.onCompact?.({
+          beforeTokens: Number(payload.beforeTokens || 0),
+          afterTokens: Number(payload.afterTokens || 0),
+          savedTokens: Number(payload.savedTokens || 0),
+          usedLlm: Boolean(payload.usedLlm),
+          summary: payload.summary ? String(payload.summary) : undefined,
+        });
+        break;
+      case 'checkpoint':
+        if (payload.id) callbacks.onCheckpoint?.(payload);
         break;
       case 'tool_start':
         callbacks.onToolStart?.(payload);

@@ -87,8 +87,15 @@ export interface LlmTurnMessage {
   }>;
 }
 
+export interface LlmStreamEvent {
+  type: "thinking_delta" | "text_delta" | "tool_progress";
+  text?: string;
+  toolName?: string;
+}
+
 export interface LlmTurnResult {
   text: string;
+  thinking?: string;
   toolCalls: AgentToolCall[];
   modelUsed: string;
   providerUsed: string;
@@ -652,8 +659,9 @@ async function callAnthropicMessages(params: {
   messages: LlmTurnMessage[];
   tools: AgentToolSpec[];
   temperature: number;
+  onStreamEvent?: (ev: LlmStreamEvent) => void;
 }): Promise<LlmTurnResult> {
-  const { model, messages, tools, temperature } = params;
+  const { model, messages, tools, temperature, onStreamEvent } = params;
   const systemText = messages
     .filter((m) => m.role === "system")
     .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
@@ -667,19 +675,21 @@ async function callAnthropicMessages(params: {
     input_schema: t.parameters,
   }));
 
-  // Phase 4 — Prompt Caching Anthropic : met en cache systemPrompt + 18 outils + préfixe conversationnel (-70 % à -90 % coût)
+  // Phase 4 — Prompt Caching Anthropic : met en cache systemPrompt + outils + préfixe conversationnel (-70 % à -90 % coût)
   const cachedFields = buildAnthropicCachedFields({
     systemText,
     tools: mappedTools,
     messages: anthMessages,
   });
 
+  const wantStream = Boolean(onStreamEvent);
   const anthBody: Record<string, any> = {
     model: model.modelId,
     max_tokens: Math.min(model.outputLimit || 16384, 16384),
     temperature,
     system: cachedFields.system,
     messages: cachedFields.messages,
+    ...(wantStream ? { stream: true } : {}),
   };
   if (cachedFields.tools && cachedFields.tools.length > 0) {
     anthBody.tools = cachedFields.tools;
@@ -699,12 +709,127 @@ async function callAnthropicMessages(params: {
     const errText = await res.text().catch(() => "");
     throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 200)}`);
   }
+
+  // Phase 7 — Vrai streaming SSE token-par-token + thinking_delta + progression outils (niveau Claude Code)
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (wantStream && res.body && contentType.includes("text/event-stream")) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+    const blockMap = new Map<
+      number,
+      { type: string; id: string; name: string; inputJson: string }
+    >();
+    let stopReason: string | null = null;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheCreationTokens = 0;
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) return;
+      const payloadStr = line.slice(5).trim();
+      if (!payloadStr || payloadStr === "[DONE]") return;
+      let ev: any;
+      try {
+        ev = JSON.parse(payloadStr);
+      } catch {
+        return;
+      }
+
+      if (ev.type === "message_start" && ev.message?.usage) {
+        inputTokens = Number(ev.message.usage.input_tokens || 0);
+        cacheReadTokens = Number(ev.message.usage.cache_read_input_tokens || 0);
+        cacheCreationTokens = Number(ev.message.usage.cache_creation_input_tokens || 0);
+      } else if (ev.type === "content_block_start" && ev.content_block) {
+        const idx = Number(ev.index ?? 0);
+        const cb = ev.content_block;
+        blockMap.set(idx, {
+          type: String(cb.type || ""),
+          id: String(cb.id || `tc_${Date.now()}_${idx}`),
+          name: String(cb.name || ""),
+          inputJson: "",
+        });
+        if (cb.type === "tool_use" && cb.name) {
+          onStreamEvent?.({ type: "tool_progress", toolName: String(cb.name) });
+        }
+      } else if (ev.type === "content_block_delta" && ev.delta) {
+        const idx = Number(ev.index ?? 0);
+        const delta = ev.delta;
+        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          thinkingParts.push(delta.thinking);
+          onStreamEvent?.({ type: "thinking_delta", text: delta.thinking });
+        } else if (delta.type === "text_delta" && typeof delta.text === "string") {
+          textParts.push(delta.text);
+          onStreamEvent?.({ type: "text_delta", text: delta.text });
+        } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+          const blk = blockMap.get(idx);
+          if (blk) blk.inputJson += delta.partial_json;
+        }
+      } else if (ev.type === "message_delta") {
+        if (ev.delta?.stop_reason) stopReason = String(ev.delta.stop_reason);
+        if (ev.usage?.output_tokens) outputTokens = Number(ev.usage.output_tokens);
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const l of lines) processLine(l);
+      }
+      if (buffer.trim()) processLine(buffer);
+    } finally {
+      reader.releaseLock();
+    }
+
+    const hitMaxTokens = stopReason === "max_tokens";
+    const toolCalls: AgentToolCall[] = [];
+    for (const blk of blockMap.values()) {
+      if (blk.type === "tool_use" && blk.name) {
+        const parsed = parseToolArgumentsWithTruncationCheck(blk.inputJson || "{}", stopReason);
+        toolCalls.push({
+          id: blk.id,
+          name: blk.name,
+          arguments: parsed.args,
+          ...(hitMaxTokens || parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
+        });
+      }
+    }
+
+    const effectivePromptTokens = computeEffectivePromptTokens({
+      inputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+    });
+
+    return {
+      text: textParts.join("").trim(),
+      thinking: thinkingParts.join("").trim() || undefined,
+      toolCalls,
+      modelUsed: model.modelId,
+      providerUsed: model.provider,
+      tokensPerCredit: model.tokensPerCredit,
+      promptTokens: effectivePromptTokens,
+      completionTokens: outputTokens,
+      cachedPromptTokens: cacheReadTokens,
+    };
+  }
+
   const data: any = await res.json();
   const hitMaxTokens = data?.stop_reason === "max_tokens";
   const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
   const textParts: string[] = [];
+  const thinkingParts: string[] = [];
   const toolCalls: AgentToolCall[] = [];
   for (const b of blocks) {
+    if (b.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
     if (b.type === "text" && b.text) textParts.push(b.text);
     if (b.type === "tool_use" && b.name) {
       const parsed = parseToolArgumentsWithTruncationCheck(b.input, data?.stop_reason);
@@ -726,6 +851,7 @@ async function callAnthropicMessages(params: {
 
   return {
     text: textParts.join("\n").trim(),
+    thinking: thinkingParts.join("\n").trim() || undefined,
     toolCalls,
     modelUsed: model.modelId,
     providerUsed: model.provider,
@@ -746,8 +872,9 @@ export async function runLlmAgentTurn(params: {
   messages: LlmTurnMessage[];
   tools: AgentToolSpec[];
   temperature?: number;
+  onStreamEvent?: (ev: LlmStreamEvent) => void;
 }): Promise<LlmTurnResult> {
-  const { env, candidates, messages, tools, temperature = 0.25 } = params;
+  const { env, candidates, messages, tools, temperature = 0.25, onStreamEvent } = params;
   const openAiTools = tools.map((t) => ({
     type: "function",
     function: {
@@ -762,7 +889,7 @@ export async function runLlmAgentTurn(params: {
   for (const model of candidates) {
     try {
       if (model.provider === "anthropic") {
-        return await callAnthropicMessages({ model, messages, tools, temperature });
+        return await callAnthropicMessages({ model, messages, tools, temperature, onStreamEvent });
       }
 
       // Préparer messages texte pur si modèle non-vision
@@ -929,26 +1056,180 @@ export async function runLlmAgentTurn(params: {
           )
         : payloadMessages;
 
+      const wantOpenAiStream =
+        Boolean(onStreamEvent) &&
+        (model.provider === "openrouter" ||
+          model.provider === "openai" ||
+          model.provider === "deepseek" ||
+          model.provider === "google");
+
       const restPayload: Record<string, any> = {
         model: model.modelId,
         messages: restMessages,
         temperature,
         max_tokens: Math.min(model.outputLimit || 16384, 16384),
+        ...(wantOpenAiStream ? { stream: true, stream_options: { include_usage: true } } : {}),
       };
       if (openAiTools.length > 0) {
         restPayload.tools = openAiTools;
         restPayload.tool_choice = "auto";
       }
 
-      const res = await fetchWithTimeoutAndRetry(model.apiUrl, {
+      let res = await fetchWithTimeoutAndRetry(model.apiUrl, {
         method: "POST",
         headers,
         body: JSON.stringify(restPayload),
       });
 
+      // Secours transparent si un fournisseur rejette `stream_options` ou `stream: true`
+      if (!res.ok && wantOpenAiStream && (res.status === 400 || res.status === 422)) {
+        const fallbackPayload = { ...restPayload };
+        delete fallbackPayload.stream;
+        delete fallbackPayload.stream_options;
+        res = await fetchWithTimeoutAndRetry(model.apiUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(fallbackPayload),
+        });
+      }
+
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
         lastErr = `${model.provider}/${model.modelId} HTTP ${res.status}: ${errBody.slice(0, 180)}`;
+        continue;
+      }
+
+      const resContentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (wantOpenAiStream && res.body && resContentType.includes("text/event-stream")) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = "";
+        const textChunks: string[] = [];
+        const thinkingChunks: string[] = [];
+        const tcMap = new Map<number, { id: string; name: string; arguments: string }>();
+        const announcedTools = new Set<number>();
+        let finishReason: string | null = null;
+        let rawPromptTokens = 0;
+        let completionTokens = 0;
+        let cachedTokens = 0;
+
+        const handleSseLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) return;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === "[DONE]") return;
+          let chunk: any;
+          try {
+            chunk = JSON.parse(dataStr);
+          } catch {
+            return;
+          }
+          if (chunk.usage) {
+            rawPromptTokens = Number(chunk.usage.prompt_tokens || rawPromptTokens);
+            completionTokens = Number(chunk.usage.completion_tokens || completionTokens);
+            cachedTokens = Number(
+              chunk.usage.prompt_tokens_details?.cached_tokens ||
+                chunk.usage.cache_read_input_tokens ||
+                cachedTokens
+            );
+          }
+          const choice = chunk.choices?.[0];
+          if (!choice) return;
+          if (choice.finish_reason) finishReason = String(choice.finish_reason);
+          const delta = choice.delta || {};
+          const rDelta =
+            typeof delta.reasoning_content === "string"
+              ? delta.reasoning_content
+              : typeof delta.reasoning === "string"
+                ? delta.reasoning
+                : "";
+          if (rDelta) {
+            thinkingChunks.push(rDelta);
+            onStreamEvent?.({ type: "thinking_delta", text: rDelta });
+          }
+          if (typeof delta.content === "string" && delta.content) {
+            textChunks.push(delta.content);
+            onStreamEvent?.({ type: "text_delta", text: delta.content });
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tcDelta of delta.tool_calls) {
+              const idx = Number(tcDelta.index ?? 0);
+              const existing = tcMap.get(idx) || {
+                id: String(tcDelta.id || `tc_${Date.now()}_${idx}`),
+                name: "",
+                arguments: "",
+              };
+              if (tcDelta.id) existing.id = String(tcDelta.id);
+              if (tcDelta.function?.name) {
+                existing.name += String(tcDelta.function.name);
+                if (!announcedTools.has(idx) && existing.name.trim()) {
+                  announcedTools.add(idx);
+                  onStreamEvent?.({ type: "tool_progress", toolName: existing.name.trim() });
+                }
+              }
+              if (tcDelta.function?.arguments) {
+                existing.arguments += String(tcDelta.function.arguments);
+              }
+              tcMap.set(idx, existing);
+            }
+          }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuf += decoder.decode(value, { stream: true });
+            const lines = sseBuf.split("\n");
+            sseBuf = lines.pop() || "";
+            for (const l of lines) handleSseLine(l);
+          }
+          if (sseBuf.trim()) handleSseLine(sseBuf);
+        } finally {
+          reader.releaseLock();
+        }
+
+        const rawText = textChunks.join("").trim();
+        const thinkingText = thinkingChunks.join("").trim();
+        let toolCalls: AgentToolCall[] = Array.from(tcMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, tc]) => {
+            const parsed = parseToolArgumentsWithTruncationCheck(tc.arguments, finishReason);
+            return {
+              id: tc.id,
+              name: tc.name.trim(),
+              arguments: parsed.args,
+              ...(parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
+            };
+          })
+          .filter((tc) => Boolean(tc.name));
+
+        let finalText = rawText;
+        if (toolCalls.length === 0 && rawText) {
+          const fb = extractFallbackToolCalls(rawText);
+          finalText = fb.cleanText;
+          toolCalls = fb.toolCalls;
+        }
+
+        if (finalText || toolCalls.length > 0) {
+          const uncachedTokens = Math.max(0, rawPromptTokens - cachedTokens);
+          const effectivePromptTokens =
+            cachedTokens > 0
+              ? computeEffectivePromptTokens({ inputTokens: uncachedTokens, cacheReadTokens: cachedTokens })
+              : rawPromptTokens;
+          return {
+            text: finalText,
+            thinking: thinkingText || undefined,
+            toolCalls,
+            modelUsed: model.modelId,
+            providerUsed: model.provider,
+            tokensPerCredit: model.tokensPerCredit,
+            promptTokens: effectivePromptTokens,
+            completionTokens,
+            cachedPromptTokens: cachedTokens,
+          };
+        }
+        lastErr = `${model.modelId}: réponse stream vide`;
         continue;
       }
 
@@ -957,6 +1238,12 @@ export async function runLlmAgentTurn(params: {
       const finishReason: string | null = choice?.finish_reason || null;
       const msg = choice?.message || {};
       const rawText = typeof msg.content === "string" ? msg.content.trim() : String(data?.result?.response || "").trim();
+      const thinkingText =
+        typeof msg.reasoning_content === "string"
+          ? msg.reasoning_content.trim()
+          : typeof msg.reasoning === "string"
+            ? msg.reasoning.trim()
+            : "";
       const rawToolCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
 
       let toolCalls: AgentToolCall[] = rawToolCalls
@@ -993,6 +1280,7 @@ export async function runLlmAgentTurn(params: {
             : rawPromptTokens;
         return {
           text: finalText,
+          thinking: thinkingText || undefined,
           toolCalls,
           modelUsed: model.modelId,
           providerUsed: model.provider,

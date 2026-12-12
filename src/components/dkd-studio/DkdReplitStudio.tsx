@@ -32,11 +32,13 @@ import {
   StudioChatMessage,
   StudioConsoleEntry,
   StudioCreditsState,
+  StudioFileDiff,
   StudioLiveAgentState,
   StudioModelOption,
   StudioPlanStep,
   StudioProjectFull,
   StudioProjectSummary,
+  StudioSubagentState,
   StudioTemplateId,
 } from './types';
 import {
@@ -59,6 +61,7 @@ import {
   fetchSandboxModelsAndCredits,
   hydrateSandboxProject,
   publishSandboxProductionSite,
+  refreshSandboxPreviewToken,
   SANDBOX_WORKER_URL,
   startSandboxPreview,
   stopSandboxPreview,
@@ -1067,6 +1070,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
       const recordedActivities: StudioActivityItem[] = [];
       const recordedOps: Array<{ action: 'write' | 'delete'; path: string }> = [];
+      const recordedDiffs: StudioFileDiff[] = [];
+      const recordedSubagents: StudioSubagentState[] = [];
+      let recordedThinking = '';
       let recordedPlanTitle = targetProj.name;
       let recordedPlanSteps: StudioPlanStep[] = [];
       let receivedDone = false;
@@ -1115,7 +1121,38 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               updateLive((s) => ({ ...s, planTitle: title, planSteps: steps }));
             },
             onThought: (text) => {
-              updateLive((s) => ({ ...s, lastThought: text }));
+              updateLive((s) => ({ ...s, lastThought: text, streamingText: '', activeToolProgress: undefined }));
+            },
+            onThinkingDelta: (ev) => {
+              recordedThinking = (recordedThinking + ev.text).slice(-3200);
+              updateLive((s) => ({
+                ...s,
+                streamingThinking: ((s.streamingThinking || '') + ev.text).slice(-3200),
+              }));
+            },
+            onTextDelta: (ev) => {
+              updateLive((s) => ({
+                ...s,
+                streamingText: ((s.streamingText || '') + ev.text).slice(-1400),
+              }));
+            },
+            onToolProgress: (ev) => {
+              updateLive((s) => ({
+                ...s,
+                activeToolProgress: ev.tool,
+              }));
+            },
+            onSubagentUpdate: (ev) => {
+              const existingIdx = recordedSubagents.findIndex((sa) => sa.id === ev.id);
+              if (existingIdx >= 0) {
+                recordedSubagents[existingIdx] = { ...recordedSubagents[existingIdx], ...ev };
+              } else {
+                recordedSubagents.push(ev);
+              }
+              updateLive((s) => ({ ...s, subagents: [...recordedSubagents] }));
+            },
+            onCompact: (ev) => {
+              updateLive((s) => ({ ...s, lastCompact: ev }));
             },
             onToolStart: (ev) => {
               const item: StudioActivityItem = {
@@ -1127,7 +1164,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 command: ev.command,
               };
               recordedActivities.push(item);
-              updateLive((s) => ({ ...s, activities: [...recordedActivities] }));
+              updateLive((s) => ({
+                ...s,
+                activeToolProgress: undefined,
+                streamingText: '',
+                activities: [...recordedActivities],
+              }));
             },
             onToolEnd: (ev) => {
               const idx = recordedActivities.findIndex((a) => a.id === ev.id);
@@ -1141,6 +1183,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               updateLive((s) => ({ ...s, activities: [...recordedActivities] }));
             },
             onFileWrite: (ev) => {
+              if (ev.diff) {
+                recordedDiffs.push(ev.diff);
+                updateLive((s) => ({ ...s, fileDiffs: [...recordedDiffs] }));
+              }
               if (ev.action === 'delete') {
                 recordedOps.push({ action: 'delete', path: ev.path });
                 setProject((prev) => {
@@ -1231,6 +1277,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 mode: params.mode,
                 modelDisplay: ev.modelDisplay || 'Agent Delmas',
                 operations: uniqueOps,
+                fileDiffs: recordedDiffs.length > 0 ? [...recordedDiffs] : undefined,
+                thinkingSummary: recordedThinking.trim() ? recordedThinking.trim().slice(0, 2400) : undefined,
+                subagents: recordedSubagents.length > 0 ? [...recordedSubagents] : undefined,
                 planTitle: recordedPlanTitle,
                 planSteps: recordedPlanSteps.map((s) => ({ ...s, status: 'done' })),
                 activities: [...recordedActivities],
@@ -1663,7 +1712,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           publishedUrl={project.publishedUrl}
           isPublished={project.isPublished}
           refreshNonce={previewNonce}
-          onRefresh={() => setPreviewNonce((n) => n + 1)}
+          onRefresh={() => {
+            if (project?.id && livePreviewUrl) {
+              refreshSandboxPreviewToken(project.id)
+                .then((freshUrl) => {
+                  if (freshUrl && isMountedRef.current) {
+                    setLivePreviewUrl(freshUrl);
+                  }
+                  setPreviewNonce((n) => n + 1);
+                })
+                .catch(() => setPreviewNonce((n) => n + 1));
+            } else {
+              setPreviewNonce((n) => n + 1);
+            }
+          }}
           recentErrors={recentErrorStrings}
           onFixErrorsWithAi={(errText) => {
             setMobileOverlayPanel(null);
@@ -2123,9 +2185,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   });
                   setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
                   saveLocalProjectBackup(project.id, restored);
-                  hydrateSandboxProject(project.id, restored).catch(() => {});
-                  setPreviewNonce((n) => n + 1);
-                  notify('success', 'Fichiers restaurés.');
+                  hydrateSandboxProject(project.id, restored)
+                    .then((h) => {
+                      if (h?.previewUrl && isMountedRef.current) {
+                        setLivePreviewUrl(h.previewUrl);
+                      }
+                      setPreviewNonce((n) => n + 1);
+                    })
+                    .catch(() => setPreviewNonce((n) => n + 1));
+                  notify('success', 'Checkpoint restauré.');
                 }}
                 onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
               />
@@ -2231,9 +2299,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   });
                   setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
                   saveLocalProjectBackup(project.id, restored);
-                  hydrateSandboxProject(project.id, restored).catch(() => {});
-                  setPreviewNonce((n) => n + 1);
-                  notify('success', 'Fichiers restaurés.');
+                  hydrateSandboxProject(project.id, restored)
+                    .then((res) => {
+                      if (res?.previewUrl) setLivePreviewUrl(res.previewUrl);
+                      setPreviewNonce((n) => n + 1);
+                    })
+                    .catch(() => setPreviewNonce((n) => n + 1));
+                  notify('success', 'Checkpoint restauré.');
                 }}
                 onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
               />

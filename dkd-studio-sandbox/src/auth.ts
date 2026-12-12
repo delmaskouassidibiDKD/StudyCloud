@@ -169,14 +169,68 @@ async function hmacSign(secret: string, message: string): Promise<string> {
     .join("");
 }
 
-function getPreviewSecret(env: Env): string {
+let _cachedD1PreviewSecret: { value: string; loadedAt: number } | null = null;
+const D1_PREVIEW_SECRET_TTL_MS = 10 * 60 * 1000;
+
+function generateRandomHexSecret(byteLen = 32): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Résout une clé HMAC-SHA256 cohérente sur TOUS les isolates Cloudflare Workers :
+ *  1. Priorité aux variables secrètes configurées (PREVIEW_SIGNING_SECRET / JWT_SECRET / CF_AI_TOKEN).
+ *  2. Sinon, lecture/création atomique dans D1 (`dkd_studio_runtime_secrets`) afin qu'aucun
+ *     changement d'isolate ou redémarrage ne provoque de 401 "Session d'aperçu invalide".
+ *  3. Dernier recours (tests unitaires sans D1) : secret éphémère en mémoire.
+ */
+async function resolvePreviewSecret(env: Env, forceReload = false): Promise<string> {
   const configured = (
     env.PREVIEW_SIGNING_SECRET ||
     env.JWT_SECRET ||
     env.CF_AI_TOKEN ||
     ""
   ).trim();
-  return configured || getEphemeralSecret();
+  if (configured) return configured;
+
+  if (
+    !forceReload &&
+    _cachedD1PreviewSecret &&
+    Date.now() - _cachedD1PreviewSecret.loadedAt < D1_PREVIEW_SECRET_TTL_MS
+  ) {
+    return _cachedD1PreviewSecret.value;
+  }
+
+  if (env.DB) {
+    try {
+      await env.DB.prepare(
+        "CREATE TABLE IF NOT EXISTS dkd_studio_runtime_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at INTEGER NOT NULL)"
+      ).run();
+      const candidate = generateRandomHexSecret(32);
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO dkd_studio_runtime_secrets (key, value, created_at) VALUES (?, ?, ?)"
+      )
+        .bind("preview_hmac_secret", candidate, Date.now())
+        .run();
+      const row: any = await env.DB.prepare(
+        "SELECT value FROM dkd_studio_runtime_secrets WHERE key = ? LIMIT 1"
+      )
+        .bind("preview_hmac_secret")
+        .first();
+      const persisted = String(row?.value || "").trim();
+      if (persisted) {
+        _cachedD1PreviewSecret = { value: persisted, loadedAt: Date.now() };
+        return persisted;
+      }
+    } catch {
+      // Fall back to ephemeral secret only if D1 is unreachable
+    }
+  }
+
+  return getEphemeralSecret();
 }
 
 function encodeBase64Url(str: string): string {
@@ -199,7 +253,8 @@ export async function createPreviewToken(env: Env, projectId: string, userId: st
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6 heures
   const uidEnc = encodeBase64Url(String(userId || ""));
   const payload = `${projectId}.${uidEnc}.${exp}`;
-  const sig = await hmacSign(getPreviewSecret(env), payload);
+  const secret = await resolvePreviewSecret(env);
+  const sig = await hmacSign(secret, payload);
   return `${exp}.${uidEnc}.${sig.slice(0, 40)}`;
 }
 
@@ -228,8 +283,18 @@ export async function verifyPreviewToken(
     return { valid: false, userId: "" };
   }
   const payload = `${projectId}.${uidEnc}.${expStr}`;
-  const expectedSig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
-  const sigMatches = constantTimeEqual(providedSig, expectedSig);
+  const secret = await resolvePreviewSecret(env);
+  let expectedSig = (await hmacSign(secret, payload)).slice(0, 40);
+  let sigMatches = constantTimeEqual(providedSig, expectedSig);
+
+  // En cas de rotation récente du secret D1, recharger une fois avant d'invalider
+  if (!sigMatches && env.DB && !env.PREVIEW_SIGNING_SECRET && !env.JWT_SECRET && !env.CF_AI_TOKEN) {
+    const freshSecret = await resolvePreviewSecret(env, true);
+    if (freshSecret !== secret) {
+      expectedSig = (await hmacSign(freshSecret, payload)).slice(0, 40);
+      sigMatches = constantTimeEqual(providedSig, expectedSig);
+    }
+  }
   return { valid: sigMatches, userId: sigMatches ? userId : "" };
 }
 
@@ -273,7 +338,8 @@ export async function createPrivateSiteUnlockToken(
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 12;
   const keyFingerprint = (await sha256Hex(storedKeyOrHash)).slice(0, 16);
   const payload = `site_unlock:${slug}:${keyFingerprint}:${exp}`;
-  const sig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
+  const secret = await resolvePreviewSecret(env);
+  const sig = (await hmacSign(secret, payload)).slice(0, 40);
   return `${exp}.${sig}`;
 }
 
@@ -291,7 +357,8 @@ export async function verifyPrivateSiteUnlockToken(
   if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
   const keyFingerprint = (await sha256Hex(storedKeyOrHash)).slice(0, 16);
   const payload = `site_unlock:${slug}:${keyFingerprint}:${expStr}`;
-  const expectedSig = (await hmacSign(getPreviewSecret(env), payload)).slice(0, 40);
+  const secret = await resolvePreviewSecret(env);
+  const expectedSig = (await hmacSign(secret, payload)).slice(0, 40);
   return constantTimeEqual(providedSig, expectedSig);
 }
 

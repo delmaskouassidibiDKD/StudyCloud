@@ -4,9 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { defineConfig } from 'vite';
 
-const currentBuildId = Date.now().toString(36);
-
-function swVersionPlugin() {
+function swVersionPlugin(currentBuildId: string) {
   return {
     name: 'sw-version-plugin',
     closeBundle() {
@@ -112,20 +110,21 @@ function swVersionPlugin() {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const currentBuildId = command === 'build' ? Date.now().toString(36) : 'dev';
   return {
     define: {
       '__STUDYCLOUD_BUILD_ID__': JSON.stringify(currentBuildId),
     },
-    plugins: [react(), tailwindcss(), swVersionPlugin()],
+    plugins: [react(), tailwindcss(), swVersionPlugin(currentBuildId)],
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
     },
     optimizeDeps: {
-      entries: ['index.html'],
+      noDiscovery: true,
       include: [
         'react',
         'react-dom',
@@ -151,6 +150,17 @@ export default defineConfig(() => {
         'pdf-lib',
         'pdfjs-dist',
         'xlsx',
+        '@codemirror/lang-css',
+        '@codemirror/lang-html',
+        '@codemirror/lang-javascript',
+        '@codemirror/lang-json',
+        '@codemirror/lang-python',
+        '@codemirror/lang-sql',
+        '@codemirror/theme-one-dark',
+        '@replit/codemirror-indentation-markers',
+        '@uiw/react-codemirror',
+        '@xterm/addon-fit',
+        '@xterm/xterm',
       ],
     },
     build: {
