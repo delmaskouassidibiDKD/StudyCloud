@@ -68,6 +68,12 @@ import {
   extractReferencedSrcFiles,
 } from "./phase2Optimizer";
 import { partitionToolCallsIntoBatches } from "./phase4Parallel";
+import {
+  CrewAgentState,
+  formatCrewHandoffContext,
+  runPhase5SpecializedCrew,
+  shouldRunPhase5Crew,
+} from "./phase5Crew";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -745,6 +751,72 @@ export async function runAutonomousAgentSse(params: {
           });
         }
 
+        // PHASE 5 — ORCHESTRATION MULTI-AGENTS SPÉCIALISÉS EN PARALLÈLE (Architecte -> Médias || Données -> Intégrateur & QA)
+        let phase5CrewStates: CrewAgentState[] | null = null;
+        let crewHandoffContext = "";
+
+        if (
+          shouldRunPhase5Crew({
+            isExistingApp,
+            isPurePython: isPurePythonRequest,
+            mode,
+            hasImage: Boolean(imageDataUrl),
+          })
+        ) {
+          const crewOutcome = await runPhase5SpecializedCrew({
+            env,
+            stub,
+            jobId,
+            projectId,
+            projectName,
+            prompt,
+            mode,
+            modelId,
+            catalog: models,
+            designSystem: matchedDs,
+            emit,
+            recordWrittenFile,
+            onMediaCountDelta: (stockDelta, genDelta) => {
+              stockMediaDownloadedCount += stockDelta;
+              imagesGeneratedCount += genDelta;
+            },
+            onPlanReady: (title, steps) => {
+              currentPlanTitle = title;
+              currentPlan = steps.map((label, idx) => ({
+                id: `step_${idx + 1}`,
+                label,
+                status: idx === 0 ? "done" : idx === 1 ? "in_progress" : "pending",
+              }));
+              emit("plan", { title: currentPlanTitle, steps: currentPlan });
+            },
+          });
+
+          if (crewOutcome.activated) {
+            phase5CrewStates = crewOutcome.crewStates;
+            totalPromptTokens += crewOutcome.promptTokens;
+            totalCompletionTokens += crewOutcome.completionTokens;
+            if (crewOutcome.modelUsed) lastModelUsed = crewOutcome.modelUsed;
+            if (crewOutcome.tokensPerCredit) lastTokensPerCredit = crewOutcome.tokensPerCredit;
+            if (crewOutcome.mockDataWritten) filesWrittenCount++;
+            anyWorkDone = true;
+
+            if (crewOutcome.cancelled) {
+              cancelledByUser = true;
+            } else {
+              // Avancer le plan aux étapes 1-3 terminées si Médias & Données sont déjà prêts
+              if (currentPlan.length >= 4 && crewOutcome.mockDataWritten) {
+                currentPlan = currentPlan.map((s, idx) => ({
+                  ...s,
+                  status: idx <= 2 ? "done" : idx === 3 ? "in_progress" : "pending",
+                }));
+                emit("plan", { title: currentPlanTitle, steps: currentPlan });
+              }
+              existingEntries = await stub.listFiles(projectId);
+              crewHandoffContext = formatCrewHandoffContext(crewOutcome);
+            }
+          }
+        }
+
         // Carte compacte des symboles exportés du projet existant (0 appel conteneur, 0 ms)
         const existingSymbolsSummary = isExistingApp ? buildWorkspaceSymbolsMap(authoritativeFiles) : "";
 
@@ -757,6 +829,7 @@ export async function runAutonomousAgentSse(params: {
           isPurePython: isPurePythonRequest,
           isExistingApp,
           existingSymbolsSummary,
+          crewHandoffContext,
           designSystem: matchedDs,
           existingEntries,
           matchedPublicApis,
@@ -780,7 +853,9 @@ export async function runAutonomousAgentSse(params: {
           messages.push({ role: "user", content: composed.userPrompt });
         }
 
-        emit("status", { phase: "planning", message: "Agent Delmas planifie et lance la construction…" });
+        if (!phase5CrewStates) {
+          emit("status", { phase: "planning", message: "Agent Delmas planifie et lance la construction…" });
+        }
 
         const ensureLivePreviewUrl = async (
           exposeToUser = false
@@ -941,7 +1016,7 @@ export async function runAutonomousAgentSse(params: {
         let finished = false;
         let appMissingRetries = 0;
 
-        for (let step = 1; step <= maxSteps && !finished; step++) {
+        for (let step = 1; step <= maxSteps && !finished && !cancelledByUser; step++) {
           // Vérifier UNIQUEMENT si l'utilisateur a cliqué explicitement sur Stop (POST /agent/cancel)
           if (await isAgentJobCancelled(env.DB, jobId)) {
             cancelledByUser = true;
@@ -1953,6 +2028,26 @@ export async function runAutonomousAgentSse(params: {
         if (currentPlan.length > 0 && !cancelledByUser) {
           currentPlan = currentPlan.map((s) => ({ ...s, status: "done" }));
           emit("plan", { title: currentPlanTitle, steps: currentPlan });
+        }
+        if (phase5CrewStates) {
+          const finalCrew = phase5CrewStates.map((c) =>
+            c.id === "assembler_qa"
+              ? {
+                  ...c,
+                  status: cancelledByUser
+                    ? ("skipped" as const)
+                    : hasUnresolvedError
+                      ? ("error" as const)
+                      : ("done" as const),
+                  detail: cancelledByUser
+                    ? "Interrompu"
+                    : hasUnresolvedError
+                      ? "Correction requise"
+                      : "Build & QA validés",
+                }
+              : c
+          );
+          emit("crew_update", { agents: finalCrew });
         }
 
         // PROTECTION CRÉDITS : si aucun fichier n'a survécu / été produit, rembourser intégralement la réservation !

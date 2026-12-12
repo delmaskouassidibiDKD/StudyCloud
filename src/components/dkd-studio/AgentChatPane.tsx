@@ -443,6 +443,40 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               </div>
             )}
 
+            {/* Équipe Multi-Agents Spécialisés en parallèle (Phase 5) */}
+            {liveState?.crewAgents && liveState.crewAgents.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {liveState.crewAgents.map((ag) => (
+                  <div
+                    key={ag.id}
+                    className={`rounded-lg px-2 py-1.5 border text-[10px] transition-colors ${
+                      ag.status === 'running'
+                        ? 'bg-sky-500/10 border-sky-500/35 text-sky-100'
+                        : ag.status === 'done'
+                          ? 'bg-[#111114] border-emerald-500/30 text-neutral-200'
+                          : ag.status === 'error'
+                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                            : 'bg-[#111114] border-neutral-800/80 text-neutral-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold truncate">
+                      {ag.status === 'done' ? (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      ) : ag.status === 'running' ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-sky-400 shrink-0" />
+                      ) : (
+                        <Circle className="w-3 h-3 text-neutral-600 shrink-0" />
+                      )}
+                      <span className="truncate">{ag.label}</span>
+                    </div>
+                    <p className="text-[9px] text-neutral-400 truncate mt-0.5 pl-4">
+                      {ag.detail || ag.role}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* Plan d'architecture en direct */}
             {liveState && liveState.planSteps.length > 0 && (
               <div className="rounded-xl bg-[#111114] border border-neutral-800/80 p-2.5 space-y-1.5">

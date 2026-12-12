@@ -1,6 +1,6 @@
 import { getAuthHeaders } from '../../services/cloudStorageService';
 import { getCurrentUserId } from '../../services/userSync';
-import { StudioCreditsState, StudioModelOption, StudioPlanStep, StudioQaReport } from './types';
+import { StudioCreditsState, StudioCrewAgentState, StudioModelOption, StudioPlanStep, StudioQaReport } from './types';
 
 export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
 
@@ -205,6 +205,7 @@ export interface AgentSseCallbacks {
   onPreviewReady?: (ev: { url: string; port: number; command?: string }) => void;
   onQaReport?: (report: StudioQaReport) => void;
   onCreditsProgress?: (ev: { spent: number; budgetCap: number; step: number; maxSteps: number }) => void;
+  onCrewUpdate?: (agents: StudioCrewAgentState[]) => void;
   onDone?: (ev: {
     summary: string;
     filesCount: number;
@@ -327,6 +328,11 @@ export async function streamSandboxAgent(
           step: Number(payload.step || 0),
           maxSteps: Number(payload.maxSteps || 0),
         });
+        break;
+      case 'crew_update':
+        if (Array.isArray(payload.agents)) {
+          callbacks.onCrewUpdate?.(payload.agents as StudioCrewAgentState[]);
+        }
         break;
       case 'done':
         callbacks.onDone?.(payload);

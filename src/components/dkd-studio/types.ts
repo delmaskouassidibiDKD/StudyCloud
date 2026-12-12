@@ -47,6 +47,14 @@ export interface StudioQaReport {
   screenshotDataUrl?: string;
 }
 
+export interface StudioCrewAgentState {
+  id: 'architect' | 'media' | 'data' | 'assembler_qa';
+  label: string;
+  role: string;
+  status: 'pending' | 'running' | 'done' | 'skipped' | 'error';
+  detail?: string;
+}
+
 export interface StudioLiveAgentState {
   phase: string;
   statusMessage: string;
@@ -59,6 +67,7 @@ export interface StudioLiveAgentState {
   liveCreditsBudgetCap?: number;
   currentStep?: number;
   maxSteps?: number;
+  crewAgents?: StudioCrewAgentState[];
 }
 
 export interface StudioChatMessage {

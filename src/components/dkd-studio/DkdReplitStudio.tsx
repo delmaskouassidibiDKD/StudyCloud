@@ -1180,6 +1180,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 maxSteps: ev.maxSteps,
               }));
             },
+            onCrewUpdate: (agents) => {
+              updateLive((s) => ({
+                ...s,
+                crewAgents: agents,
+              }));
+            },
             onDone: (ev) => {
               receivedDone = true;
               setTypingFile(null);

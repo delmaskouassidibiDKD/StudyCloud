@@ -57,5 +57,6 @@ export type SseEventType =
   | "preview_ready"
   | "qa_report"
   | "credits_progress"
+  | "crew_update"
   | "done"
   | "error";

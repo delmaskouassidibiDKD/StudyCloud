@@ -153,6 +153,7 @@ export function composeAgentPrompts(params: {
   isPurePython: boolean;
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
+  crewHandoffContext?: string;
   designSystem: DesignSystemPreset | null;
   existingEntries: WorkspaceFileSummaryItem[];
   matchedPublicApis: PublicApiEntry[];
@@ -165,6 +166,7 @@ export function composeAgentPrompts(params: {
     isPurePython,
     isExistingApp = false,
     existingSymbolsSummary = "",
+    crewHandoffContext = "",
     designSystem,
     existingEntries,
     matchedPublicApis,
@@ -227,7 +229,9 @@ ${pipelineSection}
           : "Évolution ciblée sur projet existant : conserve l'architecture, le design et les assets actuels, applique les ajouts/modifications demandés avec `edit_file`/`write_file`, puis `npm run build` + `inspect_and_test_preview()`."
         : mode === "lite"
           ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
-          : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
+          : crewHandoffContext.trim()
+            ? "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : le plan, les médias `./images/...` et `src/data/mockData.ts` sont DÉJÀ prêts. Assemble directement l'application complète (`src/App.tsx` + composants), compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
+            : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
 
   const dsSection =
     !isExistingApp && designSystem
@@ -239,6 +243,8 @@ ${pipelineSection}
       ? `\n## CARTE DES EXPORTS EXISTANTS (NE PAS CASSER CES CONTRATS)\n${existingSymbolsSummary.trim()}\n`
       : "";
 
+  const crewSection = crewHandoffContext.trim() ? `\n${crewHandoffContext.trim()}\n` : "";
+
   const apiSection =
     matchedPublicApis.length > 0
       ? `\n## API LIVE GRATUITE DISPONIBLE (OPTIONNEL — TOUJOURS try/catch AVEC FALLBACK mockData)\n${formatPublicApisSummary(matchedPublicApis)}\n`
@@ -246,7 +252,7 @@ ${pipelineSection}
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${symbolsSection}${apiSection}
+${dsSection}${symbolsSection}${crewSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 

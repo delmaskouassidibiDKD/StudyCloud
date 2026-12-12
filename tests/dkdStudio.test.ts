@@ -864,8 +864,172 @@ test('Phase 4 — selectCandidateModels route selon le rôle (coding -> GPT-OSS 
   assert.equal(frontierOrder[0].id, 'anthropic/claude-sonnet-4', 'Un modèle Frontier externe doit mener en mode agent');
 });
 
+test('Phase 5 — shouldRunPhase5Crew active le multi-agents uniquement sur les nouvelles apps Web en mode agent/plan', async () => {
+  const { shouldRunPhase5Crew, createInitialCrewStates } = await import('../dkd-studio-sandbox/src/phase5Crew');
 
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: false, mode: 'agent', hasImage: false }),
+    true
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: false, mode: 'plan', hasImage: false }),
+    true
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: true, isPurePython: false, mode: 'agent', hasImage: false }),
+    false,
+    'Une app existante doit rester en édition chirurgicale directe'
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: true, mode: 'agent', hasImage: false }),
+    false
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: false, mode: 'lite', hasImage: false }),
+    false
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: false, mode: 'fix', hasImage: false }),
+    false
+  );
+  assert.equal(
+    shouldRunPhase5Crew({ isExistingApp: false, isPurePython: false, mode: 'agent', hasImage: true }),
+    false,
+    'Une maquette jointe reste pilotée directement par le modèle Vision'
+  );
 
+  const states = createInitialCrewStates();
+  assert.deepEqual(
+    states.map((s) => s.id),
+    ['architect', 'media', 'data', 'assembler_qa'],
+    'Les 4 agents spécialisés doivent être initialisés dans le bon ordre'
+  );
+});
 
+test('Phase 5 — parseBlueprintFromLlmText valide le JSON Architecte et bascule proprement en fallback métier', async () => {
+  const { parseBlueprintFromLlmText } = await import('../dkd-studio-sandbox/src/phase5Crew');
 
+  const validRaw = `Voici le contrat :
+\`\`\`json
+{
+  "title": "Maison Savane Café",
+  "planSteps": ["Architecture", "Médias", "Données", "Interface", "QA"],
+  "heroImagePrompt": "Artisanal specialty coffee bar interior warm light",
+  "stockMediaQuery": "espresso coffee pastry",
+  "stockMediaPrefix": "Café / Grain!",
+  "stockMediaCount": 14,
+  "preferProducts": true,
+  "dataEntityName": "coffee product",
+  "dataExportName": "coffee items",
+  "dataItemCount": 3,
+  "dataFieldsHint": "id, name, origin, price, image",
+  "uiSections": ["Navbar", "Hero", "Catalogue", "Panier"],
+  "interactiveFeatures": ["Filtres", "Panier persistant"],
+  "storageKey": "Maison Savane!"
+}
+\`\`\``;
 
+  const bp = parseBlueprintFromLlmText(validRaw, 'Savane', 'Crée une boutique de café');
+  assert.equal(bp.title, 'Maison Savane Café');
+  assert.equal(bp.stockMediaPrefix, 'cafe-grain', 'Le préfixe fichier doit être assaini en slug sûr');
+  assert.equal(bp.stockMediaCount, 6, 'stockMediaCount doit être borné à max 6');
+  assert.equal(bp.dataItemCount, 8, 'dataItemCount doit être borné à min 8');
+  assert.equal(bp.dataEntityName, 'CoffeeProduct', 'dataEntityName doit être en UpperCamelCase');
+  assert.equal(bp.dataExportName, 'COFFEE_ITEMS', 'dataExportName doit être en UPPER_SNAKE_CASE');
+  assert.equal(bp.storageKey, 'maison_savane');
+
+  // JSON invalide -> fallback métier automatique restaurant
+  const fallbackFood = parseBlueprintFromLlmText('NOT VALID JSON {{{', 'Bistrot Abidjan', 'Site pour un restaurant gastronomique');
+  assert.equal(fallbackFood.stockMediaPrefix, 'dish');
+  assert.equal(fallbackFood.dataEntityName, 'MenuItem');
+  assert.ok(fallbackFood.planSteps.length >= 4);
+});
+
+test('Phase 5 — reconcileMockDataMediaPaths & extractTypeScriptCodeFromResponse garantissent 0 image cassée en parallèle', async () => {
+  const { extractTypeScriptCodeFromResponse, reconcileMockDataMediaPaths } = await import(
+    '../dkd-studio-sandbox/src/phase5Crew'
+  );
+
+  // Refuser un code tronqué
+  const truncated = '```ts\nexport interface Prod { id: string; }\n// ... rest of items\nexport const PRODS = [];\n```' + ' '.repeat(160);
+  assert.equal(extractTypeScriptCodeFromResponse(truncated), null, 'Un code contenant une ellipse doit être rejeté');
+
+  const rawValid = `\`\`\`typescript
+export interface Product {
+  id: string;
+  name: string;
+  image: string;
+}
+export const HERO = { image: "./images/hero-main.jpg" };
+export const PRODUCTS: Product[] = [
+  { id: "1", name: "Article 1", image: "./images/prod-1.jpg" },
+  { id: "2", name: "Article 2", image: "./images/prod-2.jpg" },
+  { id: "3", name: "Article 3", image: "./images/prod-5.jpg" },
+  { id: "4", name: "Article 4", image: "./images/inexistant-99.png" },
+];
+\`\`\``;
+
+  const extracted = extractTypeScriptCodeFromResponse(rawValid);
+  assert.ok(extracted && extracted.includes('export const PRODUCTS'), 'Le code TS propre doit être extrait');
+
+  // Supposons que l'Agent Médias a écrit un hero .png et seulement 2 photos (.webp et .jpg)
+  const reconciled = reconcileMockDataMediaPaths({
+    code: extracted!,
+    predictedPrefix: 'prod',
+    actualHeroPath: './images/hero-main.png',
+    actualMediaPaths: ['./images/prod-1.webp', './images/prod-2.jpg'],
+  });
+
+  assert.ok(reconciled.includes('./images/hero-main.png'), 'Le chemin Hero doit être aligné sur l’extension réelle .png');
+  assert.ok(reconciled.includes('./images/prod-1.webp'), 'prod-1.jpg doit être réconcilié vers prod-1.webp');
+  assert.ok(reconciled.includes('./images/prod-2.jpg'), 'prod-2.jpg reste valide');
+  assert.ok(!reconciled.includes('./images/prod-5.jpg'), 'prod-5.jpg manquant doit boucler modulo sur une vraie photo');
+  assert.ok(!reconciled.includes('./images/inexistant-99.png'), 'Toute image locale inexistante doit être remplacée par une vraie photo');
+});
+
+test('Phase 5 — formatCrewHandoffContext & composeAgentPrompts transmettent le travail des Agents 1-3 à l’Agent 4', async () => {
+  const { buildFallbackBlueprint, createInitialCrewStates, formatCrewHandoffContext } = await import(
+    '../dkd-studio-sandbox/src/phase5Crew'
+  );
+  const { composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+
+  const bp = buildFallbackBlueprint('Boutique Prestige', 'Crée une boutique e-commerce de montres de luxe');
+  const handoff = formatCrewHandoffContext({
+    activated: true,
+    cancelled: false,
+    blueprint: bp,
+    heroImagePath: './images/hero-main.jpg',
+    mediaImages: [
+      { src: './images/prod-1.jpg', alt: 'Montre 1', source: 'dummyjson' },
+      { src: './images/prod-2.jpg', alt: 'Montre 2', source: 'dummyjson' },
+    ],
+    mockDataWritten: true,
+    mockDataSymbols: 'export interface Product { id: string; name: string; price: number; }\nExports disponibles : PRODUCTS, CATEGORIES',
+    promptTokens: 1200,
+    completionTokens: 1500,
+    modelUsed: 'gpt-oss-120b',
+    tokensPerCredit: 1000,
+    crewStates: createInitialCrewStates(),
+  });
+
+  assert.ok(handoff.includes('NE rappelle PAS `set_plan`'));
+  assert.ok(handoff.includes('./images/hero-main.jpg'));
+  assert.ok(handoff.includes('./images/prod-1.jpg'));
+  assert.ok(handoff.includes('Exports disponibles : PRODUCTS, CATEGORIES'));
+
+  const composed = composeAgentPrompts({
+    projectName: 'Boutique Prestige',
+    template: 'web-react',
+    prompt: 'Crée une boutique e-commerce de montres de luxe',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    crewHandoffContext: handoff,
+    designSystem: null,
+    existingEntries: [{ path: 'src/data/mockData.ts', size: 2400 }],
+    matchedPublicApis: [],
+  });
+
+  assert.ok(composed.userPrompt.includes('Mode Multi-Agents (Agent 4 — Intégrateur & QA)'));
+  assert.ok(composed.userPrompt.includes('PASSATION MULTI-AGENTS'));
+});
