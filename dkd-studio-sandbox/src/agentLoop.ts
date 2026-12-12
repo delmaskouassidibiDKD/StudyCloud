@@ -84,6 +84,27 @@ import {
   sliceFileWithLineNumbers,
   SubagentRole,
 } from "./phase7ClaudeCode";
+import {
+  applyMultiEdit,
+  createAgentInteraction,
+  evaluateToolPermission,
+  normalizePermissionMode,
+  normalizeTodoItems,
+  parseHooksConfig,
+  PermissionMode,
+  runPostToolUseHooks,
+  runPreToolUseHooks,
+  runStopHooks,
+  searchWorkspaceFiles,
+  TodoItem,
+  waitForAgentInteractionResolution,
+} from "./phase7HooksPermissions";
+import {
+  callMcpTool,
+  DiscoveredMcpTool,
+  discoverMcpToolsForServers,
+  parseMcpConfigFromFile,
+} from "./phase7Mcp";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 20;
@@ -158,12 +179,17 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
   {
     name: "search_code",
-    description: "Recherche un texte ou symbole dans les fichiers source de /workspace (hors node_modules/dist).",
+    description:
+      "Recherche un texte, symbole ou expression régulière dans /workspace (hors node_modules/dist) avec filtrage glob et contexte.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Texte ou symbole à rechercher." },
+        query: { type: "string", description: "Texte, symbole ou expression régulière à rechercher." },
         dir: { type: "string", description: "Sous-dossier optionnel (ex: src)." },
+        regex: { type: "boolean", description: "true pour interpréter query comme RegExp." },
+        include_glob: { type: "string", description: "Motif glob optionnel (ex: src/**/*.tsx)." },
+        case_sensitive: { type: "boolean", description: "true pour respecter la casse." },
+        context_lines: { type: "number", description: "Lignes de contexte autour de chaque résultat (0 à 3)." },
       },
       required: ["query"],
     },
@@ -197,15 +223,41 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
   {
     name: "edit_file",
-    description: "Remplace un bloc exact existant dans un fichier pour corriger un bug rapidement.",
+    description: "Remplace un bloc exact existant dans un fichier (ou toutes ses occurrences avec replace_all=true).",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "Chemin relatif." },
         target: { type: "string", description: "Bloc exact existant." },
         replacement: { type: "string", description: "Nouveau bloc." },
+        replace_all: { type: "boolean", description: "true pour remplacer toutes les occurrences exactes." },
       },
       required: ["path", "target", "replacement"],
+    },
+  },
+  {
+    name: "multi_edit",
+    description:
+      "Applique plusieurs remplacements ordonnés de manière 100 % atomique sur un même fichier (rollback automatique si une cible échoue).",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Chemin relatif du fichier." },
+        edits: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              target: { type: "string" },
+              replacement: { type: "string" },
+              replace_all: { type: "boolean" },
+            },
+            required: ["target", "replacement"],
+          },
+          description: "Liste ordonnée des remplacements à appliquer atomiquement.",
+        },
+      },
+      required: ["path", "edits"],
     },
   },
   {
@@ -318,6 +370,62 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: "todo_write",
+    description:
+      "Met à jour en direct la liste des tâches (Todo checklist) visible dans le chat (pending, in_progress, completed).",
+    parameters: {
+      type: "object",
+      properties: {
+        todos: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              content: { type: "string" },
+              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+              priority: { type: "string", enum: ["high", "medium", "low"] },
+            },
+            required: ["content", "status"],
+          },
+          description: "Liste complète à jour des tâches.",
+        },
+      },
+      required: ["todos"],
+    },
+  },
+  {
+    name: "ask_user",
+    description:
+      "Met l'agent en pause et pose une question structurée (2 à 4 options) à l'utilisateur en cas d'ambiguïté importante ou en Mode Plan.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Titre court de la question." },
+        question: { type: "string", description: "Question claire en français." },
+        options: {
+          type: "array",
+          items: { type: "string" },
+          description: "2 à 4 choix courts proposés à l'utilisateur.",
+        },
+      },
+      required: ["question"],
+    },
+  },
+  {
+    name: "exit_plan_mode",
+    description:
+      "En Mode Plan, soumet le plan d'architecture complet à l'utilisateur pour validation avant de débloquer l'écriture du code.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Titre du plan d'implémentation." },
+        plan_markdown: { type: "string", description: "Plan clair et structuré (étapes, fichiers, architecture)." },
+      },
+      required: ["title", "plan_markdown"],
+    },
+  },
+  {
     name: "finish",
     description: "Termine UNIQUEMENT après `npm run build` OK, `start_preview()` OK et `inspect_and_test_preview()` validé.",
     parameters: {
@@ -377,6 +485,8 @@ function summarizeToolAction(toolName: string, args: Record<string, any>): strin
       return `Écriture de ${String(args.path || "fichier")}`;
     case "edit_file":
       return `Modification de ${String(args.path || "fichier")}`;
+    case "multi_edit":
+      return `Multi-édition (${Array.isArray(args.edits) ? args.edits.length : 0} blocs) : ${String(args.path || "fichier")}`;
     case "delete_file":
       return `Suppression de ${String(args.path || "fichier")}`;
     case "generate_image":
@@ -395,10 +505,16 @@ function summarizeToolAction(toolName: string, args: Record<string, any>): strin
       return `Sous-agent ${String(args.role || "explore")} : ${String(args.task || "").slice(0, 48)}`;
     case "update_memory":
       return `Mémoire projet (STUDIO.md) : ${String(args.section || "Conventions")}`;
+    case "todo_write":
+      return `Mise à jour des tâches (${Array.isArray(args.todos) ? args.todos.length : 0})`;
+    case "ask_user":
+      return `Question à l'utilisateur : ${String(args.title || args.question || "").slice(0, 48)}`;
+    case "exit_plan_mode":
+      return `Validation du plan : ${String(args.title || "Plan d'architecture").slice(0, 48)}`;
     case "finish":
       return "Finalisation & validation";
     default:
-      return toolName;
+      return toolName.startsWith("mcp__") ? `Outil MCP : ${toolName.replace(/^mcp__/, "").replace(/__/g, " · ")}` : toolName;
   }
 }
 
@@ -412,6 +528,7 @@ export async function runAutonomousAgentSse(params: {
   template: string;
   prompt: string;
   mode: string;
+  permissionMode?: PermissionMode;
   modelId: string;
   history: Array<{ role: string; content: string }>;
   imageDataUrl?: string | null;
@@ -428,12 +545,16 @@ export async function runAutonomousAgentSse(params: {
     template,
     prompt,
     mode,
+    permissionMode: initialPermissionMode,
     modelId,
     history,
     imageDataUrl,
     initialFiles,
     corsHeaders,
   } = params;
+
+  let activePermissionMode: PermissionMode = normalizePermissionMode(initialPermissionMode, mode);
+  let currentTodos: TodoItem[] = [];
 
   const workerOrigin = new URL(request.url).origin;
 
@@ -847,6 +968,7 @@ export async function runAutonomousAgentSse(params: {
         let crewHandoffContext = "";
 
         if (
+          activePermissionMode !== "plan" &&
           shouldRunPhase5Crew({
             isExistingApp,
             isPurePython: isPurePythonRequest,
@@ -914,6 +1036,34 @@ export async function runAutonomousAgentSse(params: {
         // Phase 7 — Mémoire persistante projet (STUDIO.md / CLAUDE.md)
         const projectMemoryMd = extractProjectMemoryFromFiles(authoritativeFiles);
 
+        // Phase 7B — Hooks déterministes (.dkd/hooks.json) & Découverte dynamique des serveurs MCP (.dkd/mcp.json)
+        const hooksConfig = parseHooksConfig(authoritativeFiles[".dkd/hooks.json"]);
+        const mcpServers = parseMcpConfigFromFile(authoritativeFiles[".dkd/mcp.json"]);
+        const mcpToolsByName = new Map<string, DiscoveredMcpTool>();
+        let mcpToolsSummary = "";
+        if (mcpServers.length > 0) {
+          const discoveredMcp = await discoverMcpToolsForServers(mcpServers).catch(() => ({
+            tools: [] as DiscoveredMcpTool[],
+            serverStatuses: [],
+          }));
+          for (const mt of discoveredMcp.tools) {
+            mcpToolsByName.set(mt.qualifiedName, mt);
+          }
+          emit("mcp_status", {
+            servers: discoveredMcp.serverStatuses,
+            toolsCount: discoveredMcp.tools.length,
+          });
+          if (discoveredMcp.tools.length > 0) {
+            mcpToolsSummary = discoveredMcp.tools
+              .map((t) => `- \`${t.qualifiedName}\` (${t.serverName}${t.readOnly ? ", lecture seule" : ""}) : ${t.spec.description}`)
+              .join("\n");
+          }
+        }
+        const activeTools: AgentToolSpec[] = [
+          ...AGENT_TOOLS,
+          ...Array.from(mcpToolsByName.values()).map((t) => t.spec),
+        ];
+
         // Phase 7 — Checkpoint automatique avant modifications pour Rewind 1-clic
         if (Object.keys(authoritativeFiles).length > 0) {
           emit("checkpoint", {
@@ -936,6 +1086,8 @@ export async function runAutonomousAgentSse(params: {
           template: isPurePythonRequest ? "python" : template,
           prompt,
           mode,
+          permissionMode: activePermissionMode,
+          mcpToolsSummary,
           isPurePython: isPurePythonRequest,
           isExistingApp,
           existingSymbolsSummary,
@@ -1206,7 +1358,7 @@ export async function runAutonomousAgentSse(params: {
             env,
             candidates,
             messages,
-            tools: AGENT_TOOLS,
+            tools: activeTools,
             temperature: mode === "fix" ? 0.15 : 0.25,
             onStreamEvent: (sev) => {
               if (sev.type === "thinking_delta" && sev.text) {
@@ -1260,8 +1412,13 @@ export async function runAutonomousAgentSse(params: {
             emit("thought", { text: cleanNarration.slice(0, 320) });
           }
 
-          // Si l'agent s'arrête sans appeler d'outil -> vérifier OBLIGATOIREMENT src/App.tsx + Build + QA !
+          // Si l'agent s'arrête sans appeler d'outil -> vérifier OBLIGATOIREMENT src/App.tsx + Build + QA (hors mode Plan) !
           if (turn.toolCalls.length === 0) {
+            if (activePermissionMode === "plan") {
+              finalSummary = cleanNarration || finalSummary || "Plan d'architecture prêt.";
+              finished = true;
+              break;
+            }
             if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
               const appCheck = await checkWorkspaceAppTsxReady();
               if (!appCheck.ready) {
@@ -1363,6 +1520,118 @@ export async function runAutonomousAgentSse(params: {
             let toolEndSummary = label;
 
             try {
+              // PHASE 7B — 1) ÉVALUATION DES PERMISSIONS GRADUÉES (plan | ask | auto_edit | full_auto)
+              const matchedMcpTool = tc.name.startsWith("mcp__") ? mcpToolsByName.get(tc.name) : undefined;
+              const permEval = evaluateToolPermission({
+                mode: activePermissionMode,
+                toolName: tc.name,
+                args: tc.arguments || {},
+                mcpReadOnly: Boolean(matchedMcpTool?.readOnly),
+              });
+
+              if (permEval.decision === "deny") {
+                toolOk = false;
+                toolResultStr = JSON.stringify({
+                  ok: false,
+                  blockedByPermission: true,
+                  permissionMode: activePermissionMode,
+                  error: permEval.reason,
+                });
+                toolEndSummary = `Bloqué (${activePermissionMode})`;
+                emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                return { id: tc.id, name: tc.name, content: toolResultStr };
+              }
+
+              if (permEval.decision === "ask") {
+                const permInteractionId = `perm_${Date.now().toString(36)}_${callIdx}`;
+                const argsPreview = JSON.stringify(tc.arguments || {}).slice(0, 320);
+                await createAgentInteraction(env.DB, {
+                  id: permInteractionId,
+                  jobId,
+                  projectId,
+                  userId,
+                  kind: "permission",
+                  title: `Permission requise : ${tc.name}`,
+                  question: permEval.reason,
+                  options: ["Autoriser une fois", "Tout autoriser (session)", "Refuser"],
+                  toolName: tc.name,
+                  toolArgsPreview: argsPreview,
+                }).catch(() => null);
+
+                emit("permission_request", {
+                  interactionId: permInteractionId,
+                  tool: tc.name,
+                  label,
+                  reason: permEval.reason,
+                  riskLevel: permEval.riskLevel,
+                  argsPreview,
+                  options: ["Autoriser une fois", "Tout autoriser (session)", "Refuser"],
+                });
+                emit("status", {
+                  phase: "waiting_input",
+                  message: `En attente de votre autorisation (${tc.name})…`,
+                });
+
+                const permRes = await waitForAgentInteractionResolution({
+                  db: env.DB,
+                  interactionId: permInteractionId,
+                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  timeoutMs: 110_000,
+                });
+
+                if (permRes.status === "cancelled") {
+                  cancelledByUser = true;
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({ ok: false, error: "Exécution arrêtée par l'utilisateur." });
+                  toolEndSummary = "Arrêté";
+                  emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                  return { id: tc.id, name: tc.name, content: toolResultStr };
+                }
+
+                const approved =
+                  permRes.status === "approved" ||
+                  (permRes.status === "answered" && /autoriser/i.test(permRes.answer));
+                if (approved && /tout autoriser|session|full_auto/i.test(permRes.answer)) {
+                  activePermissionMode = "full_auto";
+                }
+
+                if (!approved) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    rejectedByUser: true,
+                    error:
+                      permRes.status === "timed_out"
+                        ? "Délai d'autorisation expiré."
+                        : `Action '${tc.name}' refusée par l'utilisateur.${permRes.answer ? ` Note : ${permRes.answer}` : ""}`,
+                  });
+                  toolEndSummary = permRes.status === "timed_out" ? "Autorisation expirée" : "Refusé par l'utilisateur";
+                  emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                  return { id: tc.id, name: tc.name, content: toolResultStr };
+                }
+              }
+
+              // PHASE 7B — 2) HOOKS DÉTERMINISTES PreToolUse (sécurité secrets, chemins protégés, .dkd/hooks.json)
+              const preHookRes = runPreToolUseHooks({
+                toolName: tc.name,
+                args: tc.arguments || {},
+                config: hooksConfig,
+              });
+              for (const ev of preHookRes.events) {
+                emit("hook_event", ev);
+              }
+              if (!preHookRes.allowed) {
+                toolOk = false;
+                toolResultStr = JSON.stringify({
+                  ok: false,
+                  blockedByHook: true,
+                  error: preHookRes.denyReason || "Action bloquée par un hook PreToolUse.",
+                });
+                toolEndSummary = `Bloqué par Hook (${tc.name})`;
+                emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                return { id: tc.id, name: tc.name, content: toolResultStr };
+              }
+
               if (tc.name === "load_skill") {
                 const requestedId = String(tc.arguments.skill_id || "").trim();
                 const skill = resolveSkillById(requestedId);
@@ -1548,9 +1817,32 @@ export async function runAutonomousAgentSse(params: {
               } else if (tc.name === "search_code") {
                 const q = String(tc.arguments.query || "");
                 const dir = String(tc.arguments.dir || "");
-                const found = await stub.searchCode(q, dir, projectId);
-                toolResultStr = JSON.stringify({ ok: true, ...found });
-                toolEndSummary = `${found.total} occurrence(s) trouvée(s)`;
+                const useAdvancedSearch = Boolean(
+                  tc.arguments.regex ||
+                    tc.arguments.include_glob ||
+                    tc.arguments.context_lines ||
+                    tc.arguments.case_sensitive ||
+                    Object.keys(authoritativeFiles).length > 0
+                );
+                if (useAdvancedSearch && Object.keys(authoritativeFiles).length > 0) {
+                  const found = searchWorkspaceFiles(authoritativeFiles, {
+                    query: q,
+                    dir,
+                    regex: Boolean(tc.arguments.regex),
+                    include_glob: tc.arguments.include_glob ? String(tc.arguments.include_glob) : undefined,
+                    case_sensitive: Boolean(tc.arguments.case_sensitive),
+                    context_lines: Number(tc.arguments.context_lines || 0),
+                  });
+                  toolOk = !found.error;
+                  toolResultStr = JSON.stringify({ ok: !found.error, ...found });
+                  toolEndSummary = found.error
+                    ? `Regex invalide`
+                    : `${found.total} occurrence(s)${tc.arguments.include_glob ? ` (${tc.arguments.include_glob})` : ""}`;
+                } else {
+                  const found = await stub.searchCode(q, dir, projectId);
+                  toolResultStr = JSON.stringify({ ok: true, ...found });
+                  toolEndSummary = `${found.total} occurrence(s) trouvée(s)`;
+                }
               } else if (tc.name === "read_file") {
                 const path = String(tc.arguments.path || "");
                 const f = await stub.readFile(path, projectId);
@@ -1727,11 +2019,20 @@ export async function runAutonomousAgentSse(params: {
                     advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
                   }
                   const exportedTypes = extractExportedTypeSummary(wr.path, content);
+                  const postHooks = runPostToolUseHooks({
+                    toolName: "write_file",
+                    args: tc.arguments || {},
+                    writtenPath: wr.path,
+                    writtenContent: content,
+                    config: hooksConfig,
+                  });
+                  for (const ev of postHooks.events) emit("hook_event", ev);
                   toolResultStr = JSON.stringify({
                     ok: true,
                     path: wr.path,
                     size: wr.size,
                     ...(exportedTypes ? { exportedTypes } : {}),
+                    ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
                   });
                   toolEndSummary = `Écrit : ${wr.path} (+${diff.addedLines}${diff.removedLines ? ` -${diff.removedLines}` : ""})`;
                 }
@@ -1739,6 +2040,7 @@ export async function runAutonomousAgentSse(params: {
                 const path = String(tc.arguments.path || "").trim();
                 const target = String(tc.arguments.target ?? "");
                 const replacement = autoFixTypeScriptImports(path, String(tc.arguments.replacement ?? ""));
+                const replaceAll = Boolean(tc.arguments.replace_all);
                 if (tc.truncated && (!path || !target)) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({
@@ -1752,23 +2054,121 @@ export async function runAutonomousAgentSse(params: {
                   emit("status", { phase: "coding", message: `Modification de ${path}…` });
                   const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
                   const beforeContent = authoritativeFiles[cleanKey];
-                  const ed = await stub.editFile(path, target, replacement, projectId);
-                  if (ed.ok) {
+                  let editSuccess = false;
+                  let finalPath = path;
+                  let finalContent = "";
+                  let editError = "";
+
+                  if (replaceAll) {
+                    const loaded = beforeContent !== undefined ? { exists: true, content: beforeContent } : await stub.readFile(path, projectId);
+                    if (!loaded.exists) {
+                      editError = `Fichier introuvable : ${path}`;
+                    } else {
+                      const applied = applyMultiEdit(loaded.content, [{ target, replacement, replace_all: true }]);
+                      if (applied.ok) {
+                        const wr = await stub.writeFile(path, applied.content, projectId);
+                        editSuccess = true;
+                        finalPath = wr.path;
+                        finalContent = applied.content;
+                      } else {
+                        editError = applied.error || "Bloc cible introuvable.";
+                      }
+                    }
+                  } else {
+                    const ed = await stub.editFile(path, target, replacement, projectId);
+                    editSuccess = ed.ok;
+                    finalPath = ed.path || path;
+                    finalContent = ed.content || "";
+                    editError = ed.error || "";
+                  }
+
+                  if (editSuccess) {
                     toolOk = true;
                     filesWrittenCount++;
                     buildVerified = false;
                     qaVerified = false;
-                    const diff = computeCompactUnifiedDiff(ed.path, beforeContent, ed.content, "edit");
-                    recordWrittenFile(ed.path, ed.content);
-                    emit("file_write", { path: ed.path, content: ed.content, action: "edit", diff });
-                    toolResultStr = JSON.stringify({ ok: true, path: ed.path });
-                    toolEndSummary = `Modifié : ${ed.path} (+${diff.addedLines} -${diff.removedLines})`;
+                    const diff = computeCompactUnifiedDiff(finalPath, beforeContent, finalContent, "edit");
+                    recordWrittenFile(finalPath, finalContent);
+                    emit("file_write", { path: finalPath, content: finalContent, action: "edit", diff });
+                    const postHooks = runPostToolUseHooks({
+                      toolName: "edit_file",
+                      args: tc.arguments || {},
+                      writtenPath: finalPath,
+                      writtenContent: finalContent,
+                      config: hooksConfig,
+                    });
+                    for (const ev of postHooks.events) emit("hook_event", ev);
+                    toolResultStr = JSON.stringify({
+                      ok: true,
+                      path: finalPath,
+                      ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
+                    });
+                    toolEndSummary = `Modifié : ${finalPath} (+${diff.addedLines} -${diff.removedLines})`;
                   } else {
-                    // Ne pas afficher d'icône rouge anxiogène à l'utilisateur pendant l'auto-réparation :
-                    // l'agent reçoit l'extrait numéroté exact pour réussir immédiatement au tour suivant.
                     toolOk = true;
-                    toolResultStr = JSON.stringify({ ok: false, path, error: ed.error });
+                    toolResultStr = JSON.stringify({ ok: false, path, error: editError });
                     toolEndSummary = `Ajustement ciblé : ${path}`;
+                  }
+                }
+              } else if (tc.name === "multi_edit") {
+                const path = String(tc.arguments.path || "").trim();
+                const rawEdits = Array.isArray(tc.arguments.edits) ? tc.arguments.edits : [];
+                const normalizedEdits = rawEdits.map((e: any) => ({
+                  target: String(e?.target ?? ""),
+                  replacement: autoFixTypeScriptImports(path, String(e?.replacement ?? "")),
+                  replace_all: Boolean(e?.replace_all),
+                }));
+                if (!path || normalizedEdits.length === 0) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({ ok: false, error: "Paramètres 'path' et 'edits' requis pour multi_edit." });
+                  toolEndSummary = "Paramètres multi_edit incomplets";
+                } else {
+                  emit("status", { phase: "coding", message: `Multi-édition atomique de ${path} (${normalizedEdits.length} blocs)…` });
+                  const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
+                  const loaded =
+                    authoritativeFiles[cleanKey] !== undefined
+                      ? { exists: true, content: authoritativeFiles[cleanKey] }
+                      : await stub.readFile(path, projectId);
+                  if (!loaded.exists) {
+                    toolOk = false;
+                    toolResultStr = JSON.stringify({ ok: false, path, error: `Fichier introuvable : ${path}` });
+                    toolEndSummary = `Introuvable : ${path}`;
+                  } else {
+                    const applied = applyMultiEdit(loaded.content, normalizedEdits);
+                    if (applied.ok) {
+                      const wr = await stub.writeFile(path, applied.content, projectId);
+                      filesWrittenCount++;
+                      buildVerified = false;
+                      qaVerified = false;
+                      const diff = computeCompactUnifiedDiff(wr.path, loaded.content, applied.content, "edit");
+                      recordWrittenFile(wr.path, applied.content);
+                      emit("file_write", { path: wr.path, content: applied.content, action: "edit", diff });
+                      const postHooks = runPostToolUseHooks({
+                        toolName: "multi_edit",
+                        args: tc.arguments || {},
+                        writtenPath: wr.path,
+                        writtenContent: applied.content,
+                        config: hooksConfig,
+                      });
+                      for (const ev of postHooks.events) emit("hook_event", ev);
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: true,
+                        path: wr.path,
+                        appliedCount: applied.appliedCount,
+                        ...(postHooks.warnings.length > 0 ? { hookWarnings: postHooks.warnings } : {}),
+                      });
+                      toolEndSummary = `Multi-édité : ${wr.path} (${applied.appliedCount} blocs · +${diff.addedLines} -${diff.removedLines})`;
+                    } else {
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: false,
+                        path,
+                        failedIndex: applied.failedIndex,
+                        error: applied.error,
+                      });
+                      toolEndSummary = `Rollback atomique : ${path}`;
+                    }
                   }
                 }
               } else if (tc.name === "delete_file") {
@@ -1974,85 +2374,252 @@ export async function runAutonomousAgentSse(params: {
                 toolEndSummary = report.ok
                   ? `Application vérifiée (0 erreur · ${report.buttonsReacted}/${report.buttonsTested} boutons)`
                   : "Auto-correction qualité en cours…";
+              } else if (tc.name === "todo_write") {
+                currentTodos = normalizeTodoItems(tc.arguments.todos);
+                const doneCount = currentTodos.filter((t) => t.status === "completed").length;
+                emit("todo_update", { todos: currentTodos });
+                toolOk = true;
+                toolResultStr = JSON.stringify({
+                  ok: true,
+                  total: currentTodos.length,
+                  completed: doneCount,
+                });
+                toolEndSummary = `Tâches : ${doneCount}/${currentTodos.length} terminée(s)`;
+              } else if (tc.name === "ask_user") {
+                const question = String(tc.arguments.question || "").trim();
+                const title = String(tc.arguments.title || "Clarification demandée").trim().slice(0, 120);
+                const options = Array.isArray(tc.arguments.options)
+                  ? tc.arguments.options.map((o: any) => String(o || "").trim()).filter(Boolean).slice(0, 5)
+                  : [];
+                const interactionId = `ask_${Date.now().toString(36)}_${callIdx}`;
+                await createAgentInteraction(env.DB, {
+                  id: interactionId,
+                  jobId,
+                  projectId,
+                  userId,
+                  kind: "ask_user",
+                  title,
+                  question,
+                  options,
+                }).catch(() => null);
+
+                emit("ask_user", { interactionId, title, question, options });
+                emit("status", { phase: "waiting_input", message: `En attente de votre réponse : ${title}` });
+
+                const answerRes = await waitForAgentInteractionResolution({
+                  db: env.DB,
+                  interactionId,
+                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  timeoutMs: 110_000,
+                });
+
+                if (answerRes.status === "cancelled") {
+                  cancelledByUser = true;
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({ ok: false, error: "Session arrêtée par l'utilisateur." });
+                  toolEndSummary = "Arrêté";
+                } else if (answerRes.status === "timed_out") {
+                  toolOk = true;
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    timedOut: true,
+                    answer: options[0] || "Choisis l'option la plus adaptée et poursuis.",
+                  });
+                  toolEndSummary = "Délai écoulé — option recommandée retenue";
+                } else {
+                  toolOk = true;
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    decision: answerRes.status,
+                    answer: answerRes.answer || options[0] || "Approuvé",
+                  });
+                  toolEndSummary = `Réponse reçue : ${(answerRes.answer || "OK").slice(0, 48)}`;
+                }
+              } else if (tc.name === "exit_plan_mode") {
+                const planTitle = String(tc.arguments.title || `Plan · ${projectName}`).trim().slice(0, 140);
+                const planMarkdown = String(tc.arguments.plan_markdown || tc.arguments.plan || "").trim().slice(0, 10000);
+                const interactionId = `plan_${Date.now().toString(36)}_${callIdx}`;
+
+                await createAgentInteraction(env.DB, {
+                  id: interactionId,
+                  jobId,
+                  projectId,
+                  userId,
+                  kind: "plan_approval",
+                  title: planTitle,
+                  question: "Approuvez-vous ce plan pour lancer l'implémentation ?",
+                  options: ["Approuver et lancer le code", "Modifier le plan"],
+                  planMarkdown,
+                }).catch(() => null);
+
+                emit("plan_approval", {
+                  interactionId,
+                  title: planTitle,
+                  planMarkdown,
+                  options: ["Approuver et lancer le code", "Modifier le plan"],
+                });
+                emit("status", { phase: "waiting_input", message: `Validation du plan demandée : ${planTitle}` });
+
+                const planRes = await waitForAgentInteractionResolution({
+                  db: env.DB,
+                  interactionId,
+                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  timeoutMs: 110_000,
+                });
+
+                if (planRes.status === "cancelled") {
+                  cancelledByUser = true;
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({ ok: false, error: "Plan annulé par l'utilisateur." });
+                  toolEndSummary = "Plan annulé";
+                } else if (
+                  planRes.status === "approved" ||
+                  (planRes.status === "answered" && /approuver|lancer|ok|oui/i.test(planRes.answer))
+                ) {
+                  activePermissionMode = "auto_edit";
+                  emit("status", { phase: "coding", message: "Plan approuvé — implémentation en cours…" });
+                  toolOk = true;
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    approved: true,
+                    permissionMode: activePermissionMode,
+                    note: `Plan approuvé par l'utilisateur${planRes.answer ? ` (${planRes.answer})` : ""}. Les outils d'écriture et de compilation sont maintenant débloqués : implémente le plan étape par étape.`,
+                  });
+                  toolEndSummary = "Plan approuvé — écriture débloquée";
+                } else {
+                  toolOk = true;
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    approved: false,
+                    feedback: planRes.answer || "L'utilisateur souhaite ajuster le plan avant d'écrire le code.",
+                  });
+                  toolEndSummary = "Révision du plan demandée";
+                }
               } else if (tc.name === "finish") {
-                // TRIPLE GARDE-FOU QUALITÉ : 0) src/App.tsx non-placeholder  1) TypeScript + Build  2) Code Reviewer + QA Chromium
+                // TRIPLE GARDE-FOU QUALITÉ : 0) src/App.tsx non-placeholder  1) TypeScript + Build  2) Code Reviewer + QA Chromium  3) Stop Hooks
                 let finishBlocked = false;
 
-                if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
-                  const appCheck = await checkWorkspaceAppTsxReady();
-                  if (!appCheck.ready) {
-                    appMissingRetries++;
-                    finishBlocked = true;
-                    toolOk = true;
-                    toolResultStr = JSON.stringify({
-                      ok: false,
-                      error: `Impossible de terminer : src/App.tsx contient encore l'écran par défaut (« Initialisation de votre application… »).${
-                        appCheck.createdFiles.length > 0
-                          ? ` Fichiers déjà créés : ${appCheck.createdFiles.join(", ")}.`
-                          : ""
-                      } Appelle IMMÉDIATEMENT write_file({ path: "src/App.tsx", content: "..." }) pour assembler l'application complète, puis compile et teste avant finish().`,
-                    });
-                    toolEndSummary = "Assemblage complet de src/App.tsx…";
-                  }
-                }
-
-                if (!finishBlocked && filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
-                  const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
-                    recordWrittenFile("package.json", pkgJson);
-                    emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
-                  });
-                  if (checkOut.viteBuildOk) {
-                    viteBuildVerified = true;
-                  }
-                  if (checkOut.ok || (checkOut.viteBuildOk && buildRepairCount >= 1)) {
-                    // Vite build compilé à 100 % : on ne bloque jamais la livraison sur une annotation TS résiduelle
-                    buildVerified = true;
-                    lastBuildErrorOutput = "";
-                  } else {
-                    lastBuildErrorOutput = checkOut.output;
-                    buildRepairCount++;
-                    finishBlocked = true;
-                    toolOk = true;
-                    toolResultStr = JSON.stringify({
-                      ok: false,
-                      error: `Impossible de terminer : ${
-                        checkOut.viteBuildOk ? "TypeScript" : "Compilation Vite"
-                      } a signalé des erreurs (exitCode=${checkOut.exitCode}). Corrige ces lignes puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
-                    });
-                    toolEndSummary = "Finalisation compilation…";
-                  }
-                }
-
-                if (
-                  !finishBlocked &&
-                  filesWrittenCount > 0 &&
-                  !isPurePythonRequest &&
-                  !qaVerified &&
-                  qaRepairCount < MAX_QA_REPAIRS &&
-                  env.BROWSER
-                ) {
-                  const report = await runBrowserQaCheck();
-                  if (!report.ok) {
-                    qaRepairCount++;
-                    if (!report.hasJsCrash) visualPolishCount++;
-                    finishBlocked = true;
-                    toolOk = true;
-                    toolResultStr = JSON.stringify({
-                      ok: false,
-                      error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
-                    });
-                    toolEndSummary = "Auto-correction navigateur en cours…";
-                  }
-                }
-
-                if (!finishBlocked) {
+                if (activePermissionMode === "plan") {
                   finalSummary =
                     stripCodeBlocksForChat(String(tc.arguments.summary || "")) ||
-                    "Application développée, compilée et vérifiée dans le navigateur.";
+                    "Plan d'architecture terminé (mode lecture seule).";
                   finished = true;
                   toolResultStr = JSON.stringify({ ok: true });
-                  toolEndSummary = "Projet vérifié et validé";
+                  toolEndSummary = "Plan finalisé";
+                } else {
+                  if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
+                    const appCheck = await checkWorkspaceAppTsxReady();
+                    if (!appCheck.ready) {
+                      appMissingRetries++;
+                      finishBlocked = true;
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: false,
+                        error: `Impossible de terminer : src/App.tsx contient encore l'écran par défaut (« Initialisation de votre application… »).${
+                          appCheck.createdFiles.length > 0
+                            ? ` Fichiers déjà créés : ${appCheck.createdFiles.join(", ")}.`
+                            : ""
+                        } Appelle IMMÉDIATEMENT write_file({ path: "src/App.tsx", content: "..." }) pour assembler l'application complète, puis compile et teste avant finish().`,
+                      });
+                      toolEndSummary = "Assemblage complet de src/App.tsx…";
+                    }
+                  }
+
+                  if (!finishBlocked && filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
+                    const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
+                      recordWrittenFile("package.json", pkgJson);
+                      emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
+                    });
+                    if (checkOut.viteBuildOk) {
+                      viteBuildVerified = true;
+                    }
+                    if (checkOut.ok || (checkOut.viteBuildOk && buildRepairCount >= 1)) {
+                      buildVerified = true;
+                      lastBuildErrorOutput = "";
+                    } else {
+                      lastBuildErrorOutput = checkOut.output;
+                      buildRepairCount++;
+                      finishBlocked = true;
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: false,
+                        error: `Impossible de terminer : ${
+                          checkOut.viteBuildOk ? "TypeScript" : "Compilation Vite"
+                        } a signalé des erreurs (exitCode=${checkOut.exitCode}). Corrige ces lignes puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
+                      });
+                      toolEndSummary = "Finalisation compilation…";
+                    }
+                  }
+
+                  if (
+                    !finishBlocked &&
+                    filesWrittenCount > 0 &&
+                    !isPurePythonRequest &&
+                    !qaVerified &&
+                    qaRepairCount < MAX_QA_REPAIRS &&
+                    env.BROWSER
+                  ) {
+                    const report = await runBrowserQaCheck();
+                    if (!report.ok) {
+                      qaRepairCount++;
+                      if (!report.hasJsCrash) visualPolishCount++;
+                      finishBlocked = true;
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: false,
+                        error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
+                      });
+                      toolEndSummary = "Auto-correction navigateur en cours…";
+                    }
+                  }
+
+                  if (!finishBlocked) {
+                    const stopHooks = runStopHooks({
+                      todos: currentTodos,
+                      buildVerified,
+                      filesWrittenCount,
+                      config: hooksConfig,
+                    });
+                    for (const ev of stopHooks.events) emit("hook_event", ev);
+                    if (stopHooks.shouldBlock) {
+                      finishBlocked = true;
+                      toolOk = true;
+                      toolResultStr = JSON.stringify({
+                        ok: false,
+                        blockedByStopHook: true,
+                        error: stopHooks.feedback || "Un hook Stop bloque la clôture.",
+                      });
+                      toolEndSummary = "Vérification Stop Hook requise";
+                    }
+                  }
+
+                  if (!finishBlocked) {
+                    finalSummary =
+                      stripCodeBlocksForChat(String(tc.arguments.summary || "")) ||
+                      "Application développée, compilée et vérifiée dans le navigateur.";
+                    finished = true;
+                    toolResultStr = JSON.stringify({ ok: true });
+                    toolEndSummary = "Projet vérifié et validé";
+                  }
                 }
+              } else if (tc.name.startsWith("mcp__") && mcpToolsByName.has(tc.name)) {
+                const mcpTool = mcpToolsByName.get(tc.name)!;
+                emit("status", {
+                  phase: "coding",
+                  message: `Appel MCP (${mcpTool.serverName}) : ${mcpTool.remoteToolName}…`,
+                });
+                const mcpRes = await callMcpTool(mcpTool, tc.arguments || {});
+                toolOk = mcpRes.ok;
+                toolResultStr = JSON.stringify({
+                  ok: mcpRes.ok,
+                  server: mcpTool.serverName,
+                  tool: mcpTool.remoteToolName,
+                  durationMs: mcpRes.durationMs,
+                  output: mcpRes.output,
+                });
+                toolEndSummary = mcpRes.ok
+                  ? `MCP ${mcpTool.serverName} · ${mcpTool.remoteToolName} OK`
+                  : `MCP erreur (${mcpTool.remoteToolName})`;
               } else {
                 toolOk = false;
                 toolResultStr = JSON.stringify({ ok: false, error: `Outil inconnu : ${tc.name}` });
@@ -2112,8 +2679,8 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // GARDE-FOU DE SECOURS : si la boucle atteint maxSteps sans avoir remplacé src/App.tsx
-        // (et que l'utilisateur n'a pas cliqué sur Stop), forcer un tour d'assemblage d'urgence !
-        if (!isPurePythonRequest && !finished && !cancelledByUser) {
+        // (et que l'utilisateur n'a pas cliqué sur Stop, hors mode Plan), forcer un tour d'assemblage d'urgence !
+        if (activePermissionMode !== "plan" && !isPurePythonRequest && !finished && !cancelledByUser) {
           const finalAppCheck = await checkWorkspaceAppTsxReady();
           if (!finalAppCheck.ready) {
             emit("status", {

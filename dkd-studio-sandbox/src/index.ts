@@ -30,6 +30,19 @@ import {
   loadProjectFilesFromR2OrD1,
   syncUnifiedStudioStorageSummary,
 } from "./storageStore";
+import {
+  getPendingProjectInteraction,
+  normalizePermissionMode,
+  parseHooksConfig,
+  resolveAgentInteraction,
+} from "./phase7HooksPermissions";
+import {
+  discoverMcpToolsForServers,
+  parseMcpConfigFromFile,
+  serializeMcpConfig,
+  validateMcpServerUrl,
+  McpServerConfig,
+} from "./phase7Mcp";
 import type { ProjectSandbox } from "./sandboxDo";
 
 export { ProjectSandbox } from "./sandboxDo";
@@ -526,15 +539,131 @@ export default {
           }
         }
 
+        const pendingInteraction = await getPendingProjectInteraction(env.DB, projectId, auth.userId).catch(
+          () => null
+        );
+
         return json(
           {
             success: true,
             job: { ...job, previewUrl: livePreviewUrl },
+            pendingInteraction,
             files: files || null,
           },
           200,
           cors
         );
+      }
+
+      // POST /api/sandbox/:projectId/agent/respond (Phase 7B : répondre à ask_user / plan_approval / permission_request)
+      if (action === "agent/respond" && request.method === "POST") {
+        const body: any = await request.json().catch(() => null);
+        const interactionId = String(body?.interactionId || "").trim();
+        const rawDecision = String(body?.decision || "answered").toLowerCase();
+        const decision: "approved" | "rejected" | "answered" =
+          rawDecision === "approved" || rawDecision === "rejected" ? rawDecision : "answered";
+        const answer = String(body?.answer ?? "").trim();
+        if (!interactionId) {
+          return json({ success: false, error: "Identifiant d'interaction manquant." }, 400, cors);
+        }
+        const resolved = await resolveAgentInteraction(env.DB, {
+          interactionId,
+          projectId,
+          userId: auth.userId,
+          decision,
+          answer,
+        });
+        return json({ success: true, resolved }, 200, cors);
+      }
+
+      // GET / PUT /api/sandbox/:projectId/mcp (Phase 7B : configuration & découverte des serveurs MCP du projet)
+      if (action === "mcp" && request.method === "GET") {
+        await hydrateFromDbIfNeeded();
+        const f = await stub.readFile(".dkd/mcp.json", projectId);
+        const servers = parseMcpConfigFromFile(f.exists ? f.content : "");
+        const shouldTest = url.searchParams.get("test") === "1";
+        if (shouldTest && servers.length > 0) {
+          const discovered = await discoverMcpToolsForServers(servers);
+          return json(
+            {
+              success: true,
+              servers,
+              serverStatuses: discovered.serverStatuses,
+              tools: discovered.tools.map((t) => ({
+                name: t.qualifiedName,
+                serverId: t.serverId,
+                serverName: t.serverName,
+                remoteToolName: t.remoteToolName,
+                description: t.spec.description,
+                readOnly: t.readOnly,
+              })),
+            },
+            200,
+            cors
+          );
+        }
+        return json({ success: true, servers, serverStatuses: [], tools: [] }, 200, cors);
+      }
+
+      if (action === "mcp" && request.method === "PUT") {
+        const body: any = await request.json().catch(() => null);
+        const rawServers: any[] = Array.isArray(body?.servers) ? body.servers : [];
+        const validated: McpServerConfig[] = [];
+        for (const s of rawServers.slice(0, 6)) {
+          const check = validateMcpServerUrl(String(s?.url || ""));
+          if (!check.ok || !check.normalized) {
+            return json({ success: false, error: check.error || "URL MCP invalide." }, 400, cors);
+          }
+          const safeHeaders: Record<string, string> = {};
+          if (s?.headers && typeof s.headers === "object") {
+            for (const [k, v] of Object.entries(s.headers)) {
+              if (typeof k === "string" && typeof v === "string" && k.length < 64 && v.length < 1024) {
+                safeHeaders[k] = v;
+              }
+            }
+          }
+          validated.push({
+            id: String(s?.id || s?.name || `mcp_${validated.length + 1}`),
+            name: String(s?.name || s?.id || "Serveur MCP").slice(0, 60),
+            url: check.normalized,
+            enabled: s?.enabled !== false,
+            readOnly: Boolean(s?.readOnly),
+            ...(Object.keys(safeHeaders).length > 0 ? { headers: safeHeaders } : {}),
+          });
+        }
+        await hydrateFromDbIfNeeded();
+        const serialized = serializeMcpConfig(validated);
+        await stub.writeFile(".dkd/mcp.json", serialized, projectId);
+        const discovered =
+          body?.test !== false && validated.length > 0
+            ? await discoverMcpToolsForServers(validated)
+            : { tools: [], serverStatuses: [] };
+        return json(
+          {
+            success: true,
+            servers: validated,
+            serverStatuses: discovered.serverStatuses,
+            toolsCount: discovered.tools.length,
+          },
+          200,
+          cors
+        );
+      }
+
+      // GET / PUT /api/sandbox/:projectId/hooks (Phase 7B : règles déterministes .dkd/hooks.json)
+      if (action === "hooks" && request.method === "GET") {
+        await hydrateFromDbIfNeeded();
+        const f = await stub.readFile(".dkd/hooks.json", projectId);
+        return json({ success: true, hooks: parseHooksConfig(f.exists ? f.content : "") }, 200, cors);
+      }
+
+      if (action === "hooks" && request.method === "PUT") {
+        const body: any = await request.json().catch(() => null);
+        const hooksObj = body?.hooks && typeof body.hooks === "object" ? body.hooks : {};
+        const serialized = JSON.stringify(hooksObj, null, 2);
+        await hydrateFromDbIfNeeded();
+        await stub.writeFile(".dkd/hooks.json", serialized, projectId);
+        return json({ success: true, hooks: parseHooksConfig(serialized) }, 200, cors);
       }
 
       // POST /api/sandbox/:projectId/agent/cancel (Annulation EXPLICITE uniquement via bouton Stop)
@@ -557,6 +686,9 @@ export default {
           }
         }
 
+        const requestedMode = String(body.mode || "agent").toLowerCase();
+        const permissionMode = normalizePermissionMode(body.permissionMode, requestedMode);
+
         return runAutonomousAgentSse({
           request,
           env,
@@ -566,7 +698,8 @@ export default {
           projectName: String(body.projectName || ownership.row?.name || "Nouvelle application"),
           template: String(body.template || ownership.row?.template || "web-react"),
           prompt: String(body.prompt || "").trim(),
-          mode: String(body.mode || "agent").toLowerCase(),
+          mode: requestedMode,
+          permissionMode,
           modelId: String(body.modelId || "agent-delmas"),
           history: Array.isArray(body.history) ? body.history : [],
           imageDataUrl: typeof body.imageDataUrl === "string" ? body.imageDataUrl : null,

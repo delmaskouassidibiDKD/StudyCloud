@@ -14,11 +14,15 @@ import {
   Loader2,
   Menu,
   Play,
+  Plug,
+  Plus,
   RotateCcw,
   ShieldAlert,
   Square,
   Terminal as TerminalIcon,
+  Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   useViewerExpandLevel,
@@ -34,7 +38,10 @@ import {
   StudioCreditsState,
   StudioFileDiff,
   StudioLiveAgentState,
+  StudioMcpServerConfig,
+  StudioMcpServerStatus,
   StudioModelOption,
+  StudioPermissionMode,
   StudioPlanStep,
   StudioProjectFull,
   StudioProjectSummary,
@@ -56,13 +63,16 @@ import {
   deleteSandboxFile,
   execSandboxCommand,
   fetchActiveSandboxJobs,
+  fetchProjectMcpServers,
   fetchSandboxAgentStatus,
   fetchSandboxFiles,
   fetchSandboxModelsAndCredits,
   hydrateSandboxProject,
   publishSandboxProductionSite,
   refreshSandboxPreviewToken,
+  respondToSandboxAgentInteraction,
   SANDBOX_WORKER_URL,
+  saveProjectMcpServers,
   startSandboxPreview,
   stopSandboxPreview,
   streamSandboxAgent,
@@ -219,6 +229,28 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [agentStatusNote, setAgentStatusNote] = useState<string>('');
   const [liveAgentState, setLiveAgentState] = useState<StudioLiveAgentState | null>(null);
 
+  // Phase 7B : Mode d'autorisation gradué & Serveurs MCP externes (.dkd/mcp.json)
+  const [permissionMode, setPermissionMode] = useState<StudioPermissionMode>(() => {
+    try {
+      const saved = localStorage.getItem('dkd_studio_permission_mode');
+      if (saved === 'plan' || saved === 'ask' || saved === 'auto_edit' || saved === 'full_auto') {
+        return saved;
+      }
+    } catch {}
+    return 'full_auto';
+  });
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [mcpServers, setMcpServers] = useState<StudioMcpServerConfig[]>([]);
+  const [mcpStatuses, setMcpStatuses] = useState<StudioMcpServerStatus[]>([]);
+  const [mcpToolsCount, setMcpToolsCount] = useState(0);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpSaving, setMcpSaving] = useState(false);
+  const [mcpError, setMcpError] = useState('');
+  const [newMcpName, setNewMcpName] = useState('');
+  const [newMcpUrl, setNewMcpUrl] = useState('');
+  const [newMcpAuthHeader, setNewMcpAuthHeader] = useState('');
+  const [newMcpReadOnly, setNewMcpReadOnly] = useState(false);
+
   // Console, Python & Preview
   const [consoleEntries, setConsoleEntries] = useState<StudioConsoleEntry[]>([]);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -309,6 +341,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (mcpModalOpen) {
+        setMcpModalOpen(false);
+        return;
+      }
       if (toolsOpen) {
         setToolsOpen(false);
         return;
@@ -335,7 +371,126 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
+  }, [viewerExpandLevel, mcpModalOpen, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
+
+  const handleChangePermissionMode = useCallback((next: StudioPermissionMode) => {
+    setPermissionMode(next);
+    try {
+      localStorage.setItem('dkd_studio_permission_mode', next);
+    } catch {}
+  }, []);
+
+  const handleOpenMcpModal = useCallback(async () => {
+    if (!project) return;
+    setMcpModalOpen(true);
+    setMcpError('');
+    setMcpLoading(true);
+    try {
+      const res = await fetchProjectMcpServers(project.id, false);
+      if (isMountedRef.current) {
+        setMcpServers(res.servers);
+        setMcpStatuses(res.serverStatuses);
+        setMcpToolsCount(res.toolsCount);
+      }
+    } catch (e: any) {
+      if (isMountedRef.current) setMcpError(e?.message || 'Impossible de charger les serveurs MCP.');
+    } finally {
+      if (isMountedRef.current) setMcpLoading(false);
+    }
+  }, [project]);
+
+  const handleAddMcpServer = useCallback(() => {
+    const cleanName = newMcpName.trim();
+    const cleanUrl = newMcpUrl.trim();
+    if (!cleanName || !cleanUrl) {
+      setMcpError('Veuillez renseigner un nom et une URL HTTPS.');
+      return;
+    }
+    if (!cleanUrl.toLowerCase().startsWith('https://')) {
+      setMcpError('Seules les URLs HTTPS publiques sont autorisées pour MCP.');
+      return;
+    }
+    const id = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || `mcp_${Date.now().toString(36)}`;
+    if (mcpServers.some((s) => s.id === id)) {
+      setMcpError(`Un serveur MCP nommé "${id}" existe déjà.`);
+      return;
+    }
+    const headers: Record<string, string> | undefined = newMcpAuthHeader.trim()
+      ? { Authorization: newMcpAuthHeader.trim() }
+      : undefined;
+    setMcpServers((prev) => [
+      ...prev,
+      {
+        id,
+        name: cleanName,
+        url: cleanUrl,
+        enabled: true,
+        readOnly: newMcpReadOnly,
+        ...(headers ? { headers } : {}),
+      },
+    ]);
+    setNewMcpName('');
+    setNewMcpUrl('');
+    setNewMcpAuthHeader('');
+    setNewMcpReadOnly(false);
+    setMcpError('');
+  }, [newMcpName, newMcpUrl, newMcpAuthHeader, newMcpReadOnly, mcpServers]);
+
+  const handleSaveMcpServers = useCallback(async () => {
+    if (!project) return;
+    setMcpSaving(true);
+    setMcpError('');
+    try {
+      const res = await saveProjectMcpServers(project.id, mcpServers, true);
+      if (!isMountedRef.current) return;
+      if (!res.ok) {
+        setMcpError(res.error || 'Échec de sauvegarde MCP.');
+        return;
+      }
+      setMcpServers(res.servers);
+      setMcpStatuses(res.serverStatuses);
+      setMcpToolsCount(res.toolsCount);
+      notify(
+        'success',
+        res.toolsCount > 0
+          ? `MCP configuré · ${res.toolsCount} outil(s) découvert(s).`
+          : 'Configuration MCP enregistrée (.dkd/mcp.json).'
+      );
+    } catch (e: any) {
+      if (isMountedRef.current) setMcpError(e?.message || 'Erreur lors du test MCP.');
+    } finally {
+      if (isMountedRef.current) setMcpSaving(false);
+    }
+  }, [project, mcpServers, notify]);
+
+  const handleRespondInteraction = useCallback(
+    async (params: {
+      interactionId: string;
+      decision: 'approved' | 'rejected' | 'answered';
+      answer?: string;
+    }) => {
+      if (!project) return;
+      const ok = await respondToSandboxAgentInteraction(project.id, params);
+      if (!ok) {
+        notify('error', 'Impossible de transmettre votre réponse à l’agent.');
+        return;
+      }
+      setLiveAgentState((prev) =>
+        prev
+          ? {
+              ...prev,
+              pendingInteraction: null,
+              statusMessage: 'Réponse transmise — reprise de l’agent…',
+            }
+          : prev
+      );
+    },
+    [project, notify]
+  );
 
   // Pont console, erreurs d'exécution & auto-réparation 1 clic depuis l'aperçu (Vite Linux ou srcDoc)
   useEffect(() => {
@@ -410,9 +565,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
       const pollOnce = async (isFirst: boolean) => {
         if (!isMountedRef.current) return;
-        const { job, files } = await fetchSandboxAgentStatus(targetProjectId, true).catch(() => ({
+        const { job, files, pendingInteraction } = await fetchSandboxAgentStatus(targetProjectId, true).catch(() => ({
           job: null,
           files: null,
+          pendingInteraction: null,
         }));
         if (!isMountedRef.current) return;
         if (!job) {
@@ -468,7 +624,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         if (job.status === 'running') {
           setIsAgentRunning(true);
           setAgentStatusNote(job.statusMessage || 'Création en cours en arrière-plan…');
-          setLiveAgentState({
+          setLiveAgentState((prev) => ({
+            ...(prev || {}),
             phase: job.phase || 'coding',
             statusMessage: job.statusMessage || 'Création en cours en arrière-plan…',
             planTitle: job.planTitle || job.projectName || 'Projet',
@@ -476,7 +633,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             activities: Array.isArray(job.activities) ? job.activities : [],
             lastThought: job.lastThought || '',
             latestQa: job.qaReport || null,
-          });
+            pendingInteraction: pendingInteraction || null,
+          }));
           if (Array.isArray(job.terminalLines) && job.terminalLines.length > 0) {
             setConsoleEntries(
               job.terminalLines.map((l, idx) => ({
@@ -1105,6 +1263,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             template: String(targetProj.template || 'web-react'),
             prompt: params.prompt,
             mode: params.mode,
+            permissionMode: params.mode === 'plan' ? 'plan' : permissionMode,
             modelId: selectedModel,
             files: targetProj.files,
             history: currentHistory,
@@ -1119,6 +1278,51 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               recordedPlanTitle = title;
               recordedPlanSteps = steps;
               updateLive((s) => ({ ...s, planTitle: title, planSteps: steps }));
+            },
+            onTodoUpdate: (todos) => {
+              updateLive((s) => ({ ...s, todos }));
+            },
+            onAskUser: (interaction) => {
+              setAgentStatusNote('En attente de votre réponse…');
+              updateLive((s) => ({
+                ...s,
+                phase: 'awaiting_user',
+                statusMessage: 'En attente de votre réponse…',
+                pendingInteraction: interaction,
+              }));
+            },
+            onPlanApproval: (interaction) => {
+              setAgentStatusNote('Plan prêt — en attente de votre validation…');
+              updateLive((s) => ({
+                ...s,
+                phase: 'plan_approval',
+                statusMessage: 'Plan prêt — en attente de votre validation…',
+                pendingInteraction: interaction,
+              }));
+            },
+            onPermissionRequest: (interaction) => {
+              setAgentStatusNote(`Validation requise : ${interaction.tool || 'action'}`);
+              updateLive((s) => ({
+                ...s,
+                phase: 'permission_request',
+                statusMessage: `Validation requise : ${interaction.tool || 'action'}`,
+                pendingInteraction: interaction,
+              }));
+            },
+            onHookEvent: (hookEv) => {
+              updateLive((s) => ({
+                ...s,
+                hookEvents: [...(s.hookEvents || []).slice(-11), hookEv],
+              }));
+            },
+            onMcpStatus: (ev) => {
+              setMcpStatuses(ev.servers);
+              setMcpToolsCount(ev.toolsCount);
+              updateLive((s) => ({
+                ...s,
+                mcpServersStatus: ev.servers,
+                mcpToolsCount: ev.toolsCount,
+              }));
             },
             onThought: (text) => {
               updateLive((s) => ({ ...s, lastThought: text, streamingText: '', activeToolProgress: undefined }));
@@ -1168,6 +1372,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 ...s,
                 activeToolProgress: undefined,
                 streamingText: '',
+                pendingInteraction: null,
                 activities: [...recordedActivities],
               }));
             },
@@ -1412,7 +1617,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }
       }
     },
-    [isAgentRunning, selectedModel, pushConsole, notify, attachToBackgroundJob]
+    [isAgentRunning, selectedModel, permissionMode, pushConsole, notify, attachToBackgroundJob]
   );
 
   // Démarrage depuis la Page d'Accueil (enregistre immédiatement le projet + lance Agent Delmas en arrière-plan)
@@ -2196,6 +2401,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   notify('success', 'Checkpoint restauré.');
                 }}
                 onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
+                permissionMode={permissionMode}
+                onChangePermissionMode={handleChangePermissionMode}
+                onRespondInteraction={handleRespondInteraction}
+                mcpToolsCount={mcpToolsCount}
+                onOpenMcpModal={handleOpenMcpModal}
               />
             </aside>
 
@@ -2308,6 +2518,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   notify('success', 'Checkpoint restauré.');
                 }}
                 onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
+                permissionMode={permissionMode}
+                onChangePermissionMode={handleChangePermissionMode}
+                onRespondInteraction={handleRespondInteraction}
+                mcpToolsCount={mcpToolsCount}
+                onOpenMcpModal={handleOpenMcpModal}
               />
             </div>
 
@@ -2428,6 +2643,182 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               >
                 {isDeletingProject ? 'Suppression…' : 'Supprimer'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {mcpModalOpen && project && (
+        <div className="fixed inset-0 z-[100025] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100 flex flex-col max-h-[85vh] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-neutral-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Plug className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white truncate">Serveurs MCP (.dkd/mcp.json)</h3>
+                  <p className="text-[11px] text-neutral-400 truncate">
+                    Connectez des outils externes JSON-RPC 2.0 sécurisés (HTTPS uniquement)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMcpModalOpen(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {mcpError && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3 py-2 text-xs text-rose-200">
+                  {mcpError}
+                </div>
+              )}
+
+              {mcpLoading ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-xs text-neutral-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                  Chargement des serveurs MCP…
+                </div>
+              ) : mcpServers.length === 0 ? (
+                <p className="text-xs text-neutral-500 text-center py-4 bg-[#121215] rounded-xl border border-neutral-800/80">
+                  Aucun serveur MCP configuré pour ce projet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {mcpServers.map((srv) => {
+                    const st = mcpStatuses.find((s) => s.id === srv.id);
+                    return (
+                      <div
+                        key={srv.id}
+                        className="rounded-xl bg-[#121215] border border-neutral-800 p-3 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-white">{srv.name}</span>
+                            <span className="text-[10px] font-mono text-neutral-500">{srv.id}</span>
+                            {srv.readOnly && (
+                              <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-[9px] text-violet-300">
+                                Lecture seule
+                              </span>
+                            )}
+                            {st && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                                  st.ok
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {st.ok ? `${st.toolsCount} outil(s)` : st.error || 'Erreur'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-neutral-400 truncate">{srv.url}</p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMcpServers((prev) =>
+                                prev.map((x) => (x.id === srv.id ? { ...x, enabled: !x.enabled } : x))
+                              )
+                            }
+                            className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                              srv.enabled
+                                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                : 'bg-neutral-800 border-neutral-700 text-neutral-400'
+                            }`}
+                          >
+                            {srv.enabled ? 'Actif' : 'Pause'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMcpServers((prev) => prev.filter((x) => x.id !== srv.id))}
+                            className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 cursor-pointer"
+                            title="Retirer ce serveur"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="rounded-xl bg-[#121215] border border-neutral-800 p-3.5 space-y-2.5">
+                <p className="text-[11px] font-semibold text-neutral-300">Ajouter un serveur MCP</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newMcpName}
+                    onChange={(e) => setNewMcpName(e.target.value)}
+                    placeholder="Nom (ex: GitHub, Supabase, Linear)"
+                    className="rounded-lg bg-[#1b1b20] border border-neutral-700 px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="url"
+                    value={newMcpUrl}
+                    onChange={(e) => setNewMcpUrl(e.target.value)}
+                    placeholder="https://mcp.exemple.com/mcp"
+                    className="rounded-lg bg-[#1b1b20] border border-neutral-700 px-2.5 py-1.5 text-xs text-white font-mono placeholder:text-neutral-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <input
+                  type="password"
+                  value={newMcpAuthHeader}
+                  onChange={(e) => setNewMcpAuthHeader(e.target.value)}
+                  placeholder="En-tête Authorization optionnel (ex: Bearer ...)"
+                  className="w-full rounded-lg bg-[#1b1b20] border border-neutral-700 px-2.5 py-1.5 text-xs text-white font-mono placeholder:text-neutral-500 focus:outline-none focus:border-emerald-500"
+                />
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="flex items-center gap-2 text-xs text-neutral-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={newMcpReadOnly}
+                      onChange={(e) => setNewMcpReadOnly(e.target.checked)}
+                      className="rounded border-neutral-600 bg-neutral-900"
+                    />
+                    Lecture seule (utilisable en mode Plan)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAddMcpServer}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-medium text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Ajouter
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-neutral-800 flex items-center justify-between gap-2 bg-[#141417]">
+              <span className="text-[11px] text-neutral-400">
+                {mcpToolsCount > 0 ? `${mcpToolsCount} outil(s) MCP prêt(s)` : 'Hôtes locaux/privés bloqués (anti-SSRF)'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMcpModalOpen(false)}
+                  className="px-3 py-1.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer"
+                >
+                  Fermer
+                </button>
+                <button
+                  type="button"
+                  disabled={mcpSaving}
+                  onClick={handleSaveMcpServers}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  {mcpSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Enregistrer &amp; Tester
+                </button>
+              </div>
             </div>
           </div>
         </div>

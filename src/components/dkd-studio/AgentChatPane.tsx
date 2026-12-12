@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Brain,
   Check,
@@ -7,16 +8,23 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  ClipboardList,
   FileCode2,
   GitBranch,
+  HelpCircle,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Paperclip,
+  Plug,
   RotateCcw,
+  Shield,
+  ShieldCheck,
+  ShieldQuestion,
   Square,
   Terminal,
   Trash2,
@@ -30,6 +38,8 @@ import {
   StudioFileDiff,
   StudioLiveAgentState,
   StudioModelOption,
+  StudioPendingInteraction,
+  StudioPermissionMode,
   StudioQaReport,
 } from './types';
 
@@ -46,7 +56,7 @@ interface AgentChatPaneProps {
   onOpenCredits: () => void;
   onSendPrompt: (params: {
     prompt: string;
-    mode: 'agent' | 'lite';
+    mode: 'agent' | 'lite' | 'plan';
     imageDataUrl?: string | null;
   }) => void;
   onOpenPlanner: () => void;
@@ -54,7 +64,46 @@ interface AgentChatPaneProps {
   onOpenTerminal?: () => void;
   onRollbackSnapshot: (snapshot: Record<string, string>) => void;
   onClearChat: () => void;
+  permissionMode?: StudioPermissionMode;
+  onChangePermissionMode?: (mode: StudioPermissionMode) => void;
+  onRespondInteraction?: (params: {
+    interactionId: string;
+    decision: 'approved' | 'rejected' | 'answered';
+    answer?: string;
+  }) => Promise<void> | void;
+  mcpToolsCount?: number;
+  onOpenMcpModal?: () => void;
 }
+
+const PERMISSION_MODE_META: Record<
+  StudioPermissionMode,
+  { label: string; shortLabel: string; description: string; colorClass: string }
+> = {
+  full_auto: {
+    label: 'Autonome',
+    shortLabel: 'Auto',
+    description: 'Exécution complète avec garde-fous anti-destruction',
+    colorClass: 'text-emerald-400',
+  },
+  auto_edit: {
+    label: 'Auto-Édit',
+    shortLabel: 'Auto-Édit',
+    description: 'Édite le code librement, demande avant commandes risquées',
+    colorClass: 'text-sky-400',
+  },
+  ask: {
+    label: 'Demander',
+    shortLabel: 'Demander',
+    description: 'Demande validation avant chaque écriture ou commande',
+    colorClass: 'text-amber-400',
+  },
+  plan: {
+    label: 'Plan (Lecture seule)',
+    shortLabel: 'Plan RO',
+    description: 'Explore et propose un plan à valider avant de coder',
+    colorClass: 'text-violet-400',
+  },
+};
 
 /**
  * Empêche définitivement tout gros bloc de code brut de polluer la conversation (règle Replit IDE).
@@ -83,20 +132,33 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   onOpenTerminal,
   onRollbackSnapshot,
   onClearChat,
+  permissionMode = 'full_auto',
+  onChangePermissionMode,
+  onRespondInteraction,
+  mcpToolsCount = 0,
+  onOpenMcpModal,
 }) => {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'agent' | 'lite'>('agent');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
   const [expandedDiffKeys, setExpandedDiffKeys] = useState<Record<string, boolean>>({});
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [liveThinkingOpen, setLiveThinkingOpen] = useState(false);
+  const [interactionReply, setInteractionReply] = useState('');
+  const [submittingInteraction, setSubmittingInteraction] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    setInteractionReply('');
+    setSubmittingInteraction(false);
+  }, [liveState?.pendingInteraction?.interactionId]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -107,6 +169,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     isRunning,
     statusNote,
     liveState?.activities.length,
+    liveState?.todos?.length,
+    liveState?.hookEvents?.length,
+    liveState?.pendingInteraction?.interactionId,
     liveState?.lastThought,
     liveState?.streamingText,
     liveState?.streamingThinking,
@@ -129,10 +194,30 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     if (isRunning) return;
     const text = input.trim();
     if (!text && !attachedImage) return;
-    onSendPrompt({ prompt: text, mode, imageDataUrl: attachedImage });
+    const effectiveMode: 'agent' | 'lite' | 'plan' = permissionMode === 'plan' ? 'plan' : mode;
+    onSendPrompt({ prompt: text, mode: effectiveMode, imageDataUrl: attachedImage });
     setInput('');
     setAttachedImage(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  };
+
+  const submitInteractionDecision = async (
+    interaction: StudioPendingInteraction,
+    decision: 'approved' | 'rejected' | 'answered',
+    answer?: string
+  ) => {
+    if (!onRespondInteraction || submittingInteraction) return;
+    setSubmittingInteraction(true);
+    try {
+      await onRespondInteraction({
+        interactionId: interaction.interactionId,
+        decision,
+        answer: answer?.trim() || undefined,
+      });
+      setInteractionReply('');
+    } finally {
+      setSubmittingInteraction(false);
+    }
   };
 
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -614,8 +699,197 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               </div>
             )}
 
+            {/* Phase 7B — Carte interactive Human-in-the-Loop (Plan / Question / Permission) */}
+            {liveState?.pendingInteraction && (
+              <div
+                className={`rounded-xl border p-3 space-y-2.5 ${
+                  liveState.pendingInteraction.kind === 'permission'
+                    ? 'bg-amber-950/25 border-amber-500/40'
+                    : liveState.pendingInteraction.kind === 'plan_approval'
+                      ? 'bg-violet-950/25 border-violet-500/40'
+                      : 'bg-sky-950/25 border-sky-500/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {liveState.pendingInteraction.kind === 'permission' ? (
+                      <ShieldQuestion className="w-4 h-4 text-amber-400 shrink-0" />
+                    ) : liveState.pendingInteraction.kind === 'plan_approval' ? (
+                      <ClipboardList className="w-4 h-4 text-violet-400 shrink-0" />
+                    ) : (
+                      <HelpCircle className="w-4 h-4 text-sky-400 shrink-0" />
+                    )}
+                    <span className="text-xs font-semibold text-white truncate">
+                      {liveState.pendingInteraction.title}
+                    </span>
+                  </div>
+                  {liveState.pendingInteraction.kind === 'permission' && liveState.pendingInteraction.riskLevel && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase shrink-0 ${
+                        liveState.pendingInteraction.riskLevel === 'high'
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                          : liveState.pendingInteraction.riskLevel === 'moderate'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                      }`}
+                    >
+                      {liveState.pendingInteraction.riskLevel === 'high'
+                        ? 'Risque élevé'
+                        : liveState.pendingInteraction.riskLevel === 'moderate'
+                          ? 'Modéré'
+                          : 'Sûr'}
+                    </span>
+                  )}
+                </div>
+
+                {liveState.pendingInteraction.question && (
+                  <p className="text-[11px] text-neutral-200 leading-relaxed whitespace-pre-wrap">
+                    {liveState.pendingInteraction.question}
+                  </p>
+                )}
+
+                {liveState.pendingInteraction.planMarkdown && (
+                  <div className="rounded-lg bg-[#0d0d11] border border-neutral-800 p-2.5 max-h-52 overflow-y-auto text-[11px] text-neutral-200 whitespace-pre-wrap leading-relaxed font-sans">
+                    {liveState.pendingInteraction.planMarkdown}
+                  </div>
+                )}
+
+                {liveState.pendingInteraction.argsPreview && (
+                  <pre className="rounded-lg bg-[#0d0d11] border border-neutral-800 px-2.5 py-1.5 text-[10px] font-mono text-neutral-300 overflow-x-auto max-h-24 whitespace-pre-wrap break-all">
+                    {liveState.pendingInteraction.argsPreview}
+                  </pre>
+                )}
+
+                {liveState.pendingInteraction.options.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {liveState.pendingInteraction.options.map((opt, idx) => {
+                      const pi = liveState.pendingInteraction!;
+                      const isReject = /refuser|annuler|modifier|non/i.test(opt);
+                      const isPrimary =
+                        (pi.kind === 'plan_approval' && idx === 0 && !isReject) ||
+                        (pi.kind === 'permission' && idx === 0 && !isReject);
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={submittingInteraction}
+                          onClick={() => {
+                            const decision: 'approved' | 'rejected' | 'answered' =
+                              pi.kind === 'ask_user'
+                                ? 'answered'
+                                : isReject
+                                  ? 'rejected'
+                                  : 'approved';
+                            void submitInteractionDecision(pi, decision, interactionReply.trim() || opt);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                            isReject
+                              ? 'bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200'
+                              : isPrimary
+                                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                : 'bg-[#222228] hover:bg-[#2d2d36] border border-neutral-700 text-neutral-100'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={interactionReply}
+                    onChange={(e) => setInteractionReply(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && interactionReply.trim()) {
+                        e.preventDefault();
+                        const pi = liveState.pendingInteraction!;
+                        void submitInteractionDecision(
+                          pi,
+                          pi.kind === 'ask_user' ? 'answered' : 'rejected',
+                          interactionReply
+                        );
+                      }
+                    }}
+                    placeholder={
+                      liveState.pendingInteraction.kind === 'plan_approval'
+                        ? 'Préciser une modification au plan…'
+                        : 'Votre réponse personnalisée…'
+                    }
+                    className="flex-1 min-w-0 rounded-lg bg-[#111115] border border-neutral-700 px-2.5 py-1.5 text-[11px] text-white placeholder:text-neutral-500 focus:outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={submittingInteraction || !interactionReply.trim()}
+                    onClick={() => {
+                      const pi = liveState.pendingInteraction!;
+                      void submitInteractionDecision(
+                        pi,
+                        pi.kind === 'ask_user' ? 'answered' : 'rejected',
+                        interactionReply
+                      );
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-white text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 text-[11px] font-semibold cursor-pointer shrink-0"
+                  >
+                    Envoyer
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Phase 7B — Checklist Todo dynamique en direct (todo_write) */}
+            {liveState?.todos && liveState.todos.length > 0 && (() => {
+              const completedCount = liveState.todos.filter((t) => t.status === 'completed').length;
+              const pct = Math.round((completedCount / liveState.todos.length) * 100);
+              return (
+                <div className="rounded-xl bg-[#111114] border border-neutral-800/80 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 flex items-center gap-1.5">
+                      <ClipboardList className="w-3 h-3 text-sky-400 shrink-0" />
+                      Tâches en cours
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-400">
+                      {completedCount}/{liveState.todos.length}
+                    </span>
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-neutral-800 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="space-y-1 pt-0.5 max-h-36 overflow-y-auto">
+                    {liveState.todos.map((t) => (
+                      <div key={t.id} className="flex items-center gap-2 text-[11px]">
+                        {t.status === 'completed' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : t.status === 'in_progress' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-neutral-600 shrink-0" />
+                        )}
+                        <span
+                          className={
+                            t.status === 'completed'
+                              ? 'text-neutral-400 line-through'
+                              : t.status === 'in_progress'
+                                ? 'text-white font-medium'
+                                : 'text-neutral-500'
+                          }
+                        >
+                          {t.content}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Plan d'architecture en direct */}
-            {liveState && liveState.planSteps.length > 0 && (
+            {liveState && liveState.planSteps.length > 0 && (!liveState.todos || liveState.todos.length === 0) && (
               <div className="rounded-xl bg-[#111114] border border-neutral-800/80 p-2.5 space-y-1.5">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
                   Plan · {liveState.planTitle || 'Architecture'}
@@ -642,6 +916,47 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                     </span>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {/* Phase 7B — Indicateurs MCP & Hooks déterministes */}
+            {((liveState?.mcpToolsCount || 0) > 0 || (liveState?.hookEvents && liveState.hookEvents.length > 0)) && (
+              <div className="space-y-1">
+                {(liveState?.mcpToolsCount || 0) > 0 && (
+                  <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-200 font-mono">
+                    <Plug className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>
+                      MCP connecté · {liveState?.mcpToolsCount} outil{(liveState?.mcpToolsCount || 0) > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                )}
+                {liveState?.hookEvents && liveState.hookEvents.length > 0 && (
+                  <div className="space-y-1">
+                    {liveState.hookEvents.slice(-3).map((hk, idx) => (
+                      <div
+                        key={`${hk.hookId}_${idx}`}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] ${
+                          hk.outcome === 'deny'
+                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                            : hk.outcome === 'warn'
+                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                        }`}
+                      >
+                        {hk.outcome === 'deny' ? (
+                          <Lock className="w-3 h-3 shrink-0" />
+                        ) : hk.outcome === 'warn' ? (
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                        ) : (
+                          <ShieldCheck className="w-3 h-3 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          <span className="font-mono opacity-80">{hk.phase}</span> · {hk.message}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -799,13 +1114,19 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                 handleSubmit();
               }
             }}
-            placeholder={mode === 'lite' ? 'Modification rapide...' : 'Décrivez votre application ou modification...'}
+            placeholder={
+              permissionMode === 'plan'
+                ? 'Mode Plan (lecture seule) : décrivez ce que vous voulez planifier…'
+                : mode === 'lite'
+                  ? 'Modification rapide...'
+                  : 'Décrivez votre application ou modification...'
+            }
             rows={1}
             className="w-full resize-none bg-transparent px-1 py-1 text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none max-h-[160px] overflow-y-auto"
           />
 
-          <div className="flex items-center justify-between pt-2 mt-1 border-t border-[#2d2d35]/60">
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 pt-2 mt-1 border-t border-[#2d2d35]/60">
+            <div className="flex items-center gap-1 flex-wrap min-w-0">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -833,20 +1154,92 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               <button
                 type="button"
                 onClick={onOpenPlanner}
-                className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
+                className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
+                title="Ouvrir l'éditeur de plan"
               >
-                <span className="w-2 h-2 rounded-full bg-blue-400" />
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
                 Plan
               </button>
 
               <button
                 type="button"
                 onClick={() => setMode((m) => (m === 'agent' ? 'lite' : 'agent'))}
-                className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
+                className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
+                title="Basculer entre mode Complet et Lite"
               >
-                <LayoutGrid className="h-3.5 w-3.5 text-neutral-400" />
+                <LayoutGrid className="h-3 w-3 text-neutral-400" />
                 <span>{mode === 'agent' ? 'Complet' : 'Lite'}</span>
               </button>
+
+              {onChangePermissionMode && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setPermMenuOpen((o) => !o)}
+                    className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors border cursor-pointer ${
+                      permissionMode === 'plan'
+                        ? 'bg-violet-500/15 border-violet-500/40 text-violet-200'
+                        : permissionMode === 'ask'
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                          : 'bg-[#27272b] hover:bg-[#323236] border-[#3f3f46] text-neutral-300'
+                    }`}
+                    title={`Mode d'autorisation : ${PERMISSION_MODE_META[permissionMode].label}`}
+                  >
+                    <Shield className={`h-3 w-3 ${PERMISSION_MODE_META[permissionMode].colorClass}`} />
+                    <span>{PERMISSION_MODE_META[permissionMode].shortLabel}</span>
+                  </button>
+
+                  {permMenuOpen && (
+                    <div className="absolute left-0 bottom-full mb-1.5 w-64 rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1 space-y-0.5">
+                      {(Object.keys(PERMISSION_MODE_META) as StudioPermissionMode[]).map((pm) => {
+                        const meta = PERMISSION_MODE_META[pm];
+                        return (
+                          <button
+                            key={pm}
+                            type="button"
+                            onClick={() => {
+                              onChangePermissionMode(pm);
+                              setPermMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer flex items-start justify-between gap-2 ${
+                              pm === permissionMode
+                                ? 'bg-neutral-800 text-white'
+                                : 'hover:bg-neutral-800/60 text-neutral-300'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className={`text-xs font-semibold ${meta.colorClass}`}>{meta.label}</div>
+                              <div className="text-[10px] text-neutral-400 leading-snug mt-0.5">
+                                {meta.description}
+                              </div>
+                            </div>
+                            {pm === permissionMode && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {onOpenMcpModal && (
+                <button
+                  type="button"
+                  onClick={onOpenMcpModal}
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors border cursor-pointer ${
+                    mcpToolsCount > 0
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                      : 'bg-[#27272b] hover:bg-[#323236] border-[#3f3f46] text-neutral-300'
+                  }`}
+                  title="Configurer les serveurs MCP externes (.dkd/mcp.json)"
+                >
+                  <Plug className={`h-3 w-3 ${mcpToolsCount > 0 ? 'text-emerald-400' : 'text-neutral-400'}`} />
+                  <span>MCP</span>
+                  {mcpToolsCount > 0 && (
+                    <span className="px-1 rounded bg-emerald-500/25 text-[9px] font-mono">{mcpToolsCount}</span>
+                  )}
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">

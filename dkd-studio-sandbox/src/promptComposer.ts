@@ -151,6 +151,8 @@ export function composeAgentPrompts(params: {
   template: string;
   prompt: string;
   mode: string;
+  permissionMode?: "plan" | "ask" | "auto_edit" | "full_auto";
+  mcpToolsSummary?: string;
   isPurePython: boolean;
   isExistingApp?: boolean;
   existingSymbolsSummary?: string;
@@ -166,6 +168,8 @@ export function composeAgentPrompts(params: {
     template,
     prompt,
     mode,
+    permissionMode = "full_auto",
+    mcpToolsSummary = "",
     isPurePython,
     isExistingApp = false,
     existingSymbolsSummary = "",
@@ -187,15 +191,24 @@ export function composeAgentPrompts(params: {
     };
   }
 
-  const pipelineSection = isExistingApp
-    ? `## 2. PROTOCOLE D'ÉDITION CHIRURGICALE (APPLICATION EXISTANTE)
+  const isPlanReadOnly = permissionMode === "plan" || mode === "plan";
+
+  const pipelineSection = isPlanReadOnly
+    ? `## 2. MODE PLAN INTERACTIF (LECTURE SEULE — VALIDATION AVANT CODE)
+Tu es actuellement en **Mode Plan** strict (aucune écriture de fichier ni commande shell n'est autorisée tant que le plan n'est pas approuvé) :
+1. **Explorer** : inspecte le projet existant via \`list_files\`, \`search_code\` (avec regex/glob si utile), \`read_file\` ou \`spawn_subagent(role="explore")\`.
+2. **Clarifier si ambigu** : si une décision produit ou technique majeure reste ouverte, appelle \`ask_user(question, options)\` avec 2 à 4 choix courts.
+3. **Structurer** : organise les tâches via \`todo_write\` puis appelle \`exit_plan_mode(title, plan_markdown)\` pour soumettre le plan détaillé à l'utilisateur.
+4. **Exécuter après validation** : dès que l'utilisateur approuve \`exit_plan_mode\`, les permissions d'écriture sont automatiquement débloquées et tu construis l'application complète.`
+    : isExistingApp
+      ? `## 2. PROTOCOLE D'ÉDITION CHIRURGICALE (APPLICATION EXISTANTE)
 Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande explicite de refonte totale :
-1. **Localiser** : utilise \`search_code\` ou \`read_file\` UNIQUEMENT sur les fichiers concernés par la demande.
-2. **Modifier proprement** : privilégie \`edit_file\` (ou \`write_file\` ciblé) pour préserver le thème, les images \`./images/...\`, les données et toutes les fonctionnalités existantes. Ne réécris pas \`src/index.css\` ni \`DESIGN.md\` sauf si l'utilisateur demande un changement de couleurs/thème.
+1. **Localiser** : utilise \`search_code\` (supporte \`regex\`, \`include_glob\`, \`context_lines\`) ou \`read_file\` UNIQUEMENT sur les fichiers concernés par la demande.
+2. **Modifier proprement** : privilégie \`edit_file\` (avec \`replace_all\` si utile) ou \`multi_edit\` (plusieurs remplacements atomiques en un appel) pour préserver le thème, les images \`./images/...\`, les données et toutes les fonctionnalités existantes. Ne réécris pas \`src/index.css\` ni \`DESIGN.md\` sauf si l'utilisateur demande un changement de couleurs/thème.
 3. **Qualité** : ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`, responsive mobile parfait.
 4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\` si besoin, puis \`inspect_and_test_preview()\`, puis appelle \`finish()\`.`
-    : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
-1. **Plan & Médias** : appelle \`set_plan\` (4–5 étapes), puis en parallèle :
+      : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
+1. **Plan & Médias** : appelle \`set_plan\` (4–5 étapes) ou \`todo_write\`, puis en parallèle :
    - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats (rapide, gratuit, local \`./images/...\`),
    - \`generate_image(prompt, filename)\` pour **1 bannière Hero éditoriale** (\`./images/hero-main.jpg\`).
 2. **Données & Types simples** : écris \`src/data/mockData.ts\` (8 à 12 éléments réalistes en français utilisant les \`./images/...\` créées, ZÉRO Lorem ipsum). Garde les interfaces simples et plates (ex: \`export interface CartItem extends Product { quantity: number; }\` pour éviter toute confusion).
@@ -221,19 +234,21 @@ ${PREINSTALLED_COMPONENTS_CATALOG}
 
 ${pipelineSection}
 
-## 3. EXÉCUTION PARALLÈLE, SOUS-AGENTS & MÉMOIRE PROJET
-- **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, plusieurs \`spawn_subagent\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour (garde \`edit_file\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
-- **Lecture chirurgicale & Sous-agents isolés** : sur un gros fichier, passe \`start_line\`/\`end_line\` à \`read_file\`. Pour explorer un gros projet ou diagnostiquer un bug complexe sans saturer ton contexte, appelle \`spawn_subagent(role="explore"|"debug"|"plan"|"refactor", task=...)\`.
-- **Mémoire persistante (\`STUDIO.md\`)** : si l'utilisateur exprime une convention durable ou une décision d'architecture importante, enregistre-la avec \`update_memory\`.
+## 3. EXÉCUTION PARALLÈLE, SOUS-AGENTS, TODO, HOOKS & MÉMOIRE PROJET
+- **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, plusieurs \`spawn_subagent\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour (garde \`edit_file\`, \`multi_edit\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
+- **Lecture chirurgicale & Éditions atomiques** : sur un gros fichier, passe \`start_line\`/\`end_line\` à \`read_file\`. Pour modifier plusieurs endroits d'un même fichier sans tout réécrire, utilise \`multi_edit\`. Pour chercher avec regex ou motif glob (\`src/**/*.tsx\`), utilise \`search_code(query, regex=true, include_glob=...)\`.
+- **Sous-agents isolés & Todo dynamique** : confie l'exploration ou le debug complexe à \`spawn_subagent(role="explore"|"debug"|"plan"|"refactor", task=...)\`. Maintiens ta liste de tâches en temps réel via \`todo_write\`.
+- **Mémoire persistante (\`STUDIO.md\`) & Clarifications** : enregistre les conventions durables via \`update_memory\`. En cas de vraie ambiguïté bloquante (ou en mode Plan), interroge l'utilisateur avec \`ask_user\`.
 - Ne mets jamais de blocs de code dans le chat ni dans \`finish\`. Parle en français concis.`;
 
-  const modeDirective =
-    mode === "fix"
-      ? "Mode Correction : lis le fichier concerné avec `read_file`, corrige avec `edit_file`/`write_file`, lance `npm run build` et `inspect_and_test_preview()`."
+  const modeDirective = isPlanReadOnly
+    ? "Mode Plan interactif : explore en lecture seule, clarifie si nécessaire via `ask_user`, structure les tâches via `todo_write` puis soumets le plan via `exit_plan_mode` pour approbation."
+    : mode === "fix"
+      ? "Mode Correction : lis le fichier concerné avec `read_file`, corrige avec `edit_file`/`multi_edit`/`write_file`, lance `npm run build` et `inspect_and_test_preview()`."
       : isExistingApp
         ? mode === "lite"
-          ? "Modification rapide sur projet existant : cible uniquement le ou les fichiers concernés via `read_file` + `edit_file`, puis `npm run build`."
-          : "Évolution ciblée sur projet existant : conserve l'architecture, le design et les assets actuels, applique les ajouts/modifications demandés avec `edit_file`/`write_file`, puis `npm run build` + `inspect_and_test_preview()`."
+          ? "Modification rapide sur projet existant : cible uniquement le ou les fichiers concernés via `read_file` + `edit_file`/`multi_edit`, puis `npm run build`."
+          : "Évolution ciblée sur projet existant : conserve l'architecture, le design et les assets actuels, applique les ajouts/modifications demandés avec `edit_file`/`multi_edit`/`write_file`, puis `npm run build` + `inspect_and_test_preview()`."
         : mode === "lite"
           ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
           : crewHandoffContext.trim()
@@ -254,6 +269,10 @@ ${pipelineSection}
     ? `\n## MÉMOIRE PERSISTANTE DU PROJET (STUDIO.md — RESPECTE CES CONVENTIONS)\n${projectMemoryMd.trim()}\n`
     : "";
 
+  const mcpSection = mcpToolsSummary.trim()
+    ? `\n## SERVEURS MCP CONNECTÉS (OUTILS EXTERNES DISPONIBLES)\n${mcpToolsSummary.trim()}\n`
+    : "";
+
   const crewSection = crewHandoffContext.trim() ? `\n${crewHandoffContext.trim()}\n` : "";
 
   const backendSection = hasFullStackBackend ? `\n${buildFullStackBackendPromptContext()}\n` : "";
@@ -265,7 +284,7 @@ ${pipelineSection}
 
   const userPrompt = `Projet : "${projectName}" (${template})
 Directive : ${modeDirective}
-${dsSection}${memorySection}${symbolsSection}${crewSection}${backendSection}${apiSection}
+${dsSection}${memorySection}${mcpSection}${symbolsSection}${crewSection}${backendSection}${apiSection}
 ## FICHIERS PRÉSENTS DANS /workspace
 ${summarizeWorkspaceFiles(existingEntries)}
 

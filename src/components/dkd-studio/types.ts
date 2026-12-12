@@ -82,11 +82,58 @@ export interface StudioCompactInfo {
   summary?: string;
 }
 
+export type StudioPermissionMode = 'plan' | 'ask' | 'auto_edit' | 'full_auto';
+
+export interface StudioTodoItem {
+  id: string;
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  priority?: 'high' | 'medium' | 'low';
+}
+
+export interface StudioHookEvent {
+  phase: 'PreToolUse' | 'PostToolUse' | 'Stop';
+  hookId: string;
+  tool?: string;
+  outcome: 'allow' | 'warn' | 'deny';
+  message: string;
+}
+
+export interface StudioPendingInteraction {
+  interactionId: string;
+  kind: 'ask_user' | 'plan_approval' | 'permission';
+  title: string;
+  question: string;
+  options: string[];
+  planMarkdown?: string;
+  tool?: string;
+  riskLevel?: 'safe' | 'moderate' | 'high';
+  argsPreview?: string;
+}
+
+export interface StudioMcpServerConfig {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  readOnly?: boolean;
+  headers?: Record<string, string>;
+}
+
+export interface StudioMcpServerStatus {
+  id: string;
+  name: string;
+  ok: boolean;
+  toolsCount: number;
+  error?: string;
+}
+
 export interface StudioLiveAgentState {
   phase: string;
   statusMessage: string;
   planTitle: string;
   planSteps: StudioPlanStep[];
+  todos?: StudioTodoItem[];
   activities: StudioActivityItem[];
   lastThought: string;
   streamingThinking?: string;
@@ -94,6 +141,10 @@ export interface StudioLiveAgentState {
   activeToolProgress?: string;
   subagents?: StudioSubagentState[];
   fileDiffs?: StudioFileDiff[];
+  hookEvents?: StudioHookEvent[];
+  pendingInteraction?: StudioPendingInteraction | null;
+  mcpServersStatus?: StudioMcpServerStatus[];
+  mcpToolsCount?: number;
   lastCompact?: StudioCompactInfo | null;
   latestQa?: StudioQaReport | null;
   liveCreditsSpent?: number;

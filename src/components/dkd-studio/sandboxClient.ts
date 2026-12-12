@@ -5,10 +5,16 @@ import {
   StudioCreditsState,
   StudioCrewAgentState,
   StudioFileDiff,
+  StudioHookEvent,
+  StudioMcpServerConfig,
+  StudioMcpServerStatus,
   StudioModelOption,
+  StudioPendingInteraction,
+  StudioPermissionMode,
   StudioPlanStep,
   StudioQaReport,
   StudioSubagentState,
+  StudioTodoItem,
 } from './types';
 
 export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
@@ -220,6 +226,7 @@ export async function publishSandboxProductionSite(
 export interface AgentSseCallbacks {
   onStatus?: (phase: string, message: string) => void;
   onPlan?: (title: string, steps: StudioPlanStep[]) => void;
+  onTodoUpdate?: (todos: StudioTodoItem[]) => void;
   onThought?: (text: string) => void;
   onThinkingDelta?: (ev: { text: string; step?: number }) => void;
   onTextDelta?: (ev: { text: string; step?: number }) => void;
@@ -227,6 +234,11 @@ export interface AgentSseCallbacks {
   onSubagentUpdate?: (ev: StudioSubagentState) => void;
   onCompact?: (ev: StudioCompactInfo) => void;
   onCheckpoint?: (ev: { id: string; label: string; createdAt: number; filesCount: number }) => void;
+  onAskUser?: (ev: StudioPendingInteraction) => void;
+  onPlanApproval?: (ev: StudioPendingInteraction) => void;
+  onPermissionRequest?: (ev: StudioPendingInteraction) => void;
+  onHookEvent?: (ev: StudioHookEvent) => void;
+  onMcpStatus?: (ev: { servers: StudioMcpServerStatus[]; toolsCount: number }) => void;
   onToolStart?: (ev: { id: string; tool: string; label: string; path?: string; command?: string }) => void;
   onToolEnd?: (ev: { id: string; tool: string; ok: boolean; summary: string }) => void;
   onFileWrite?: (ev: {
@@ -262,7 +274,7 @@ export interface AgentSseCallbacks {
 }
 
 /**
- * Ouvre le flux SSE en temps réel de la boucle Agent autonome (jusqu'à 18 étapes Linux réelles).
+ * Ouvre le flux SSE en temps réel de la boucle Agent autonome (jusqu'à 20 étapes Linux réelles).
  */
 export async function streamSandboxAgent(
   params: {
@@ -271,6 +283,7 @@ export async function streamSandboxAgent(
     template: string;
     prompt: string;
     mode: 'agent' | 'lite' | 'plan' | 'fix';
+    permissionMode?: StudioPermissionMode;
     modelId: string;
     files: Record<string, string>;
     history: Array<{ role: string; content: string }>;
@@ -288,6 +301,7 @@ export async function streamSandboxAgent(
       template: params.template,
       prompt: params.prompt,
       mode: params.mode,
+      permissionMode: params.permissionMode || 'full_auto',
       modelId: params.modelId,
       files: params.files,
       history: params.history,
@@ -334,6 +348,63 @@ export async function streamSandboxAgent(
         break;
       case 'plan':
         callbacks.onPlan?.(String(payload.title || ''), Array.isArray(payload.steps) ? payload.steps : []);
+        break;
+      case 'todo_update':
+        if (Array.isArray(payload.todos)) {
+          callbacks.onTodoUpdate?.(payload.todos as StudioTodoItem[]);
+        }
+        break;
+      case 'ask_user':
+        if (payload.interactionId) {
+          callbacks.onAskUser?.({
+            interactionId: String(payload.interactionId),
+            kind: 'ask_user',
+            title: String(payload.title || 'Question'),
+            question: String(payload.question || ''),
+            options: Array.isArray(payload.options) ? payload.options.map(String) : [],
+          });
+        }
+        break;
+      case 'plan_approval':
+        if (payload.interactionId) {
+          callbacks.onPlanApproval?.({
+            interactionId: String(payload.interactionId),
+            kind: 'plan_approval',
+            title: String(payload.title || 'Validation du plan'),
+            question: 'Approuvez-vous ce plan pour lancer le code ?',
+            options: Array.isArray(payload.options)
+              ? payload.options.map(String)
+              : ['Approuver et lancer le code', 'Modifier le plan'],
+            planMarkdown: String(payload.planMarkdown || ''),
+          });
+        }
+        break;
+      case 'permission_request':
+        if (payload.interactionId) {
+          callbacks.onPermissionRequest?.({
+            interactionId: String(payload.interactionId),
+            kind: 'permission',
+            title: `Permission : ${String(payload.tool || 'action')}`,
+            question: String(payload.reason || payload.label || 'Autoriser cette action ?'),
+            options: Array.isArray(payload.options)
+              ? payload.options.map(String)
+              : ['Autoriser une fois', 'Tout autoriser (session)', 'Refuser'],
+            tool: String(payload.tool || ''),
+            riskLevel: payload.riskLevel || 'moderate',
+            argsPreview: String(payload.argsPreview || ''),
+          });
+        }
+        break;
+      case 'hook_event':
+        if (payload.hookId) {
+          callbacks.onHookEvent?.(payload as StudioHookEvent);
+        }
+        break;
+      case 'mcp_status':
+        callbacks.onMcpStatus?.({
+          servers: Array.isArray(payload.servers) ? payload.servers : [],
+          toolsCount: Number(payload.toolsCount || 0),
+        });
         break;
       case 'thought':
         if (payload.text) callbacks.onThought?.(String(payload.text));
@@ -473,7 +544,11 @@ export interface ActiveSandboxJobSummary {
 export async function fetchSandboxAgentStatus(
   projectId: string,
   includeFiles = false
-): Promise<{ job: SandboxAgentJobStatus | null; files: Record<string, string> | null }> {
+): Promise<{
+  job: SandboxAgentJobStatus | null;
+  files: Record<string, string> | null;
+  pendingInteraction?: StudioPendingInteraction | null;
+}> {
   const qs = includeFiles ? '?includeFiles=1' : '';
   const res = await fetch(
     `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/agent/status${qs}`,
@@ -484,11 +559,122 @@ export async function fetchSandboxAgentStatus(
   );
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    return { job: null, files: null };
+    return { job: null, files: null, pendingInteraction: null };
   }
+  const rawPi = data.pendingInteraction;
+  const pendingInteraction: StudioPendingInteraction | null = rawPi?.id
+    ? {
+        interactionId: String(rawPi.id),
+        kind: rawPi.kind,
+        title: String(rawPi.title || ''),
+        question: String(rawPi.question || ''),
+        options: Array.isArray(rawPi.options) ? rawPi.options.map(String) : [],
+        planMarkdown: rawPi.planMarkdown ? String(rawPi.planMarkdown) : undefined,
+        tool: rawPi.toolName ? String(rawPi.toolName) : undefined,
+        argsPreview: rawPi.toolArgsPreview ? String(rawPi.toolArgsPreview) : undefined,
+      }
+    : null;
   return {
     job: data.job || null,
     files: data.files && typeof data.files === 'object' ? data.files : null,
+    pendingInteraction,
+  };
+}
+
+/**
+ * Répond à une demande interactive en pause (ask_user, plan_approval, permission_request).
+ */
+export async function respondToSandboxAgentInteraction(
+  projectId: string,
+  params: {
+    interactionId: string;
+    decision: 'approved' | 'rejected' | 'answered';
+    answer?: string;
+  }
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/agent/respond`,
+      {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify(params),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    return Boolean(res.ok && data?.success);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Charge la configuration MCP (.dkd/mcp.json) et teste optionnellement la découverte d'outils.
+ */
+export async function fetchProjectMcpServers(
+  projectId: string,
+  test = false
+): Promise<{
+  servers: StudioMcpServerConfig[];
+  serverStatuses: StudioMcpServerStatus[];
+  toolsCount: number;
+}> {
+  const qs = test ? '?test=1' : '';
+  const res = await fetch(
+    `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/mcp${qs}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(false),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return { servers: [], serverStatuses: [], toolsCount: 0 };
+  }
+  return {
+    servers: Array.isArray(data.servers) ? data.servers : [],
+    serverStatuses: Array.isArray(data.serverStatuses) ? data.serverStatuses : [],
+    toolsCount: Array.isArray(data.tools) ? data.tools.length : 0,
+  };
+}
+
+/**
+ * Enregistre la configuration MCP (.dkd/mcp.json) et vérifie la connexion aux serveurs.
+ */
+export async function saveProjectMcpServers(
+  projectId: string,
+  servers: StudioMcpServerConfig[],
+  test = true
+): Promise<{
+  ok: boolean;
+  servers: StudioMcpServerConfig[];
+  serverStatuses: StudioMcpServerStatus[];
+  toolsCount: number;
+  error?: string;
+}> {
+  const res = await fetch(
+    `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/mcp`,
+    {
+      method: 'PUT',
+      headers: buildHeaders(true),
+      body: JSON.stringify({ servers, test }),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return {
+      ok: false,
+      servers,
+      serverStatuses: [],
+      toolsCount: 0,
+      error: data?.error || `Erreur MCP (HTTP ${res.status})`,
+    };
+  }
+  return {
+    ok: true,
+    servers: Array.isArray(data.servers) ? data.servers : servers,
+    serverStatuses: Array.isArray(data.serverStatuses) ? data.serverStatuses : [],
+    toolsCount: Number(data.toolsCount || 0),
   };
 }
 
