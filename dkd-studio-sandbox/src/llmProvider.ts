@@ -359,11 +359,12 @@ export function selectCandidateModels(params: {
     if (cfCode) ordered.push(cfCode);
     ordered.push(...externals);
   } else {
-    // Mode Agent Complet : priorité aux modèles Frontier configurés dans le tableau de bord, puis GPT-OSS 120B
+    // Mode Agent Complet : priorité aux modèles Frontier configurés dans le tableau de bord,
+    // puis sur Workers AI : Gemma 4 26B (256K + tool calling natif + design) -> GLM 4.7 Flash (agent multi-tours ultra-fiable) -> GPT-OSS 120B
     ordered.push(...externals);
-    if (cfCode) ordered.push(cfCode);
     if (cfVision) ordered.push(cfVision);
     if (cfFast) ordered.push(cfFast);
+    if (cfCode) ordered.push(cfCode);
   }
 
   const seen = new Set<string>();
@@ -397,30 +398,184 @@ function safeParseJsonArgs(raw: any): Record<string, any> {
   }
 }
 
+const KNOWN_AGENT_TOOL_NAMES = new Set([
+  "load_skill",
+  "set_plan",
+  "list_files",
+  "search_code",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "delete_file",
+  "generate_image",
+  "typecheck",
+  "run_command",
+  "get_server_logs",
+  "start_preview",
+  "inspect_and_test_preview",
+  "finish",
+]);
+
 /**
- * Fallback robuste si un modèle renvoie des appels d'outils au format balisé `<tool_call>...</tool_call>`
- * au lieu du champ natif `tool_calls`.
+ * Fallback robuste si un modèle Workers AI (GPT-OSS, Gemma 4, Llama...) renvoie des appels
+ * d'outils dans le texte au lieu du champ natif `tool_calls` :
+ *  - `<tool_call>{...}</tool_call>`
+ *  - `<|tool_call>call:NAME{...}<|tool_call|>` (format natif Gemma 4)
+ *  - JSON brut ou bloc ```json { "name": "write_file", "arguments": {...} } ``` (quirk connu GPT-OSS)
  */
 function extractFallbackToolCalls(text: string): { cleanText: string; toolCalls: AgentToolCall[] } {
   const toolCalls: AgentToolCall[] = [];
-  let clean = text;
+  let clean = String(text || "");
+  let idx = 0;
+
+  const pushIfValid = (obj: any) => {
+    if (!obj || typeof obj !== "object") return false;
+    const name = String(obj.name || obj.function?.name || "").trim();
+    if (!name || !KNOWN_AGENT_TOOL_NAMES.has(name)) return false;
+    toolCalls.push({
+      id: `tc_fb_${Date.now()}_${idx++}`,
+      name,
+      arguments: safeParseJsonArgs(obj.arguments ?? obj.args ?? obj.parameters ?? obj.function?.arguments ?? {}),
+    });
+    return true;
+  };
+
+  // 1. Balises <tool_call>...</tool_call>
   const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
   let m: RegExpExecArray | null;
-  let idx = 0;
-  while ((m = tagRegex.exec(text)) !== null) {
-    const parsed = safeParseJsonArgs(m[1]);
-    if (parsed.name && typeof parsed.name === "string") {
+  while ((m = tagRegex.exec(clean)) !== null) {
+    pushIfValid(safeParseJsonArgs(m[1]));
+  }
+  if (toolCalls.length > 0) {
+    return { cleanText: clean.replace(tagRegex, "").trim(), toolCalls };
+  }
+
+  // 2. Format Gemma 4 natif <|tool_call>call:NAME{...}<|tool_call|>
+  const gemmaRegex = /<\|tool_call>call:([a-z_]+)(\{[\s\S]*?\})<\|tool_call\|>/gi;
+  while ((m = gemmaRegex.exec(clean)) !== null) {
+    const tName = String(m[1] || "").trim();
+    if (KNOWN_AGENT_TOOL_NAMES.has(tName)) {
       toolCalls.push({
-        id: `tc_fb_${Date.now()}_${idx++}`,
-        name: parsed.name.trim(),
-        arguments: safeParseJsonArgs(parsed.arguments || parsed.args || {}),
+        id: `tc_g4_${Date.now()}_${idx++}`,
+        name: tName,
+        arguments: safeParseJsonArgs(m[2]),
       });
     }
   }
   if (toolCalls.length > 0) {
-    clean = clean.replace(tagRegex, "").trim();
+    return { cleanText: clean.replace(gemmaRegex, "").trim(), toolCalls };
   }
+
+  // 3. Bloc JSON ou JSON brut fuité dans content (quirk GPT-OSS 120B)
+  const fencedRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+  const candidates: string[] = [];
+  while ((m = fencedRegex.exec(clean)) !== null) {
+    if (m[1]) candidates.push(m[1].trim());
+  }
+  const trimmed = clean.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    candidates.push(trimmed);
+  }
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) pushIfValid(item);
+      } else {
+        pushIfValid(parsed);
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+  if (toolCalls.length > 0) {
+    return { cleanText: "", toolCalls };
+  }
+
   return { cleanText: clean, toolCalls };
+}
+
+/**
+ * Parse universellement toutes les formes de réponses Cloudflare Workers AI `env.AI.run()` :
+ *  - OpenAI Chat Completions (`choices[0].message`)
+ *  - Objet enveloppé (`response: { role, content, tool_calls }`)
+ *  - OpenAI Responses API (`output: [{ type: 'function_call' | 'message', ... }]`)
+ *  - Format plat (`response: string`, `tool_calls: [...]`)
+ */
+function parseWorkersAiEnvelope(aiRes: any): {
+  rawText: string;
+  toolCalls: AgentToolCall[];
+  promptTokens: number;
+  completionTokens: number;
+} {
+  const toolCalls: AgentToolCall[] = [];
+  const textParts: string[] = [];
+
+  const pushRawTc = (tc: any, idx: number) => {
+    const name = String(tc?.function?.name || tc?.name || "").trim();
+    if (!name) return;
+    toolCalls.push({
+      id: String(tc?.id || tc?.call_id || `tc_ai_${Date.now()}_${idx}`),
+      name,
+      arguments: safeParseJsonArgs(tc?.function?.arguments ?? tc?.arguments ?? tc?.input ?? {}),
+    });
+  };
+
+  // Format A : OpenAI Responses API (`output: [...]`, ex: @cf/openai/gpt-oss-120b)
+  if (Array.isArray(aiRes?.output)) {
+    for (const item of aiRes.output) {
+      if (item?.type === "function_call" && item?.name) {
+        pushRawTc(item, toolCalls.length);
+      } else if (item?.type === "message" && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if ((part?.type === "output_text" || part?.type === "text") && typeof part?.text === "string") {
+            textParts.push(part.text);
+          }
+        }
+      }
+    }
+    if (typeof aiRes?.output_text === "string" && aiRes.output_text.trim() && textParts.length === 0) {
+      textParts.push(aiRes.output_text);
+    }
+  }
+
+  // Format B : Standard OpenAI `choices[0].message`
+  const choiceMsg = aiRes?.choices?.[0]?.message;
+  if (choiceMsg) {
+    if (typeof choiceMsg.content === "string" && choiceMsg.content.trim()) {
+      textParts.push(choiceMsg.content);
+    }
+    if (Array.isArray(choiceMsg.tool_calls)) {
+      choiceMsg.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+    }
+  }
+
+  // Format C : `response` est un objet `{ role, content, tool_calls }` ou une chaîne
+  if (aiRes?.response && typeof aiRes.response === "object" && !Array.isArray(aiRes.response)) {
+    if (typeof aiRes.response.content === "string" && aiRes.response.content.trim()) {
+      textParts.push(aiRes.response.content);
+    }
+    if (Array.isArray(aiRes.response.tool_calls)) {
+      aiRes.response.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+    }
+  } else if (typeof aiRes?.response === "string" && aiRes.response.trim()) {
+    textParts.push(aiRes.response);
+  }
+
+  // Format D : `tool_calls` à la racine
+  if (toolCalls.length === 0 && Array.isArray(aiRes?.tool_calls)) {
+    aiRes.tool_calls.forEach((tc: any, i: number) => pushRawTc(tc, i));
+  }
+
+  const promptTokens = Number(aiRes?.usage?.prompt_tokens || aiRes?.usage?.input_tokens || 0);
+  const completionTokens = Number(aiRes?.usage?.completion_tokens || aiRes?.usage?.output_tokens || 0);
+
+  return {
+    rawText: textParts.join("\n").trim(),
+    toolCalls,
+    promptTokens,
+    completionTokens,
+  };
 }
 
 async function callAnthropicMessages(params: {
@@ -571,26 +726,107 @@ export async function runLlmAgentTurn(params: {
 
       // Voie 1 : Binding natif Workers AI (`env.AI.run`) si pas de CF_AI_TOKEN REST
       if (model.provider === "cloudflare" && !model.apiToken && env.AI) {
-        const cfPayload: Record<string, any> = {
-          messages: payloadMessages,
-          temperature,
-          max_tokens: Math.min(model.outputLimit || 8192, 12288),
-        };
-        if (openAiTools.length > 0) {
-          cfPayload.tools = openAiTools;
-        }
-        const aiRes: any = await env.AI.run(model.modelId, cfPayload);
-        const rawText = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
-        const rawTcs: any[] = aiRes?.tool_calls || aiRes?.choices?.[0]?.message?.tool_calls || [];
-        let toolCalls: AgentToolCall[] = rawTcs.map((tc: any, i: number) => ({
-          id: tc.id || `tc_ai_${Date.now()}_${i}`,
-          name: tc.function?.name || tc.name || "",
-          arguments: safeParseJsonArgs(tc.function?.arguments ?? tc.arguments),
-        })).filter((tc) => Boolean(tc.name));
+        const isGptOss = model.modelId.includes("gpt-oss");
+        let aiRes: any = null;
 
-        let finalText = rawText;
-        if (toolCalls.length === 0 && rawText) {
-          const fb = extractFallbackToolCalls(rawText);
+        if (isGptOss) {
+          // @cf/openai/gpt-oss-120b utilise l'API Responses (`input` + `tools` plats + `reasoning`)
+          const inputItems: any[] = [];
+          for (const m of payloadMessages) {
+            if (m.role === "tool") {
+              inputItems.push({
+                role: "user",
+                content: `[Résultat outil ${m.name || "tool"}]: ${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`,
+              });
+            } else if (m.role === "assistant" && m.tool_calls && m.tool_calls.length > 0) {
+              const summary = m.tool_calls
+                .map((tc) => `${tc.function.name}(${tc.function.arguments.slice(0, 200)})`)
+                .join(", ");
+              inputItems.push({
+                role: "assistant",
+                content: `${typeof m.content === "string" ? m.content : ""}\n[Appels outils exécutés: ${summary}]`.trim(),
+              });
+            } else {
+              inputItems.push({
+                role: m.role === "system" ? "developer" : m.role,
+                content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+              });
+            }
+          }
+          const respPayload: Record<string, any> = {
+            input: inputItems,
+            reasoning: { effort: "low" },
+            max_output_tokens: Math.min(model.outputLimit || 8192, 12288),
+          };
+          if (tools.length > 0) {
+            respPayload.tools = tools.map((t) => ({
+              type: "function",
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            }));
+          }
+          aiRes = await env.AI.run(model.modelId, respPayload);
+        } else {
+          // Normaliser les messages multi-tours pour les templates Workers AI (Gemma 4 / GLM 4.7 / Llama)
+          const normalizedMessages = payloadMessages.map((m) => {
+            if (m.role === "assistant" && m.tool_calls && m.tool_calls.length > 0) {
+              return {
+                ...m,
+                content: typeof m.content === "string" && m.content.trim() ? m.content : null,
+              };
+            }
+            return m;
+          });
+          const cfPayload: Record<string, any> = {
+            messages: normalizedMessages,
+            temperature,
+            max_tokens: Math.min(model.outputLimit || 8192, 12288),
+          };
+          if (openAiTools.length > 0) {
+            cfPayload.tools = openAiTools;
+          }
+          try {
+            aiRes = await env.AI.run(model.modelId, cfPayload);
+          } catch (nativeErr: any) {
+            // Si le template Jinja d'un modèle Workers AI rejette `role: "tool"` / `tool_calls`,
+            // réessayer immédiatement avec un historique aplati propre en assistant/user.
+            const hasToolRole = normalizedMessages.some((m) => m.role === "tool" || (m.role === "assistant" && m.tool_calls));
+            if (!hasToolRole) throw nativeErr;
+            const flatMessages = normalizedMessages.map((m) => {
+              if (m.role === "tool") {
+                return {
+                  role: "user",
+                  content: `[Résultat outil ${m.name || "tool"}]: ${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`,
+                };
+              }
+              if (m.role === "assistant" && m.tool_calls && m.tool_calls.length > 0) {
+                const callsDesc = m.tool_calls
+                  .map((tc) => `${tc.function.name}(${tc.function.arguments.slice(0, 180)})`)
+                  .join(", ");
+                return {
+                  role: "assistant",
+                  content: `${typeof m.content === "string" && m.content ? m.content + "\n" : ""}[Outils appelés: ${callsDesc}]`,
+                };
+              }
+              return {
+                role: m.role,
+                content: m.content ?? "",
+              };
+            });
+            aiRes = await env.AI.run(model.modelId, {
+              ...cfPayload,
+              messages: flatMessages,
+            });
+          }
+        }
+
+        const parsedEnv = parseWorkersAiEnvelope(aiRes);
+        let finalText = parsedEnv.rawText;
+        let toolCalls = parsedEnv.toolCalls;
+
+        if (toolCalls.length === 0 && finalText) {
+          const fb = extractFallbackToolCalls(finalText);
           finalText = fb.cleanText;
           toolCalls = fb.toolCalls;
         }
@@ -601,11 +837,11 @@ export async function runLlmAgentTurn(params: {
             modelUsed: model.modelId,
             providerUsed: "cloudflare-binding",
             tokensPerCredit: model.tokensPerCredit,
-            promptTokens: Number(aiRes?.usage?.prompt_tokens || 0),
-            completionTokens: Number(aiRes?.usage?.completion_tokens || 0),
+            promptTokens: parsedEnv.promptTokens,
+            completionTokens: parsedEnv.completionTokens,
           };
         }
-        lastErr = "Réponse vide Workers AI binding";
+        lastErr = `Réponse vide Workers AI binding (${model.modelId})`;
         continue;
       }
 

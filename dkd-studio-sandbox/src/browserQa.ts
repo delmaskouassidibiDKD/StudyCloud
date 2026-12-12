@@ -240,11 +240,14 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 12;
       const hasErrBoundary = text.includes("Erreur d'exécution détectée");
+      const hasPlaceholderScreen =
+        text.includes("Initialisation de votre application") ||
+        text.includes("Espace de travail prêt");
       return {
         textLen: text.length,
         brokenImages: broken,
         desktopOverflow: overflow,
-        hasErrorBoundary: hasErrBoundary,
+        hasErrorBoundary: hasErrBoundary || hasPlaceholderScreen,
         chromaticElements,
         hasVisualMedia: validImgsCount > 0 || largeSvgsCount > 0,
         pageHeightPx: Math.round(document.documentElement.scrollHeight || 0),
@@ -322,7 +325,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
     // 5. Audit visuel par Vision LLM (Gemma 4 26B)
     const vision = await runVisualCritique(env, shotBase64, userGoal);
 
-    const isBlankPage = domAudit.textLen < 25 || domAudit.hasErrorBoundary;
+    const isBlankPage = domAudit.textLen < 120 || domAudit.hasErrorBoundary;
     const userExplicitlyWantsMonochrome = /\b(noir et blanc|black and white|monochrome|n&b|grayscale)\b/i.test(
       userGoal
     );

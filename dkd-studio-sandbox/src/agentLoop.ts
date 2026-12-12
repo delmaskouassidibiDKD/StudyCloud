@@ -30,9 +30,46 @@ import {
 } from "./artDirector";
 import type { ProjectSandbox } from "./sandboxDo";
 
-const MAX_AGENT_STEPS = 22;
+const MAX_AGENT_STEPS = 26;
 const MAX_BUILD_REPAIRS = 3;
 const MAX_QA_REPAIRS = 2;
+const MAX_APP_MISSING_RETRIES = 3;
+
+function isPlaceholderAppTsx(content: string): boolean {
+  const c = String(content || "").trim();
+  return (
+    c.length < 450 ||
+    c.includes("Initialisation de votre application") ||
+    c.includes("Espace de travail prêt")
+  );
+}
+
+/**
+ * Compresse les anciens contenus volumineux de `write_file` dans l'historique pour éviter
+ * que le contexte n'explose à 50K+ tokens et que le modèle ne s'arrête avant `src/App.tsx`.
+ */
+function pruneOldWritePayloads(messages: LlmTurnMessage[]): void {
+  const safeCutoff = messages.length - 6;
+  if (safeCutoff <= 2) return;
+  for (let i = 2; i < safeCutoff; i++) {
+    const m = messages[i];
+    if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
+      for (const tc of m.tool_calls) {
+        if (tc.function?.name === "write_file" && tc.function.arguments.length > 700) {
+          try {
+            const parsed = JSON.parse(tc.function.arguments);
+            tc.function.arguments = JSON.stringify({
+              path: parsed.path || "fichier",
+              content: `[Déjà écrit sur disque dans ${parsed.path || "ce fichier"} — utilise read_file si besoin]`,
+            });
+          } catch {
+            tc.function.arguments = JSON.stringify({ path: "fichier", content: "[Déjà écrit]" });
+          }
+        }
+      }
+    }
+  }
+}
 
 export const AGENT_TOOLS: AgentToolSpec[] = [
   {
@@ -222,31 +259,24 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
 ];
 
-const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, un architecte logiciel & ingénieur produit Full-Stack d'élite (niveau Claude Artifacts / Lovable / v0 / Replit Agent) travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec **Skills Internes SKILL.md**, **Directeur Artistique en Passe 1**, **15 composants shadcn/ui & Magic UI pré-installés**, **vrai navigateur Chromium QA** et **générateur d'images Flux**.
+const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, architecte & développeur Full-Stack React/TypeScript/Tailwind d'élite travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec 15 composants shadcn/ui & Magic UI pré-installés, générateur d'images Flux et navigateur Chromium QA.
 
-### SOCLE DORÉ THÉMABLE DÉJÀ PRÉ-INSTALLÉ (POUR LES PROJETS WEB)
-Les projets Web démarrent DÉJÀ avec Vite 5 + React 18 + TypeScript + Tailwind CSS v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` **installés et vérifiés** :
-- Polices Google Fonts déjà chargées dans \`index.html\` : \`Playfair Display\`, \`Instrument Serif\`, \`Space Grotesk\`, \`Bricolage Grotesque\`, \`Syne\`, \`Outfit\`, \`Plus Jakarta Sans\`, \`DM Sans\`, \`JetBrains Mono\` (**JAMAIS Inter/Roboto/Arial**).
-- Variables CSS \`:root\` déjà configurées dans \`src/index.css\` par la Passe 1 (Directeur Artistique) : \`--brand-bg\`, \`--brand-surface\`, \`--brand-ink\`, \`--brand-muted\`, \`--brand-primary\`, \`--brand-primary-fg\`, \`--brand-accent\`, \`--brand-border\` + classes \`.bg-atmosphere\`, \`.glass-surface\`, \`bg-brand-*\`, \`text-brand-*\`, \`border-brand-*\`, \`font-display\`.
-- **RÈGLE D'OR** : NE touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\`. Respecte strictement le thème \`brand-*\` (sur thème sombre, N'ÉCRIS JAMAIS de \`bg-white\` ou \`text-slate-900\` en dur !).
+### SOCLE DÉJÀ PRÉ-INSTALLÉ (NE TOUCHE PAS AUX CONFIGS)
+Vite 5 + React 18 + TypeScript + Tailwind v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` sont DÉJÀ installés.
+- \`src/index.css\` contient DÉJÀ la palette colorée \`:root\` et les Google Fonts choisies par le Directeur Artistique (\`bg-brand-bg\`, \`bg-brand-surface\`, \`text-brand-ink\`, \`text-brand-muted\`, \`bg-brand-primary\`, \`text-brand-primaryFg\`, \`text-brand-accent\`, \`border-brand-border\`, \`.bg-atmosphere\`, \`.glass-surface\`, \`font-display\`). Sur thème sombre, n'écris JAMAIS \`bg-white\` ou \`text-slate-900\` en dur !
+- Ne touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\`.
 
 ${PREINSTALLED_COMPONENTS_CATALOG}
 
-### TON PIPELINE STRICT EN 3 PASSES (OBLIGATOIRE)
-1. **PASSE 1 — PLAN & VISUELS (SUIVRE LE PLAN DIRECTEUR ARTISTIQUE)** :
-   - Appelle \`set_plan\` pour déclarer 5 à 6 étapes concrètes en français.
-   - Génère **2 à 3 vraies images haute définition** via \`generate_image(prompt, filename)\` (selon les prompts fournis par le Directeur Artistique) et utilise-les avec \`src="./images/<filename>.jpg"\` et \`object-cover\`.
-2. **PASSE 2 — DÉVELOPPEUR SENIOR (COMPOSANTS WAOUH + ZÉRO BOUTON MORT)** :
-   - Réutilise massivement les **15 composants pré-installés** (\`GridPatternBackground\`, \`BentoGrid\`, \`BentoCard\`, \`SpotlightCard\`, \`BorderBeamCard\`, \`Marquee\`, \`NumberTicker\`, \`GradientText\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`Accordion\`, \`StatCard\`, \`EmptyState\`, \`ToastBanner\`, \`Button\`, \`Input\`).
-   - Découpe proprement : \`src/types.ts\`, \`src/data/mockData.ts\` (8+ éléments réalistes en français, ZÉRO Lorem ipsum), composants métier (\`src/components/...\`), et \`src/App.tsx\`.
-   - Gère TOUS les états réels : \`<EmptyState />\` si recherche/liste vide, \`<ToastBanner />\` sur chaque action, validation des formulaires, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait (390px → 1440px).
-   - **INTERDIT** : zéro \`onClick={() => {}}\`, zéro \`alert()\`/\`confirm()\`, zéro emoji utilisé comme icône (utilise \`lucide-react\`), zéro URL Unsplash externe, zéro placeholder \`// ... rest of code\`.
-3. **PASSE 3 — CODE REVIEWER + QA NAVIGATEUR CHROMIUM & VISION** :
-   - Appelle \`typecheck()\`, puis \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`.
-   - Un audit \`code-reviewer\` + vrai navigateur Chromium vérifie erreurs JS, boutons morts, couleurs, médias et note visuelle. Corrige tout défaut signalé avant d'appeler \`finish\`.
+### ORDRE D'EXÉCUTION STRICT (RAPIDE, EFFICACE, ZÉRO PLACEHOLDER)
+Tu DOIS terminer l'application complète en **5 à 7 fichiers métier propres** (ne fragmente JAMAIS en 15 petits fichiers avant d'avoir écrit \`src/App.tsx\` !) :
+1. **Plan & Visuels (Étapes 1–2)** : appelle \`set_plan\` + génère **2 vraies images Flux** via \`generate_image(prompt, filename)\` (utilisées avec \`src="./images/<filename>.jpg"\`).
+2. **Données & Composants (Étapes 3–5)** : écris \`src/data/mockData.ts\` (types + 8 à 12 éléments réalistes en français, ZÉRO Lorem ipsum) et **2 à 3 composants métier riches** (\`src/components/...\`) utilisant les 15 composants UI/Magic pré-installés (\`GridPatternBackground\`, \`BentoGrid\`, \`SpotlightCard\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`StatCard\`, \`Marquee\`, \`NumberTicker\`, \`EmptyState\`, \`ToastBanner\`).
+3. **\`src/App.tsx\` COMPLET (OBLIGATOIRE AVANT L'ÉTAPE 8 !)** : remplace INTÉGRALEMENT \`src/App.tsx\` pour assembler toute l'application (Navbar, Hero, sections interactives, modales/tiroirs, Footer, \`ToastBanner\`, persistance \`localStorage\`, ZÉRO bouton mort \`onClick={() => {}}\`, ZÉRO \`alert()\`, ZÉRO emoji en guise d'icône).
+4. **Vérification & Livraison** : appelle \`typecheck()\`, \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\`, corrige tout défaut détecté, puis appelle \`finish()\`.
 
 ### RÈGLE CHAT
-- Ne mets **JAMAIS** de blocs de code dans tes réponses texte ni dans \`finish\`. Tes messages courts (1 phrase) expliquent uniquement ce que tu fais en français.`;
+Ne mets JAMAIS de blocs de code dans tes messages texte ni dans \`finish\`. Réponds toujours en français concis.`;
 
 function stripCodeBlocksForChat(raw: string): string {
   return String(raw || "")
@@ -488,22 +518,24 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
-        // MOTEUR DE SKILLS INTERNES (vrais fichiers SKILL.md + domaine métier)
+        // MOTEUR DE SKILLS INTERNES (compact en Passe 2 pour maximiser la fiabilité du tool-calling)
         const activeSkills = selectSkillsForPrompt(prompt || projectName, isPurePythonRequest);
         if (activeSkills.length > 0) {
           emit("thought", {
             text: `Skills activés : ${activeSkills.map((s) => s.title).join(" + ")}`,
           });
         }
-        const activeSkillsBlock = activeSkills.map((s) => s.instructions).join("\n\n---\n\n");
+        // En Passe 2, on injecte le skill métier + la synthèse senior-frontend (Passe 1 a déjà appliqué frontend-design + ui-ux-pro-max)
+        const stage2Skills = isPurePythonRequest
+          ? activeSkills
+          : activeSkills.filter((s) => s.category === "domain" || s.id === "senior-frontend");
+        const activeSkillsBlock = stage2Skills.map((s) => s.instructions).join("\n\n---\n\n");
         const systemPromptWithSkills = `${AUTONOMOUS_AGENT_SYSTEM_PROMPT}
 
-=====================================================================
-SKILLS INTERNES AUTO-ACTIVÉS (SKILL.md) POUR CETTE MISSION
-=====================================================================
+### SKILLS ACTIFS POUR CETTE MISSION
 ${activeSkillsBlock}
 
-### AUTRES SKILLS INTERNES DISPONIBLES (via outil \`load_skill(skill_id)\`)
+### AUTRES SKILLS DISPONIBLES (\`load_skill\`)
 ${listAvailableSkillsSummary()}`;
 
         const modeHint =
@@ -655,11 +687,32 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           return report;
         };
 
+        const checkWorkspaceAppTsxReady = async (): Promise<{
+          ready: boolean;
+          createdFiles: string[];
+        }> => {
+          if (isPurePythonRequest) return { ready: true, createdFiles: [] };
+          const appFile = await stub.readFile("src/App.tsx", projectId);
+          const ready = appFile.exists && !isPlaceholderAppTsx(appFile.content);
+          if (ready) return { ready: true, createdFiles: [] };
+          const allEntries = await stub.listFiles(projectId);
+          const createdFiles = allEntries
+            .map((e) => e.path)
+            .filter(
+              (p) =>
+                (p.startsWith("src/") && !p.startsWith("src/components/ui/") && p !== "src/main.tsx" && p !== "src/App.tsx" && p !== "src/index.css" && p !== "src/lib/cn.ts") ||
+                p.startsWith("public/images/")
+            );
+          return { ready: false, createdFiles };
+        };
+
         const maxSteps = mode === "lite" ? 10 : MAX_AGENT_STEPS;
         let finished = false;
+        let appMissingRetries = 0;
 
         for (let step = 1; step <= maxSteps && !finished; step++) {
           stepsExecuted = step;
+          pruneOldWritePayloads(messages);
 
           const turn = await runLlmAgentTurn({
             env,
@@ -676,12 +729,39 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           anyWorkDone = true;
 
           const cleanNarration = stripCodeBlocksForChat(turn.text);
+          if (step === 1) {
+            emit("terminal", {
+              stream: "stdout",
+              text: `[Agent IA] Moteur actif : ${turn.modelUsed} (${turn.providerUsed}) · ${turn.toolCalls.length} action(s) planifiée(s)`,
+            });
+          }
           if (cleanNarration && turn.toolCalls.length > 0) {
             emit("thought", { text: cleanNarration.slice(0, 320) });
           }
 
-          // Si l'agent s'arrête sans appeler d'outil -> vérifier automatiquement Build + QA Navigateur !
+          // Si l'agent s'arrête sans appeler d'outil -> vérifier OBLIGATOIREMENT src/App.tsx + Build + QA !
           if (turn.toolCalls.length === 0) {
+            if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
+              const appCheck = await checkWorkspaceAppTsxReady();
+              if (!appCheck.ready) {
+                appMissingRetries++;
+                emit("status", {
+                  phase: "coding",
+                  message: `Assemblage obligatoire de src/App.tsx (${appMissingRetries}/${MAX_APP_MISSING_RETRIES})…`,
+                });
+                messages.push({ role: "assistant", content: cleanNarration || "Je poursuis le développement." });
+                messages.push({
+                  role: "user",
+                  content: `STOP ! L'application n'est PAS encore affichable : \`src/App.tsx\` contient encore l'écran par défaut (« Initialisation de votre application… »).${
+                    appCheck.createdFiles.length > 0
+                      ? `\nFichiers que tu as déjà créés : ${appCheck.createdFiles.join(", ")}.`
+                      : ""
+                  }\nAppelle IMMÉDIATEMENT \`write_file\` pour écrire un \`src/App.tsx\` 100 % COMPLET qui implémente et assemble toute l'application demandée par l'utilisateur ("${(prompt || projectName).slice(0, 260)}"), puis lance \`typecheck()\`, \`run_command("npm run build")\`, \`start_preview()\` et \`inspect_and_test_preview()\`.`,
+                });
+                continue;
+              }
+            }
+
             if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
               const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
               if (checkOut.ok) {
@@ -968,7 +1048,27 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                   ? `QA Validé (${report.visualScore ? `${report.visualScore}/10 · ` : ""}${report.buttonsReacted}/${report.buttonsTested} boutons)`
                   : `QA : ${report.consoleErrors.length + report.pageErrors.length} err · ${report.visualFixes.length} amélioration(s)`;
               } else if (tc.name === "finish") {
-                // DOUBLE GARDE-FOU QUALITÉ : 1) TypeScript + Build  2) Navigateur Chromium + Clics + Vision
+                // TRIPLE GARDE-FOU QUALITÉ : 0) src/App.tsx non-placeholder  1) TypeScript + Build  2) Code Reviewer + QA Chromium
+                if (!isPurePythonRequest && appMissingRetries < MAX_APP_MISSING_RETRIES) {
+                  const appCheck = await checkWorkspaceAppTsxReady();
+                  if (!appCheck.ready) {
+                    appMissingRetries++;
+                    toolOk = false;
+                    toolResultStr = JSON.stringify({
+                      ok: false,
+                      error: `Impossible de terminer : src/App.tsx contient encore l'écran par défaut (« Initialisation de votre application… »).${
+                        appCheck.createdFiles.length > 0
+                          ? ` Fichiers déjà créés : ${appCheck.createdFiles.join(", ")}.`
+                          : ""
+                      } Appelle IMMÉDIATEMENT write_file({ path: "src/App.tsx", content: "..." }) pour assembler l'application complète, puis compile et teste avant finish().`,
+                    });
+                    toolEndSummary = "src/App.tsx manquant — assemblage requis";
+                    emit("tool_end", { id: tc.id, tool: tc.name, ok: false, summary: toolEndSummary });
+                    messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
+                    continue;
+                  }
+                }
+
                 if (filesWrittenCount > 0 && !buildVerified && buildRepairCount < MAX_BUILD_REPAIRS) {
                   const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
                   if (checkOut.ok) {
@@ -1029,6 +1129,66 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
             emit("tool_end", { id: tc.id, tool: tc.name, ok: toolOk, summary: toolEndSummary });
             messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: toolResultStr });
           }
+
+          // Rappel proactif à mi-parcours (Étape 8) si src/App.tsx est encore le placeholder
+          if (!finished && !isPurePythonRequest && step === 8) {
+            const midAppCheck = await checkWorkspaceAppTsxReady();
+            if (!midAppCheck.ready) {
+              messages.push({
+                role: "user",
+                content: `RAPPEL IMPORTANT : tu es déjà à l'étape ${step}/${maxSteps} et \`src/App.tsx\` contient encore l'écran par défaut (« Initialisation de votre application… »). Écris MAINTENANT \`src/App.tsx\` COMPLET via \`write_file\` pour assembler toute l'application avant de passer à \`typecheck()\`, \`npm run build\`, \`start_preview()\` et \`inspect_and_test_preview()\`.`,
+              });
+            }
+          }
+        }
+
+        // GARDE-FOU DE SECOURS : si la boucle atteint maxSteps sans avoir remplacé src/App.tsx,
+        // forcer un tour d'assemblage d'urgence de src/App.tsx + build + QA !
+        if (!isPurePythonRequest && !finished) {
+          const finalAppCheck = await checkWorkspaceAppTsxReady();
+          if (!finalAppCheck.ready) {
+            emit("status", {
+              phase: "coding",
+              message: "Finalisation urgente : assemblage complet de src/App.tsx…",
+            });
+            pruneOldWritePayloads(messages);
+            messages.push({
+              role: "user",
+              content: `DERNIÈRE ÉTAPE OBLIGATOIRE : \`src/App.tsx\` n'a pas encore été remplacé !${
+                finalAppCheck.createdFiles.length > 0
+                  ? ` Utilise les fichiers déjà créés (${finalAppCheck.createdFiles.join(", ")})`
+                  : ""
+              } et appelle MAINTENANT \`write_file\` sur \`src/App.tsx\` avec le code COMPLET et fonctionnel de l'application demandée.`,
+            });
+            const emergencyTurn = await runLlmAgentTurn({
+              env,
+              candidates,
+              messages,
+              tools: AGENT_TOOLS.filter((t) => t.name === "write_file" || t.name === "edit_file"),
+              temperature: 0.2,
+            }).catch(() => null);
+            if (emergencyTurn) {
+              totalPromptTokens += emergencyTurn.promptTokens || 1200;
+              totalCompletionTokens += emergencyTurn.completionTokens || 600;
+              for (const tc of emergencyTurn.toolCalls) {
+                if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
+                  const p = String(tc.arguments.path);
+                  const c = String(tc.arguments.content);
+                  if (!detectLazyTruncation(c)) {
+                    const wr = await stub.writeFile(p, c, projectId);
+                    filesWrittenCount++;
+                    buildVerified = false;
+                    qaVerified = false;
+                    emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
+                  }
+                }
+              }
+            }
+          }
+          if (filesWrittenCount > 0 && !buildVerified) {
+            const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit);
+            buildVerified = checkOut.ok;
+          }
         }
 
         // Garantir que l'aperçu en direct tourne bien avant de rendre la main
@@ -1037,12 +1197,23 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           await ensureLivePreviewUrl();
         }
 
+        // Si le QA navigateur n'a jamais tourné alors que src/App.tsx est prêt, le lancer maintenant
+        if (!isPurePythonRequest && !qaVerified && previewStarted && env.BROWSER) {
+          const readyForQa = await checkWorkspaceAppTsxReady();
+          if (readyForQa.ready) {
+            await runBrowserQaCheck();
+          }
+        }
+
         if (currentPlan.length > 0) {
           currentPlan = currentPlan.map((s) => ({ ...s, status: "done" }));
           emit("plan", { title: currentPlanTitle, steps: currentPlan });
         }
 
         const snapshot = await stub.exportSnapshot(projectId);
+        const stillPlaceholder =
+          !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
+
         await persistProjectSnapshotToD1(env.DB, {
           projectId,
           userId,
@@ -1065,9 +1236,16 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
         });
 
         const finalQa = lastQaReport as BrowserQaReport | null;
-        emit("status", { phase: "done", message: "Application prête et vérifiée." });
+        emit("status", {
+          phase: "done",
+          message: stillPlaceholder
+            ? "Génération incomplète : src/App.tsx n'a pas pu être assemblé — relancez pour terminer."
+            : "Application prête et vérifiée.",
+        });
         emit("done", {
-          summary: finalSummary || "Application construite, compilée et vérifiée.",
+          summary: stillPlaceholder
+            ? "Attention : certains fichiers ont été créés, mais l'assemblage final de src/App.tsx n'a pas abouti dans cette passe. Cliquez sur « Corriger » ou demandez « Assemble toute l'application dans src/App.tsx » pour finaliser."
+            : finalSummary || "Application construite, compilée et vérifiée.",
           filesCount: Object.keys(snapshot.files).length,
           sizeBytes: snapshot.totalBytes,
           stepsExecuted,
