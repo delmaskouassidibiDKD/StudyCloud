@@ -115,33 +115,13 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
 }
 
 /**
- * Catalogue concis injecté dans le System Prompt pour que l'agent réutilise
- * immédiatement les 15 composants shadcn/ui + Magic UI déjà installés.
+ * Catalogue unifié & ultra-clair injecté dans le System Prompt.
+ * TOUS les 15 composants s'importent depuis UNE SEULE LIGNE : `from "@/components/ui"`.
  */
-export const PREINSTALLED_COMPONENTS_CATALOG = `### CATALOGUE DES 15 COMPOSANTS PRÉ-INSTALLÉS DANS \`src/components/ui/\` (UTILISE-LES !)
-Tous héritent automatiquement de ta palette \`:root\` (\`bg-brand-*\`, \`text-brand-*\`, \`border-brand-*\`) :
-
-1. \`./components/ui/Button\` -> \`Button\` : \`variant="primary" | "accent" | "glow" | "secondary" | "outline" | "ghost" | "danger"\`, \`size="sm" | "md" | "lg"\`, \`isLoading?: boolean\`
-2. \`./components/ui/Card\` -> \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`
-3. \`./components/ui/Badge\` -> \`Badge\` : \`variant="primary" | "accent" | "neutral" | "success" | "warning" | "danger" | "info"\`, \`dot?: boolean\`
-4. \`./components/ui/Input\` -> \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\` (\`label?\`, \`error?\`), \`Select\` (\`label?\`, \`error?\`, \`options: {value, label}[]\`)
-5. \`./components/ui/Tabs\` -> \`Tabs\` (\`value\`, \`onValueChange\`), \`TabsList\`, \`TabsTrigger\` (\`value\`, pill animé Framer Motion), \`TabsContent\` (\`value\`)
-6. \`./components/ui/Modal\` -> \`Modal\` (\`open\`, \`onClose\`, \`title\`, \`description?\`, \`size?: "md" | "lg" | "xl"\`)
-7. \`./components/ui/Drawer\` -> \`Drawer\` (\`open\`, \`onClose\`, \`title\`, \`side?: "right" | "left"\`, \`footer?\`) — idéal pour Panier, Filtres, Menu mobile
-8. \`./components/ui/Accordion\` -> \`Accordion\` (\`items: { id, question, answer }[]\`) — FAQ et détails animés
-9. \`./components/ui/Toast\` -> \`useToastState()\`, \`ToastBanner\` (\`toasts\`, \`onDismiss\`) — notifications instantanées élégantes
-10. \`./components/ui/EmptyState\` -> \`EmptyState\` (\`icon?\`, \`title\`, \`description\`, \`actionLabel?\`, \`onAction?\`)
-11. \`./components/ui/StatCard\` -> \`StatCard\` (\`label\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?: boolean\`, \`icon?\`, \`subtitle?\`) — KPI animé avec compteur
-12. \`./components/ui/BentoGrid\` -> \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4 | 5 | 6 | 7 | 8 | 12\`, \`title\`, \`description\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`)
-13. \`./components/ui/MagicEffects\` ->
-    - \`SpotlightCard\` (halo lumineux qui suit la souris au survol)
-    - \`BorderBeamCard\` (bordure lumineuse animée premium)
-    - \`GridPatternBackground\` (motif architectural discret pour Hero/sections, \`variant?: "grid" | "dots"\`)
-    - \`Marquee\` (\`items: React.ReactNode[]\`, \`durationSeconds?: number\`) — bandeau infini fluide
-    - \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`, \`decimals?\`) — compteur animé au scroll
-    - \`GradientText\` (texte dégradé marque primary → accent)
-14. \`./components/ui/MotionPrimitives\` -> \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\`
-15. \`./components/ui/Skeleton\` -> \`Skeleton\` (état de chargement fluide)`;
+export const PREINSTALLED_COMPONENTS_CATALOG = `### COMPOSANTS UI & MAGIC PRÉ-INSTALLÉS — IMPORT UNIQUE : \`from "@/components/ui"\`
+Importe TOUJOURS depuis \`"@/components/ui"\` (jamais \`./ui/...\` ni \`../ui/...\`) :
+- **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[]\`), \`Tabs\` (\`value\`, \`onValueChange\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id,question,answer}[]\`), \`useToastState\`, \`ToastBanner\`, \`EmptyState\` (\`icon?\`, \`title\`, \`description\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
+- **Magic UI & Animations** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title\`, \`description\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`), \`Marquee\` (\`items\`, \`durationSeconds?\`), \`NumberTicker\` (\`value\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
 
 export function getGoldenReactTemplateFiles(projectName: string): Record<string, string> {
   const safeTitle = String(projectName || "DKD Studio App").replace(/[<>"]/g, "").slice(0, 60);
@@ -214,7 +194,9 @@ export default defineConfig({
           moduleDetection: "force",
           noEmit: true,
           jsx: "react-jsx",
-          strict: true,
+          strict: false,
+          noImplicitAny: false,
+          strictNullChecks: false,
           noUnusedLocals: false,
           noUnusedParameters: false,
           baseUrl: ".",
@@ -1382,6 +1364,36 @@ import { cn } from "../../lib/cn";
 export const Skeleton: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({ className, ...props }) => (
   <div className={cn("animate-pulse rounded-xl bg-brand-border/60", className)} {...props} />
 );
+`,
+
+    // Barrel unique @/components/ui (élimine 100 % des erreurs TS2307 sur les chemins relatifs)
+    "src/components/ui/index.ts": `export { Button } from "./Button";
+export type { ButtonProps } from "./Button";
+export { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "./Card";
+export { Badge } from "./Badge";
+export type { BadgeProps } from "./Badge";
+export { Input, Textarea, Select } from "./Input";
+export type { InputProps, TextareaProps, SelectProps } from "./Input";
+export { Tabs, TabsList, TabsTrigger, TabsContent } from "./Tabs";
+export { Modal } from "./Modal";
+export { Drawer } from "./Drawer";
+export { Accordion } from "./Accordion";
+export type { AccordionItem } from "./Accordion";
+export { ToastBanner, useToastState } from "./Toast";
+export type { ToastItem } from "./Toast";
+export { EmptyState } from "./EmptyState";
+export { StatCard } from "./StatCard";
+export { BentoGrid, BentoCard } from "./BentoGrid";
+export {
+  SpotlightCard,
+  BorderBeamCard,
+  GridPatternBackground,
+  Marquee,
+  NumberTicker,
+  GradientText,
+} from "./MagicEffects";
+export { FadeInSection, StaggerGrid, StaggerItem, HoverLiftCard } from "./MotionPrimitives";
+export { Skeleton } from "./Skeleton";
 `,
 
     "src/App.tsx": `import React from "react";

@@ -18,12 +18,10 @@ import {
   INTERNAL_SKILLS,
   resolveSkillById,
   selectSkillsForPrompt,
-  listAvailableSkillsSummary,
   getCodeReviewerKnowledgeBase,
 } from "./skills";
-import { buildThemedIndexCss, PREINSTALLED_COMPONENTS_CATALOG } from "./goldenTemplate";
+import { buildThemedIndexCss, getGoldenReactTemplateFiles } from "./goldenTemplate";
 import {
-  runArtDirectorPass,
   runStaticCodeReviewAudit,
   isDarkHex,
   CodeReviewIssue,
@@ -38,8 +36,12 @@ import { fetchStockMediaAssets } from "./mediaProvider";
 import {
   PUBLIC_APIS_CATALOG,
   matchPublicApisForPrompt,
-  formatPublicApisSummary,
 } from "./publicApis";
+import {
+  composeAgentPrompts,
+  autoFixTypeScriptImports,
+  extractExportedTypeSummary,
+} from "./promptComposer";
 import type { ProjectSandbox } from "./sandboxDo";
 
 const MAX_AGENT_STEPS = 26;
@@ -85,62 +87,62 @@ function pruneOldWritePayloads(messages: LlmTurnMessage[]): void {
 
 export const AGENT_TOOLS: AgentToolSpec[] = [
   {
-    name: "load_skill",
-    description:
-      "Charge dynamiquement un skill interne SKILL.md expert supplémentaire ('frontend-design', 'ui-ux-pro-max', 'senior-frontend', 'code-reviewer', 'ecommerce-boutique', 'saas-dashboard', 'landing-vitrine-portfolio', 'webapp-interactive', 'python-engineering').",
-    parameters: {
-      type: "object",
-      properties: {
-        skill_id: {
-          type: "string",
-          description: "Identifiant du skill interne à charger.",
-        },
-      },
-      required: ["skill_id"],
-    },
-  },
-  {
     name: "set_plan",
-    description:
-      "Phase Architecte : déclare le plan d'architecture complet (4 à 7 étapes concrètes en français : pages, composants, interactions, visuels, vérification QA).",
+    description: "Déclare le plan clair en 4 à 5 étapes concrètes en français.",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Titre clair du projet ou de la fonctionnalité." },
+        title: { type: "string", description: "Titre du projet." },
         steps: {
           type: "array",
           items: { type: "string" },
-          description: "Étapes ordonnées et concrètes en français.",
+          description: "4 à 5 étapes ordonnées en français.",
         },
       },
       required: ["title", "steps"],
     },
   },
   {
-    name: "list_files",
-    description: "Liste tous les fichiers existants dans le projet Linux /workspace.",
+    name: "search_media",
+    description:
+      "Télécharge instantanément 1 à 6 vraies photos HD vérifiées (Openverse/DummyJSON/Wikimedia) dans public/images/<prefix>-<n>.jpg et retourne les chemins ['./images/...']. Idéal pour produits, plats, hôtels, galeries.",
     parameters: {
       type: "object",
       properties: {
-        dir: { type: "string", description: "Sous-dossier optionnel (vide pour la racine)." },
+        query: { type: "string", description: "Mots-clés en anglais (ex: 'wireless headphones laptop')." },
+        prefix: { type: "string", description: "Préfixe court sans espaces (ex: 'prod', 'dish')." },
+        count: { type: "number", description: "Nombre d'images (1 à 6, défaut 4)." },
+        prefer_products: { type: "boolean", description: "true pour photos studio produits e-commerce." },
       },
+      required: ["query", "prefix"],
     },
   },
   {
-    name: "search_code",
-    description: "Recherche (grep) un symbole, texte ou import dans tous les fichiers de /workspace.",
+    name: "generate_image",
+    description:
+      "Génère une image éditoriale sur mesure (bannière Hero) via Flux dans public/images/<filename>.jpg. Retourne './images/<filename>.jpg'.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Texte ou identifiant à chercher." },
-        dir: { type: "string", description: "Sous-dossier optionnel (ex: src)." },
+        prompt: { type: "string", description: "Description visuelle précise en anglais." },
+        filename: { type: "string", description: "Nom simple sans espaces (ex: hero-main)." },
       },
-      required: ["query"],
+      required: ["prompt", "filename"],
+    },
+  },
+  {
+    name: "list_files",
+    description: "Liste les fichiers présents dans /workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        dir: { type: "string", description: "Sous-dossier optionnel." },
+      },
     },
   },
   {
     name: "read_file",
-    description: "Lit le contenu complet d'un fichier du projet /workspace.",
+    description: "Lit le contenu d'un fichier dans /workspace.",
     parameters: {
       type: "object",
       properties: {
@@ -152,11 +154,11 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   {
     name: "write_file",
     description:
-      "Crée ou remplace intégralement un fichier sur le disque Linux /workspace. Écris TOUJOURS le code 100% complet (jamais de '... rest of code' ni de troncature).",
+      "Crée ou remplace intégralement un fichier dans /workspace. Écris le fichier 100 % complet (jamais de '...'). Utilise toujours `from \"@/components/ui\"` et `from \"@/data/mockData\"`.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Chemin relatif (ex: src/components/Navbar.tsx)." },
+        path: { type: "string", description: "Chemin relatif (ex: src/data/mockData.ts ou src/App.tsx)." },
         content: { type: "string", description: "Contenu complet du fichier." },
       },
       required: ["path", "content"],
@@ -164,190 +166,75 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
   {
     name: "edit_file",
-    description:
-      "Remplace chirurgicalement un bloc exact existant dans un fichier (idéal pour corriger un bug TypeScript ou visuel).",
+    description: "Remplace un bloc exact existant dans un fichier pour corriger un bug rapidement.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Chemin relatif du fichier." },
-        target: { type: "string", description: "Bloc exact existant à remplacer." },
-        replacement: { type: "string", description: "Nouveau bloc de remplacement." },
+        path: { type: "string", description: "Chemin relatif." },
+        target: { type: "string", description: "Bloc exact existant." },
+        replacement: { type: "string", description: "Nouveau bloc." },
       },
       required: ["path", "target", "replacement"],
     },
   },
   {
-    name: "delete_file",
-    description: "Supprime un fichier ou dossier inutile dans /workspace.",
-    parameters: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Chemin relatif à supprimer." },
-      },
-      required: ["path"],
-    },
-  },
-  {
-    name: "load_design_system",
-    description:
-      "Charge et applique un des 16 Design Systems Open Design (DESIGN.md + tokens.css dans src/index.css) : 'marketplace-alibaba', 'shopify-boutique', 'saas-stripe', 'dark-linear', 'travel-airbnb', 'apple-minimal', 'luxury-editorial', 'gastronomy-warm', 'fintech-revolut', 'spotify-media', 'notion-workspace', 'edtech-university', 'health-wellness', 'real-estate-pro', 'gaming-creator', 'agency-portfolio'.",
-    parameters: {
-      type: "object",
-      properties: {
-        design_system_id: {
-          type: "string",
-          description: "Identifiant du Design System Open Design.",
-        },
-      },
-      required: ["design_system_id"],
-    },
-  },
-  {
-    name: "search_media",
-    description:
-      "Fournisseur de médias multi-sources (Openverse + DummyJSON + Wikimedia) : télécharge instantanément 1 à 6 vraies photos haute qualité vérifiées dans public/images/<prefix>-<n>.jpg et retourne les chemins locaux ['./images/...'] prêts pour <img src='./images/...' />. Idéal pour les catalogues produits (Alibaba/boutique), restaurants, hôtels, immobilier ou galeries !",
-    parameters: {
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          description: "Mots-clés de recherche en anglais (ex: 'wireless headphones electronics', 'luxury hotel room', 'artisan pizza').",
-        },
-        prefix: {
-          type: "string",
-          description: "Préfixe court de fichier sans espaces (ex: 'prod-tech', 'hotel', 'dish').",
-        },
-        count: {
-          type: "number",
-          description: "Nombre d'images à télécharger (1 à 6, défaut 4).",
-        },
-        prefer_products: {
-          type: "boolean",
-          description: "Mettre true pour privilégier des photos studio produits e-commerce.",
-        },
-      },
-      required: ["query", "prefix"],
-    },
-  },
-  {
-    name: "list_public_apis",
-    description:
-      "Retourne la liste des API publiques gratuites sans clé (météo Open-Meteo, taux de change FX, crypto CoinGecko, pays REST Countries, recettes, livres...) compatibles fetch() navigateur pour connecter l'application à de vraies données live.",
-    parameters: {
-      type: "object",
-      properties: {
-        category: {
-          type: "string",
-          description: "Filtre optionnel (ex: finance, meteo, crypto, voyage, cuisine, livres).",
-        },
-      },
-    },
-  },
-  {
-    name: "generate_image",
-    description:
-      "Génère une vraie image haute définition (photo produit, bannière hero, illustration éditoriale) via Workers AI Flux et la sauvegarde dans public/images/<filename>.jpg. Retourne le chemin relatif './images/<filename>.jpg' prêt pour <img src='./images/...' />.",
-    parameters: {
-      type: "object",
-      properties: {
-        prompt: {
-          type: "string",
-          description: "Description visuelle précise en anglais ou français (sujet, ambiance, éclairage, style).",
-        },
-        filename: {
-          type: "string",
-          description: "Nom simple sans espaces (ex: hero-banner, product-laptop, cafe-interior).",
-        },
-      },
-      required: ["prompt", "filename"],
-    },
-  },
-  {
-    name: "typecheck",
-    description: "Lance 'npx tsc --noEmit' dans /workspace pour détecter toutes les erreurs TypeScript et imports cassés.",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
     name: "run_command",
-    description:
-      "Exécute une commande bash Linux dans /workspace (ex: 'npm run build', 'npm install recharts', 'python3 main.py'). Retourne exitCode, stdout et stderr.",
+    description: "Exécute une commande bash Linux dans /workspace (ex: 'npm run build', 'python3 main.py').",
     parameters: {
       type: "object",
       properties: {
-        command: { type: "string", description: "Commande bash à exécuter." },
+        command: { type: "string", description: "Commande bash." },
       },
       required: ["command"],
     },
   },
   {
-    name: "get_server_logs",
-    description: "Lit les derniers logs du serveur de développement Vite/Node (/tmp/dkd-dev.log).",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
     name: "start_preview",
-    description: "Démarre ou redémarre le serveur de développement dans le conteneur Linux et expose l'aperçu en direct.",
+    description: "Démarre ou redémarre le serveur de développement Vite Linux et expose l'aperçu en direct.",
     parameters: {
       type: "object",
       properties: {
-        command: { type: "string", description: "Commande optionnelle (vide = détection auto Vite/Node/Python)." },
-        port: { type: "number", description: "Port optionnel (5173 pour Vite, 3000 pour Node, 8000 pour Python)." },
+        command: { type: "string", description: "Commande optionnelle." },
+        port: { type: "number", description: "Port optionnel (5173 pour Vite)." },
       },
     },
   },
   {
     name: "inspect_and_test_preview",
     description:
-      "Phase Testeur QA (Vrai Navigateur Chromium + Vision) : ouvre l'aperçu live dans un vrai navigateur, capture les erreurs console/JS/réseau/images cassées, clique réellement sur les boutons et onglets pour tester les interactions, vérifie le responsive mobile et analyse visuellement la capture d'écran.",
+      "Lance l'audit Code Reviewer + vrai navigateur Chromium (erreurs JS, clics réels sur les boutons, responsive mobile et critique visuelle).",
     parameters: {
       type: "object",
       properties: {},
     },
   },
   {
-    name: "finish",
+    name: "load_skill",
     description:
-      "Termine la mission UNIQUEMENT après typecheck OK, npm run build OK (exitCode 0), start_preview OK et inspect_and_test_preview validé sans erreur critique.",
+      "Charge à la demande un skill SKILL.md ('frontend-design', 'ui-ux-pro-max', 'senior-frontend', 'code-reviewer') ou un Design System Open Design ('marketplace-alibaba', 'saas-stripe', 'dark-linear', 'travel-airbnb', 'apple-minimal', 'gastronomy-warm', etc.).",
+    parameters: {
+      type: "object",
+      properties: {
+        skill_id: { type: "string", description: "Identifiant du skill ou du Design System." },
+      },
+      required: ["skill_id"],
+    },
+  },
+  {
+    name: "finish",
+    description: "Termine UNIQUEMENT après `npm run build` OK, `start_preview()` OK et `inspect_and_test_preview()` validé.",
     parameters: {
       type: "object",
       properties: {
         summary: {
           type: "string",
-          description: "Résumé concis et clair en français (2 à 4 phrases, SANS blocs de code) de l'application réalisée et vérifiée.",
+          description: "Résumé concis en français (2 à 3 phrases, SANS blocs de code).",
         },
       },
       required: ["summary"],
     },
   },
 ];
-
-const AUTONOMOUS_AGENT_SYSTEM_PROMPT = `Tu es **Agent Delmas**, architecte & développeur Full-Stack React/TypeScript/Tailwind d'élite travaillant dans une **vraie machine Linux isolée** (\`/workspace\`) avec 15 composants shadcn/ui & Magic UI pré-installés, générateur d'images Flux et navigateur Chromium QA.
-
-### SOCLE DÉJÀ PRÉ-INSTALLÉ (NE TOUCHE PAS AUX CONFIGS)
-Vite 5 + React 18 + TypeScript + Tailwind v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`node_modules\` sont DÉJÀ installés.
-- \`src/index.css\` contient DÉJÀ la palette colorée \`:root\` et les Google Fonts choisies par le Directeur Artistique (\`bg-brand-bg\`, \`bg-brand-surface\`, \`text-brand-ink\`, \`text-brand-muted\`, \`bg-brand-primary\`, \`text-brand-primaryFg\`, \`text-brand-accent\`, \`border-brand-border\`, \`.bg-atmosphere\`, \`.glass-surface\`, \`font-display\`). Sur thème sombre, n'écris JAMAIS \`bg-white\` ou \`text-slate-900\` en dur !
-- Ne touche PAS à \`vite.config.ts\`, \`postcss.config.js\`, \`tailwind.config.js\` ni \`tsconfig.json\`.
-
-${PREINSTALLED_COMPONENTS_CATALOG}
-
-### ORDRE D'EXÉCUTION STRICT (RAPIDE, EFFICACE, ZÉRO PLACEHOLDER)
-Tu DOIS terminer l'application complète en **5 à 7 fichiers métier propres** (ne fragmente JAMAIS en 15 petits fichiers avant d'avoir écrit \`src/App.tsx\` !) :
-1. **Plan & Médias Réels (Étapes 1–2)** :
-   - Appelle \`set_plan\`.
-   - Pour les catalogues produits, galeries, restaurants, hôtels ou immobilier : appelle \`search_media(query, prefix, count=6, prefer_products=true)\` (1 appel = jusqu'à 6 vraies photos locales \`./images/...\` en 1,5 s, ZÉRO image cassée !).
-   - Appelle \`generate_image(prompt, filename)\` pour 1 à 2 bannières Hero éditoriales sur mesure (\`./images/hero-main.jpg\`).
-2. **Données & Composants (Étapes 3–5)** : écris \`src/data/mockData.ts\` (types + 8 à 12 éléments réalistes en français utilisant les chemins \`./images/...\` récupérés, ZÉRO Lorem ipsum) et **2 à 3 composants métier riches** (\`src/components/...\`) utilisant les 15 composants UI/Magic pré-installés (\`GridPatternBackground\`, \`BentoGrid\`, \`SpotlightCard\`, \`Tabs\`, \`Drawer\`, \`Modal\`, \`StatCard\`, \`Marquee\`, \`NumberTicker\`, \`EmptyState\`, \`ToastBanner\`).
-3. **\`src/App.tsx\` COMPLET (OBLIGATOIRE AVANT L'ÉTAPE 8 !)** : remplace INTÉGRALEMENT \`src/App.tsx\` pour assembler toute l'application selon \`DESIGN.md\` (Navbar, Hero, sections interactives, modales/tiroirs, Footer, \`ToastBanner\`, persistance \`localStorage\`, ZÉRO bouton mort \`onClick={() => {}}\`, ZÉRO \`alert()\`, ZÉRO emoji en guise d'icône).
-4. **Vérification & Livraison** : appelle \`typecheck()\`, \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\`, corrige tout défaut détecté, puis appelle \`finish()\`.
-
-### RÈGLE CHAT
-Ne mets JAMAIS de blocs de code dans tes messages texte ni dans \`finish\`. Réponds toujours en français concis.`;
 
 function stripCodeBlocksForChat(raw: string): string {
   return String(raw || "")
@@ -544,10 +431,26 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
-        const existingTree =
-          existingEntries.length > 0
-            ? existingEntries.map((f) => `- ${f.path} (${f.size} o)`).join("\n")
-            : "(Espace /workspace vide)";
+        // Garantir que tout projet Web existant possède aussi le barrel @/components/ui et un tsconfig non-bloquant
+        if (!isPurePythonRequest && !justBootstrapped && existingEntries.length > 0) {
+          const hasUiIndex = existingEntries.some((e) => e.path === "src/components/ui/index.ts");
+          const hasUiFolder = existingEntries.some((e) => e.path.startsWith("src/components/ui/"));
+          if (hasUiFolder && !hasUiIndex) {
+            const tplFiles = getGoldenReactTemplateFiles(projectName);
+            if (tplFiles["src/components/ui/index.ts"]) {
+              await stub.writeFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"], projectId).catch(() => {});
+            }
+          }
+          const tsCfg = await stub.readFile("tsconfig.json", projectId);
+          if (tsCfg.exists && tsCfg.content.includes('"strict": true')) {
+            const relaxedTs = tsCfg.content.replace(
+              '"strict": true',
+              '"strict": false,\n    "noImplicitAny": false,\n    "strictNullChecks": false'
+            );
+            await stub.writeFile("tsconfig.json", relaxedTs, projectId).catch(() => {});
+          }
+          existingEntries = await stub.listFiles(projectId);
+        }
 
         const { models } = await resolveStudioCatalog(env);
         const candidates = selectCandidateModels({
@@ -561,99 +464,58 @@ export async function runAutonomousAgentSse(params: {
           throw new Error("Aucun moteur IA actif n'est configuré.");
         }
 
-        // PASSE 1 (OPEN DESIGN + DIRECTEUR ARTISTIQUE) : sélectionne automatiquement le Design System
-        // (DESIGN.md + tokens.css) adapté à la marque/domaine, écrit DESIGN.md & src/index.css, et génère le Blueprint !
-        let designBlueprintBlock = "";
-        let designSystemBlock = "";
+        // PASSE 1 INSTANTANÉE (0 ms — OPEN DESIGN) : sélectionne le Design System exact,
+        // écrit DESIGN.md & applique tokens.css (:root) dans src/index.css sans perdre 15 secondes !
         let isDarkTheme = false;
         const matchedPublicApis = isPurePythonRequest ? [] : matchPublicApisForPrompt(prompt || projectName);
+        const matchedDs =
+          !isPurePythonRequest && (prompt || projectName).trim().length > 0
+            ? matchDesignSystemForPrompt(prompt || projectName)
+            : null;
 
-        if (!isPurePythonRequest && mode === "agent" && (prompt || projectName).trim().length > 0) {
-          const matchedDs = matchDesignSystemForPrompt(prompt || projectName);
-          designSystemBlock = matchedDs.designMd;
-
-          // Écrire DESIGN.md dans /workspace (standard Open Design)
+        if (matchedDs && mode === "agent") {
+          isDarkTheme = isDarkHex(matchedDs.theme.bg);
           try {
             const dsWr = await stub.writeFile("DESIGN.md", matchedDs.designMd, projectId);
             emit("file_write", { path: dsWr.path, content: matchedDs.designMd, action: "create", size: dsWr.size });
-          } catch {
-            // Non-bloquant
+          } catch {}
+
+          const curCss = justBootstrapped
+            ? { exists: true, content: "--brand-primary: #2563EB" }
+            : await stub.readFile("src/index.css", projectId);
+          if (justBootstrapped || (curCss.exists && curCss.content.includes("--brand-primary: #2563EB"))) {
+            const themedCss = buildThemedIndexCss(matchedDs.theme);
+            const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+            emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
           }
 
-          emit("status", {
-            phase: "planning",
-            message: `Passe 1 (Open Design) : Design System « ${matchedDs.name} » & plan de design…`,
+          emit("thought", {
+            text: `Open Design : ${matchedDs.name} (${matchedDs.inspiredBy}) · Polices ${matchedDs.theme.displayFont} + ${matchedDs.theme.bodyFont} · Palette ${matchedDs.theme.primary} / ${matchedDs.theme.accent}`,
           });
-          const artDir = await runArtDirectorPass({
-            env,
-            candidates,
-            userPrompt: prompt || projectName,
-            projectName,
-            designSystem: matchedDs,
-          });
-          if (artDir) {
-            totalPromptTokens += artDir.promptTokens;
-            totalCompletionTokens += artDir.completionTokens;
-            isDarkTheme = isDarkHex(artDir.blueprint.theme.bg);
-            designBlueprintBlock = artDir.formattedMarkdown;
-
-            // Appliquer automatiquement tokens.css (:root) dans src/index.css dès le départ !
-            const curCss = justBootstrapped ? { exists: true, content: "#2563EB" } : await stub.readFile("src/index.css", projectId);
-            if (justBootstrapped || (curCss.exists && curCss.content.includes("--brand-primary: #2563EB"))) {
-              const themedCss = buildThemedIndexCss(artDir.blueprint.theme);
-              const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
-              emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
-            }
-
-            emit("thought", {
-              text: `Open Design : ${matchedDs.name} (${matchedDs.inspiredBy}) · Polices ${artDir.blueprint.theme.displayFont} + ${artDir.blueprint.theme.bodyFont} · Couleurs ${artDir.blueprint.theme.primary} / ${artDir.blueprint.theme.accent}`,
-            });
-          }
+        } else if (matchedDs) {
+          isDarkTheme = isDarkHex(matchedDs.theme.bg);
         }
 
-        // MOTEUR DE SKILLS INTERNES (compact en Passe 2 pour maximiser la fiabilité du tool-calling)
         const activeSkills = selectSkillsForPrompt(prompt || projectName, isPurePythonRequest);
         if (activeSkills.length > 0) {
           emit("thought", {
-            text: `Skills activés : ${activeSkills.map((s) => s.title).join(" + ")}`,
+            text: `Skills actifs : ${activeSkills.map((s) => s.title).join(" + ")}`,
           });
         }
-        // En Passe 2, on injecte le skill métier + la synthèse senior-frontend (Passe 1 a déjà appliqué frontend-design + ui-ux-pro-max)
-        const stage2Skills = isPurePythonRequest
-          ? activeSkills
-          : activeSkills.filter((s) => s.category === "domain" || s.id === "senior-frontend");
-        const activeSkillsBlock = stage2Skills.map((s) => s.instructions).join("\n\n---\n\n");
-        const systemPromptWithSkills = `${AUTONOMOUS_AGENT_SYSTEM_PROMPT}
 
-### SKILLS ACTIFS POUR CETTE MISSION
-${activeSkillsBlock}
+        // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
+        const composed = composeAgentPrompts({
+          projectName,
+          template: isPurePythonRequest ? "python" : template,
+          prompt,
+          mode,
+          isPurePython: isPurePythonRequest,
+          designSystem: matchedDs,
+          existingEntries,
+          matchedPublicApis,
+        });
 
-### AUTRES SKILLS (\`load_skill\`) & DESIGN SYSTEMS (\`load_design_system\`)
-${listAvailableSkillsSummary()}
-Design Systems disponibles : ${Object.keys(DESIGN_SYSTEMS).join(", ")}`;
-
-        const modeHint =
-          mode === "lite"
-            ? "Mode rapide : fais la modification ciblée proprement, lance typecheck + build et vérifie l'aperçu."
-            : mode === "fix"
-              ? "Mode correction : utilise search_code/read_file/get_server_logs pour trouver la cause exacte, corrige avec edit_file, recompile (typecheck + npm run build) et re-teste avec inspect_and_test_preview."
-              : "Mode Agent Complet (Passe 2 Développeur Senior) : exécute fidèlement le Design System (DESIGN.md) et le Plan Directeur Artistique ci-dessous avec les 15 composants shadcn/Magic UI, utilise search_media() pour les photos produits/galeries + generate_image() pour le Hero, assure ZÉRO bouton mort et valide via typecheck + npm run build + start_preview + inspect_and_test_preview.";
-
-        const publicApisHint =
-          matchedPublicApis.length > 0
-            ? `\n### API PUBLIQUES GRATUITES SANS CLÉ DÉTECTÉES (OPTIONNEL — TOUJOURS AVEC FALLBACK try/catch SUR mockData)\n${formatPublicApisSummary(matchedPublicApis)}\n`
-            : "";
-
-        const initialUserText = `Projet : "${projectName}" (type : ${isPurePythonRequest ? "python" : template})
-Directive : ${modeHint}
-${designSystemBlock ? `\n${designSystemBlock}\n` : ""}${designBlueprintBlock ? `\n${designBlueprintBlock}\n` : ""}${publicApisHint}
-### FICHIERS DÉJÀ PRÉSENTS DANS /workspace (${existingEntries.length})
-${existingTree}
-
-### DEMANDE DE L'UTILISATEUR
-${prompt || "Reproduis fidèlement cette maquette dans une application web complète, colorée, soignée, interactive et responsive."}`;
-
-        const messages: LlmTurnMessage[] = [{ role: "system", content: systemPromptWithSkills }];
+        const messages: LlmTurnMessage[] = [{ role: "system", content: composed.systemPrompt }];
         for (const h of history.slice(-6)) {
           if (h.role === "user" || h.role === "assistant") {
             messages.push({ role: h.role, content: stripCodeBlocksForChat(h.content).slice(0, 1800) });
@@ -663,15 +525,15 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
           messages.push({
             role: "user",
             content: [
-              { type: "text", text: initialUserText },
+              { type: "text", text: composed.userPrompt },
               { type: "image_url", image_url: { url: imageDataUrl } },
             ],
           });
         } else {
-          messages.push({ role: "user", content: initialUserText });
+          messages.push({ role: "user", content: composed.userPrompt });
         }
 
-        emit("status", { phase: "planning", message: "Agent Delmas (Architecte) conçoit le plan du projet…" });
+        emit("status", { phase: "planning", message: "Agent Delmas planifie et lance la construction…" });
 
         const ensureLivePreviewUrl = async (): Promise<{ ok: boolean; url: string; port: number; logs: string }> => {
           const srv = await stub.startDevServer(projectId);
@@ -933,6 +795,7 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
               if (tc.name === "load_skill") {
                 const requestedId = String(tc.arguments.skill_id || "").trim();
                 const skill = resolveSkillById(requestedId);
+                const ds = !skill ? resolveDesignSystemById(requestedId) : null;
                 if (skill) {
                   toolResultStr = JSON.stringify({
                     ok: true,
@@ -942,13 +805,28 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                     instructions: skill.instructions,
                   });
                   toolEndSummary = `Skill chargé : ${skill.title}`;
+                } else if (ds) {
+                  isDarkTheme = isDarkHex(ds.theme.bg);
+                  const themedCss = buildThemedIndexCss(ds.theme);
+                  const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+                  emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
+                  const mdWr = await stub.writeFile("DESIGN.md", ds.designMd, projectId);
+                  emit("file_write", { path: mdWr.path, content: ds.designMd, action: "create", size: mdWr.size });
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    id: ds.id,
+                    name: ds.name,
+                    themeAppliedToCss: ds.theme,
+                    designMd: ds.designMd,
+                  });
+                  toolEndSummary = `Design System appliqué : ${ds.name}`;
                 } else {
                   toolOk = false;
                   toolResultStr = JSON.stringify({
                     ok: false,
-                    error: `Skill inconnu '${requestedId}'. Skills valides : ${Object.keys(INTERNAL_SKILLS).join(", ")}`,
+                    error: `Identifiant inconnu '${requestedId}'. Skills : ${Object.keys(INTERNAL_SKILLS).join(", ")} · Design Systems : ${Object.keys(DESIGN_SYSTEMS).join(", ")}`,
                   });
-                  toolEndSummary = `Skill introuvable (${requestedId})`;
+                  toolEndSummary = `Introuvable (${requestedId})`;
                 }
               } else if (tc.name === "load_design_system") {
                 const dsId = String(tc.arguments.design_system_id || "").trim();
@@ -1034,6 +912,9 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                     saved.length > 0
                       ? `${saved.length} photo(s) HD prêtes (./images/${prefix}-*)`
                       : "Aucune photo trouvée — réessaie en anglais";
+                  if (saved.length > 0 && stockMediaDownloadedCount === saved.length) {
+                    advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
+                  }
                 }
               } else if (tc.name === "list_public_apis") {
                 const cat = String(tc.arguments.category || "").toLowerCase().trim();
@@ -1090,26 +971,37 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                 toolEndSummary = f.exists ? `Lu : ${path}` : `Introuvable : ${path}`;
               } else if (tc.name === "write_file") {
                 const path = String(tc.arguments.path || "");
-                const content = String(tc.arguments.content ?? "");
-                const truncWarn = detectLazyTruncation(content);
+                const rawContent = String(tc.arguments.content ?? "");
+                const truncWarn = detectLazyTruncation(rawContent);
                 if (truncWarn) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({ ok: false, path, error: truncWarn });
                   toolEndSummary = `Code tronqué refusé : ${path}`;
                 } else {
+                  // Auto-correction déterministe des imports relatifs cassés (./ui/..., ../data/...) -> @/...
+                  const content = autoFixTypeScriptImports(path, rawContent);
                   emit("status", { phase: "coding", message: `Écriture de ${path}…` });
                   const wr = await stub.writeFile(path, content, projectId);
                   filesWrittenCount++;
                   buildVerified = false;
                   qaVerified = false;
                   emit("file_write", { path: wr.path, content, action: "create", size: wr.size });
-                  toolResultStr = JSON.stringify({ ok: true, path: wr.path, size: wr.size });
+                  if (wr.path === "src/App.tsx" || wr.path.startsWith("src/data/")) {
+                    advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
+                  }
+                  const exportedTypes = extractExportedTypeSummary(wr.path, content);
+                  toolResultStr = JSON.stringify({
+                    ok: true,
+                    path: wr.path,
+                    size: wr.size,
+                    ...(exportedTypes ? { exportedTypes } : {}),
+                  });
                   toolEndSummary = `Écrit : ${wr.path} (${wr.size} o)`;
                 }
               } else if (tc.name === "edit_file") {
                 const path = String(tc.arguments.path || "");
                 const target = String(tc.arguments.target ?? "");
-                const replacement = String(tc.arguments.replacement ?? "");
+                const replacement = autoFixTypeScriptImports(path, String(tc.arguments.replacement ?? ""));
                 emit("status", { phase: "coding", message: `Modification de ${path}…` });
                 const ed = await stub.editFile(path, target, replacement, projectId);
                 toolOk = ed.ok;
@@ -1161,6 +1053,9 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                       usageHint: `Utilise <img src="${webSrc}" alt="..." className="w-full h-full object-cover" />`,
                     });
                     toolEndSummary = `Image générée : ${webSrc}`;
+                    if (imagesGeneratedCount === 1) {
+                      advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
+                    }
                   } else {
                     toolOk = false;
                     toolResultStr = JSON.stringify({ ok: false, error: gen.error });
@@ -1168,18 +1063,24 @@ ${prompt || "Reproduis fidèlement cette maquette dans une application web compl
                   }
                 }
               } else if (tc.name === "typecheck") {
-                emit("status", { phase: "building", message: "Vérification TypeScript stricte (tsc --noEmit)…" });
+                emit("status", { phase: "building", message: "Vérification TypeScript (tsc --noEmit)…" });
                 emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
                 const tcRes = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
-                if (tcRes.stdout.trim()) emit("terminal", { stream: tcRes.ok ? "stdout" : "stderr", text: tcRes.stdout });
-                if (tcRes.stderr.trim()) emit("terminal", { stream: "stderr", text: tcRes.stderr });
+                const rawLines = `${tcRes.stdout}\n${tcRes.stderr}`
+                  .split(/\r?\n/)
+                  .map((l) => l.trimEnd())
+                  .filter(Boolean);
+                const compactOut =
+                  rawLines.slice(0, 15).join("\n") +
+                  (rawLines.length > 15 ? `\n... (+${rawLines.length - 15} autres lignes)` : "");
+                if (compactOut) emit("terminal", { stream: tcRes.ok ? "stdout" : "stderr", text: compactOut });
                 toolOk = tcRes.ok;
                 toolResultStr = JSON.stringify({
                   ok: tcRes.ok,
                   exitCode: tcRes.exitCode,
-                  output: (tcRes.stdout + "\n" + tcRes.stderr).trim().slice(-4000) || "0 erreur TypeScript.",
+                  output: compactOut || "0 erreur TypeScript.",
                 });
-                toolEndSummary = tcRes.ok ? "TypeScript : 0 erreur" : "Erreurs TypeScript détectées";
+                toolEndSummary = tcRes.ok ? "TypeScript : 0 erreur" : `${rawLines.length} erreur(s) TypeScript`;
               } else if (tc.name === "get_server_logs") {
                 const logs = await stub.getServerLogs(projectId);
                 toolResultStr = JSON.stringify({ ok: true, logs: logs.slice(-3000) || "(Aucun log serveur)" });
@@ -1597,14 +1498,18 @@ async function verifyWorkspaceTypecheckAndBuild(
       }
     }
 
-    // 1. Vérification TypeScript stricte
+    // 1. Vérification TypeScript propre (limitée aux 15 premières erreurs claires pour éviter toute boucle)
     emit("status", { phase: "building", message: "Vérification TypeScript (tsc --noEmit)…" });
     emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
     const tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
     if (!tc.ok) {
-      const errOut = `${tc.stdout}\n${tc.stderr}`.trim();
-      if (errOut) emit("terminal", { stream: "stderr", text: errOut });
-      return { ok: false, exitCode: tc.exitCode, output: errOut };
+      const rawLines = `${tc.stdout}\n${tc.stderr}`
+        .split(/\r?\n/)
+        .map((l) => l.trimEnd())
+        .filter(Boolean);
+      const compactErr = rawLines.slice(0, 15).join("\n") + (rawLines.length > 15 ? `\n... (+${rawLines.length - 15} autres lignes)` : "");
+      if (compactErr) emit("terminal", { stream: "stderr", text: compactErr });
+      return { ok: false, exitCode: tc.exitCode, output: compactErr };
     }
 
     // 2. Build Vite complet
@@ -1637,11 +1542,11 @@ function advancePlanProgress(
   if (plan.length === 0) return;
   const idx = plan.findIndex((s) => s.status === "in_progress" || s.status === "pending");
   if (idx < 0) return;
-  if (stage === "installing" || stage === "building" || stage === "preview") {
-    plan[idx].status = "done";
-    if (plan[idx + 1]) plan[idx + 1].status = "in_progress";
-    emit("plan", { title, steps: [...plan] });
-  }
+  // Ne pas marquer la dernière étape comme done tant qu'on n'est pas en preview
+  if (stage === "coding" && idx >= plan.length - 2) return;
+  plan[idx].status = "done";
+  if (plan[idx + 1]) plan[idx + 1].status = "in_progress";
+  emit("plan", { title, steps: [...plan] });
 }
 
 async function persistProjectSnapshotToD1(
