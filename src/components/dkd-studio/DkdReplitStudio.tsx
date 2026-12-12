@@ -66,6 +66,15 @@ import {
 } from './sandboxClient';
 import { getTemplateById } from './templates';
 import { bundleProjectToHtml } from './previewBundler';
+import {
+  clearLocalProjectBackup,
+  filterValidStudioFiles,
+  isSnapshotSafeForRollback,
+  loadLocalProjectBackup,
+  mergeSyncedFiles,
+  saveLocalProjectBackup,
+  shouldSkipDestructiveSave,
+} from './fileSyncGuard';
 import { stopPythonExecution } from './pythonRunner';
 import { executeStudioTerminalCommand } from './terminalExecutor';
 import { StudioHomeScreen } from './StudioHomeScreen';
@@ -216,6 +225,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const isHydratingRef = useRef<boolean>(false);
+  const highestFilesCountRef = useRef<Record<string, number>>({});
 
   const notify = useCallback((type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
@@ -356,7 +366,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }
 
         if (files && Object.keys(files).length > 0) {
-          setProject((prev) => (prev && prev.id === targetProjectId ? { ...prev, files } : prev));
+          setProject((prev) => {
+            if (!prev || prev.id !== targetProjectId) return prev;
+            const safeFiles = mergeSyncedFiles(prev.files, files);
+            saveLocalProjectBackup(targetProjectId, safeFiles);
+            return { ...prev, files: safeFiles };
+          });
         }
 
         if (job.previewUrl) {
@@ -406,17 +421,28 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         // Recharger le projet complet depuis D1 (qui contient déjà fichiers + réponse finale enregistrée par le serveur !)
         const refreshed = await getStudioProject(targetProjectId).catch(() => null);
         if (!isMountedRef.current) return;
+        const localBackup = loadLocalProjectBackup(targetProjectId);
+        const mergedServerFiles = mergeSyncedFiles(
+          mergeSyncedFiles(localBackup, refreshed?.files),
+          files
+        );
         const effectiveFiles =
-          files && Object.keys(files).length > 0
-            ? files
-            : refreshed?.files && Object.keys(refreshed.files).length > 0
-              ? refreshed.files
-              : hydrateIfIdleFiles || null;
+          Object.keys(mergedServerFiles).length > 0
+            ? mergedServerFiles
+            : hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0
+              ? hydrateIfIdleFiles
+              : null;
         if (refreshed) {
-          setProject((prev) => ({
-            ...refreshed,
-            files: effectiveFiles || prev?.files || {},
-          }));
+          setProject((prev) => {
+            const finalFiles = mergeSyncedFiles(prev?.files, effectiveFiles);
+            if (Object.keys(finalFiles).length > 0) {
+              saveLocalProjectBackup(targetProjectId, finalFiles);
+            }
+            return {
+              ...refreshed,
+              files: finalFiles,
+            };
+          });
           if (job.previewUrl) {
             setLivePreviewUrl(job.previewUrl);
             setLivePreviewPort(job.previewPort || 5173);
@@ -471,8 +497,23 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       }
     ) => {
       isHydratingRef.current = true;
-      setProject(proj);
-      const keys = Object.keys(proj.files || {});
+      // Récupération automatique depuis la sauvegarde locale si D1 a renvoyé 0 fichier
+      const localBackup = loadLocalProjectBackup(proj.id);
+      const recoveredFiles = mergeSyncedFiles(localBackup, proj.files);
+      const safeProj: StudioProjectFull =
+        Object.keys(recoveredFiles).length > 0
+          ? { ...proj, files: recoveredFiles }
+          : proj;
+      const recoveredCount = Object.keys(safeProj.files || {}).length;
+      if (recoveredCount > 0) {
+        highestFilesCountRef.current[safeProj.id] = Math.max(
+          highestFilesCountRef.current[safeProj.id] || 0,
+          recoveredCount
+        );
+        saveLocalProjectBackup(safeProj.id, safeProj.files);
+      }
+      setProject(safeProj);
+      const keys = Object.keys(safeProj.files || {});
       const preferred =
         (opts?.preserveFile && keys.includes(opts.preserveFile) ? opts.preserveFile : '') ||
         keys.find((k) => k === 'src/App.tsx') ||
@@ -601,6 +642,17 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   }, [openProjectIntoWorkspace]);
 
   const persistProjectNow = useCallback(async (target: StudioProjectFull) => {
+    const cleanFiles = filterValidStudioFiles(target.files);
+    const highestKnown = highestFilesCountRef.current[target.id] || 0;
+    // Garde-fou anti-écrasement : ne JAMAIS écraser un projet qui contenait déjà des fichiers avec `{}` !
+    if (shouldSkipDestructiveSave(highestKnown, cleanFiles)) {
+      return;
+    }
+    const cleanCount = Object.keys(cleanFiles).length;
+    if (cleanCount > 0) {
+      highestFilesCountRef.current[target.id] = Math.max(highestKnown, cleanCount);
+      saveLocalProjectBackup(target.id, cleanFiles);
+    }
     setSyncState('saving');
     try {
       const res = await saveStudioProject({
@@ -608,7 +660,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         name: target.name,
         description: target.description,
         template: target.template,
-        files: target.files,
+        files: cleanFiles,
         chatHistory: target.chatHistory,
         plannerHtml: target.plannerHtml,
       });
@@ -687,6 +739,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       if (!window.confirm('Supprimer définitivement cette application et son site publié éventuel ?')) return;
       try {
         await deleteStudioProject(projectId);
+        clearLocalProjectBackup(projectId);
+        delete highestFilesCountRef.current[projectId];
         setProjectsList((prev) => prev.filter((p) => p.id !== projectId));
         setActiveJobs((prev) => prev.filter((j) => j.projectId !== projectId));
         if (project?.id === projectId) {
@@ -737,11 +791,18 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           pushConsole('error', `Commande terminée avec le code ${res.exitCode}`, 'linux');
         }
 
-        // Resynchroniser l'arborescence si la commande a pu créer/modifier des fichiers
+        // Resynchroniser l'arborescence si la commande a pu créer/modifier des fichiers (fusion non-destructive)
         if (/\b(npm|touch|rm|mv|cp|mkdir|git|python|vite)\b/i.test(trimmed)) {
           const updated = await fetchSandboxFiles(project.id).catch(() => null);
           if (updated && Object.keys(updated).length > 0) {
-            setProject((prev) => (prev ? { ...prev, files: updated } : prev));
+            setProject((prev) => {
+              if (!prev) return prev;
+              const nextFiles = mergeSyncedFiles(prev.files, updated, {
+                allowExactReplace: /\brm\b/.test(trimmed),
+              });
+              saveLocalProjectBackup(prev.id, nextFiles);
+              return { ...prev, files: nextFiles };
+            });
           }
         }
       } catch {
@@ -952,13 +1013,22 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   if (!prev) return prev;
                   const next = { ...prev.files };
                   delete next[ev.path];
+                  saveLocalProjectBackup(prev.id, next);
                   return { ...prev, files: next };
                 });
               } else {
                 recordedOps.push({ action: 'write', path: ev.path });
-                setProject((prev) =>
-                  prev ? { ...prev, files: { ...prev.files, [ev.path]: ev.content } } : prev
-                );
+                setProject((prev) => {
+                  if (!prev) return prev;
+                  const next = { ...prev.files, [ev.path]: ev.content };
+                  const nextCount = Object.keys(next).length;
+                  highestFilesCountRef.current[prev.id] = Math.max(
+                    highestFilesCountRef.current[prev.id] || 0,
+                    nextCount
+                  );
+                  saveLocalProjectBackup(prev.id, next);
+                  return { ...prev, files: next };
+                });
                 // Ouvrir en direct le fichier en cours d'écriture dans l'onglet Code (effet Replit)
                 setActiveFile(ev.path);
                 setOpenTabs((prev) => (prev.includes(ev.path) ? prev : [...prev.slice(-7), ev.path]));
@@ -1002,6 +1072,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 (op, i, arr) => arr.findIndex((x) => x.path === op.path && x.action === op.action) === i
               );
 
+              const explicitDeletes = recordedOps
+                .filter((op) => op.action === 'delete')
+                .map((op) => op.path);
+
               const assistantMsg: StudioChatMessage = {
                 id: `a_${Date.now()}`,
                 role: 'assistant',
@@ -1016,14 +1090,30 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 qaReport: ev.qaReport || null,
                 stepsExecuted: ev.stepsExecuted,
                 creditsSpent: ev.credits?.spent,
-                snapshotBefore: uniqueOps.length > 0 ? snapshotBefore : undefined,
+                // Ne JAMAIS proposer "Restaurer avant" vers un snapshot vide (0 fichier) qui effacerait tout le projet !
+                snapshotBefore:
+                  uniqueOps.length > 0 && isSnapshotSafeForRollback(snapshotBefore)
+                    ? snapshotBefore
+                    : undefined,
               };
 
               setProject((prev) => {
                 const base = prev || targetProj;
+                // FUSION ANTI-PERTE : ne JAMAIS remplacer 28 fichiers par 2 ou 0 fichier si le conteneur a redémarré !
+                const safeFiles = mergeSyncedFiles(base.files, ev.files, {
+                  deletedPaths: explicitDeletes,
+                });
+                const safeCount = Object.keys(safeFiles).length;
+                if (safeCount > 0) {
+                  highestFilesCountRef.current[base.id] = Math.max(
+                    highestFilesCountRef.current[base.id] || 0,
+                    safeCount
+                  );
+                  saveLocalProjectBackup(base.id, safeFiles);
+                }
                 return {
                   ...base,
-                  files: ev.files && Object.keys(ev.files).length > 0 ? ev.files : base.files,
+                  files: safeFiles,
                   sizeBytes: ev.sizeBytes || base.sizeBytes,
                   chatHistory: [...base.chatHistory, assistantMsg],
                 };
@@ -1108,8 +1198,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       const name = makeProjectNameFromPrompt(params.prompt, params.templateHint);
       const fresh = createProjectRecord(name, params.templateHint, true);
       openProjectIntoWorkspace(fresh, false);
-      // Sauvegarde non-bloquante immédiate pour garantir la reprise même en cas de rechargement instantané
-      persistProjectNow(fresh).catch(() => {});
+      // Attendre l'enregistrement initial AVANT de lancer l'agent pour éviter toute condition de course `{}` dans D1
+      await persistProjectNow(fresh).catch(() => {});
       await invokeAgentOnProject(fresh, {
         prompt: params.prompt,
         mode: params.mode,
@@ -1807,8 +1897,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 }}
                 onOpenTerminal={() => setDesktopRightPanel('terminal')}
                 onRollbackSnapshot={(snapshot) => {
-                  setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
-                  hydrateSandboxProject(project.id, snapshot).catch(() => {});
+                  if (!isSnapshotSafeForRollback(snapshot)) {
+                    notify('error', 'Impossible de restaurer un état vide.');
+                    return;
+                  }
+                  const restored = filterValidStudioFiles(snapshot);
+                  setProject((prev) => (prev ? { ...prev, files: restored } : prev));
+                  const restoredKeys = Object.keys(restored);
+                  setOpenTabs((prev) => {
+                    const valid = prev.filter((t) => restoredKeys.includes(t));
+                    return valid.length > 0 ? valid : restoredKeys.slice(0, 1);
+                  });
+                  setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
+                  saveLocalProjectBackup(project.id, restored);
+                  hydrateSandboxProject(project.id, restored).catch(() => {});
                   setPreviewNonce((n) => n + 1);
                   notify('success', 'Fichiers restaurés.');
                 }}
@@ -1903,8 +2005,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 }}
                 onOpenTerminal={() => setMobileOverlayPanel('terminal')}
                 onRollbackSnapshot={(snapshot) => {
-                  setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
-                  hydrateSandboxProject(project.id, snapshot).catch(() => {});
+                  if (!isSnapshotSafeForRollback(snapshot)) {
+                    notify('error', 'Impossible de restaurer un état vide.');
+                    return;
+                  }
+                  const restored = filterValidStudioFiles(snapshot);
+                  setProject((prev) => (prev ? { ...prev, files: restored } : prev));
+                  const restoredKeys = Object.keys(restored);
+                  setOpenTabs((prev) => {
+                    const valid = prev.filter((t) => restoredKeys.includes(t));
+                    return valid.length > 0 ? valid : restoredKeys.slice(0, 1);
+                  });
+                  setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
+                  saveLocalProjectBackup(project.id, restored);
+                  hydrateSandboxProject(project.id, restored).catch(() => {});
                   setPreviewNonce((n) => n + 1);
                   notify('success', 'Fichiers restaurés.');
                 }}

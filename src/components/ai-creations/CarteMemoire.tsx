@@ -106,13 +106,14 @@ function normalizeCards(input: any): Flashcard[] {
       if (!front && !backText) return null;
 
       return {
-        id: c.id || `fc_${i + 1}`,
+        id: String(c.id || `fc_${i + 1}`),
         front: front || `Notion ${i + 1}`,
         back: backText,
         tag: String(c.tag || c.theme || c.category || 'Mémorisation').trim() || 'Mémorisation',
+        hint: c.hint ? String(c.hint) : undefined,
         definition,
         examples
-      };
+      } as Flashcard;
     })
     .filter((item): item is Flashcard => Boolean(item));
 }

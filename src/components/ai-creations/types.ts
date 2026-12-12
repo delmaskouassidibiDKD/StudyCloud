@@ -41,6 +41,7 @@ export interface Flashcard {
   front: string;
   back: string;
   tag: string;
+  hint?: string;
   definition?: string;
   examples?: string[];
 }

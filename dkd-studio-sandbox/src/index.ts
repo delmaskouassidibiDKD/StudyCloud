@@ -314,20 +314,27 @@ export default {
           }
         } catch {}
 
-        // Retourner les fichiers live si demandés ou si la tâche est terminée
+        // Retourner les fichiers live fusionnés avec D1 (jamais de snapshot tronqué !)
         let files: Record<string, string> | undefined;
         const wantFiles = url.searchParams.get("includeFiles") === "1" || job.status === "done";
         if (wantFiles) {
+          let dbFiles: Record<string, string> = {};
+          if (ownership.row?.files_json) {
+            try {
+              const parsed = JSON.parse(ownership.row.files_json);
+              if (parsed && typeof parsed === "object") dbFiles = parsed;
+            } catch {}
+          }
+          let snapFiles: Record<string, string> = {};
           try {
             const snap = await stub.exportSnapshot(projectId);
-            if (snap && Object.keys(snap.files).length > 0) {
-              files = snap.files;
+            if (snap && snap.files && typeof snap.files === "object") {
+              snapFiles = snap.files;
             }
           } catch {}
-          if (!files && ownership.row?.files_json) {
-            try {
-              files = JSON.parse(ownership.row.files_json);
-            } catch {}
+          const merged: Record<string, string> = { ...dbFiles, ...snapFiles };
+          if (Object.keys(merged).length > 0) {
+            files = merged;
           }
         }
 

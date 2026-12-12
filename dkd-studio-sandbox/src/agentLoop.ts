@@ -7,6 +7,7 @@ import {
   selectCandidateModels,
 } from "./llmProvider";
 import {
+  getUserCreditsSnapshot,
   refundCreditReservation,
   reserveCreditsAtomically,
   settleCreditReservation,
@@ -531,6 +532,28 @@ export async function runAutonomousAgentSse(params: {
       let currentPlanTitle = projectName;
       let finalSummary = "";
       let lastQaReport: BrowserQaReport | null = null;
+      // Miroir en mémoire de tous les fichiers créés/modifiés pendant ce run (filet de sécurité absolu anti-perte)
+      const authoritativeFiles: Record<string, string> = {};
+      const explicitlyDeletedPaths = new Set<string>();
+      if (initialFiles && typeof initialFiles === "object") {
+        for (const [k, v] of Object.entries(initialFiles)) {
+          if (k && k !== "package-lock.json" && k !== "yarn.lock" && k !== "pnpm-lock.yaml") {
+            authoritativeFiles[k] = String(v ?? "");
+          }
+        }
+      }
+      const recordWrittenFile = (path: string, content: string) => {
+        const clean = String(path || "").replace(/^\/+/, "").trim();
+        if (!clean || clean === "package-lock.json" || clean === "yarn.lock" || clean === "pnpm-lock.yaml") return;
+        explicitlyDeletedPaths.delete(clean);
+        authoritativeFiles[clean] = content;
+      };
+      const recordDeletedFile = (path: string) => {
+        const clean = String(path || "").replace(/^\/+/, "").trim();
+        if (!clean) return;
+        delete authoritativeFiles[clean];
+        explicitlyDeletedPaths.add(clean);
+      };
 
       try {
         emit("status", { phase: "booting", message: "Démarrage de la machine Linux isolée…" });
@@ -561,6 +584,7 @@ export async function runAutonomousAgentSse(params: {
           if (boot.bootstrapped) {
             justBootstrapped = true;
             for (const [fPath, fContent] of Object.entries(boot.files)) {
+              recordWrittenFile(fPath, fContent);
               emit("file_write", { path: fPath, content: fContent, action: "create", size: fContent.length });
             }
             if (boot.installLog) {
@@ -628,6 +652,7 @@ export async function runAutonomousAgentSse(params: {
           isDarkTheme = isDarkHex(matchedDs.theme.bg);
           try {
             const dsWr = await stub.writeFile("DESIGN.md", matchedDs.designMd, projectId);
+            recordWrittenFile(dsWr.path, matchedDs.designMd);
             emit("file_write", { path: dsWr.path, content: matchedDs.designMd, action: "create", size: dsWr.size });
           } catch {}
 
@@ -637,6 +662,7 @@ export async function runAutonomousAgentSse(params: {
           if (justBootstrapped || (curCss.exists && curCss.content.includes("--brand-primary: #2563EB"))) {
             const themedCss = buildThemedIndexCss(matchedDs.theme);
             const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+            recordWrittenFile(cssWr.path, themedCss);
             emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
           }
 
@@ -989,8 +1015,10 @@ export async function runAutonomousAgentSse(params: {
                   isDarkTheme = isDarkHex(ds.theme.bg);
                   const themedCss = buildThemedIndexCss(ds.theme);
                   const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+                  recordWrittenFile(cssWr.path, themedCss);
                   emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
                   const mdWr = await stub.writeFile("DESIGN.md", ds.designMd, projectId);
+                  recordWrittenFile(mdWr.path, ds.designMd);
                   emit("file_write", { path: mdWr.path, content: ds.designMd, action: "create", size: mdWr.size });
                   toolResultStr = JSON.stringify({
                     ok: true,
@@ -1015,8 +1043,10 @@ export async function runAutonomousAgentSse(params: {
                   isDarkTheme = isDarkHex(ds.theme.bg);
                   const themedCss = buildThemedIndexCss(ds.theme);
                   const cssWr = await stub.writeFile("src/index.css", themedCss, projectId);
+                  recordWrittenFile(cssWr.path, themedCss);
                   emit("file_write", { path: cssWr.path, content: themedCss, action: "edit", size: cssWr.size });
                   const mdWr = await stub.writeFile("DESIGN.md", ds.designMd, projectId);
+                  recordWrittenFile(mdWr.path, ds.designMd);
                   emit("file_write", { path: mdWr.path, content: ds.designMd, action: "create", size: mdWr.size });
                   toolResultStr = JSON.stringify({
                     ok: true,
@@ -1180,6 +1210,7 @@ export async function runAutonomousAgentSse(params: {
                   filesWrittenCount++;
                   buildVerified = false;
                   qaVerified = false;
+                  recordWrittenFile(wr.path, content);
                   emit("file_write", { path: wr.path, content, action: "create", size: wr.size });
                   if (wr.path === "src/App.tsx" || wr.path.startsWith("src/data/")) {
                     advancePlanProgress(currentPlan, "coding", emit, currentPlanTitle);
@@ -1204,6 +1235,7 @@ export async function runAutonomousAgentSse(params: {
                   filesWrittenCount++;
                   buildVerified = false;
                   qaVerified = false;
+                  recordWrittenFile(ed.path, ed.content);
                   emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
                   toolResultStr = JSON.stringify({ ok: true, path: ed.path });
                   toolEndSummary = `Modifié : ${ed.path}`;
@@ -1217,6 +1249,7 @@ export async function runAutonomousAgentSse(params: {
               } else if (tc.name === "delete_file") {
                 const path = String(tc.arguments.path || "");
                 await stub.deleteFile(path, projectId);
+                recordDeletedFile(path);
                 emit("file_write", { path, content: "", action: "delete" });
                 toolResultStr = JSON.stringify({ ok: true, path });
                 toolEndSummary = `Supprimé : ${path}`;
@@ -1544,6 +1577,7 @@ export async function runAutonomousAgentSse(params: {
                     filesWrittenCount++;
                     buildVerified = false;
                     qaVerified = false;
+                    recordWrittenFile(wr.path, c);
                     emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
                   }
                 }
@@ -1622,6 +1656,7 @@ export async function runAutonomousAgentSse(params: {
               );
               if (ed.ok) {
                 patched = true;
+                recordWrittenFile(ed.path, ed.content);
                 emit("file_write", { path: ed.path, content: ed.content, action: "edit" });
               }
             } else if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
@@ -1630,6 +1665,7 @@ export async function runAutonomousAgentSse(params: {
               if (!detectLazyTruncation(c)) {
                 const wr = await stub.writeFile(p, c, projectId);
                 patched = true;
+                recordWrittenFile(wr.path, c);
                 emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
               }
             }
@@ -1643,7 +1679,28 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
-        const snapshot = await stub.exportSnapshot(projectId);
+        const rawSnapshot = await stub.exportSnapshot(projectId).catch(() => ({ files: {}, totalBytes: 0 }));
+        // FUSION ANTI-PERTE ABSOLUE : combiner le miroir en mémoire de tous les fichiers écrits
+        // avec le snapshot du conteneur (pour ne JAMAIS perdre 26 fichiers si le conteneur a redémarré).
+        const mergedFinalFiles: Record<string, string> = {};
+        for (const [k, v] of Object.entries(authoritativeFiles)) {
+          if (!explicitlyDeletedPaths.has(k)) {
+            mergedFinalFiles[k] = v;
+          }
+        }
+        for (const [k, v] of Object.entries(rawSnapshot.files || {})) {
+          if (!explicitlyDeletedPaths.has(k) && k !== "package-lock.json" && k !== "yarn.lock" && k !== "pnpm-lock.yaml") {
+            mergedFinalFiles[k] = String(v ?? "");
+          }
+        }
+        let finalTotalBytes = 0;
+        const sizeEnc = new TextEncoder();
+        for (const v of Object.values(mergedFinalFiles)) {
+          finalTotalBytes += sizeEnc.encode(v).byteLength;
+        }
+        const snapshot = { files: mergedFinalFiles, totalBytes: finalTotalBytes };
+
+        const finalFilesCount = Object.keys(snapshot.files).length;
         const stillPlaceholder =
           !cancelledByUser && !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
         const finalQa = lastQaReport as BrowserQaReport | null;
@@ -1665,17 +1722,45 @@ export async function runAutonomousAgentSse(params: {
           emit("plan", { title: currentPlanTitle, steps: currentPlan });
         }
 
-        const totalTokens = Math.max(200, totalPromptTokens + totalCompletionTokens);
-        const computedCredits = Math.max(0.02, Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100);
-        const settled = await settleCreditReservation({
-          db: env.DB,
-          reservation,
-          actualCredits: computedCredits,
-          totalTokens,
-          promptTokens: totalPromptTokens,
-          completionTokens: totalCompletionTokens,
-          modelLabel: modelId === "agent-delmas" ? `agent-delmas:${lastModelUsed}` : lastModelUsed,
-        });
+        // PROTECTION CRÉDITS : si aucun fichier n'a survécu / été produit, rembourser intégralement la réservation !
+        let creditsPayload: {
+          spent: number;
+          remaining: number;
+          giftRemaining: number;
+          purchasedRemaining: number;
+        };
+        if (finalFilesCount === 0 && !cancelledByUser) {
+          await refundCreditReservation({
+            db: env.DB,
+            reservation,
+            reason: "empty_workspace_protection",
+          }).catch(() => {});
+          const refreshedSnap = await getUserCreditsSnapshot(env.DB, userId).catch(() => null);
+          creditsPayload = {
+            spent: 0,
+            remaining: refreshedSnap?.balance ?? (reservation.heldFromGift + reservation.heldFromPurchased),
+            giftRemaining: refreshedSnap?.giftRemaining ?? reservation.heldFromGift,
+            purchasedRemaining: refreshedSnap?.purchasedRemaining ?? reservation.heldFromPurchased,
+          };
+        } else {
+          const totalTokens = Math.max(200, totalPromptTokens + totalCompletionTokens);
+          const computedCredits = Math.max(0.02, Math.round((totalTokens / Math.max(100, lastTokensPerCredit)) * 100) / 100);
+          const settled = await settleCreditReservation({
+            db: env.DB,
+            reservation,
+            actualCredits: computedCredits,
+            totalTokens,
+            promptTokens: totalPromptTokens,
+            completionTokens: totalCompletionTokens,
+            modelLabel: modelId === "agent-delmas" ? `agent-delmas:${lastModelUsed}` : lastModelUsed,
+          });
+          creditsPayload = {
+            spent: settled.actualCredits,
+            remaining: settled.remainingCredits,
+            giftRemaining: settled.giftRemaining,
+            purchasedRemaining: settled.purchasedRemaining,
+          };
+        }
 
         // Ne jamais afficher une capture d'écran cassée ou une carte QA en erreur dans le chat
         const qaPayload =
@@ -1690,19 +1775,25 @@ export async function runAutonomousAgentSse(params: {
                 screenshotDataUrl: finalQa.screenshotDataUrl,
               }
             : null;
+        // Version légère pour D1 (sans capture PNG base64 de 300Ko qui déclenche SQLITE_TOOBIG > 1Mo !)
+        const qaPayloadForD1 = qaPayload
+          ? {
+              ok: qaPayload.ok,
+              consoleErrorsCount: qaPayload.consoleErrorsCount,
+              buttonsTested: qaPayload.buttonsTested,
+              buttonsReacted: qaPayload.buttonsReacted,
+              visualScore: qaPayload.visualScore,
+              visualCritique: qaPayload.visualCritique,
+            }
+          : null;
 
         const finalSummaryText = cancelledByUser
           ? "Création interrompue à votre demande. Les fichiers déjà créés ont été sauvegardés."
-          : stillPlaceholder
-            ? "Certains fichiers ont été préparés ; relancez une courte instruction pour finaliser l'assemblage."
-            : finalSummary || "Application construite, compilée et vérifiée.";
-
-        const creditsPayload = {
-          spent: settled.actualCredits,
-          remaining: settled.remainingCredits,
-          giftRemaining: settled.giftRemaining,
-          purchasedRemaining: settled.purchasedRemaining,
-        };
+          : finalFilesCount === 0
+            ? "Aucun fichier n'a pu être généré. Vos crédits ont été automatiquement remboursés."
+            : stillPlaceholder
+              ? "Certains fichiers ont été préparés ; relancez une courte instruction pour finaliser l'assemblage."
+              : finalSummary || "Application construite, compilée et vérifiée.";
 
         // Persister définitivement les fichiers ET la réponse finale dans D1 (même si l'utilisateur a fermé l'écran !)
         await persistProjectSnapshotToD1(env.DB, {
@@ -1712,6 +1803,7 @@ export async function runAutonomousAgentSse(params: {
           template: isPurePythonRequest ? "python" : template,
           files: snapshot.files,
           sizeBytes: snapshot.totalBytes,
+          deletedPaths: Array.from(explicitlyDeletedPaths),
           appendChatMessages: [
             {
               id: `a_${jobId}`,
@@ -1723,9 +1815,9 @@ export async function runAutonomousAgentSse(params: {
               planTitle: currentPlanTitle,
               planSteps: currentPlan,
               activities: jobActivities.slice(-40),
-              qaReport: qaPayload,
+              qaReport: qaPayloadForD1,
               stepsExecuted,
-              creditsSpent: settled.actualCredits,
+              creditsSpent: creditsPayload.spent,
             },
           ],
         });
@@ -1743,11 +1835,11 @@ export async function runAutonomousAgentSse(params: {
           activities: jobActivities,
           terminalLines: jobTerminalLines,
           lastThought: jobLastThought,
-          qaReport: qaPayload,
+          qaReport: qaPayloadForD1,
           summary: finalSummaryText,
           previewUrl: canExposePreview ? previewUrl : null,
           previewPort: canExposePreview ? previewPort : null,
-          filesCount: Object.keys(snapshot.files).length,
+          filesCount: finalFilesCount,
           sizeBytes: snapshot.totalBytes,
           stepsExecuted,
           modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
@@ -1764,7 +1856,7 @@ export async function runAutonomousAgentSse(params: {
         });
         emit("done", {
           summary: finalSummaryText,
-          filesCount: Object.keys(snapshot.files).length,
+          filesCount: finalFilesCount,
           sizeBytes: snapshot.totalBytes,
           stepsExecuted,
           modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
@@ -1970,20 +2062,81 @@ async function persistProjectSnapshotToD1(
     template: string;
     files: Record<string, string>;
     sizeBytes: number;
+    deletedPaths?: string[];
     appendChatMessages?: any[];
   }
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
-    const hasFiles = params.files && Object.keys(params.files).length > 0;
-    const filesJson = JSON.stringify(params.files || {});
-    const sizeBytes = Math.max(params.sizeBytes, new TextEncoder().encode(filesJson).byteLength);
+    const enc = new TextEncoder();
+    const deletedSet = new Set(params.deletedPaths || []);
 
     const existing: any = await db
       .prepare("SELECT id, files_json, chat_history_json FROM dkd_studio_projects WHERE id = ? AND user_id = ? LIMIT 1")
       .bind(params.projectId, params.userId)
       .first()
       .catch(() => null);
+
+    // Fusion non-destructive avec les fichiers D1 existants pour éviter toute perte si le conteneur a redémarré
+    let existingFiles: Record<string, string> = {};
+    if (existing?.files_json) {
+      try {
+        const parsed = JSON.parse(existing.files_json);
+        if (parsed && typeof parsed === "object") existingFiles = parsed;
+      } catch {}
+    }
+
+    const incomingFiles: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params.files || {})) {
+      if (!k || k === "package-lock.json" || k === "yarn.lock" || k === "pnpm-lock.yaml") continue;
+      incomingFiles[k] = String(v ?? "");
+    }
+
+    const mergedFiles: Record<string, string> = {};
+    for (const [k, v] of Object.entries(existingFiles)) {
+      if (!deletedSet.has(k) && k !== "package-lock.json" && k !== "yarn.lock" && k !== "pnpm-lock.yaml") {
+        mergedFiles[k] = v;
+      }
+    }
+    for (const [k, v] of Object.entries(incomingFiles)) {
+      if (!deletedSet.has(k)) {
+        mergedFiles[k] = v;
+      }
+    }
+
+    // Limite stricte Cloudflare D1 (1 Mo max par ligne SQLite) :
+    // garantir que `files_json` + `chat_history_json` restent sous 820 Ko pour ne JAMAIS échouer silencieusement !
+    const MAX_D1_FILES_BYTES = 760_000;
+    let filesToSave: Record<string, string> = mergedFiles;
+    let filesJson = JSON.stringify(filesToSave);
+    if (enc.encode(filesJson).byteLength > MAX_D1_FILES_BYTES) {
+      const trimmed: Record<string, string> = {};
+      // Trier : garder en priorité package.json, index.html, src/* puis les plus petits fichiers
+      const ranked = Object.entries(mergedFiles).sort((a, b) => {
+        const prio = (p: string) =>
+          p === "package.json" || p === "index.html" || p === "src/App.tsx" || p === "src/main.tsx" || p === "src/index.css"
+            ? 0
+            : p.startsWith("src/")
+              ? 1
+              : 2;
+        const pa = prio(a[0]);
+        const pb = prio(b[0]);
+        if (pa !== pb) return pa - pb;
+        return a[1].length - b[1].length;
+      });
+      let budget = 2;
+      for (const [k, v] of ranked) {
+        const entrySize = enc.encode(JSON.stringify(k) + ":" + JSON.stringify(v) + ",").byteLength;
+        if (budget + entrySize > MAX_D1_FILES_BYTES) continue;
+        trimmed[k] = v;
+        budget += entrySize;
+      }
+      filesToSave = trimmed;
+      filesJson = JSON.stringify(filesToSave);
+    }
+
+    const hasFiles = Object.keys(filesToSave).length > 0;
+    const sizeBytes = Math.max(params.sizeBytes, enc.encode(filesJson).byteLength);
 
     let mergedChatJson: string | null = null;
     if (params.appendChatMessages && params.appendChatMessages.length > 0) {
@@ -1995,15 +2148,20 @@ async function persistProjectSnapshotToD1(
         } catch {}
       }
       for (const msg of params.appendChatMessages) {
+        const cleanMsg = { ...msg };
+        if (cleanMsg.qaReport && typeof cleanMsg.qaReport === "object" && cleanMsg.qaReport.screenshotDataUrl) {
+          const { screenshotDataUrl: _ss, ...qaRest } = cleanMsg.qaReport;
+          cleanMsg.qaReport = qaRest;
+        }
         const last = curChat[curChat.length - 1];
         const isDup =
-          (msg.id && curChat.some((x) => x?.id === msg.id)) ||
-          (last && last.role === msg.role && String(last.content || "").trim() === String(msg.content || "").trim());
+          (cleanMsg.id && curChat.some((x) => x?.id === cleanMsg.id)) ||
+          (last && last.role === cleanMsg.role && String(last.content || "").trim() === String(cleanMsg.content || "").trim());
         if (!isDup) {
-          curChat.push(msg);
+          curChat.push(cleanMsg);
         }
       }
-      mergedChatJson = JSON.stringify(curChat.slice(-60));
+      mergedChatJson = JSON.stringify(curChat.slice(-40));
     }
 
     if (existing) {

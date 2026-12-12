@@ -50,6 +50,142 @@ export class ProjectSandbox extends DurableObject<Env> {
   private devServerCommand: string | null = null;
   private currentProjectId: string | null = null;
   private workspaceInitialized = false;
+  private fileStoreReady = false;
+
+  private ensureFileStoreTable(): void {
+    if (this.fileStoreReady) return;
+    try {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS workspace_files (
+          path TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          is_binary INTEGER NOT NULL DEFAULT 0,
+          size INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        )
+      `);
+      this.fileStoreReady = true;
+    } catch {
+      // Fallback non-bloquant si SQLite DO indisponible
+    }
+  }
+
+  private isIgnoredMirrorPath(relPath: string): boolean {
+    const clean = relPath.replace(/^\/+/, "");
+    return (
+      !clean ||
+      clean === "package-lock.json" ||
+      clean === "yarn.lock" ||
+      clean === "pnpm-lock.yaml" ||
+      clean.startsWith("node_modules/") ||
+      clean.startsWith(".git/") ||
+      clean.startsWith("dist/") ||
+      clean.startsWith(".vite/")
+    );
+  }
+
+  private saveFileToMirror(relPath: string, content: string, isBinary = false): void {
+    if (this.isIgnoredMirrorPath(relPath)) return;
+    const size = new TextEncoder().encode(content).byteLength;
+    // Cap individuel à 320 Ko pour garder SQLite DO ultra-rapide
+    if (size > 320_000) return;
+    try {
+      this.ensureFileStoreTable();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO workspace_files (path, content, is_binary, size, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET
+           content = excluded.content,
+           is_binary = excluded.is_binary,
+           size = excluded.size,
+           updated_at = excluded.updated_at`,
+        relPath,
+        content,
+        isBinary ? 1 : 0,
+        size,
+        new Date().toISOString()
+      );
+    } catch {
+      // Non-bloquant
+    }
+  }
+
+  private deleteFileFromMirror(relPath: string): void {
+    try {
+      this.ensureFileStoreTable();
+      this.ctx.storage.sql.exec(`DELETE FROM workspace_files WHERE path = ? OR path LIKE ?`, relPath, `${relPath}/%`);
+    } catch {}
+  }
+
+  private readAllMirrorFiles(): Array<{ path: string; content: string; isBinary: boolean; size: number }> {
+    try {
+      this.ensureFileStoreTable();
+      const rows = this.ctx.storage.sql
+        .exec(`SELECT path, content, is_binary, size FROM workspace_files ORDER BY path ASC`)
+        .toArray();
+      return rows.map((r: any) => ({
+        path: String(r.path || ""),
+        content: String(r.content ?? ""),
+        isBinary: Number(r.is_binary || 0) === 1,
+        size: Number(r.size || 0),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private readAllMirrorTextFiles(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const f of this.readAllMirrorFiles()) {
+      if (!f.isBinary && !this.isIgnoredMirrorPath(f.path)) {
+        out[f.path] = f.content;
+      }
+    }
+    return out;
+  }
+
+  private async writeStoredFilesToContainer(
+    container: Container,
+    entries: Array<{ path: string; content: string; isBinary: boolean }>
+  ): Promise<number> {
+    if (entries.length === 0) return 0;
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const items = JSON.parse(fs.readFileSync(0, 'utf8'));
+      let count = 0;
+      for (const it of items) {
+        const full = path.resolve('/workspace', it.path);
+        if (!full.startsWith('/workspace/')) continue;
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        if (it.isBinary) {
+          fs.writeFileSync(full, Buffer.from(it.content, 'base64'));
+        } else {
+          fs.writeFileSync(full, it.content, 'utf8');
+        }
+        count++;
+      }
+      process.stdout.write(JSON.stringify({ hydrated: count }));
+    `;
+    const proc = await container.exec(["node", "-e", script], {
+      cwd: WORKSPACE_ROOT,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.stdin) {
+      const writer = proc.stdin.getWriter();
+      await writer.write(new TextEncoder().encode(JSON.stringify(entries)));
+      await writer.close();
+    }
+    const out = await proc.output();
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(out.stdout) || '{"hydrated":0}');
+      return Number(parsed.hydrated || 0);
+    } catch {
+      return entries.length;
+    }
+  }
 
   private async ensureContainerReady(projectId?: string): Promise<Container> {
     if (projectId) this.currentProjectId = projectId;
@@ -58,6 +194,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       throw new Error("Binding Cloudflare Container non configuré sur ce Durable Object.");
     }
 
+    let coldStarted = false;
     if (!container.running) {
       // Démarre l'image officielle Cloudflare-managed Linux (Debian Trixie + Node 24 + npm + bash) sans Docker local
       (container as any).start({
@@ -75,6 +212,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       });
       this.workspaceInitialized = false;
       this.devServerPort = null;
+      coldStarted = true;
     }
 
     await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
@@ -83,6 +221,15 @@ export class ProjectSandbox extends DurableObject<Env> {
       const initProc = await container.exec(["sh", "-c", `mkdir -p ${WORKSPACE_ROOT}`]);
       await initProc.output();
       this.workspaceInitialized = true;
+    }
+
+    // ANTI-PERTE CRITIQUE : si le conteneur Linux vient de redémarrer à froid (veille, OOM ou recyclage),
+    // restaurer IMMÉDIATEMENT tous les fichiers depuis le miroir SQLite persistant du Durable Object !
+    if (coldStarted) {
+      const mirrored = this.readAllMirrorFiles();
+      if (mirrored.length > 0) {
+        await this.writeStoredFilesToContainer(container, mirrored).catch(() => {});
+      }
     }
 
     return container;
@@ -120,20 +267,30 @@ export class ProjectSandbox extends DurableObject<Env> {
    */
   async hydrateFiles(projectId: string, files: Record<string, string>, force = false): Promise<{ hydrated: number }> {
     this.currentProjectId = projectId;
-    const existing = await this.listFiles(projectId);
-    if (!force && existing.length > 0) {
-      return { hydrated: 0 };
-    }
     const entries = Object.entries(files || {});
     if (entries.length === 0) return { hydrated: 0 };
 
+    const existing = await this.listFiles(projectId);
+    const existingSet = new Set(existing.map((e) => e.path));
+
+    // Même si `force === false` et que quelques fichiers existent déjà sur disque,
+    // restaurer les fichiers manquants (ex: récupération après redémarrage partiel) sans écraser ceux présents.
     const safeMap: Record<string, string> = {};
     for (const [k, v] of entries) {
       try {
-        safeMap[sanitizeRelPath(k)] = String(v ?? "");
+        const clean = sanitizeRelPath(k);
+        if (this.isIgnoredMirrorPath(clean)) continue;
+        if (!force && existing.length > 0 && existingSet.has(clean)) continue;
+        const contentStr = String(v ?? "");
+        safeMap[clean] = contentStr;
+        this.saveFileToMirror(clean, contentStr, false);
       } catch {
         // Ignore invalid paths
       }
+    }
+
+    if (Object.keys(safeMap).length === 0) {
+      return { hydrated: 0 };
     }
 
     const script = `
@@ -236,6 +393,7 @@ export class ProjectSandbox extends DurableObject<Env> {
     if (res.exitCode !== 0) {
       throw new Error(res.stderr || `Impossible d'écrire ${clean}`);
     }
+    this.saveFileToMirror(clean, String(content ?? ""), false);
     return JSON.parse(res.stdout);
   }
 
@@ -347,7 +505,11 @@ export class ProjectSandbox extends DurableObject<Env> {
     `;
     const res = await this.runNodeHelper(script, JSON.stringify({ target, replacement }), projectId);
     try {
-      return JSON.parse(res.stdout);
+      const parsed = JSON.parse(res.stdout);
+      if (parsed?.ok && typeof parsed.content === "string") {
+        this.saveFileToMirror(clean, parsed.content, false);
+      }
+      return parsed;
     } catch {
       return { ok: false, path: clean, content: "", error: res.stderr || "Erreur édition fichier" };
     }
@@ -364,6 +526,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)} }));
     `;
     await this.runNodeHelper(script, undefined, projectId);
+    this.deleteFileFromMirror(clean);
     return { ok: true, path: clean };
   }
 
@@ -391,6 +554,7 @@ export class ProjectSandbox extends DurableObject<Env> {
     if (res.exitCode !== 0) {
       throw new Error(res.stderr || `Impossible d'écrire le binaire ${clean}`);
     }
+    this.saveFileToMirror(clean, base64Content.trim(), true);
     return JSON.parse(res.stdout);
   }
 
@@ -478,13 +642,16 @@ export class ProjectSandbox extends DurableObject<Env> {
   }
 
   /**
-   * Exporte tous les fichiers source du projet (hors node_modules/.git/dist) pour sauvegarde D1/R2.
+   * Exporte tous les fichiers source du projet (hors node_modules/.git/dist/lockfiles) pour sauvegarde D1/R2.
+   * Fusionne TOUJOURS avec le miroir SQLite persistant du Durable Object afin qu'un redémarrage
+   * à froid du conteneur Linux ne puisse JAMAIS retourner un snapshot vide ou tronqué !
    */
   async exportSnapshot(projectId?: string): Promise<{ files: Record<string, string>; totalBytes: number }> {
+    const mirrorFiles = this.readAllMirrorTextFiles();
     const script = `
       const fs = require('fs');
       const path = require('path');
-      const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '.next', '__pycache__', '.cache']);
+      const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '.next', '__pycache__', '.cache', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml']);
       const files = {};
       let totalBytes = 0;
       const MAX_TOTAL = 3500000;
@@ -509,12 +676,35 @@ export class ProjectSandbox extends DurableObject<Env> {
       walk('/workspace');
       process.stdout.write(JSON.stringify({ files, totalBytes }));
     `;
-    const res = await this.runNodeHelper(script, undefined, projectId);
+    let diskFiles: Record<string, string> = {};
     try {
-      return JSON.parse(res.stdout || '{"files":{},"totalBytes":0}');
+      const res = await this.runNodeHelper(script, undefined, projectId);
+      const parsed = JSON.parse(res.stdout || '{"files":{},"totalBytes":0}');
+      if (parsed && parsed.files && typeof parsed.files === "object") {
+        diskFiles = parsed.files;
+      }
     } catch {
-      return { files: {}, totalBytes: 0 };
+      diskFiles = {};
     }
+
+    // Fusionner : le disque prime pour les fichiers présents, mais le miroir SQLite protège
+    // contre toute disparition brutale due à un redémarrage du conteneur Linux.
+    const merged: Record<string, string> = { ...mirrorFiles };
+    for (const [k, v] of Object.entries(diskFiles)) {
+      if (this.isIgnoredMirrorPath(k)) continue;
+      merged[k] = v;
+      if (mirrorFiles[k] !== v) {
+        this.saveFileToMirror(k, v, false);
+      }
+    }
+
+    let totalBytes = 0;
+    const enc = new TextEncoder();
+    for (const v of Object.values(merged)) {
+      totalBytes += enc.encode(v).byteLength;
+    }
+
+    return { files: merged, totalBytes };
   }
 
   /**

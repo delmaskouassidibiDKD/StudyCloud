@@ -474,29 +474,20 @@ export async function handleDkdStudioRoutes(
     const filesObj = body.files && typeof body.files === 'object' ? body.files : {};
     const fileKeys = Object.keys(filesObj);
 
-    if (fileKeys.length > 80) {
-      return errorResponse('Un projet DKD Studio peut contenir au maximum 80 fichiers.', 400, origin);
+    if (fileKeys.length > 150) {
+      return errorResponse('Un projet DKD Studio peut contenir au maximum 150 fichiers.', 400, origin);
     }
 
     const cleanFiles: Record<string, string> = {};
     for (const k of fileKeys) {
       const cleanPath = String(k).replace(/^\/+/, '').replace(/\.\./g, '').trim().slice(0, 180);
       if (!cleanPath) continue;
+      if (cleanPath === 'package-lock.json' || cleanPath === 'yarn.lock' || cleanPath === 'pnpm-lock.yaml') continue;
       cleanFiles[cleanPath] = String(filesObj[k] ?? '');
     }
 
-    const filesJson = JSON.stringify(cleanFiles);
-    if (byteLengthUtf8(filesJson) > 1_800_000) {
-      return errorResponse('La taille maximale par projet est de 1,8 Mo.', 413, origin);
-    }
-
-    const chatHistory = Array.isArray(body.chatHistory) ? body.chatHistory.slice(-40) : [];
-    const chatHistoryJson = JSON.stringify(chatHistory);
-    const plannerHtml = String(body.plannerHtml || '').slice(0, 120_000);
-    const newSizeBytes = byteLengthUtf8(filesJson) + byteLengthUtf8(chatHistoryJson) + byteLengthUtf8(plannerHtml);
-
     const existing: any = await db
-      .prepare(`SELECT id, user_id, size_bytes, created_at FROM dkd_studio_projects WHERE id = ? LIMIT 1`)
+      .prepare(`SELECT id, user_id, files_json, size_bytes, created_at FROM dkd_studio_projects WHERE id = ? LIMIT 1`)
       .bind(projectId)
       .first()
       .catch(() => null);
@@ -504,6 +495,43 @@ export async function handleDkdStudioRoutes(
     if (existing && String(existing.user_id) !== userId) {
       return errorResponse('Accès refusé à ce projet.', 403, origin);
     }
+
+    // Garde-fou anti-perte D1 : ne JAMAIS écraser un projet contenant déjà des fichiers avec un objet vide `{}`
+    // sauf demande explicite (`allowEmptyOverwrite: true`).
+    let effectiveFiles = cleanFiles;
+    if (existing?.files_json && !body.allowEmptyOverwrite) {
+      try {
+        const existingFiles = JSON.parse(existing.files_json || '{}');
+        if (existingFiles && typeof existingFiles === 'object') {
+          const existingCount = Object.keys(existingFiles).length;
+          const incomingCount = Object.keys(cleanFiles).length;
+          if (existingCount > 0 && incomingCount === 0) {
+            effectiveFiles = existingFiles;
+          }
+        }
+      } catch {}
+    }
+
+    const filesJson = JSON.stringify(effectiveFiles);
+    if (byteLengthUtf8(filesJson) > 1_800_000) {
+      return errorResponse('La taille maximale par projet est de 1,8 Mo.', 413, origin);
+    }
+
+    // Ne jamais stocker de grosses captures base64 dans chat_history_json D1 (risque SQLITE_TOOBIG > 1 Mo)
+    const chatHistory = Array.isArray(body.chatHistory)
+      ? body.chatHistory.slice(-40).map((m: any) => {
+          if (!m || typeof m !== 'object') return m;
+          const { imagePreview: _img, snapshotBefore: _snap, ...rest } = m;
+          if (rest.qaReport && typeof rest.qaReport === 'object' && rest.qaReport.screenshotDataUrl) {
+            const { screenshotDataUrl: _ss, ...qaRest } = rest.qaReport;
+            return { ...rest, qaReport: qaRest };
+          }
+          return rest;
+        })
+      : [];
+    const chatHistoryJson = JSON.stringify(chatHistory);
+    const plannerHtml = String(body.plannerHtml || '').slice(0, 120_000);
+    const newSizeBytes = byteLengthUtf8(filesJson) + byteLengthUtf8(chatHistoryJson) + byteLengthUtf8(plannerHtml);
 
     const prevBytes = Number(existing?.size_bytes || 0);
     const deltaBytes = Math.max(0, newSizeBytes - prevBytes);

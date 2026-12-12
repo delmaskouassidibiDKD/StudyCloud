@@ -217,6 +217,11 @@ function buildReactProjectBundle(
   const safeTitle = String(projectName || 'DKD Studio App').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const bridge = includeConsoleBridge ? buildConsoleBridgeScript() : '';
 
+  const hasTailwindDirectives = /@(tailwind|layer|apply)\b/.test(allCss);
+  const styleTag = hasTailwindDirectives
+    ? `<style type="text/tailwindcss">\n    ${allCss}\n  </style>`
+    : `<style>\n    ${allCss}\n  </style>`;
+
   return `<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -226,17 +231,17 @@ function buildReactProjectBundle(
   ${bridge}
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.26.10/babel.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.10/babel.min.js';document.head.appendChild(s);"></script>
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
   <style>
     html, body, #root { min-height: 100%; margin: 0; }
     body { font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
-    ${allCss}
   </style>
+  ${styleTag}
 </head>
 <body>
   <div id="root"></div>
@@ -256,9 +261,34 @@ function buildReactProjectBundle(
         + '</div></div>';
     }
 
+    function bootPreview() {
     if (!window.React || !window.ReactDOM || !window.Babel) {
       showFatalError('Moteur de prévisualisation indisponible', 'Vérifiez votre connexion Internet pour charger React/Tailwind/Babel.');
       return;
+    }
+
+    // Détection automatique Babel 7 vs Babel 8 (Babel 8 a supprimé .isTSX et .allExtensions sur @babel/preset-typescript)
+    var babelMajor = parseInt(String(window.Babel.version || '7').split('.')[0], 10) || 7;
+    function getBabelOptions(filename) {
+      var isTsx = /\\.(tsx|jsx)$/i.test(filename);
+      if (babelMajor >= 8) {
+        return {
+          filename: filename,
+          presets: [
+            ['typescript', { ignoreExtensions: true }],
+            ['react', { runtime: 'classic' }]
+          ],
+          plugins: ['transform-modules-commonjs']
+        };
+      }
+      return {
+        filename: filename,
+        presets: [
+          ['typescript', { isTSX: isTsx, allExtensions: true }],
+          ['react', { runtime: 'classic' }]
+        ],
+        plugins: ['transform-modules-commonjs']
+      };
     }
 
     // Proxy React automatique pour lucide-react basé sur window.lucide.icons
@@ -277,14 +307,12 @@ function buildReactProjectBundle(
           var cleanName = prop.replace(/Icon$/, '');
           var iconNode = lucideLib[cleanName] || lucideLib[prop];
           if (!iconNode) {
-            // Fallback discret cercle/étoile si icône inconnue
             return React.createElement('svg', {
               xmlns: 'http://www.w3.org/2000/svg', width: size, height: size, viewBox: '0 0 24 24',
               fill: 'none', stroke: color, strokeWidth: strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round',
               className: className, style: style
             }, React.createElement('circle', { cx: 12, cy: 12, r: 9 }));
           }
-          // Format Lucide v0.4+: tableau de [tag, attrs]
           var children = Array.isArray(iconNode)
             ? iconNode.map(function(entry, idx) {
                 if (Array.isArray(entry) && typeof entry[0] === 'string') {
@@ -308,7 +336,7 @@ function buildReactProjectBundle(
         return React.forwardRef(function MotionShim(props, ref) {
           var clean = {};
           for (var k in props) {
-            if (['initial','animate','exit','transition','whileHover','whileTap','layout','variants'].indexOf(k) === -1) {
+            if (['initial','animate','exit','transition','whileHover','whileTap','whileInView','viewport','layout','layoutId','variants'].indexOf(k) === -1) {
               clean[k] = props[k];
             }
           }
@@ -320,8 +348,28 @@ function buildReactProjectBundle(
     var motionShimModule = {
       __esModule: true,
       motion: motionTagProxy,
-      AnimatePresence: function(props) { return props.children || null; }
+      AnimatePresence: function(props) { return props.children || null; },
+      useScroll: function() { return { scrollY: { get: function() { return 0; } }, scrollYProgress: { get: function() { return 0; } } }; },
+      useTransform: function() { return 0; },
+      useInView: function() { return true; }
     };
+
+    // Shims utilitaires courants (clsx, tailwind-merge)
+    function clsxShim() {
+      var out = [];
+      for (var i = 0; i < arguments.length; i++) {
+        var arg = arguments[i];
+        if (!arg) continue;
+        if (typeof arg === 'string' || typeof arg === 'number') out.push(String(arg));
+        else if (Array.isArray(arg)) out.push(clsxShim.apply(null, arg));
+        else if (typeof arg === 'object') {
+          for (var k in arg) { if (arg[k]) out.push(k); }
+        }
+      }
+      return out.join(' ');
+    }
+    var clsxModule = { __esModule: true, default: clsxShim, clsx: clsxShim };
+    var twMergeModule = { __esModule: true, twMerge: clsxShim, default: clsxShim };
 
     var moduleCache = {};
 
@@ -378,6 +426,8 @@ function buildReactProjectBundle(
       if (specifier === 'react-dom/client') return window.ReactDOM;
       if (specifier === 'lucide-react') return lucideProxy;
       if (specifier === 'framer-motion' || specifier === 'motion/react') return motionShimModule;
+      if (specifier === 'clsx') return clsxModule;
+      if (specifier === 'tailwind-merge') return twMergeModule;
       if (/\\.css$/i.test(specifier)) return {};
 
       var resolved = resolveVirtualFile(specifier, fromPath || '');
@@ -395,14 +445,7 @@ function buildReactProjectBundle(
         return mod.exports;
       }
 
-      var compiled = window.Babel.transform(source, {
-        filename: resolved,
-        presets: [
-          ['typescript', { isTSX: /\\.(tsx|jsx)$/i.test(resolved), allExtensions: true }],
-          ['react', { runtime: 'classic' }]
-        ],
-        plugins: ['transform-modules-commonjs']
-      }).code;
+      var compiled = window.Babel.transform(source, getBabelOptions(resolved)).code;
 
       var localRequire = function(reqSpec) { return requireModule(reqSpec, resolved); };
       var fn = new Function('require', 'module', 'exports', 'React', 'ReactDOM', compiled);
@@ -449,6 +492,22 @@ function buildReactProjectBundle(
     } catch (err) {
       showFatalError('Erreur de compilation / exécution', (err && (err.stack || err.message)) || String(err));
     }
+    }
+
+    var bootAttempts = 0;
+    function waitAndBoot() {
+      if (window.React && window.ReactDOM && window.Babel) {
+        bootPreview();
+        return;
+      }
+      bootAttempts++;
+      if (bootAttempts < 35) {
+        setTimeout(waitAndBoot, 120);
+      } else {
+        bootPreview();
+      }
+    }
+    waitAndBoot();
   })();
   </script>
 </body>
