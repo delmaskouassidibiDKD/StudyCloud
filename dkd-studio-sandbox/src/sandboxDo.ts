@@ -1588,6 +1588,7 @@ export class ProjectSandbox extends DurableObject<Env> {
         prompt: String(payload.prompt || ""),
         mode: String(payload.mode || "agent"),
         permissionMode: payload.permissionMode,
+        designPresetId: typeof payload.designPresetId === "string" ? payload.designPresetId : null,
         modelId: String(payload.modelId || "agent-delmas"),
         history: Array.isArray(payload.history) ? payload.history : [],
         imageDataUrl: typeof payload.imageDataUrl === "string" ? payload.imageDataUrl : null,

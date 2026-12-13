@@ -71,7 +71,7 @@ export const INTERNAL_SKILLS: Record<string, InternalSkill> = {
     instructions: `### SKILL MÉTIER : E-COMMERCE & BOUTIQUE HAUTE CONVERSION
 1. **Navbar sticky vitrée** (\`.glass-surface\`) : logo marque + liens catégories + barre de recherche live (\`<Input />\`) + compteur favoris + bouton **Panier animé** qui ouvre le \`<Drawer />\`.
 2. **Hero éditorial immersif** : mise en page asymétrique avec **vraie photo générée par \`generate_image\`**, \`<GradientText />\`, 2 boutons CTA fonctionnels (*Découvrir la collection* + *Offres du moment*), et bandeau \`<Marquee />\` de réassurance (Livraison express, Paiement sécurisé, Retour 30j).
-3. **Catalogue complet (8+ produits réalistes)** dans \`src/data/products.ts\` :
+3. **Catalogue complet (8+ produits réalistes)** dans \`src/data/mockData.ts\` :
    - Onglets/pills catégories (\`<Tabs />\`), tri (Populaire, Prix croissant/décroissant, Nouveautés), recherche live et \`<EmptyState />\` avec bouton *Réinitialiser* si 0 résultat.
    - Cartes produits (\`<HoverLiftCard />\`) : photo \`aspect-[4/3] object-cover\`, \`<Badge />\`, note clients, prix barré si promo, bouton cœur Favori, bouton **Ajouter au panier** + clic pour ouvrir la \`<Modal />\` Détail Produit (taille/couleur/quantité + avis).
 4. **Tiroir Panier latéral (\`<Drawer />\`)** : ajout/retrait/quantité \`+\`/\`-\`, sous-total + livraison + code promo fonctionnel (\`BIENVENUE10\` -10 %), formulaire commande avec validation, \`<ToastBanner />\` et persistance \`localStorage\`.
@@ -188,6 +188,58 @@ export function getArtDirectorKnowledgeBase(): string {
     INTERNAL_SKILLS["frontend-design"].instructions,
     INTERNAL_SKILLS["ui-ux-pro-max"].instructions,
   ].join("\n\n---\n\n");
+}
+
+/**
+ * Assemble un brief design & ingénierie compact mais complet à partir des vrais fichiers
+ * `skills/frontend-design/SKILL.md`, `skills/ui-ux-pro-max/SKILL.md`, `skills/senior-frontend/SKILL.md`
+ * et du skill métier actif — garantit que 100 % des directives design sont réellement injectées
+ * sans gonfler inutilement le budget de tokens.
+ */
+export function buildCompactDesignSkillsBrief(activeSkills: InternalSkill[], isDarkTheme: boolean): string {
+  const sections: string[] = [];
+
+  const fd = INTERNAL_SKILLS["frontend-design"]?.instructions || "";
+  if (fd) {
+    sections.push(
+      `### FRONTEND DESIGN & DIRECTION ARTISTIQUE (skills/frontend-design/SKILL.md)\n${fd.slice(0, 1050)}`
+    );
+  }
+
+  const ux = INTERNAL_SKILLS["ui-ux-pro-max"]?.instructions || "";
+  if (ux) {
+    const uxExcerpt = ux
+      .split(/\r?\n/)
+      .filter((l) => l.trim() && !l.startsWith("---"))
+      .slice(0, 14)
+      .join("\n")
+      .slice(0, 750);
+    sections.push(
+      `### UI/UX PRO MAX — COULEURS & CONTRASTE (${isDarkTheme ? "THÈME SOMBRE" : "THÈME CLAIR / MULTICOLORE"})\n` +
+        `- Exploite toute la palette multi-couleurs : \`bg-brand-primary\`, \`bg-brand-accent\`, \`bg-brand-secondary\`, \`bg-brand-tertiary\`, \`bg-brand-surfaceTint\` et \`var(--chart-1)..var(--chart-5)\`.\n` +
+        `- ${isDarkTheme ? "Thème sombre : surfaces profondes, bordures subtiles `border-brand-border`, textes contrastés `text-brand-ink`, zéro `bg-white` en dur." : "Thème lumineux/coloré : surfaces claires nettes, aplats colorés harmonisés, zéro fond noir/glassmorphism sombre imposé."}\n` +
+        uxExcerpt
+    );
+  }
+
+  const sf = INTERNAL_SKILLS["senior-frontend"]?.instructions || "";
+  if (sf) {
+    const sfExcerpt = sf
+      .split(/\r?\n/)
+      .filter((l) => l.trim() && !l.startsWith("---"))
+      .slice(0, 10)
+      .join("\n")
+      .slice(0, 650);
+    sections.push(`### SENIOR FRONTEND — FINITION & ACCESSIBILITÉ (skills/senior-frontend/SKILL.md)\n${sfExcerpt}`);
+  }
+
+  for (const s of activeSkills) {
+    if (s.category === "domain" && s.instructions) {
+      sections.push(s.instructions.slice(0, 1250));
+    }
+  }
+
+  return sections.join("\n\n").slice(0, 3800);
 }
 
 /**

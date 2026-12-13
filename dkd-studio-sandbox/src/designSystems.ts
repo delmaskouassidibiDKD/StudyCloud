@@ -1,11 +1,11 @@
 /**
  * ============================================================================
- * DKD STUDIO — BIBLIOTHÈQUE OPEN DESIGN (16 DESIGN SYSTEMS : DESIGN.md + TOKENS)
+ * DKD STUDIO — BIBLIOTHÈQUE OPEN DESIGN (29 DESIGN SYSTEMS : DESIGN.md + TOKENS)
  * ============================================================================
  * Inspiré directement du standard `nexu-io/open-design` (`DESIGN.md` + `tokens.css`) :
- *  - Verrouille une architecture visuelle, une palette WCAG AA, une typographie
- *    et une anatomie de composants de niveau mondial selon la demande utilisateur
- *    ("comme Alibaba", "style Stripe", "style Airbnb", "style Linear", etc.).
+ *  - Verrouille une architecture visuelle, une palette multi-couleurs WCAG AA, une typographie
+ *    et une anatomie de composants de niveau mondial (clair, vibrant, pastel, éditorial,
+ *    néo-brutaliste, afro-tech solaire, sombre premium).
  *  - Écrit automatiquement `DESIGN.md` et `src/index.css` dans `/workspace`.
  * ============================================================================
  */
@@ -535,6 +535,9 @@ export const DESIGN_SYSTEMS: Record<string, DesignSystemPreset> = {
       primary: "#FF5C00",
       primaryFg: "#FFFFFF",
       accent: "#FB923C",
+      accentFg: "#09090B",
+      secondary: "#2563EB",
+      tertiary: "#10B981",
       border: "#E5E7EB",
     },
     recommendedComponents: ["BentoGrid", "HoverLiftCard", "StatCard", "NumberTicker", "Tabs", "Modal", "Accordion", "ToastBanner"],
@@ -547,6 +550,251 @@ export const DESIGN_SYSTEMS: Record<string, DesignSystemPreset> = {
   4. **Section Équipe & Valeurs (2 colonnes)** : checklist 4 points orange + photo équipe (\`./images/feature-showcase.jpg\`) avec **badge flottant orange \`8+ Ans d'expérience\`**.
   5. **Portfolio « Projets Sélectionnés »** filtrable par \`<Tabs />\` (3–6 études de cas cliquables en \`<Modal />\`) + **Bannière CTA plein cadre orange \`#FF5C00\`** + **Bandeau 4 KPIs en bas** (\`120+ Clients\`, \`250+ Projets\`, \`8+ Ans\`, \`25+ Experts\`).`,
   },
+
+  "vibrant-pop-studio": {
+    id: "vibrant-pop-studio",
+    name: "Pop Vibrant & Multicolore (Joyeux & Expressif)",
+    inspiredBy: "Figma / Framer / Duolingo Pop",
+    category: "editorial",
+    theme: {
+      displayFont: "Bricolage Grotesque",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#FFFBF5",
+      surface: "#FFFFFF",
+      surfaceTint: "#FFF1F2",
+      ink: "#18181B",
+      muted: "#52525B",
+      primary: "#FF4D6D",
+      primaryFg: "#FFFFFF",
+      accent: "#F59E0B",
+      accentFg: "#09090B",
+      secondary: "#2563EB",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#10B981",
+      chartColors: ["#FF4D6D", "#2563EB", "#F59E0B", "#10B981", "#8B5CF6"],
+      border: "#F1E6D8",
+    },
+    recommendedComponents: ["BentoGrid", "HoverLiftCard", "Badge", "Tabs", "Marquee", "StatCard", "Modal", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : POP VIBRANT & MULTICOLORE
+- **Atmosphère** : Fond crème chaud \`#FFFBF5\`, blocs de couleurs joyeux et harmonisés (Corail \`#FF4D6D\`, Cobalt \`#2563EB\`, Ambre \`#F59E0B\`, Émeraude \`#10B981\`). ZÉRO fond noir ou gris triste !
+- **Règles Visuelles** :
+  - Alterne les sections entre fond crème, surfaces blanches nettes et bandeaux colorés \`bg-brand-surfaceTint\`, \`bg-brand-primary text-brand-primaryFg\` et \`bg-brand-secondary text-brand-secondaryFg\`.
+  - Donne à chaque catégorie / carte Bento sa propre pastille colorée (\`primary\`, \`secondary\`, \`accent\`, \`tertiary\`).
+  - Cartes généreusement arrondies (\`rounded-3xl\`), ombres colorées légères, typographie expressive \`Bricolage Grotesque\`.`,
+  },
+
+  "pastel-creative": {
+    id: "pastel-creative",
+    name: "Pastel Moderne & Aérien (Créatif & Doux)",
+    inspiredBy: "Arc / Craft / Pitch",
+    category: "workspace",
+    theme: {
+      displayFont: "Outfit",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#FAF8FF",
+      surface: "#FFFFFF",
+      surfaceTint: "#F3EEFF",
+      ink: "#1E1B4B",
+      muted: "#5B5478",
+      primary: "#7C3AED",
+      primaryFg: "#FFFFFF",
+      accent: "#FB7185",
+      accentFg: "#FFFFFF",
+      secondary: "#06B6D4",
+      secondaryFg: "#09090B",
+      tertiary: "#10B981",
+      chartColors: ["#7C3AED", "#FB7185", "#06B6D4", "#10B981", "#F59E0B"],
+      border: "#E9E1FA",
+    },
+    recommendedComponents: ["BentoGrid", "Card", "Badge", "Tabs", "StatCard", "HoverLiftCard", "Modal", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : PASTEL MODERNE & AÉRIEN
+- **Atmosphère** : Lavande ivoire ultra-douce \`#FAF8FF\`, cartes blanches flottantes à ombres diffuses, accents vibrants harmonisés (Violet \`#7C3AED\`, Pêche-Corail \`#FB7185\`, Cyan \`#06B6D4\`, Menthe \`#10B981\`).
+- **Règles Visuelles** :
+  - Utilise des halos pastel doux en haut de page (\`.bg-atmosphere\`) et des badges pastel multi-teintes (\`primary\`, \`accent\`, \`secondary\`, \`tertiary\`).
+  - Évite tout fond noir : conserve la légèreté, la clarté et un contraste texte \`#1E1B4B\` irréprochable.`,
+  },
+
+  "editorial-warm": {
+    id: "editorial-warm",
+    name: "Éditorial Chaleureux & Magazine",
+    inspiredBy: "Monocle / Kinfolk / Substack",
+    category: "editorial",
+    theme: {
+      displayFont: "Playfair Display",
+      bodyFont: "DM Sans",
+      bg: "#FBF8F3",
+      surface: "#FFFFFF",
+      surfaceTint: "#F4EDE1",
+      ink: "#1C1917",
+      muted: "#57534E",
+      primary: "#C2410C",
+      primaryFg: "#FFFFFF",
+      accent: "#15803D",
+      accentFg: "#FFFFFF",
+      secondary: "#3730A3",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#D97706",
+      chartColors: ["#C2410C", "#15803D", "#3730A3", "#D97706", "#0F766E"],
+      border: "#E7DDD0",
+    },
+    recommendedComponents: ["Card", "BentoGrid", "Badge", "Tabs", "Accordion", "Modal", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : ÉDITORIAL CHALEUREUX & MAGAZINE
+- **Atmosphère** : Papier crème \`#FBF8F3\`, encre charbon \`#1C1917\`, terracotta riche \`#C2410C\`, vert forêt \`#15803D\` et indigo profond \`#3730A3\`.
+- **Règles Visuelles** :
+  - Titres éditoriaux en \`Playfair Display\` (grands contrastes de taille), filets horizontaux fins \`border-brand-border\`, photos plein cadre non recouvertes de néons.
+  - Ne mets PAS de Glassmorphism sombre : privilégie les surfaces papier, les encarts \`bg-brand-surfaceTint\` et une mise en page magazine asymétrique.`,
+  },
+
+  "neo-brutalist-bold": {
+    id: "neo-brutalist-bold",
+    name: "Néo-Brutaliste Coloré & Audacieux",
+    inspiredBy: "Gumroad / Figma Config / Poolsuite",
+    category: "editorial",
+    theme: {
+      displayFont: "Syne",
+      bodyFont: "Space Grotesk",
+      bg: "#FFFDF0",
+      surface: "#FFFFFF",
+      surfaceTint: "#FEF08A",
+      ink: "#0F172A",
+      muted: "#334155",
+      primary: "#FF2E93",
+      primaryFg: "#FFFFFF",
+      accent: "#FACC15",
+      accentFg: "#09090B",
+      secondary: "#06B6D4",
+      secondaryFg: "#09090B",
+      tertiary: "#84CC16",
+      chartColors: ["#FF2E93", "#06B6D4", "#FACC15", "#84CC16", "#7C3AED"],
+      border: "#0F172A",
+    },
+    recommendedComponents: ["BentoGrid", "Card", "Badge", "Button", "Tabs", "Marquee", "Modal", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : NÉO-BRUTALISTE COLORÉ (STYLE GUMROAD / CONFIG)
+- **Atmosphère** : Crème solaire \`#FFFDF0\`, bordures noires franches \`border-2 border-brand-ink\`, ombres nettes décalées \`shadow-[4px_4px_0_#0F172A]\`, color-blocking vif (Rose Pop \`#FF2E93\`, Jaune Électrique \`#FACC15\`, Cyan \`#06B6D4\`, Lime \`#84CC16\`).
+- **Règles Visuelles** :
+  - Jamais de flou glassmorphism : privilégie des aplats de couleurs franches, des badges contrastés texte noir sur jaune/cyan et une typographie géométrique percutante (\`Syne\`).`,
+  },
+
+  "saas-multi-accent": {
+    id: "saas-multi-accent",
+    name: "SaaS Clair Multi-Couleurs & Structuré",
+    inspiredBy: "Attio / Cal.com / Stripe Crisp",
+    category: "saas",
+    theme: {
+      displayFont: "Space Grotesk",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#F8FAFC",
+      surface: "#FFFFFF",
+      surfaceTint: "#EFF6FF",
+      ink: "#0F172A",
+      muted: "#475569",
+      primary: "#2563EB",
+      primaryFg: "#FFFFFF",
+      accent: "#059669",
+      accentFg: "#FFFFFF",
+      secondary: "#7C3AED",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#F59E0B",
+      chartColors: ["#2563EB", "#059669", "#7C3AED", "#F59E0B", "#EC4899"],
+      border: "#E2E8F0",
+    },
+    recommendedComponents: ["StatCard", "BentoGrid", "Card", "Tabs", "Badge", "Input", "Modal", "Drawer", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : SAAS CLAIR MULTI-COULEURS (ATTIO / STRIPE CRISP)
+- **Atmosphère** : Fond lumineux \`#F8FAFC\`, cartes blanches nettes, bordures fines \`#E2E8F0\`, palette riche 4 couleurs (Cobalt \`#2563EB\`, Émeraude \`#059669\`, Violet \`#7C3AED\`, Ambre \`#F59E0B\`) pour différencier visuellement chaque KPI, statut et série graphique.
+- **Règles Visuelles** :
+  - Exploite \`--chart-1\` à \`--chart-5\` dans Recharts et des pastilles d'icônes colorées distinctes par section.
+  - Ultra-lisible, professionnel, moderne et lumineux par défaut.`,
+  },
+
+  "campus-edtech-bright": {
+    id: "campus-edtech-bright",
+    name: "Campus & Éducation Dynamique",
+    inspiredBy: "Duolingo / Brilliant / StudyCloud",
+    category: "services",
+    theme: {
+      displayFont: "Bricolage Grotesque",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#F7FAFF",
+      surface: "#FFFFFF",
+      surfaceTint: "#EEF2FF",
+      ink: "#0F172A",
+      muted: "#475569",
+      primary: "#4F46E5",
+      primaryFg: "#FFFFFF",
+      accent: "#10B981",
+      accentFg: "#FFFFFF",
+      secondary: "#F97316",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#EC4899",
+      chartColors: ["#4F46E5", "#10B981", "#F97316", "#EC4899", "#06B6D4"],
+      border: "#DCE6F7",
+    },
+    recommendedComponents: ["StatCard", "BentoGrid", "Tabs", "Badge", "HoverLiftCard", "Modal", "EmptyState", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : CAMPUS & ÉDUCATION DYNAMIQUE
+- **Atmosphère** : Bleu glacé ultra-clair \`#F7FAFF\`, couleurs motivantes par matière/module (Indigo \`#4F46E5\`, Succès Émeraude \`#10B981\`, Énergie Orange \`#F97316\`, Rose \`#EC4899\`).
+- **Règles Visuelles** :
+  - Barres de progression colorées, badges de réussite, cartes matières différenciées par teinte et graphiques Recharts vivants.`,
+  },
+
+  "beauty-atelier-rose": {
+    id: "beauty-atelier-rose",
+    name: "Atelier Beauté, Cosmétique & Bien-Être Lumineux",
+    inspiredBy: "Glossier / Rhode / Aesop Bright",
+    category: "commerce",
+    theme: {
+      displayFont: "Instrument Serif",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#FFF8F6",
+      surface: "#FFFFFF",
+      surfaceTint: "#FCE7F3",
+      ink: "#27171D",
+      muted: "#6B555D",
+      primary: "#BE185D",
+      primaryFg: "#FFFFFF",
+      accent: "#EA580C",
+      accentFg: "#FFFFFF",
+      secondary: "#15803D",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#D97706",
+      chartColors: ["#BE185D", "#EA580C", "#15803D", "#D97706", "#7C3AED"],
+      border: "#F3DDE2",
+    },
+    recommendedComponents: ["HoverLiftCard", "BentoGrid", "Drawer", "Modal", "Badge", "Tabs", "Marquee", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : ATELIER BEAUTÉ & COSMÉTIQUE LUMINEUX
+- **Atmosphère** : Ivoire rosé \`#FFF8F6\`, rose framboise profond \`#BE185D\`, corail chaleureux \`#EA580C\`, vert botanique \`#15803D\` et typographie éditoriale \`Instrument Serif\`.
+- **Règles Visuelles** :
+  - Grandes photographies produits lumineuses, cartes douces arrondies, badges ingrédients botaniques colorés et tiroir panier fluide.`,
+  },
+
+  "afrotech-solar": {
+    id: "afrotech-solar",
+    name: "Afro-Tech Solaire & Contemporain",
+    inspiredBy: "Paystack / Flutterwave / Wave Modern",
+    category: "services",
+    theme: {
+      displayFont: "Space Grotesk",
+      bodyFont: "Plus Jakarta Sans",
+      bg: "#FFFDF8",
+      surface: "#FFFFFF",
+      surfaceTint: "#ECFDF5",
+      ink: "#0F172A",
+      muted: "#475569",
+      primary: "#047857",
+      primaryFg: "#FFFFFF",
+      accent: "#EA580C",
+      accentFg: "#FFFFFF",
+      secondary: "#1D4ED8",
+      secondaryFg: "#FFFFFF",
+      tertiary: "#EAB308",
+      chartColors: ["#047857", "#EA580C", "#1D4ED8", "#EAB308", "#7C3AED"],
+      border: "#E5E7EB",
+    },
+    recommendedComponents: ["StatCard", "BentoGrid", "HoverLiftCard", "Badge", "Tabs", "Modal", "Marquee", "ToastBanner"],
+    designMd: `# DESIGN SYSTEM : AFRO-TECH SOLAIRE & CONTEMPORAIN
+- **Atmosphère** : Ivoire ensoleillé \`#FFFDF8\`, émeraude profonde \`#047857\`, ocre solaire \`#EA580C\`, bleu royal \`#1D4ED8\` et or chaleureux \`#EAB308\`.
+- **Règles Visuelles** :
+  - Alliance de rigueur fintech/mobile-money (FCFA / EUR / USD) et de chaleur solaire : cartes KPI colorées, graphiques Recharts multi-séries, confiance immédiate et responsive mobile-first irréprochable.`,
+  },
 };
 
 export function resolveDesignSystemById(id: string): DesignSystemPreset | null {
@@ -554,14 +802,40 @@ export function resolveDesignSystemById(id: string): DesignSystemPreset | null {
 }
 
 /**
- * Sélectionne automatiquement le Design System Open Design le plus pertinent pour la demande.
+ * Sélectionne automatiquement le Design System Open Design le plus pertinent pour la demande
+ * (ou respecte le preset explicitement choisi par l'utilisateur depuis l'écran d'accueil).
  */
-export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
+export function matchDesignSystemForPrompt(prompt: string, explicitPresetId?: string | null): DesignSystemPreset {
+  if (explicitPresetId && explicitPresetId !== "auto") {
+    const chosen = resolveDesignSystemById(explicitPresetId);
+    if (chosen) return chosen;
+  }
+
   const p = String(prompt || "").toLowerCase();
   const pWithoutUiMode = p.replace(
     /\b(?:dark|light|night)\s+mode\b|\bmode\s+(?:sombre|clair|nuit|dark|light|offline|hors-?ligne|plan|rapide|complet|[eé]dition)\b/gi,
     " "
   );
+
+  // Styles expressifs / colorés explicitement demandés par l'utilisateur
+  if (/\b(n[eé]o-?brutalis|brutalis|gumroad|pop art|comic|color-?block)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["neo-brutalist-bold"];
+  }
+  if (/\b(pastel|doux|lavande|kawaii|a[eé]rien|r[eê]veur)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["pastel-creative"];
+  }
+  if (/\b(multicolore|tr[eè]s color[eé]|beaucoup de couleurs?|pop vibrant|festif|joyeux|fun|ludique|[eé]v[eé]nementiel|festival)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["vibrant-pop-studio"];
+  }
+  if (/\b(afro-?tech|africain|abidjan|dakar|lagos|c[oô]te d'ivoire|fcfa|mobile money|wave|orange money|mtn momo)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["afrotech-solar"];
+  }
+  if (/\b(magazine|blog|journal|m[eé]dia|[eé]ditorial|litt[eé]raire|livre|librairie|newsletter|podcast culturel)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["editorial-warm"];
+  }
+  if (/\b(cosm[eé]tique|skincare|maquillage|salon de beaut[eé]|coiffure|institut|onglerie|soins? visage|glossier)\b/i.test(p) && !/\b(sombre|dark|noir)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["beauty-atelier-rose"];
+  }
 
   // Correspondances explicites marques / styles majeurs
   if (/\b(novara|patrimoine|wealth|gestion de patrimoine|conseil financier|banque priv[eé]e|private bank|asset management)\b/i.test(p)) {
@@ -580,7 +854,6 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
     return DESIGN_SYSTEMS["agency-cambased"];
   }
   if (/\b(alibaba|amazon|jumia|aliexpress|cdiscount|marketplace|place de march[eé]|grossiste|fournisseur|multi-?vendeur|e-?commerce)\b/i.test(p)) {
-    // Distinguer grosse marketplace (Alibaba/Amazon/Jumia) vs boutique D2C
     if (/\b(alibaba|amazon|jumia|aliexpress|marketplace|place de march[eé]|grossiste|fournisseur|multi-?vendeur)\b/i.test(p)) {
       return DESIGN_SYSTEMS["marketplace-alibaba"];
     }
@@ -596,7 +869,7 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
     if (/\b(sombre|dark|linear|vercel|ia\b|ai\b|dev|code)\b/i.test(p)) {
       return DESIGN_SYSTEMS["dark-linear"];
     }
-    return DESIGN_SYSTEMS["saas-stripe"];
+    return DESIGN_SYSTEMS["saas-multi-accent"];
   }
   if (/\b(linear|vercel|raycast|outil ia|plateforme ia|dark saas)\b/i.test(p)) {
     return DESIGN_SYSTEMS["dark-linear"];
@@ -604,8 +877,11 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
   if (/\b(apple|iphone|macbook|tech minimal|hardware|gadget|smartphone)\b/i.test(p)) {
     return DESIGN_SYSTEMS["apple-minimal"];
   }
-  if (/\b(luxe|bijou|parfum|beaut[eé]|cosm[eé]tique|dior|chanel|mariage|haute couture)\b/i.test(p)) {
+  if (/\b(luxe|bijou|parfum|dior|chanel|mariage|haute couture)\b/i.test(p)) {
     return DESIGN_SYSTEMS["luxury-editorial"];
+  }
+  if (/\b(beaut[eé]|soin)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["beauty-atelier-rose"];
   }
   if (/\b(mode|v[eê]tements?|fashion|chaussures?|accessoires?)\b/i.test(pWithoutUiMode)) {
     return DESIGN_SYSTEMS["fashion-veora"];
@@ -622,8 +898,8 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
   if (/\b(notion|trello|kanban|t[aâ]che|todo|notes?|planning|agenda|calendrier|pomodoro|productivit[eé]|gestion de projet)\b/i.test(p)) {
     return DESIGN_SYSTEMS["notion-workspace"];
   }
-  if (/\b([eé]cole|universit[eé]|formation|cours|e-?learning|[eé]tudiant|lyc[eé]e|coll[eè]ge|quiz|examen|professeur|académie)\b/i.test(p)) {
-    return DESIGN_SYSTEMS["edtech-university"];
+  if (/\b([eé]cole|universit[eé]|formation|cours|e-?learning|[eé]tudiant|lyc[eé]e|coll[eè]ge|quiz|examen|professeur|acad[eé]mie|campus)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["campus-edtech-bright"];
   }
   if (/\b(sant[eé]|clinique|h[oô]pital|m[eé]decin|docteur|pharmacie|spa|bien-[eê]tre|dentiste|m[eé]dical)\b/i.test(p)) {
     return DESIGN_SYSTEMS["health-wellness"];
@@ -638,12 +914,17 @@ export function matchDesignSystemForPrompt(prompt: string): DesignSystemPreset {
     return DESIGN_SYSTEMS["shopify-boutique"];
   }
   if (/\b(agence|agency|studio|marketing|branding|portfolio|startup)\b/i.test(p)) {
-    return /\b(clair|blanc|light|orange|propre|minimal|scalable|digital agency)\b/i.test(p) && !/\b(sombre|dark)\b/i.test(p)
-      ? DESIGN_SYSTEMS["agency-cambased"]
-      : DESIGN_SYSTEMS["agency-bili"];
+    if (/\b(sombre|dark|noir|nuit|luxe|cin[eé]matique)\b/i.test(p)) {
+      return DESIGN_SYSTEMS["agency-bili"];
+    }
+    return DESIGN_SYSTEMS["agency-cambased"];
   }
 
-  return DESIGN_SYSTEMS["agency-portfolio"];
+  // Fallback équilibré : thème sombre uniquement si demandé, sinon SaaS clair multi-couleurs lumineux
+  if (/\b(sombre|dark|noir|nuit|cyber|n[eé]on)\b/i.test(p)) {
+    return DESIGN_SYSTEMS["agency-portfolio"];
+  }
+  return DESIGN_SYSTEMS["saas-multi-accent"];
 }
 
 export function listDesignSystemsSummary(): string {

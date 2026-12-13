@@ -284,6 +284,7 @@ export async function streamSandboxAgent(
     prompt: string;
     mode: 'agent' | 'lite' | 'plan' | 'fix';
     permissionMode?: StudioPermissionMode;
+    designPresetId?: string | null;
     modelId: string;
     files: Record<string, string>;
     history: Array<{ role: string; content: string }>;
@@ -302,6 +303,7 @@ export async function streamSandboxAgent(
       prompt: params.prompt,
       mode: params.mode,
       permissionMode: params.permissionMode || 'full_auto',
+      designPresetId: params.designPresetId || null,
       modelId: params.modelId,
       files: params.files,
       history: params.history,

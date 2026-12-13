@@ -844,6 +844,7 @@ export default {
               prompt: String(body.prompt || "").trim(),
               mode: requestedMode,
               permissionMode,
+              designPresetId: typeof body.designPresetId === "string" ? body.designPresetId.trim().slice(0, 48) : null,
               modelId: String(body.modelId || "agent-delmas"),
               history: Array.isArray(body.history) ? body.history : [],
               imageDataUrl: typeof body.imageDataUrl === "string" ? body.imageDataUrl : null,

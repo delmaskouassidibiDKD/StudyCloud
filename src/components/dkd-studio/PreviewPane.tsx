@@ -179,10 +179,32 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!designMode) onClearSelectedElement?.();
   }, [designMode]);
 
+  const deriveContrastingTokens = (base: VisualThemeTokens) => {
+    const lum = (hex: string) => {
+      const c = String(hex || '').replace(/^#/, '');
+      const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c;
+      if (!/^[0-9a-f]{6}$/i.test(full)) return 0.5;
+      const toLin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+      return (
+        0.2126 * toLin(parseInt(full.slice(0, 2), 16) / 255) +
+        0.7152 * toLin(parseInt(full.slice(2, 4), 16) / 255) +
+        0.0722 * toLin(parseInt(full.slice(4, 6), 16) / 255)
+      );
+    };
+    const isDarkBg = lum(base.bg) < 0.28;
+    return {
+      ...base,
+      primaryFg: lum(base.primary) > 0.42 ? '#09090B' : '#FFFFFF',
+      accentFg: lum(base.accent) > 0.42 ? '#09090B' : '#FFFFFF',
+      muted: isDarkBg ? '#A1A1AA' : '#475569',
+      border: isDarkBg ? '#27272A' : '#E2E8F0',
+    };
+  };
+
   const handleThemeDraftChange = (patch: Partial<VisualThemeTokens>) => {
     const next = { ...draftTokens, ...patch };
     setDraftTokens(next);
-    postToPreview({ type: 'DKD_DESIGN_THEME_TOKENS', tokens: next });
+    postToPreview({ type: 'DKD_DESIGN_THEME_TOKENS', tokens: deriveContrastingTokens(next) });
   };
 
   const handleElementLivePatch = (patch: Record<string, string>) => {

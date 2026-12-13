@@ -188,8 +188,12 @@ function buildDesignModeBridgeScript(): string {
       if (tk.surface) root.style.setProperty('--brand-surface', tk.surface);
       if (tk.ink) root.style.setProperty('--brand-ink', tk.ink);
       if (tk.muted) root.style.setProperty('--brand-muted', tk.muted);
+      if (tk.border) root.style.setProperty('--brand-border', tk.border);
       if (tk.primary) root.style.setProperty('--brand-primary', tk.primary);
+      if (tk.primaryFg) root.style.setProperty('--brand-primary-fg', tk.primaryFg);
       if (tk.accent) root.style.setProperty('--brand-accent', tk.accent);
+      if (tk.accentFg) root.style.setProperty('--brand-accent-fg', tk.accentFg);
+      if (tk.secondary) root.style.setProperty('--brand-secondary', tk.secondary);
       if (tk.displayFont) root.style.setProperty('--font-display', '"' + tk.displayFont + '"');
       if (tk.bodyFont) root.style.setProperty('--font-body', '"' + tk.bodyFont + '"');
     }
@@ -375,12 +379,24 @@ function buildReactProjectBundle(
               brand: {
                 bg: 'color-mix(in srgb, var(--brand-bg, #F6F8FC) calc(<alpha-value> * 100%), transparent)',
                 surface: 'color-mix(in srgb, var(--brand-surface, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
+                surfaceTint: 'color-mix(in srgb, var(--brand-surface-tint, #EFF6FF) calc(<alpha-value> * 100%), transparent)',
                 ink: 'color-mix(in srgb, var(--brand-ink, #0F172A) calc(<alpha-value> * 100%), transparent)',
                 muted: 'color-mix(in srgb, var(--brand-muted, #475569) calc(<alpha-value> * 100%), transparent)',
                 primary: 'color-mix(in srgb, var(--brand-primary, #2563EB) calc(<alpha-value> * 100%), transparent)',
                 primaryFg: 'color-mix(in srgb, var(--brand-primary-fg, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
                 accent: 'color-mix(in srgb, var(--brand-accent, #0D9488) calc(<alpha-value> * 100%), transparent)',
+                accentFg: 'color-mix(in srgb, var(--brand-accent-fg, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
+                secondary: 'color-mix(in srgb, var(--brand-secondary, #7C3AED) calc(<alpha-value> * 100%), transparent)',
+                secondaryFg: 'color-mix(in srgb, var(--brand-secondary-fg, #FFFFFF) calc(<alpha-value> * 100%), transparent)',
+                tertiary: 'color-mix(in srgb, var(--brand-tertiary, #F59E0B) calc(<alpha-value> * 100%), transparent)',
                 border: 'color-mix(in srgb, var(--brand-border, #E2E8F0) calc(<alpha-value> * 100%), transparent)'
+              },
+              chart: {
+                1: 'var(--chart-1, #2563EB)',
+                2: 'var(--chart-2, #0D9488)',
+                3: 'var(--chart-3, #7C3AED)',
+                4: 'var(--chart-4, #F59E0B)',
+                5: 'var(--chart-5, #EC4899)'
               }
             }
           }

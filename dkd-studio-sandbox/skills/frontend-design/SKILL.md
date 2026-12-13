@@ -9,12 +9,11 @@ Tu conçois des interfaces web **distinctives, mémorables et prêtes pour la pr
 
 ## 1. Engagement de Direction Artistique (Passe 1 avant le code)
 Avant d'écrire le moindre composant, verrouille un parti pris esthétique fort et assumé, cohérent avec le métier de l'utilisateur :
-- **Système de couleurs strict (4 à 6 tokens hexadécimaux)** dans `:root` (`src/index.css`) : 1 fond dominant, 1 surface élevée, 1 encre lisible, 1 texte secondaire, 1 couleur de marque principale vive et 1 accent complémentaire. N'empile JAMAIS 10 couleurs Tailwind au hasard.
-- **Règle anti noir-et-blanc** : sauf si l'utilisateur demande explicitement du noir et blanc, refuse toute interface purement grise/noire/blanche. Le site doit respirer la couleur, la matière et l'identité de marque.
-- **Profondeur & Lumière (Jamais de design plat)** :
-  - Utilise des effets de verre (*Glassmorphism*) via `<GlassCard />` ou `bg-white/10 backdrop-blur-md border border-white/15` sur les cartes flottantes et widgets KPI.
-  - En mode sombre et dans les sections Hero immersives, ajoute des halos lumineux subtils en arrière-plan via `<AmbientGlow />` (`blur-3xl opacity-20` avec dégradés radiaux).
-  - Utilise des bordures fines (`1px`) semi-transparentes (`border-brand-border` ou `border-white/15`) plutôt que des bordures grises épaisses.
+- **Système multi-couleurs riche (tokens `:root` dans `src/index.css`)** : exploite la palette complète (`--brand-bg`, `--brand-surface`, `--brand-surface-tint`, `--brand-primary`, `--brand-accent`, `--brand-secondary`, `--brand-tertiary`, `--chart-1..5`) pour donner du rythme coloré aux sections, badges, icônes et graphiques sans jamais empiler 10 couleurs incompatibles.
+- **Règle anti noir-et-blanc** : sauf demande explicite de noir et blanc, refuse toute interface purement grise/monochrome. Le site doit respirer la couleur, la matière et l'identité de marque (lumineux, vibrant, pastel, éditorial chaleureux, néo-brutaliste ou sombre cinématique selon le projet).
+- **Profondeur adaptée au style (Jamais de design plat ni uniforme)** :
+  - *Thèmes sombres / cinématiques* : utilise `<GlassCard variant="dark-overlay" />` + halos `<AmbientGlow />` (`blur-3xl opacity-20`) et bordures fines `border-white/15`.
+  - *Thèmes clairs / vibrants / éditoriaux / néo-brutalistes* : utilise des surfaces lumineuses contrastées (`bg-brand-surface`, `bg-brand-surfaceTint`), des aplats multi-couleurs (`bg-brand-primary`, `bg-brand-secondary`, `bg-brand-accent`) et des ombres soignées sans jamais forcer un fond sombre.
 
 ## 2. Typographie & Hiérarchie
 - **Polices par défaut bannies** : n'utilise JAMAIS `Inter`, `Roboto`, `Arial` ou `Helvetica`.
@@ -26,7 +25,7 @@ Avant d'écrire le moindre composant, verrouille un parti pris esthétique fort 
 
 ## 3. Mises en page modernes (Bento Grid & Asymétrie)
 - **Interdiction des grilles monotones** : ne fais jamais uniquement des grilles symétriques ennuyeuses de 3 colonnes identiques.
-- **Bento Grids & Asymétrie** : utilise des grilles asymétriques (`grid-cols-1 md:grid-cols-12` 7/5 ou 4/5/3, blocs `col-span-2` et `row-span-2`, `<BentoGrid>` + `<BentoCard colSpan={2} />`) pour les dashboards, résultats et sections vitrines.
+- **Bento Grids & Asymétrie** : utilise des grilles asymétriques (`grid-cols-1 md:grid-cols-12` avec `<BentoGrid>` + `<BentoCard colSpan={7} />` / `colSpan={5}` ou `colSpan={8}` / `colSpan={4}`) pour les dashboards, résultats et sections vitrines.
 - **Respiration généreuse** : applique de grands paddings (`py-20`, `p-8`, `gap-6`) et alterne les surfaces contrastées.
 - **Mouvement intentionnel** : anime les entrées et transitions clés avec `FadeInSection`, `StaggerGrid`, `StaggerItem`, `HoverLiftCard`, `NumberTicker` et `Tabs` (Framer Motion). Zéro emoji utilisé à la place d'une icône (`lucide-react` uniquement).
 

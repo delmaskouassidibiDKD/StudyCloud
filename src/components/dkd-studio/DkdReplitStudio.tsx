@@ -1197,6 +1197,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       params: {
         prompt: string;
         mode: 'agent' | 'lite' | 'plan' | 'fix';
+        designPresetId?: string | null;
         imageDataUrl?: string | null;
         displayPrompt?: string;
       }
@@ -1274,6 +1275,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             prompt: params.prompt,
             mode: params.mode,
             permissionMode: params.mode === 'plan' ? 'plan' : permissionMode,
+            designPresetId: params.designPresetId || null,
             modelId: selectedModel,
             files: targetProj.files,
             history: currentHistory,
@@ -1636,6 +1638,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       prompt: string;
       templateHint: StudioTemplateId;
       mode: 'agent' | 'lite';
+      designPresetId?: string | null;
       imageDataUrl?: string | null;
     }) => {
       const name = makeProjectNameFromPrompt(params.prompt, params.templateHint);
@@ -1646,6 +1649,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       await invokeAgentOnProject(fresh, {
         prompt: params.prompt,
         mode: params.mode,
+        designPresetId: params.designPresetId || null,
         imageDataUrl: params.imageDataUrl,
       });
     },
@@ -1922,13 +1926,38 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }
         return `:root {\n  ${varName}: ${val};\n}\n\n${src}`;
       };
+      const hexLum = (hex: string): number => {
+        const c = String(hex || '').replace(/^#/, '');
+        const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c;
+        if (!/^[0-9a-f]{6}$/i.test(full)) return 0.5;
+        const toLin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+        return (
+          0.2126 * toLin(parseInt(full.slice(0, 2), 16) / 255) +
+          0.7152 * toLin(parseInt(full.slice(2, 4), 16) / 255) +
+          0.0722 * toLin(parseInt(full.slice(4, 6), 16) / 255)
+        );
+      };
+      const isDarkBg = hexLum(tokens.bg) < 0.28;
+      const primaryFg = hexLum(tokens.primary) > 0.42 ? '#09090B' : '#FFFFFF';
+      const accentFg = hexLum(tokens.accent) > 0.42 ? '#09090B' : '#FFFFFF';
+      const muted = isDarkBg ? '#A1A1AA' : '#475569';
+      const border = isDarkBg ? '#27272A' : '#E2E8F0';
+
       let nextCss = existingCss;
       nextCss = upsertVar(nextCss, '--font-display', `"${safeFont}"`);
       nextCss = upsertVar(nextCss, '--brand-primary', tokens.primary);
+      nextCss = upsertVar(nextCss, '--brand-primary-fg', primaryFg);
       nextCss = upsertVar(nextCss, '--brand-accent', tokens.accent);
+      nextCss = upsertVar(nextCss, '--brand-accent-fg', accentFg);
       nextCss = upsertVar(nextCss, '--brand-bg', tokens.bg);
       nextCss = upsertVar(nextCss, '--brand-surface', tokens.surface);
       nextCss = upsertVar(nextCss, '--brand-ink', tokens.ink);
+      nextCss = upsertVar(nextCss, '--brand-muted', muted);
+      nextCss = upsertVar(nextCss, '--brand-border', border);
+      nextCss = upsertVar(nextCss, '--sem-success', isDarkBg ? '#34D399' : '#059669');
+      nextCss = upsertVar(nextCss, '--sem-warning', isDarkBg ? '#FBBF24' : '#D97706');
+      nextCss = upsertVar(nextCss, '--sem-danger', isDarkBg ? '#FB7185' : '#E11D48');
+      nextCss = upsertVar(nextCss, '--sem-info', isDarkBg ? '#38BDF8' : '#0284C7');
 
       const updatedFiles = { ...project.files, [cssPath]: nextCss };
       // Éviter la double sauvegarde 1,4 s plus tard : persistProjectNow est déjà appelé immédiatement ci-dessous

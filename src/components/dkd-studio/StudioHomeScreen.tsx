@@ -46,6 +46,7 @@ interface StudioHomeScreenProps {
     prompt: string;
     templateHint: StudioTemplateId;
     mode: 'agent' | 'lite';
+    designPresetId?: string | null;
     imageDataUrl?: string | null;
   }) => void;
   onOpenProject: (projectId: string) => void;
@@ -88,6 +89,22 @@ const STARTER_PILLS: Array<{
   },
 ];
 
+const DESIGN_VIBE_PRESETS: Array<{
+  id: string;
+  label: string;
+  swatches: [string, string, string];
+}> = [
+  { id: 'auto', label: 'Auto (IA)', swatches: ['#2563EB', '#10B981', '#F59E0B'] },
+  { id: 'vibrant-pop-studio', label: 'Pop Multicolore', swatches: ['#FF4D6D', '#2563EB', '#F59E0B'] },
+  { id: 'pastel-creative', label: 'Pastel Doux', swatches: ['#7C3AED', '#FB7185', '#06B6D4'] },
+  { id: 'saas-multi-accent', label: 'SaaS Clair', swatches: ['#2563EB', '#059669', '#7C3AED'] },
+  { id: 'editorial-warm', label: 'Éditorial Chaud', swatches: ['#FBF8F3', '#C2410C', '#15803D'] },
+  { id: 'neo-brutalist-bold', label: 'Néo-Brutaliste', swatches: ['#FF2E93', '#FACC15', '#06B6D4'] },
+  { id: 'afrotech-solar', label: 'Afro-Tech Solaire', swatches: ['#047857', '#EA580C', '#EAB308'] },
+  { id: 'beauty-atelier-rose', label: 'Beauté Rose', swatches: ['#FFF8F6', '#BE185D', '#EA580C'] },
+  { id: 'agency-bili', label: 'Cinéma Sombre', swatches: ['#0B0908', '#F97316', '#FAF6F2'] },
+];
+
 export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
   projects,
   activeJobs = [],
@@ -109,6 +126,7 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
   const [activeSection, setActiveSection] = useState<'new' | 'apps' | 'history'>('new');
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<'agent' | 'lite'>('agent');
+  const [designPresetId, setDesignPresetId] = useState<string>('auto');
   const [templateHint, setTemplateHint] = useState<StudioTemplateId>('web-react');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -139,6 +157,7 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
       prompt: clean,
       templateHint: isPy ? 'python' : templateHint,
       mode,
+      designPresetId: designPresetId === 'auto' ? null : designPresetId,
       imageDataUrl: attachedImage,
     });
   };
@@ -534,6 +553,38 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                     <ArrowUp className="h-4 w-4" />
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* Sélecteur rapide d'ambiance & palette de couleurs */}
+            <div className="mt-3.5 w-full flex flex-col items-center gap-1.5">
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                {DESIGN_VIBE_PRESETS.map((vibe) => {
+                  const active = designPresetId === vibe.id;
+                  return (
+                    <button
+                      key={vibe.id}
+                      type="button"
+                      onClick={() => setDesignPresetId(vibe.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white/10 border-sky-400/70 text-white'
+                          : 'bg-[#18181c] border-[#292932] text-neutral-400 hover:text-neutral-200 hover:border-neutral-600'
+                      }`}
+                    >
+                      <span className="inline-flex items-center -space-x-1">
+                        {vibe.swatches.map((hex, i) => (
+                          <span
+                            key={i}
+                            className="w-2.5 h-2.5 rounded-full border border-black/40"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </span>
+                      <span>{vibe.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

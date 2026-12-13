@@ -361,23 +361,27 @@ export function resolveClosestLucideIcon(rawName: string): string | null {
     }
   }
 
-  // 4. Correspondance floue (Levenshtein + préfixe/sous-chaîne sur les vraies icônes)
-  let bestMatch = "Sparkles";
+  // 4. Ne réécrire une icône inconnue QUE si elle ressemble fortement à une faute de frappe (dist <= 2)
+  // ou porte le suffixe halluciné "Icon" — ne JAMAIS corrompre les ~1 000 autres icônes valides de lucide-react !
+  let bestMatch: string | null = null;
   let bestScore = Infinity;
   for (const valid of KNOWN_LUCIDE_ICONS) {
     const vl = valid.toLowerCase();
     const dist = levenshtein(strippedLower, vl);
-    // Bonus si préfixe commun fort
-    const prefixBonus = vl.startsWith(strippedLower.slice(0, 4)) && strippedLower.length >= 4 ? -1.5 : 0;
-    const score = dist + prefixBonus;
-    if (score < bestScore) {
-      bestScore = score;
+    if (dist < bestScore) {
+      bestScore = dist;
       bestMatch = valid;
     }
   }
 
-  const maxAllowed = Math.max(3, Math.floor(strippedLower.length * 0.55));
-  return bestScore <= maxAllowed ? bestMatch : "Sparkles";
+  if (bestMatch && bestScore <= 2) {
+    return bestMatch;
+  }
+  if (name.endsWith("Icon") && name.length > 4) {
+    return bestMatch && bestScore <= 4 ? bestMatch : "Sparkles";
+  }
+  // Conserver les vraies icônes Lucide valides hors de notre sous-ensemble (ex: PiggyBank, UtensilsCrossed, BadgeCheck...)
+  return null;
 }
 
 /**

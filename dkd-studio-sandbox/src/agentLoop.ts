@@ -17,6 +17,7 @@ import { inspectAndTestPreviewInBrowser, BrowserQaReport } from "./browserQa";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import {
   INTERNAL_SKILLS,
+  buildCompactDesignSkillsBrief,
   resolveSkillById,
   selectSkillsForPrompt,
   getCodeReviewerKnowledgeBase,
@@ -544,6 +545,7 @@ export async function runAutonomousAgentSse(params: {
   prompt: string;
   mode: string;
   permissionMode?: PermissionMode;
+  designPresetId?: string | null;
   modelId: string;
   history: Array<{ role: string; content: string }>;
   imageDataUrl?: string | null;
@@ -565,6 +567,7 @@ export async function runAutonomousAgentSse(params: {
     prompt,
     mode,
     permissionMode: initialPermissionMode,
+    designPresetId,
     modelId,
     history,
     imageDataUrl,
@@ -984,7 +987,7 @@ export async function runAutonomousAgentSse(params: {
         const matchedPublicApis = isPurePythonRequest ? [] : matchPublicApisForPrompt(prompt || projectName);
         const matchedDs =
           !isPurePythonRequest && !isExistingApp && (prompt || projectName).trim().length > 0
-            ? matchDesignSystemForPrompt(prompt || projectName)
+            ? matchDesignSystemForPrompt(prompt || projectName, designPresetId)
             : null;
 
         if (isExistingApp) {
@@ -994,7 +997,7 @@ export async function runAutonomousAgentSse(params: {
           emit("thought", {
             text: `Édition chirurgicale sur l'application existante (${existingEntries.length} fichiers détectés — design et assets préservés).`,
           });
-        } else if (matchedDs && mode === "agent") {
+        } else if (matchedDs) {
           isDarkTheme = isDarkHex(matchedDs.theme.bg);
           try {
             const dsWr = await stub.writeFile("DESIGN.md", matchedDs.designMd, projectId);
@@ -1015,8 +1018,6 @@ export async function runAutonomousAgentSse(params: {
           emit("thought", {
             text: `Open Design : ${matchedDs.name} (${matchedDs.inspiredBy}) · Polices ${matchedDs.theme.displayFont} + ${matchedDs.theme.bodyFont} · Palette ${matchedDs.theme.primary} / ${matchedDs.theme.accent}`,
           });
-        } else if (matchedDs) {
-          isDarkTheme = isDarkHex(matchedDs.theme.bg);
         }
 
         const activeSkills = selectSkillsForPrompt(prompt || projectName, isPurePythonRequest);
@@ -1219,11 +1220,11 @@ export async function runAutonomousAgentSse(params: {
             (isFullStackRequest || existingEntries.some((e) => e.path === "server/index.mjs"))
         );
 
-        // Phase 8 — Injecter automatiquement les directives du skill métier actif dans le prompt
-        const activeSkillsInstructions = activeSkills
-          .filter((s) => s.category === "domain")
-          .map((s) => s.instructions)
-          .join("\n\n");
+        // Lot 2 — Injecter réellement les directives condensées de frontend-design, ui-ux-pro-max,
+        // senior-frontend ET du skill métier actif (fin des SKILL.md morts !)
+        const activeSkillsInstructions = isPurePythonRequest
+          ? activeSkills.map((s) => s.instructions).join("\n\n")
+          : buildCompactDesignSkillsBrief(activeSkills, isDarkTheme);
 
         // Phase 9 — RAG dynamique de recettes de code vérifiées + résumé .dkd/ignore
         const dynamicRecipes = isPurePythonRequest ? "" : selectDynamicCodeRecipes(prompt);

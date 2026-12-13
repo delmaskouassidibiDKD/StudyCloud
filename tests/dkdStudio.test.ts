@@ -2378,6 +2378,110 @@ test('Lot 1 — Sécurité, SSRF, Cookies, Preview CSP, CORS, Permissions ask & 
   assert.ok(subSrc.includes('const callsToRun = turnResult.toolCalls.slice(0, 6)'), 'spawn_subagent doit tronquer avant assistant.tool_calls');
 });
 
+test('Lot 2 — Moteur Design Multi-Couleurs, 8 nouveaux presets, contraste WCAG, skills injectés & autofixer sûr', async () => {
+  const { buildThemedIndexCss, pickContrastingTextHex, getGoldenReactTemplateFiles } = await import(
+    '../dkd-studio-sandbox/src/goldenTemplate'
+  );
+  const { DESIGN_SYSTEMS, matchDesignSystemForPrompt } = await import('../dkd-studio-sandbox/src/designSystems');
+  const { autoFixTypeScriptImports, composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+  const { repairLucideIconsInCode } = await import('../dkd-studio-sandbox/src/phase9Composite');
+  const { bundleProjectToHtml } = await import('../src/components/dkd-studio/previewBundler');
+  const fs = await import('node:fs');
+
+  // 1. Contraste WCAG automatique + tokens multi-couleurs + couleurs sémantiques adaptées clair/sombre
+  assert.equal(pickContrastingTextHex('#FACC15'), '#09090B', 'Jaune vif doit recevoir un texte sombre lisible');
+  assert.equal(pickContrastingTextHex('#2563EB'), '#FFFFFF', 'Bleu cobalt doit recevoir un texte blanc');
+
+  const neoCss = buildThemedIndexCss(DESIGN_SYSTEMS['neo-brutalist-bold'].theme);
+  assert.ok(neoCss.includes('--brand-accent-fg: #09090B'), 'Accent jaune néo-brutaliste doit avoir texte sombre');
+  assert.ok(neoCss.includes('--brand-secondary: #06B6D4'));
+  assert.ok(neoCss.includes('--brand-tertiary: #84CC16'));
+  assert.ok(neoCss.includes('--chart-5:'));
+  assert.ok(neoCss.includes('--sem-success: #059669'), 'Thème clair -> sémantique vert foncé lisible');
+
+  const darkCss = buildThemedIndexCss(DESIGN_SYSTEMS['dark-linear'].theme);
+  assert.ok(darkCss.includes('--sem-success: #34D399'), 'Thème sombre -> sémantique vert lumineux lisible');
+
+  const tmpl = getGoldenReactTemplateFiles('MultiColor');
+  assert.ok(tmpl['src/components/ui/Button.tsx'].includes('text-brand-accentFg'));
+  assert.ok(tmpl['src/components/ui/StatCard.tsx'].includes('var(--sem-success)'));
+  assert.ok(tmpl['src/components/ui/BentoGrid.tsx'].includes('2: "md:col-span-8"'));
+
+  // 2. 29 presets incluant les 8 nouveaux presets riches et colorés + fallback clair équilibré + override explicite
+  const newIds = [
+    'vibrant-pop-studio',
+    'pastel-creative',
+    'editorial-warm',
+    'neo-brutalist-bold',
+    'saas-multi-accent',
+    'campus-edtech-bright',
+    'beauty-atelier-rose',
+    'afrotech-solar',
+  ];
+  for (const id of newIds) {
+    assert.ok(DESIGN_SYSTEMS[id], `Le nouveau preset ${id} doit exister`);
+  }
+  assert.ok(Object.keys(DESIGN_SYSTEMS).length >= 29, 'Doit proposer au moins 29 Design Systems');
+  assert.equal(matchDesignSystemForPrompt('Une nouvelle application web moderne').id, 'saas-multi-accent', 'Fallback par défaut doit être clair multi-couleurs');
+  assert.equal(matchDesignSystemForPrompt('Site multicolore festif et pop vibrant').id, 'vibrant-pop-studio');
+  assert.equal(matchDesignSystemForPrompt('Application paiement mobile money FCFA Abidjan').id, 'afrotech-solar');
+  assert.equal(
+    matchDesignSystemForPrompt('Application générique', 'neo-brutalist-bold').id,
+    'neo-brutalist-bold',
+    'Le preset choisi par l’utilisateur sur l’écran d’accueil doit toujours primer'
+  );
+
+  // 3. Suppression de la contradiction Crew vs Pipeline dans composeAgentPrompts
+  const withCrew = composeAgentPrompts({
+    projectName: 'PopApp',
+    template: 'web-react',
+    prompt: 'Site multicolore',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    crewHandoffContext: '## PASSATION MULTI-AGENTS\nMédias et mockData déjà prêts.',
+    designSystem: DESIGN_SYSTEMS['vibrant-pop-studio'],
+    existingEntries: [],
+    matchedPublicApis: [],
+  });
+  assert.ok(withCrew.systemPrompt.includes('PIPELINE AGENT 4 — ASSEMBLAGE & QA'), 'Avec Crew, ne doit plus contredire en redemandant set_plan/generate_image');
+  assert.ok(!withCrew.systemPrompt.includes('colSpan={2}'), 'Ne doit plus mentionner colSpan={2} obsolète dans le prompt');
+
+  // 4. autoFixTypeScriptImports préserve les composants custom dans src/components/ui/
+  const importRes = autoFixTypeScriptImports(
+    'src/App.tsx',
+    `import { Modal } from "./ui/Modal";\nimport { HeroCarousel } from "@/components/ui/HeroCarousel";`
+  );
+  assert.ok(importRes.includes('from "@/components/ui"'), 'Modal pré-installé redirigé vers barrel @/components/ui');
+  assert.ok(importRes.includes('from "@/components/ui/HeroCarousel"'), 'Composant custom préservé tel quel');
+
+  // 5. repairLucideIconsInCode répare les icônes cassées sans corrompre les vraies icônes Lucide valides
+  const lucideTest = repairLucideIconsInCode(
+    `import { CartIcon, PiggyBank, UtensilsCrossed, ChefHat, BadgeCheck } from "lucide-react";`
+  );
+  assert.ok(lucideTest.code.includes('ShoppingCart as CartIcon'));
+  assert.ok(lucideTest.code.includes('PiggyBank'), 'PiggyBank est une vraie icône Lucide et ne doit pas être remplacée par Sparkles');
+  assert.ok(lucideTest.code.includes('UtensilsCrossed'));
+  assert.ok(lucideTest.code.includes('ChefHat'));
+  assert.ok(lucideTest.code.includes('BadgeCheck'));
+
+  // 6. Vérifications structurelles : skills design réellement injectés, thème appliqué en mode plan/lite, parité previewBundler
+  const agentLoopSrc = fs.readFileSync('dkd-studio-sandbox/src/agentLoop.ts', 'utf8');
+  assert.ok(agentLoopSrc.includes('buildCompactDesignSkillsBrief'), 'agentLoop doit injecter frontend-design + ui-ux-pro-max + senior-frontend');
+  assert.ok(!agentLoopSrc.includes('else if (matchedDs && mode === "agent")'), 'Le thème CSS doit être appliqué même en mode plan/lite');
+  const skillsSrc = fs.readFileSync('dkd-studio-sandbox/src/skills.ts', 'utf8');
+  assert.ok(!skillsSrc.includes('src/data/products.ts'), 'skills.ts doit pointer vers src/data/mockData.ts');
+
+  const html = bundleProjectToHtml({
+    projectName: 'Parity Lot 2',
+    files: { 'src/App.tsx': 'export default function App() { return <div className="bg-brand-secondary text-brand-accentFg">OK</div>; }' },
+  });
+  assert.ok(html.includes('--brand-secondary'));
+  assert.ok(html.includes('--brand-accent-fg'));
+  assert.ok(html.includes('--chart-5'));
+});
+
+
 
 
 

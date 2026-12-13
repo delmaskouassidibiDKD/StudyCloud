@@ -22,25 +22,83 @@ export interface BrandThemeTokens {
   primary: string;
   primaryFg: string;
   accent: string;
+  accentFg?: string;
+  secondary?: string;
+  secondaryFg?: string;
+  tertiary?: string;
+  surfaceTint?: string;
+  chartColors?: [string, string, string, string, string];
   border: string;
+}
+
+function hexLuminance(hex: string): number {
+  const clean = String(hex || "").trim().replace(/^#/, "");
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return 0.5;
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const toLin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+}
+
+/**
+ * Calcule automatiquement une couleur de texte à fort contraste WCAG AA (#09090B ou #FFFFFF)
+ * sur n'importe quelle couleur hex (évite le texte blanc illisible sur jaune/cyan/menthe).
+ */
+export function pickContrastingTextHex(bgHex: string): string {
+  return hexLuminance(bgHex) > 0.42 ? "#09090B" : "#FFFFFF";
 }
 
 export const DEFAULT_BRAND_THEME: BrandThemeTokens = {
   displayFont: "Space Grotesk",
   bodyFont: "Plus Jakarta Sans",
-  bg: "#F6F8FC",
+  bg: "#F8FAFC",
   surface: "#FFFFFF",
   ink: "#0F172A",
   muted: "#475569",
   primary: "#2563EB",
   primaryFg: "#FFFFFF",
   accent: "#0D9488",
+  accentFg: "#FFFFFF",
+  secondary: "#7C3AED",
+  secondaryFg: "#FFFFFF",
+  tertiary: "#F59E0B",
+  surfaceTint: "#EFF6FF",
+  chartColors: ["#2563EB", "#0D9488", "#7C3AED", "#F59E0B", "#EC4899"],
   border: "#E2E8F0",
 };
 
 export function buildThemedIndexCss(theme: BrandThemeTokens): string {
   const safeDisplay = String(theme.displayFont || "Space Grotesk").replace(/["';\n]/g, "").trim();
   const safeBody = String(theme.bodyFont || "Plus Jakarta Sans").replace(/["';\n]/g, "").trim();
+  const darkBg = hexLuminance(theme.bg) < 0.28;
+  const primaryFg = theme.primaryFg || pickContrastingTextHex(theme.primary);
+  const accentFg = theme.accentFg || pickContrastingTextHex(theme.accent);
+  const secondary = theme.secondary || (darkBg ? "#A78BFA" : "#6366F1");
+  const secondaryFg = theme.secondaryFg || pickContrastingTextHex(secondary);
+  const tertiary = theme.tertiary || (darkBg ? "#FBBF24" : "#F59E0B");
+  const surfaceTint =
+    theme.surfaceTint ||
+    `color-mix(in srgb, ${theme.primary} ${darkBg ? "14%" : "7%"}, ${theme.surface})`;
+  const charts = theme.chartColors || [
+    theme.primary,
+    theme.accent,
+    secondary,
+    tertiary,
+    darkBg ? "#FB7185" : "#EC4899",
+  ];
+  const semSuccess = darkBg ? "#34D399" : "#059669";
+  const semWarning = darkBg ? "#FBBF24" : "#D97706";
+  const semDanger = darkBg ? "#FB7185" : "#E11D48";
+  const semInfo = darkBg ? "#38BDF8" : "#0284C7";
+
   return `@tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -50,12 +108,26 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
   --font-body: "${safeBody}";
   --brand-bg: ${theme.bg};
   --brand-surface: ${theme.surface};
+  --brand-surface-tint: ${surfaceTint};
   --brand-ink: ${theme.ink};
   --brand-muted: ${theme.muted};
   --brand-primary: ${theme.primary};
-  --brand-primary-fg: ${theme.primaryFg};
+  --brand-primary-fg: ${primaryFg};
   --brand-accent: ${theme.accent};
+  --brand-accent-fg: ${accentFg};
+  --brand-secondary: ${secondary};
+  --brand-secondary-fg: ${secondaryFg};
+  --brand-tertiary: ${tertiary};
   --brand-border: ${theme.border};
+  --chart-1: ${charts[0]};
+  --chart-2: ${charts[1]};
+  --chart-3: ${charts[2]};
+  --chart-4: ${charts[3]};
+  --chart-5: ${charts[4]};
+  --sem-success: ${semSuccess};
+  --sem-warning: ${semWarning};
+  --sem-danger: ${semDanger};
+  --sem-info: ${semInfo};
 }
 
 @layer base {
@@ -79,7 +151,8 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
 .bg-atmosphere {
   background-image:
     radial-gradient(at 14% 8%, color-mix(in srgb, var(--brand-primary) 18%, transparent) 0px, transparent 52%),
-    radial-gradient(at 88% 16%, color-mix(in srgb, var(--brand-accent) 16%, transparent) 0px, transparent 48%);
+    radial-gradient(at 88% 16%, color-mix(in srgb, var(--brand-accent) 16%, transparent) 0px, transparent 48%),
+    radial-gradient(at 52% 92%, color-mix(in srgb, var(--brand-secondary) 12%, transparent) 0px, transparent 54%);
 }
 
 .glass-surface {
@@ -129,8 +202,9 @@ export function buildThemedIndexCss(theme: BrandThemeTokens): string {
  */
 export const PREINSTALLED_COMPONENTS_CATALOG = `### COMPOSANTS UI & MAGIC PRÉ-INSTALLÉS — IMPORT UNIQUE : \`from "@/components/ui"\`
 Importe TOUJOURS depuis \`"@/components/ui"\` (jamais \`./ui/...\` ni \`../ui/...\`) :
-- **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[] | string[]\`), \`Tabs\` (\`value?\`, \`defaultValue?\`, \`onValueChange?\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title?\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title?\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id?,question,answer}[]\`), \`useToastState()\` (\`const toast = useToastState(); toast.show("Message", "success")\`), \`ToastBanner\` (\`<ToastBanner />\`), \`EmptyState\` (\`icon?\`, \`title?\`, \`description?\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label?\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
-- **Magic UI & Profondeur** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title?\`, \`description?\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`GlassCard\` (\`variant?: "auto"|"dark-overlay"|"light-overlay"\`), \`AmbientGlow\` (\`position?: "top-left"|"top-right"|"center"|"bottom"\`, \`color?: "primary"|"accent"\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`, \`children?\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\``;
+- **UI** : \`Button\` (\`variant="primary"|"accent"|"glow"|"secondary"|"outline"|"ghost"|"danger"\`, \`size="sm"|"md"|"lg"\`, \`isLoading?\`), \`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`, \`CardFooter\`, \`Badge\` (\`variant="primary"|"accent"|"secondary"|"tertiary"|"neutral"|"success"|"warning"|"danger"|"info"\`, \`dot?\`), \`Input\` (\`label?\`, \`error?\`, \`icon?\`), \`Textarea\`, \`Select\` (\`options: {value,label}[] | string[]\`), \`Tabs\` (\`value?\`, \`defaultValue?\`, \`onValueChange?\`), \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`Modal\` (\`open\`, \`onClose\`, \`title?\`, \`size?\`), \`Drawer\` (\`open\`, \`onClose\`, \`title?\`, \`side?\`, \`footer?\`), \`Accordion\` (\`items: {id?,question,answer}[]\`), \`useToastState()\` (\`const toast = useToastState(); toast.show("Message", "success")\`), \`ToastBanner\` (\`<ToastBanner />\`), \`EmptyState\` (\`icon?\`, \`title?\`, \`description?\`, \`actionLabel?\`, \`onAction?\`), \`StatCard\` (\`label?\`, \`value\`, \`prefix?\`, \`suffix?\`, \`trend?\`, \`trendUp?\`, \`icon?\`), \`Skeleton\`
+- **Magic UI & Profondeur** : \`BentoGrid\`, \`BentoCard\` (\`colSpan?: 4|5|6|7|8|12\`, \`title?\`, \`description?\`, \`badge?\`, \`image?\`, \`icon?\`, \`cta?\`, \`onClick?\`), \`GlassCard\` (\`variant?: "auto"|"dark-overlay"|"light-overlay"\`), \`AmbientGlow\` (\`position?: "top-left"|"top-right"|"center"|"bottom"\`, \`color?: "primary"|"accent"\`), \`SpotlightCard\`, \`BorderBeamCard\`, \`GridPatternBackground\` (\`variant?: "grid"|"dots"\`, \`children?\`), \`Marquee\` (\`items: Array<ReactNode | string | { icon?: ReactNode; text: string }>\`, \`durationSeconds?\`), \`NumberTicker\` (\`value: number\`, \`prefix?\`, \`suffix?\`), \`GradientText\`, \`FadeInSection\`, \`StaggerGrid\`, \`StaggerItem\`, \`HoverLiftCard\`
+- **Tokens multi-couleurs Tailwind prêts** : \`bg-brand-bg\`, \`bg-brand-surface\`, \`bg-brand-surfaceTint\`, \`text-brand-ink\`, \`text-brand-muted\`, \`bg-brand-primary\`, \`text-brand-primaryFg\`, \`bg-brand-accent\`, \`text-brand-accentFg\`, \`bg-brand-secondary\`, \`text-brand-secondaryFg\`, \`bg-brand-tertiary\`, \`border-brand-border\`, et graphiques \`var(--chart-1)\` à \`var(--chart-5)\``;
 
 export function getGoldenReactTemplateFiles(projectName: string): Record<string, string> {
   const safeTitle = String(projectName || "DKD Studio App").replace(/[<>"]/g, "").slice(0, 60);
@@ -234,12 +308,24 @@ export default {
         brand: {
           bg: "color-mix(in srgb, var(--brand-bg) calc(<alpha-value> * 100%), transparent)",
           surface: "color-mix(in srgb, var(--brand-surface) calc(<alpha-value> * 100%), transparent)",
+          surfaceTint: "color-mix(in srgb, var(--brand-surface-tint) calc(<alpha-value> * 100%), transparent)",
           ink: "color-mix(in srgb, var(--brand-ink) calc(<alpha-value> * 100%), transparent)",
           muted: "color-mix(in srgb, var(--brand-muted) calc(<alpha-value> * 100%), transparent)",
           primary: "color-mix(in srgb, var(--brand-primary) calc(<alpha-value> * 100%), transparent)",
           primaryFg: "color-mix(in srgb, var(--brand-primary-fg) calc(<alpha-value> * 100%), transparent)",
           accent: "color-mix(in srgb, var(--brand-accent) calc(<alpha-value> * 100%), transparent)",
+          accentFg: "color-mix(in srgb, var(--brand-accent-fg) calc(<alpha-value> * 100%), transparent)",
+          secondary: "color-mix(in srgb, var(--brand-secondary) calc(<alpha-value> * 100%), transparent)",
+          secondaryFg: "color-mix(in srgb, var(--brand-secondary-fg) calc(<alpha-value> * 100%), transparent)",
+          tertiary: "color-mix(in srgb, var(--brand-tertiary) calc(<alpha-value> * 100%), transparent)",
           border: "color-mix(in srgb, var(--brand-border) calc(<alpha-value> * 100%), transparent)",
+        },
+        chart: {
+          1: "var(--chart-1)",
+          2: "var(--chart-2)",
+          3: "var(--chart-3)",
+          4: "var(--chart-4)",
+          5: "var(--chart-5)",
         },
       },
     },
@@ -519,8 +605,12 @@ class AppErrorBoundary extends React.Component<
       if (tk.surface) root.style.setProperty("--brand-surface", tk.surface);
       if (tk.ink) root.style.setProperty("--brand-ink", tk.ink);
       if (tk.muted) root.style.setProperty("--brand-muted", tk.muted);
+      if (tk.border) root.style.setProperty("--brand-border", tk.border);
       if (tk.primary) root.style.setProperty("--brand-primary", tk.primary);
+      if (tk.primaryFg) root.style.setProperty("--brand-primary-fg", tk.primaryFg);
       if (tk.accent) root.style.setProperty("--brand-accent", tk.accent);
+      if (tk.accentFg) root.style.setProperty("--brand-accent-fg", tk.accentFg);
+      if (tk.secondary) root.style.setProperty("--brand-secondary", tk.secondary);
       if (tk.displayFont) root.style.setProperty("--font-display", '"' + tk.displayFont + '"');
       if (tk.bodyFont) root.style.setProperty("--font-body", '"' + tk.bodyFont + '"');
     }
@@ -644,8 +734,8 @@ export const Button: React.FC<ButtonProps> = ({
   const variantClasses: Record<string, string> = {
     primary: "bg-brand-primary text-brand-primaryFg hover:opacity-90 shadow-md shadow-brand-primary/20 border border-transparent",
     default: "bg-brand-primary text-brand-primaryFg hover:opacity-90 shadow-md shadow-brand-primary/20 border border-transparent",
-    accent: "bg-brand-accent text-white hover:opacity-90 shadow-md shadow-brand-accent/20 border border-transparent",
-    glow: "bg-gradient-to-r from-brand-primary to-brand-accent text-brand-primaryFg hover:opacity-95 shadow-lg shadow-brand-primary/30 border border-transparent",
+    accent: "bg-brand-accent text-brand-accentFg hover:opacity-90 shadow-md shadow-brand-accent/20 border border-transparent",
+    glow: "bg-gradient-to-r from-brand-primary via-brand-secondary to-brand-accent text-brand-primaryFg hover:opacity-95 shadow-lg shadow-brand-primary/30 border border-transparent",
     secondary: "bg-brand-surface text-brand-ink hover:opacity-90 border border-brand-border shadow-sm",
     outline: "bg-transparent text-brand-ink hover:bg-brand-primary/10 border border-brand-border",
     ghost: "bg-transparent text-brand-ink hover:bg-brand-primary/10 border border-transparent",
@@ -763,14 +853,15 @@ export const Badge: React.FC<BadgeProps> = ({
     primary: "bg-brand-primary/15 text-brand-primary border-brand-primary/25",
     default: "bg-brand-primary/15 text-brand-primary border-brand-primary/25",
     accent: "bg-brand-accent/15 text-brand-accent border-brand-accent/30",
+    secondary: "bg-brand-secondary/15 text-brand-secondary border-brand-secondary/30",
+    tertiary: "bg-brand-tertiary/15 text-brand-tertiary border-brand-tertiary/30",
     neutral: "bg-brand-surface text-brand-muted border-brand-border",
-    secondary: "bg-brand-surface text-brand-muted border-brand-border",
     outline: "bg-transparent text-brand-ink border-brand-border",
-    success: "bg-emerald-500/15 text-emerald-600 border-emerald-500/30",
-    warning: "bg-amber-500/15 text-amber-600 border-amber-500/30",
-    danger: "bg-rose-500/15 text-rose-600 border-rose-500/30",
-    destructive: "bg-rose-500/15 text-rose-600 border-rose-500/30",
-    info: "bg-sky-500/15 text-sky-600 border-sky-500/30",
+    success: "bg-emerald-500/15 text-[color:var(--sem-success)] border-emerald-500/30",
+    warning: "bg-amber-500/15 text-[color:var(--sem-warning)] border-amber-500/30",
+    danger: "bg-rose-500/15 text-[color:var(--sem-danger)] border-rose-500/30",
+    destructive: "bg-rose-500/15 text-[color:var(--sem-danger)] border-rose-500/30",
+    info: "bg-sky-500/15 text-[color:var(--sem-info)] border-sky-500/30",
   };
   return (
     <span
@@ -1541,7 +1632,9 @@ export const StatCard: React.FC<{
           <span
             className={cn(
               "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold",
-              trendUp ? "bg-emerald-500/15 text-emerald-600" : "bg-rose-500/15 text-rose-600"
+              trendUp
+                ? "bg-emerald-500/15 text-[color:var(--sem-success)]"
+                : "bg-rose-500/15 text-[color:var(--sem-danger)]"
             )}
           >
             {trendUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
@@ -1572,6 +1665,7 @@ export const BentoGrid: React.FC<React.HTMLAttributes<HTMLDivElement> & { childr
 );
 
 const SPAN_CLASSES: Record<number, string> = {
+  2: "md:col-span-8",
   3: "md:col-span-3",
   4: "md:col-span-4",
   5: "md:col-span-5",

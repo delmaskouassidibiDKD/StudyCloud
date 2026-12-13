@@ -619,12 +619,16 @@ export function formatCrewHandoffContext(outcome: Phase5CrewOutcome): string {
     );
   }
 
+  const isDarkStyle = /glassmorphism-dark|dark/i.test(ad.visualDepthStyle);
+  const styleInstruction = isDarkStyle
+    ? "verre `<GlassCard variant=\"dark-overlay\" />`, halos `<AmbientGlow />`, palette riche et contraste élevé"
+    : "surfaces lumineuses fidèles au thème (`bg-brand-bg`, `bg-brand-surface`, `bg-brand-surfaceTint`), palette multi-couleurs (`primary`, `accent`, `secondary`, `tertiary`), zéro glassmorphism sombre forcé";
   lines.push(
     `- **Contrat UI à assembler par toi (Agent 4 — Développeur Senior & QA)** :`,
     `  * Sections attendues : ${bp.uiSections.join(" · ")}`,
     `  * Interactivité obligatoire : ${bp.interactiveFeatures.join(" · ")}`,
     `  * Clé \`localStorage\` conseillée : \`${bp.storageKey}\` (toujours dans \`try/catch\`)`,
-    `- **Ta mission immédiate** : respecte CHAQUE règle de Direction Artistique ci-dessus (verre \`<GlassCard />\`, halos \`<AmbientGlow />\`, Bento Grid asymétrique, typographie massive, vrais graphiques \`Recharts\` si demandés, toutes les images locales affichées en \`object-cover\`). Écris les composants métier + \`src/App.tsx\` 100 % complet, puis lance \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\` et \`finish()\`.`
+    `- **Ta mission immédiate** : respecte CHAQUE règle de Direction Artistique ci-dessus (${styleInstruction}, Bento Grid asymétrique \`colSpan={7}\`/\`colSpan={5}\`, typographie massive, vrais graphiques \`Recharts\` aux couleurs \`var(--chart-1..5)\` si demandés, toutes les images locales affichées en \`object-cover\`). Écris les composants métier + \`src/App.tsx\` 100 % complet, puis lance \`run_command("npm run build")\`, \`start_preview()\`, \`inspect_and_test_preview()\` et \`finish()\`.`
   );
 
   return lines.join("\n");
@@ -746,8 +750,14 @@ export async function runPhase5SpecializedCrew(params: {
 
   let blueprint = buildFallbackBlueprint(projectName, prompt);
   try {
+    const isLightDs = designSystem
+      ? /^#[efcd89ab]/i.test(designSystem.theme.bg)
+      : true;
     const dsHint = designSystem
-      ? `Design System actif : ${designSystem.name} (${designSystem.inspiredBy}), fond ${designSystem.theme.bg}, marque ${designSystem.theme.primary}.`
+      ? `Design System actif (${isLightDs ? "THÈME CLAIR / LUMINEUX — NE PAS imposer de fond noir ou glassmorphism-dark" : "THÈME SOMBRE CINÉMATIQUE"}) : ${designSystem.name} (${designSystem.inspiredBy}).
+Palette complète : fond ${designSystem.theme.bg}, surface ${designSystem.theme.surface}, encre ${designSystem.theme.ink}, primaire ${designSystem.theme.primary}, accent ${designSystem.theme.accent}${designSystem.theme.secondary ? `, secondaire ${designSystem.theme.secondary}` : ""}${designSystem.theme.tertiary ? `, tertiaire ${designSystem.theme.tertiary}` : ""}.
+Polices : ${designSystem.theme.displayFont} + ${designSystem.theme.bodyFont}.
+Extraits DESIGN.md :\n${designSystem.designMd.slice(0, 750)}`
       : "";
 
     const archTurn = await runLlmAgentTurn({
@@ -759,7 +769,7 @@ export async function runPhase5SpecializedCrew(params: {
         {
           role: "system",
           content:
-            "Tu es l'Agent Architecte & Directeur Artistique Senior de DKD Studio (niveau Dribbble/Figma/v0/Lovable). Avant la moindre ligne de code, tu conçois une Direction Artistique audacieuse (profondeur Glassmorphism, halos lumineux, Bento Grid asymétrique, typographie massive, graphiques Recharts, KPIs crédibles et 2 prompts visuels Flux). Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON).",
+            "Tu es l'Agent Architecte & Directeur Artistique Senior de DKD Studio (niveau Dribbble/Figma/v0/Lovable). Avant la moindre ligne de code, tu conçois une Direction Artistique fidèle au Design System actif (clair multi-couleurs, vibrant pop, pastel, éditorial chaleureux, néo-brutaliste OU sombre glassmorphism selon le thème — JAMAIS uniforme), avec Bento Grid asymétrique, typographie massive, graphiques Recharts, KPIs crédibles et 2 prompts visuels Flux. Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON).",
         },
         {
           role: "user",
@@ -785,10 +795,10 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
   "interactiveFeatures": ["Fonctionnalité interactive 1", "Fonctionnalité 2", "Fonctionnalité 3"],
   "storageKey": "dkd_app_state_v1",
   "artDirection": {
-    "visualDepthStyle": "glassmorphism-dark | editorial-hybrid | clean-minimal-light | bento-cockpit",
-    "heroLayout": "full-bleed-glass-overlay | split-asymmetric-showcase | cinematic-portrait | bento-dashboard-header",
-    "bentoLayoutPlan": "Description précise d'une grille asymétrique col-span-2/row-span-2 ou 7/5 (jamais 3 colonnes identiques)",
-    "ambientLighting": "Halos radiaux blur-3xl opacity-20 + GlassCard backdrop-blur-md border-white/15",
+    "visualDepthStyle": "${isLightDs ? "vibrant-multi-color | pastel-airy | editorial-warm | neo-brutalist | clean-minimal-light" : "glassmorphism-dark | bento-cockpit | editorial-hybrid"}",
+    "heroLayout": "split-asymmetric-showcase | full-bleed-editorial | bento-dashboard-header | cinematic-portrait",
+    "bentoLayoutPlan": "Description précise d'une grille asymétrique colSpan 7/5 ou 8/4 (jamais 3 colonnes identiques)",
+    "ambientLighting": "${isLightDs ? "Surfaces lumineuses contrastées bg-brand-surfaceTint + aplats colorés primary/secondary/accent/tertiary" : "Halos radiaux blur-3xl opacity-20 + GlassCard dark-overlay border-white/15"}",
     "typographyRule": "Hero massif text-5xl md:text-7xl font-bold tracking-tight leading-none + fort contraste sous-titres",
     "chartsRequired": ["AreaChart ...", "BarChart ..."],
     "kpiHighlights": ["$482,230 ...", "+12.4 % ...", "4.9/5 ...", "1 200+ ..."]

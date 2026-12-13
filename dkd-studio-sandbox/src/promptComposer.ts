@@ -32,9 +32,29 @@ export interface ComposedPrompts {
   userPrompt: string;
 }
 
+const PREINSTALLED_UI_MODULE_NAMES = new Set([
+  "index",
+  "Button",
+  "Card",
+  "Badge",
+  "Input",
+  "Tabs",
+  "Modal",
+  "Drawer",
+  "Accordion",
+  "Toast",
+  "EmptyState",
+  "StatCard",
+  "Skeleton",
+  "BentoGrid",
+  "MagicEffects",
+  "MotionPrimitives",
+]);
+
 /**
  * Corrige automatiquement les erreurs d'import relatif classiques (`./ui/Modal`, `../data/mockData`)
  * avant même d'écrire le fichier sur disque Linux -> 0 erreur TS2307 !
+ * Préserve les composants personnalisés que l'agent crée dans `src/components/ui/MonWidget.tsx`.
  */
 export function autoFixTypeScriptImports(relPath: string, content: string): string {
   if (!/\.(tsx?|jsx?)$/i.test(relPath)) return content;
@@ -42,10 +62,15 @@ export function autoFixTypeScriptImports(relPath: string, content: string): stri
 
   let fixed = content;
 
-  // 1. Tout import pointant vers ./ui/..., ../ui/..., ./components/ui/... ou @/components/ui/... -> "@/components/ui"
+  // 1. Corriger uniquement les imports vers les 15 composants pré-installés (ou le barrel ui) -> "@/components/ui"
   fixed = fixed.replace(
-    /from\s+(['"])(?:(?:\.{1,2}\/)+(?:components\/)?ui|@\/components\/ui)(?:\/[A-Za-z0-9_-]+)?\1/g,
-    'from "@/components/ui"'
+    /from\s+(['"])(?:(?:\.{1,2}\/)+(?:components\/)?ui|@\/components\/ui)(?:\/([A-Za-z0-9_-]+))?\1/g,
+    (fullMatch, _quote: string, subMod?: string) => {
+      if (!subMod || PREINSTALLED_UI_MODULE_NAMES.has(subMod)) {
+        return 'from "@/components/ui"';
+      }
+      return `from "@/components/ui/${subMod}"`;
+    }
   );
 
   // 2. Dans src/App.tsx, corriger ../data/... ou ../components/... ou ../types -> "@/..."
@@ -198,6 +223,7 @@ export function composeAgentPrompts(params: {
   }
 
   const isPlanReadOnly = permissionMode === "plan" || mode === "plan";
+  const hasCrewHandoff = Boolean(crewHandoffContext && crewHandoffContext.trim());
 
   const pipelineSection = isPlanReadOnly
     ? `## 2. MODE PLAN INTERACTIF (LECTURE SEULE — VALIDATION AVANT CODE)
@@ -213,7 +239,14 @@ Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande
 2. **Modifier proprement** : privilégie \`edit_file\` (avec \`replace_all\` si utile) ou \`multi_edit\` (plusieurs remplacements atomiques en un appel) pour préserver le thème, les images \`./images/...\`, les données et toutes les fonctionnalités existantes. Ne réécris pas \`src/index.css\` ni \`DESIGN.md\` sauf si l'utilisateur demande un changement de couleurs/thème.
 3. **Qualité** : ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`, responsive mobile parfait.
 4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\` si besoin, puis \`inspect_and_test_preview()\`, puis appelle \`finish()\`.`
-      : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
+      : hasCrewHandoff
+        ? `## 2. PIPELINE AGENT 4 — ASSEMBLAGE & QA (MÉDIAS & DONNÉES DÉJÀ PRÊTS)
+L'Équipe Multi-Agents a DÉJÀ créé le plan, téléchargé les images \`./images/...\` et écrit \`src/data/mockData.ts\`. NE rappelle PAS \`set_plan\`, \`search_media\` ni \`generate_image\` :
+1. **Application complète niveau studio** : écris \`src/App.tsx\` (et 1 à 2 composants métier dans \`src/components/\` si utile) en important directement \`@/data/mockData\` et \`@/components/ui\`, en appliquant strictement le Design System multi-couleurs ci-dessous :
+   - ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`.
+   - États complets : \`<EmptyState />\` si filtre vide, \`<ToastBanner />\` sur chaque action, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait.
+2. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\`, puis \`inspect_and_test_preview()\`, corrige tout défaut, puis appelle \`finish()\`.`
+        : `## 2. PIPELINE RAPIDE EN 4 ÉTAPES (MAXIMUM 4 À 5 FICHIERS MÉTIER PROPRES)
 1. **Plan & Médias HD** : appelle \`set_plan\` (4–5 étapes) ou \`todo_write\`, puis en parallèle :
    - \`search_media(query, prefix, count=6, prefer_products=true)\` pour les photos produits / lieux / plats / équipe (rapide, HD, local \`./images/...\`),
    - \`generate_image(prompt, filename)\` pour **1 à 2 visuels éditoriaux signature** (\`./images/hero-main.jpg\` et \`./images/feature-showcase.jpg\`).
@@ -242,14 +275,14 @@ ${PREINSTALLED_COMPONENTS_CATALOG}
 ${pipelineSection}
 
 ## 2B. RÈGLES DE DESIGN HAUT DE GAMME (OBLIGATOIRES — ANTI-DESIGN BASIQUE)
-Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JAMAIS un site scolaire plat :
-1. **Profondeur & Lumière (Jamais de design plat)** :
-   - Utilise des effets de verre (*Glassmorphism*) sur les cartes superposées, widgets KPI et barres flottantes : \`<GlassCard variant="dark-overlay" />\` ou \`bg-white/10 backdrop-blur-md border border-white/15\`.
-   - En mode sombre (ou dans les sections Hero immersives), ajoute des halos lumineux subtils en arrière-plan via \`<AmbientGlow />\` (\`blur-3xl opacity-20\` avec dégradés radiaux teintés par \`--brand-primary\` / \`--brand-accent\`).
-   - Utilise des bordures fines (\`1px\`) semi-transparentes (\`border-brand-border\` ou \`border-white/15\`) plutôt que des bordures grises épaisses.
+Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JAMAIS un site scolaire plat ni noir et blanc :
+1. **Richesse Multi-Couleurs & Profondeur Adaptée au Thème** :
+   - Exploite toute la palette du Design System actif (\`bg-brand-primary\`, \`bg-brand-accent\`, \`bg-brand-secondary\`, \`bg-brand-tertiary\`, \`bg-brand-surfaceTint\`, \`--chart-1\`..\`--chart-5\`) pour différencier badges, catégories, icônes KPI, CTA et graphiques avec un contraste WCAG AA impeccable.
+   - **Thèmes sombres / cinématiques** : utilise des effets de verre (\`<GlassCard variant="dark-overlay" />\`) et des halos lumineux subtils (\`<AmbientGlow />\`, \`blur-3xl opacity-20\`) avec bordures fines \`border-white/15\`.
+   - **Thèmes clairs / vibrants / éditoriaux / néo-brutalistes** : respecte fidèlement le fond lumineux du Design System (alterne \`bg-brand-bg\`, \`bg-brand-surface\`, \`bg-brand-surfaceTint\` et des aplats colorés harmonieux) sans JAMAIS forcer de cartes noires ou de glassmorphism sombre.
 2. **Mises en page modernes (Bento Grid & Asymétrie)** :
    - **Interdiction absolue** de faire uniquement des grilles symétriques ennuyeuses de 3 colonnes identiques.
-   - Utilise des **Bento Grids asymétriques** (\`grid-cols-1 md:grid-cols-12\` avec des blocs \`md:col-span-7\` / \`md:col-span-5\`, \`col-span-2\`, \`row-span-2\`, ou \`<BentoGrid>\` + \`<BentoCard colSpan={2} />\`) pour les dashboards, résultats et sections clés.
+   - Utilise des **Bento Grids asymétriques** (\`grid-cols-1 md:grid-cols-12\` avec \`<BentoGrid>\` + \`<BentoCard colSpan={7} />\` / \`<BentoCard colSpan={5} />\` ou \`colSpan={8}\` / \`colSpan={4}\`) pour les dashboards, résultats et sections clés.
    - Aère généreusement : utilise de grands paddings et espacements (\`py-20\`, \`p-8\`, \`gap-6\`).
 3. **Typographie & Hiérarchie** :
    - Exploite la police Google Fonts moderne chargée dans \`src/index.css\` (\`Plus Jakarta Sans\`, \`Outfit\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Syne\`).
@@ -283,12 +316,12 @@ Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JA
 
   const dsSection =
     !isExistingApp && designSystem
-      ? `\n## DESIGN SYSTEM ACTIF (DÉJÀ APPLIQUÉ DANS \`src/index.css\` ET \`DESIGN.md\`)\n- **Style** : ${designSystem.name} (${designSystem.inspiredBy})\n- **Palette** : Fond \`${designSystem.theme.bg}\` · Surface \`${designSystem.theme.surface}\` · Encre \`${designSystem.theme.ink}\` · Marque \`${designSystem.theme.primary}\` · Accent \`${designSystem.theme.accent}\`\n- **Polices** : Titres \`${designSystem.theme.displayFont}\` + Corps \`${designSystem.theme.bodyFont}\`\n\n${designSystem.designMd}\n`
+      ? `\n## DESIGN SYSTEM ACTIF (DÉJÀ APPLIQUÉ DANS \`src/index.css\` ET \`DESIGN.md\`)\n- **Style** : ${designSystem.name} (${designSystem.inspiredBy})\n- **Palette Multi-Couleurs** : Fond \`${designSystem.theme.bg}\` · Surface \`${designSystem.theme.surface}\` · Encre \`${designSystem.theme.ink}\` · Marque \`${designSystem.theme.primary}\` · Accent \`${designSystem.theme.accent}\`${designSystem.theme.secondary ? ` · Secondaire \`${designSystem.theme.secondary}\`` : ""}${designSystem.theme.tertiary ? ` · Tertiaire \`${designSystem.theme.tertiary}\`` : ""}\n- **Polices** : Titres \`${designSystem.theme.displayFont}\` + Corps \`${designSystem.theme.bodyFont}\`\n\n${designSystem.designMd}\n`
       : "";
 
   const activeSkillsSection =
     !isExistingApp && activeSkillsInstructions.trim()
-      ? `\n## DIRECTIVES MÉTIER ACTIVES (SKILLS SÉLECTIONNÉS)\n${activeSkillsInstructions.trim().slice(0, 2400)}\n`
+      ? `\n## DIRECTIVES MÉTIER ACTIVES (SKILLS SÉLECTIONNÉS)\n${activeSkillsInstructions.trim().slice(0, 3800)}\n`
       : "";
 
   const symbolsSection =
