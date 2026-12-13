@@ -52,8 +52,10 @@ import {
   McpServerConfig,
 } from "./phase7Mcp";
 import { ProjectSandbox } from "./sandboxDo";
+import { DirectoryBackupGateway } from "./sandboxEngine";
 
 export { ProjectSandbox } from "./sandboxDo";
+export { DirectoryBackupGateway };
 
 function json(data: any, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {

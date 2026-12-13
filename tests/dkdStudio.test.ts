@@ -3226,6 +3226,67 @@ test('Hub Applications IA & Clés API Externes — D1 direct dans DKD Studio, su
   }
 });
 
+test('Refonte Native Cloudflare Phase 1 — @cloudflare/sandbox 1.0.3 (Files, DirectoryBackup, DirectoryBackupGateway, Dockerfile shim & SmartEdit TS)', async () => {
+  const fs = await import('node:fs');
+  const {
+    computeSmartFileEdit,
+    computeArchiveSha256Hex,
+    FORBIDDEN_PUBLISH_DIRS,
+    DIRECTORY_BACKUP_EXCLUDES,
+  } = await import('../dkd-studio-sandbox/src/sandboxSmartEdit');
+
+  // 1. SmartEdit Niveau 1 (correspondance exacte avec normalisation CRLF -> LF)
+  const src1 = 'export function App() {\r\n  return <div>Bonjour</div>;\r\n}\r\n';
+  const r1 = computeSmartFileEdit(src1, '  return <div>Bonjour</div>;', '  return <main>Bienvenue</main>;', 'src/App.tsx');
+  assert.equal(r1.ok, true);
+  assert.ok(r1.content.includes('return <main>Bienvenue</main>;'));
+
+  // 2. SmartEdit Niveau 2 (tolérance d'indentation + préservation de l'indentation du fichier)
+  const src2 = [
+    'function Dashboard() {',
+    '    const [count, setCount] = useState(0);',
+    '    return <button onClick={() => setCount(count + 1)}>{count}</button>;',
+    '}',
+  ].join('\n');
+  const r2 = computeSmartFileEdit(
+    src2,
+    'const [count, setCount] = useState(0);\nreturn <button onClick={() => setCount(count + 1)}>{count}</button>;',
+    'const [count, setCount] = useState(10);\nreturn <button onClick={() => setCount(count + 5)}>{count}</button>;',
+    'src/Dashboard.tsx'
+  );
+  assert.equal(r2.ok, true);
+  assert.ok(r2.content.includes('    const [count, setCount] = useState(10);'), 'Doit préserver les 4 espaces originaux');
+
+  // 3. SmartEdit Échec intelligent -> extrait numéroté autour de l'ancre la plus proche
+  const rMiss = computeSmartFileEdit(src2, 'const [count, setCount] = useState(999);', 'x', 'src/Dashboard.tsx');
+  assert.equal(rMiss.ok, false);
+  assert.ok(rMiss.error?.includes('Extrait exact autour de la ligne 2'), 'Doit fournir un extrait numéroté utile');
+
+  // 4. Vérification SHA-256 d'archive R2 et exclusions de sécurité (.env, node_modules, server, data)
+  const sampleBytes = new TextEncoder().encode('dkd-studio-workspace-archive-v1');
+  const sha = await computeArchiveSha256Hex(sampleBytes);
+  assert.equal(sha.length, 64);
+  assert.ok(FORBIDDEN_PUBLISH_DIRS.has('server') && FORBIDDEN_PUBLISH_DIRS.has('data') && FORBIDDEN_PUBLISH_DIRS.has('.dkd'));
+  assert.ok(DIRECTORY_BACKUP_EXCLUDES.includes('.env') && DIRECTORY_BACKUP_EXCLUDES.includes('node_modules/'));
+
+  // 5. Gardes d'intégration @cloudflare/sandbox 1.0.3 (Files, DirectoryBackup, DirectoryBackupGateway, Dockerfile shim)
+  const dockerfile = fs.readFileSync('dkd-studio-sandbox/Dockerfile', 'utf8');
+  const engineSrc = fs.readFileSync('dkd-studio-sandbox/src/sandboxEngine.ts', 'utf8');
+  const doSrc = fs.readFileSync('dkd-studio-sandbox/src/sandboxDo.ts', 'utf8');
+  const idxSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+
+  assert.ok(
+    dockerfile.includes('COPY --from=docker.io/cloudflare/sandbox:1.0.3 /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim'),
+    'Dockerfile doit embarquer sandbox-shim officiel @cloudflare/sandbox:1.0.3'
+  );
+  assert.ok(engineSrc.includes('from "@cloudflare/sandbox"'), 'sandboxEngine doit importer @cloudflare/sandbox');
+  assert.ok(engineSrc.includes('new Files(this.container)'), 'sandboxEngine doit utiliser Files natif');
+  assert.ok(engineSrc.includes('new DirectoryBackup('), 'sandboxEngine doit utiliser DirectoryBackup natif');
+  assert.ok(idxSrc.includes('export { DirectoryBackupGateway }'), 'index.ts doit exporter DirectoryBackupGateway (WorkerEntrypoint)');
+  assert.ok(!doSrc.includes('private async runNodeHelper('), 'Les anciens scripts node -e dispersés dans sandboxDo.ts doivent être supprimés');
+  assert.ok(doSrc.split('\n').length < 1600, 'sandboxDo.ts doit avoir été allégé de >400 lignes');
+});
+
 
 
 

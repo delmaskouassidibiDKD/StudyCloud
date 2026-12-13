@@ -1,13 +1,15 @@
 # ============================================================================
-# DKD STUDIO — PHASE 6 : IMAGE CONTENEUR ENTREPRISE (DÉMARRAGE < 2 SECONDES)
+# DKD STUDIO — IMAGE CONTENEUR OFFICIELLE @cloudflare/sandbox 1.0.3 (NODE 24)
 # ============================================================================
-# Image Linux Debian + Node.js 24 (SQLite natif `node:sqlite` inclus) avec
-# l'ensemble des dépendances du Template Doré pré-installées dans /opt/dkd-base.
-# Utilisable directement avec Cloudflare Containers (`wrangler.jsonc` image) ou
-# automatiquement complétée par le cache R2 chaud `node_modules` sur debian-trixie.
+# - Intègre `/usr/local/bin/sandbox-shim` depuis l'image officielle Cloudflare
+#   `docker.io/cloudflare/sandbox:1.0.3` pour activer nativement `Files` et
+#   `DirectoryBackup` (`tar+zstd/1` vérifié SHA-256 sur R2).
+# - Pré-installe le socle du Template Doré dans `/opt/dkd-base` (0s npm install).
 # ============================================================================
 
-FROM node:24-bookworm-slim
+FROM node:24-trixie-slim
+
+COPY --from=docker.io/cloudflare/sandbox:1.0.3 /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 
 ENV HOME=/root \
     TERM=xterm-256color \
@@ -16,7 +18,8 @@ ENV HOME=/root \
     NPM_CONFIG_AUDIT=false \
     NPM_CONFIG_FUND=false
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN chmod +x /usr/local/bin/sandbox-shim && \
+    apt-get update && apt-get install -y --no-install-recommends \
       bash \
       ca-certificates \
       curl \
@@ -24,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 \
       tar \
       gzip \
+      zstd \
       procps \
     && rm -rf /var/lib/apt/lists/*
 
@@ -61,6 +65,7 @@ RUN npm install --no-audit --no-fund --prefer-offline && \
     node -e "const fs=require('fs'),c=require('crypto');const p=JSON.parse(fs.readFileSync('/opt/dkd-base/package.json','utf8'));const canon=(o)=>Object.keys(o||{}).sort().map(k=>k+'='+String(o[k])).join(';');const h=c.createHash('sha256').update(canon(p.dependencies)+'|'+canon(p.devDependencies)).digest('hex').slice(0,24);fs.writeFileSync('/opt/dkd-base/deps-hash.txt',h);" && \
     npm cache clean --force
 
+RUN mkdir -p /workspace
 WORKDIR /workspace
 EXPOSE 5173 3001
 
