@@ -8,7 +8,7 @@
  * 4. Permet à l'utilisateur de continuer à discuter et naviguer sans aucun blocage.
  */
 
-import { StudyCloudAPI } from './api';
+import { StudyCloudAPI, sendChatMessageToAi } from './api';
 import { PushNotificationService } from './pushNotifications';
 
 export const MAX_CONCURRENT_REQUESTS = 3;
@@ -38,6 +38,7 @@ export interface BackgroundAiTask {
   resultCreation?: any;
   errorText?: string;
   creditError?: boolean;
+  cloudDispatched?: boolean;
 }
 
 export type TaskExecutor = () => Promise<{ response?: string; creation?: any; async?: boolean; status?: string } | void>;
@@ -127,8 +128,8 @@ export const aiBackgroundManager = {
     const valid = tasks.filter(t => {
       const age = now - (t.enqueuedAt || t.startedAt || now);
       if (age > 15 * 60 * 1000) return false;
-      // Si une tâche est marquée 'running' depuis plus de 3 minutes sans réponse, elle est expirée
-      if (t.status === 'running' && (now - (t.startedAt || t.enqueuedAt || now)) > 3 * 60 * 1000) {
+      // Si une tâche est marquée 'running' depuis plus de 5 minutes sans réponse, elle est expirée
+      if (t.status === 'running' && (now - (t.startedAt || t.enqueuedAt || now)) > 5 * 60 * 1000) {
         return false;
       }
       return true;
@@ -303,6 +304,10 @@ export const aiBackgroundManager = {
           if (res?.async || res?.status === 'generating') {
             // OPTION 2 : Le Cloudflare Worker a pris le relais en arrière-plan (ctx.waitUntil) !
             // La tâche reste en cours ('running') côté cloud et libère le slot local pour la suite.
+            const latest = safeGetStorage().map((t) =>
+              t.taskId === taskId ? { ...t, cloudDispatched: true, lastUpdated: Date.now() } : t
+            );
+            safeSetStorage(latest);
             this.ensureCloudPollerStarted();
             return;
           }
@@ -328,6 +333,81 @@ export const aiBackgroundManager = {
         .finally(() => {
           if (!isQueuePausedForCredits) {
             this.processNextInQueue();
+          }
+        });
+    } else if (target.cloudDispatched) {
+      // Reprise post-F5 : le Worker est déjà en cours d'exécution côté serveur, on relance simplement le poller D1
+      this.ensureCloudPollerStarted();
+    } else if (target.creationId && target.userId && target.userId !== 'default-user') {
+      // LOT 4 — Relance autonome post-F5 : la mémoire locale `memoryExecutors` a été effacée par le rechargement,
+      // on relance proprement la tâche en mode asynchrone sur le Worker qui dispose déjà des documents de session D1+R2 !
+      const marked = safeGetStorage().map((t) =>
+        t.taskId === taskId ? { ...t, cloudDispatched: true, lastUpdated: Date.now() } : t
+      );
+      safeSetStorage(marked);
+
+      sendChatMessageToAi({
+        messages: [{ role: 'user', content: target.prompt }],
+        async: true,
+        isBackground: true,
+        isAgentCreationTask: true,
+        skipChatHistory: true,
+        mode: 'agent_creation',
+        userId: target.userId,
+        sessionId: target.conversationId,
+        conversationId: target.conversationId,
+        creationId: target.creationId,
+        creationTitle: target.title || 'Création Studio',
+        requested_type: target.toolType || target.requestedType || 'questionnaire',
+        prompt: target.prompt,
+        message: target.prompt,
+        attachedFileName: target.mainDocName || undefined,
+      })
+        .then((res: any) => {
+          if (res?.code === 'INSUFFICIENT_CREDITS' || res?.status === 402 || res?.isInsufficientCredits) {
+            this.handleInsufficientCredits(target.taskId, res?.error || 'Crédit insuffisant');
+            return;
+          }
+          if (res?.async || res?.status === 'generating') {
+            this.ensureCloudPollerStarted();
+            return;
+          }
+          if (res?.creation_data) {
+            this.completeAiTask(
+              target.conversationId,
+              target.aiMsgId,
+              res?.response,
+              {
+                id: target.creationId,
+                userId: target.userId,
+                conversationId: target.conversationId,
+                toolType: res?.creation_type || target.toolType || 'creation',
+                title: res?.creation_title || target.title || 'Création Studio',
+                content: res.creation_data,
+                sourceFileName: target.mainDocName,
+                createdAt: new Date().toISOString(),
+                status: 'ready',
+                persistedToCloud: Boolean(res?.persistedToCloud),
+              },
+              target.taskId
+            );
+            return;
+          }
+          this.ensureCloudPollerStarted();
+        })
+        .catch((err: any) => {
+          const isCredit =
+            err?.isInsufficientCredits ||
+            err?.code === 'INSUFFICIENT_CREDITS' ||
+            String(err?.message || '').toLowerCase().includes('crédit');
+          if (isCredit) {
+            const unmark = safeGetStorage().map((t) =>
+              t.taskId === taskId ? { ...t, cloudDispatched: false } : t
+            );
+            safeSetStorage(unmark);
+            this.handleInsufficientCredits(target.taskId, err?.message || 'Crédit insuffisant');
+          } else {
+            this.failAiTask(target.taskId, err?.message || 'Erreur lors de la relance');
           }
         });
     }
@@ -398,10 +478,10 @@ export const aiBackgroundManager = {
 
     safeSetStorage(updated);
 
-    // Sauvegarde garantie dans la base de données Cloudflare D1 (indépendamment de la navigation de l'utilisateur)
+    // Sauvegarde D1 uniquement si le serveur ou un appel précédent ne l'a pas déjà persistée (LOT 4 : zéro écriture redondante)
     const finalCreationId = completedCreationId || resultCreation?.id;
     const finalUserId = resultCreation?.userId || (typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null);
-    if (finalCreationId && finalUserId && finalUserId !== 'default-user' && resultCreation) {
+    if (finalCreationId && finalUserId && finalUserId !== 'default-user' && resultCreation && !resultCreation.persistedToCloud) {
       const parsedContent = resultCreation.content || resultCreation.data || resultCreation;
       StudyCloudAPI.saveAiContent({
         id: finalCreationId,
@@ -595,6 +675,7 @@ export const aiBackgroundManager = {
     if (!target) return;
 
     target.creditError = false;
+    target.cloudDispatched = false;
     target.status = 'running';
     target.startedAt = Date.now();
     target.lastUpdated = Date.now();
@@ -744,7 +825,13 @@ export const aiBackgroundManager = {
                 match.content.data
               )
             );
-            const isFailed = match.status === 'failed' || (match.content && match.content.status === 'failed');
+            const isFailed =
+              match.status === 'failed' ||
+              match.status === 'refunded' ||
+              (match.content && (match.content.status === 'failed' || match.content.status === 'refunded'));
+            const isInsufficient =
+              match.status === 'insufficient_credits' ||
+              (match.content && match.content.status === 'insufficient_credits');
 
             if (isReady) {
               const fullCreation = {
@@ -754,6 +841,8 @@ export const aiBackgroundManager = {
                 title: match.title,
                 content: match.content,
                 createdAt: match.createdAt,
+                conversationId: match.conversationId || task.conversationId,
+                persistedToCloud: true,
               };
 
               // Mettre à jour les caches locaux pour que l'interface s'affiche instantanément
@@ -787,6 +876,8 @@ export const aiBackgroundManager = {
               }
 
               this.completeAiTask(task.conversationId, task.aiMsgId, undefined, fullCreation, task.taskId);
+            } else if (isInsufficient) {
+              this.handleInsufficientCredits(task.taskId, match.content?.error || 'Crédit insuffisant');
             } else if (isFailed) {
               this.failAiTask(task.taskId, match.content?.error || 'Échec de la génération sur le serveur');
             } else if (match.content && typeof match.content === 'object') {
@@ -833,6 +924,52 @@ export const aiBackgroundManager = {
                 }
               }
             }
+          } else if (task.creationId) {
+            // LOT 4 : Secours temps réel via /api/ai/creation-status (`ai_creation_runs`) si absent de ai_generated_contents
+            try {
+              const statusRes = await StudyCloudAPI.getAiCreationStatus(task.creationId);
+              if (statusRes?.success) {
+                if (statusRes.status === 'insufficient_credits') {
+                  this.handleInsufficientCredits(task.taskId, statusRes.error || 'Crédit insuffisant');
+                } else if (statusRes.status === 'failed' || statusRes.status === 'refunded') {
+                  this.failAiTask(task.taskId, statusRes.error || statusRes.progressText || 'Échec de la génération (crédits remboursés)');
+                } else if (statusRes.stage && statusRes.stage > 0 && (statusRes.stage !== task.stage || statusRes.progressText !== task.progressText)) {
+                  const stored = safeGetStorage();
+                  const updatedTasks = stored.map((t) =>
+                    t.taskId === task.taskId
+                      ? {
+                          ...t,
+                          stage: statusRes.stage,
+                          totalStages: statusRes.totalStages || 4,
+                          progressPercent: statusRes.progressPercent || statusRes.stage! * 22,
+                          stageKey: statusRes.stageKey,
+                          progressText: statusRes.progressText || t.progressText,
+                          lastUpdated: Date.now(),
+                        }
+                      : t
+                  );
+                  safeSetStorage(updatedTasks);
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(
+                      new CustomEvent('studycloud-creation-status-changed', {
+                        detail: {
+                          creationId: task.creationId,
+                          taskId: task.taskId,
+                          status: 'generating',
+                          title: task.title,
+                          toolType: task.toolType,
+                          stage: statusRes.stage,
+                          totalStages: statusRes.totalStages || 4,
+                          progressPercent: statusRes.progressPercent || statusRes.stage! * 22,
+                          stageKey: statusRes.stageKey,
+                          progressText: statusRes.progressText || task.progressText,
+                        },
+                      })
+                    );
+                  }
+                }
+              }
+            } catch {}
           }
         }
       }
@@ -882,11 +1019,14 @@ if (typeof window !== 'undefined') {
     });
   }
 
-  // Vérification de reprise au rechargement de la page si des tâches étaient en cours
+  // Vérification de reprise au rechargement de la page si des tâches étaient en cours ou en file d'attente
   setTimeout(() => {
     if (aiBackgroundManager.getRunningCount() > 0) {
       aiBackgroundManager.ensureCloudPollerStarted();
       aiBackgroundManager.syncCloudTasksFromD1();
+    }
+    if (aiBackgroundManager.getQueuedCount() > 0 && aiBackgroundManager.getRunningCount() < MAX_CONCURRENT_REQUESTS) {
+      aiBackgroundManager.processNextInQueue();
     }
   }, 1200);
 }

@@ -4527,6 +4527,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
   const isUserScrolledUpRef = useRef<boolean>(false);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const currentConversationIdRef = useRef<string>(currentConversationId);
+  const messagesOwnerConvIdRef = useRef<string>(currentConversationId);
   useEffect(() => {
     currentConversationIdRef.current = currentConversationId;
   }, [currentConversationId]);
@@ -4642,9 +4643,14 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     }
   }, [currentConversationId]);
 
-  // Sauvegarde automatique du fil de discussion actif pour reprise immédiate sans perte (sans persister les bulles IA vides)
+  // Sauvegarde automatique du fil de discussion actif (LOT 4 : garde stricte messagesOwnerConvIdRef anti-écrasement convA -> convB)
   useEffect(() => {
-    if (currentConversationId && !currentConversationId.startsWith('creation-') && messages.length > 0) {
+    if (
+      currentConversationId &&
+      !currentConversationId.startsWith('creation-') &&
+      messagesOwnerConvIdRef.current === currentConversationId &&
+      messages.length > 0
+    ) {
       const nonEmptyMsgs = messages.filter(m => !(m.sender === 'ai' && (!m.text || !String(m.text).trim()) && !m.isError));
       safeSetItem(`studycloud_conv_msgs_${currentConversationId}`, JSON.stringify(nonEmptyMsgs));
     }
@@ -4697,26 +4703,27 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
   // Chargement des messages de la conversation active
   const loadConversationMessages = async (convId: string) => {
     if (!convId || convId.startsWith('creation-')) {
+      messagesOwnerConvIdRef.current = convId || '';
       setMessages([]);
       return;
     }
     const isThisConvInFlight = Boolean(inFlightConvsRef.current[convId]);
 
-    // 1. Chargement instantané du cache local (zéro latence)
+    // 1. Chargement instantané du cache local (zéro latence — réinitialise TOUJOURS même si vide pour éviter toute fuite convA -> convB)
     const local = safeGetItem(`studycloud_conv_msgs_${convId}`);
     let localParsed: Message[] = [];
     if (local) {
       try {
-        localParsed = JSON.parse(local);
-        if (Array.isArray(localParsed) && localParsed.length > 0) {
-          if (!isThisConvInFlight) {
-            // Nettoyer tout message IA fantôme vide issu d'un rechargement interrompu
-            localParsed = localParsed.filter(m => !(m.sender === 'ai' && (!m.text || !m.text.trim()) && !m.isError));
-          }
-          setMessages(localParsed);
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) {
+          localParsed = isThisConvInFlight
+            ? parsed
+            : parsed.filter((m: any) => !(m.sender === 'ai' && (!m.text || !String(m.text).trim()) && !m.isError));
         }
       } catch { }
     }
+    messagesOwnerConvIdRef.current = convId;
+    setMessages(localParsed);
 
     if (isThisConvInFlight) {
       setConversationWaiting(convId, true);
@@ -4786,6 +4793,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
 
         // Si l'utilisateur est toujours sur cette conversation, mettre à jour la vue sans jamais écraser les messages envoyés localement ou en cours de streaming
         if (currentConversationIdRef.current === convId) {
+          messagesOwnerConvIdRef.current = convId;
           let mergedForStorage = loaded;
           setMessages(prev => {
             const loadedIds = new Set(loaded.map(m => m.id));
@@ -4937,51 +4945,63 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     };
   }, []);
 
-  // Synchronisation avec les créations actives du panneau droit et persistance D1
+  // Synchronisation avec les créations actives du panneau droit et persistance D1 (LOT 4 : isolée par conversation + 0 écriture D1 redondante)
   useEffect(() => {
     const handleReady = (e: any) => {
       const creation = e.detail?.creation;
       if (!creation) return;
 
+      const targetConvId = creation.conversationId || currentConversationIdRef.current || currentConversationId;
       const creationWithConv: AiCreation = {
         ...creation,
-        conversationId: creation.conversationId || currentConversationId,
+        conversationId: targetConvId,
       };
+      const alreadyPersisted = Boolean((creation as any)?.persistedToCloud);
 
-      if (e.detail?.isFromChat) {
-        setActiveCreation(creationWithConv);
-        StudyCloudAPI.saveAiCreationRecord({
-          id: creationWithConv.id,
-          conversationId: currentConversationId,
-          type: creationWithConv.toolType,
-          title: creationWithConv.title,
-          content: creationWithConv.content,
-        }).catch(() => { });
+      // Mettre à jour le cache local de LA VRAIE conversation propriétaire (jamais une autre conversation affichée à l'écran)
+      try {
+        const rawConvCreas = safeGetItem(`studycloud_conv_creations_${targetConvId}`);
+        const prevConvCreas: AiCreation[] = rawConvCreas ? (JSON.parse(rawConvCreas) || []) : [];
+        const updatedConvCreas = [creationWithConv, ...prevConvCreas.filter(c => c.id !== creationWithConv.id)];
+        safeSetItem(`studycloud_conv_creations_${targetConvId}`, JSON.stringify(updatedConvCreas));
+      } catch {}
+
+      if (targetConvId === currentConversationIdRef.current) {
+        if (e.detail?.isFromChat) {
+          setActiveCreation(creationWithConv);
+        }
+        setSessionCreations(prev => [creationWithConv, ...prev.filter(c => c.id !== creationWithConv.id)]);
       }
 
-      setSessionCreations(prev => {
-        const updated = [creationWithConv, ...prev.filter(c => c.id !== creationWithConv.id)];
-        safeSetItem(`studycloud_conv_creations_${currentConversationId}`, JSON.stringify(updated));
-        return updated;
-      });
+      if (!alreadyPersisted) {
+        if (e.detail?.isFromChat) {
+          StudyCloudAPI.saveAiCreationRecord({
+            id: creationWithConv.id,
+            conversationId: targetConvId,
+            type: creationWithConv.toolType,
+            title: creationWithConv.title,
+            content: creationWithConv.content,
+          }).catch(() => { });
+        }
 
-      // Sauvegarde systématique dans la table D1 ai_generated_contents
-      if (currentUserId && currentUserId !== 'default-user') {
-        StudyCloudAPI.saveAiContent({
-          id: creationWithConv.id,
-          userId: currentUserId,
-          fileId: creationWithConv.fileId || null,
-          conversationId: currentConversationId,
-          toolType: creationWithConv.toolType || (creationWithConv as any).type || 'creation',
-          title: creationWithConv.title || 'Création Studio',
-          contentJson: creationWithConv.content || (creationWithConv as any).data,
-          sourceFileName: creationWithConv.sourceFileName || undefined,
-          isPinned: Boolean(creationWithConv.isPinned),
-        }).then(() => {
-          window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: creationWithConv.id, creation: creationWithConv } }));
-        }).catch(err => {
-          console.warn('[AssistantChat] Erreur sauvegarde D1 (handleReady):', err);
-        });
+        // Sauvegarde D1 uniquement si le backend / appelant ne l'a pas déjà persistée
+        if (currentUserId && currentUserId !== 'default-user') {
+          StudyCloudAPI.saveAiContent({
+            id: creationWithConv.id,
+            userId: currentUserId,
+            fileId: creationWithConv.fileId || null,
+            conversationId: targetConvId,
+            toolType: creationWithConv.toolType || (creationWithConv as any).type || 'creation',
+            title: creationWithConv.title || 'Création Studio',
+            contentJson: creationWithConv.content || (creationWithConv as any).data,
+            sourceFileName: creationWithConv.sourceFileName || undefined,
+            isPinned: Boolean(creationWithConv.isPinned),
+          }).then(() => {
+            window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: creationWithConv.id, creation: creationWithConv } }));
+          }).catch(err => {
+            console.warn('[AssistantChat] Erreur sauvegarde D1 (handleReady):', err);
+          });
+        }
       }
     };
 
@@ -5061,6 +5081,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
   const handleStartNewConversation = (keepDrawerOpen: boolean | any = false) => {
     const newId = 'conv-' + Date.now();
     currentConversationIdRef.current = newId;
+    messagesOwnerConvIdRef.current = newId;
     setCurrentConversationId(newId);
     setCurrentConversationTitle('Nouvelle discussion');
     setMessages([]);
@@ -5232,7 +5253,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     activeImageInfo?: any;
     activeAudioInfo?: { audioBase64: string; mimeType: string } | null;
     activeVideoInfo?: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null;
-  }): Promise<{ response?: string; creation?: any }> => {
+  }): Promise<{ response?: string; creation?: any; async?: boolean; status?: string }> => {
     let activeImageInfo: { base64: string; mimeType: string } | null = params.activeImageInfo || null;
     let activeAudioInfo: { audioBase64: string; mimeType: string } | null = params.activeAudioInfo || null;
     let activeVideoInfo: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null = params.activeVideoInfo || null;
@@ -5532,6 +5553,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       (rejectErr as any).code = (aiResult as any)?.code || 'CREATION_REJECTED_REFUNDED';
       (rejectErr as any).refunded = true;
       throw rejectErr;
+    }
+
+    // LOT 4 : Gestion propre du mode asynchrone serveur (`ctx.waitUntil`) — ne jamais rejeter comme création vide !
+    if ((aiResult as any)?.async === true || (aiResult as any)?.status === 'generating') {
+      return {
+        async: true,
+        status: 'generating',
+        response: aiResult.response || aiResult.chat_response || 'Création en cours sur nos serveurs...',
+      };
     }
 
     const rawResponseText = (aiResult as any).raw_response || (aiResult as any).rawResponse || aiResult.response || "";
@@ -5840,35 +5870,41 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       localStorage.setItem('unifolder_ai_history', JSON.stringify(updatedList));
     } catch { }
 
-    StudyCloudAPI.saveAiCreationRecord({
-      id: newCreation.id,
-      conversationId: params.targetConvId,
-      type: normType,
-      title: newCreation.title,
-      content: newCreation.content,
-    }).catch(() => { });
+    // LOT 4 : Déduplication des écritures D1 (le backend persiste déjà dans ai_creations + ai_generated_contents)
+    const serverAlreadyPersisted = Boolean((aiResult as any)?.persistedToCloud);
+    const creationWithMeta = { ...newCreation, persistedToCloud: true } as AiCreation & { persistedToCloud?: boolean };
 
-    if (params.targetUserId && params.targetUserId !== 'default-user') {
-      await StudyCloudAPI.saveAiContent({
+    if (!serverAlreadyPersisted) {
+      StudyCloudAPI.saveAiCreationRecord({
         id: newCreation.id,
-        userId: params.targetUserId,
-        fileId: params.activePreviewItem?.id || null,
         conversationId: params.targetConvId,
-        toolType: normType,
+        type: normType,
         title: newCreation.title,
-        contentJson: newCreation.content,
-        sourceFileName: params.mainDocName || undefined,
-        isPinned: false,
+        content: newCreation.content,
       }).catch(() => { });
+
+      if (params.targetUserId && params.targetUserId !== 'default-user') {
+        await StudyCloudAPI.saveAiContent({
+          id: newCreation.id,
+          userId: params.targetUserId,
+          fileId: params.activePreviewItem?.id || null,
+          conversationId: params.targetConvId,
+          toolType: normType,
+          title: newCreation.title,
+          contentJson: newCreation.content,
+          sourceFileName: params.mainDocName || undefined,
+          isPinned: false,
+        }).catch(() => { });
+      }
     }
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation.id, creation: newCreation } }));
-      window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: newCreation.id, status: 'ready', creation: newCreation } }));
-      window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: newCreation } }));
+      window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation.id, creation: creationWithMeta } }));
+      window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: newCreation.id, status: 'ready', creation: creationWithMeta } }));
+      window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: creationWithMeta } }));
     }
 
-    return { response: "Création terminée", creation: newCreation };
+    return { response: "Création terminée", creation: creationWithMeta };
   };
 
   const sendMessage = async (textToSend: string, requestedTypeOverride?: string, options?: { isContinuation?: boolean; forceReanalysis?: boolean; source?: string }) => {
@@ -7233,42 +7269,48 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             localStorage.setItem('studycloud_active_creation', JSON.stringify(newCreation));
           } catch { }
 
-          // Sauvegarde dans la table Cloudflare D1 ai_creations liée à targetConvId
-          StudyCloudAPI.saveAiCreationRecord({
-            id: newCreation.id,
-            conversationId: targetConvId,
-            type: effectiveToolType,
-            title: newCreation.title,
-            content: newCreation.content,
-          }).catch(err => {
-            console.warn('[AssistantChat] Erreur saveAiCreationRecord:', err);
-          });
+          // LOT 4 : Déduplication D1 — n'écrit en base que si le backend ne l'a pas déjà sauvegardée
+          const inlineServerPersisted = Boolean((aiResult as any)?.persistedToCloud);
+          const creationWithCloudFlag = { ...newCreation, persistedToCloud: true } as AiCreation & { persistedToCloud?: boolean };
 
-          // Sauvegarde immédiate dans la base de données D1 liée à l'utilisateur
-          if (targetUserId && targetUserId !== 'default-user') {
-            StudyCloudAPI.saveAiContent({
+          if (!inlineServerPersisted) {
+            StudyCloudAPI.saveAiCreationRecord({
               id: newCreation.id,
-              userId: targetUserId,
-              fileId: activePreviewItem?.id || null,
               conversationId: targetConvId,
-              toolType: effectiveToolType,
-              title: newCreation.title || 'Création Studio',
-              contentJson: newCreation.content,
-              sourceFileName: mainDocName || undefined,
-              isPinned: false,
-            }).then(() => {
-              window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation!.id, creation: newCreation } }));
+              type: effectiveToolType,
+              title: newCreation.title,
+              content: newCreation.content,
             }).catch(err => {
-              console.warn('[AssistantChat] Erreur sauvegarde D1 création générée:', err);
+              console.warn('[AssistantChat] Erreur saveAiCreationRecord:', err);
             });
+
+            if (targetUserId && targetUserId !== 'default-user') {
+              StudyCloudAPI.saveAiContent({
+                id: newCreation.id,
+                userId: targetUserId,
+                fileId: activePreviewItem?.id || null,
+                conversationId: targetConvId,
+                toolType: effectiveToolType,
+                title: newCreation.title || 'Création Studio',
+                contentJson: newCreation.content,
+                sourceFileName: mainDocName || undefined,
+                isPinned: false,
+              }).then(() => {
+                window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation!.id, creation: creationWithCloudFlag } }));
+              }).catch(err => {
+                console.warn('[AssistantChat] Erreur sauvegarde D1 création générée:', err);
+              });
+            }
+          } else {
+            window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation.id, creation: creationWithCloudFlag } }));
           }
 
           // Si l'utilisateur est toujours dans CETTE conversation, mise à jour immédiate de l'affichage Création
           if (currentConversationIdRef.current === targetConvId) {
             setActiveCreation(newCreation);
             setSessionCreations(updatedConvCreas);
-            window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: newCreation.id, status: 'ready', creation: newCreation } }));
-            window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: newCreation } }));
+            window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: newCreation.id, status: 'ready', creation: creationWithCloudFlag } }));
+            window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: creationWithCloudFlag } }));
             window.dispatchEvent(new CustomEvent('ai-creation-status-update', { detail: { phase: 'idle', isLoading: false } }));
             // Sur mobile, ne basculer automatiquement vers le Studio (tab 2) QUE si la création a été initiée depuis les cartes du Studio
             if (options?.source === 'right-menu-cards') {
@@ -8071,6 +8113,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       key={conv.id}
                       onClick={() => {
                         setOpenConvMenuId(null);
+                        if (conv.id !== currentConversationIdRef.current) {
+                          // LOT 4 : Verrouille la propriété avant le changement d'ID pour empêcher tout écrasement convA -> convB
+                          messagesOwnerConvIdRef.current = '';
+                          currentConversationIdRef.current = conv.id;
+                        }
                         setCurrentConversationId(conv.id);
                         setCurrentConversationTitle(conv.title);
                         setIsHistoryDrawerOpen(false);

@@ -377,6 +377,7 @@ export async function sendChatMessageToAi(params: {
   isBackground?: boolean;
   status?: string;
   taskId?: string;
+  persistedToCloud?: boolean;
   tokens?: number;
   credits?: number;
   credits_deducted?: number;
@@ -899,6 +900,7 @@ export async function sendChatMessageToAi(params: {
     isBackground: Boolean(data.isBackground || isAsyncBackground),
     status: data.status || 'ready',
     taskId: data.taskId || data.creation_id || data.creationId || params.creationId,
+    persistedToCloud: Boolean(data.persistedToCloud),
     tokens: typeof data.tokens === 'number' ? data.tokens : (typeof data.credits === 'number' ? data.credits : (data.usage?.totalTokens || (typeof data.tokens === 'string' ? parseInt(data.tokens, 10) : undefined))),
     credits: typeof data.credits === 'number' ? data.credits : (typeof data.tokens === 'number' ? data.tokens : (data.usage?.totalTokens || undefined)),
     credits_deducted: respCreditsDeducted,
@@ -3075,6 +3077,25 @@ export const StudyCloudAPI = {
     if (toolType) endpoint += `&toolType=${encodeURIComponent(toolType)}`;
     if (fileId) endpoint += `&fileId=${encodeURIComponent(fileId)}`;
     return request<{ success: boolean; data: any[] }>(endpoint);
+  },
+
+  async getAiCreationStatus(creationId: string) {
+    return aiRequest<{
+      success: boolean;
+      id: string;
+      toolType?: string;
+      title?: string;
+      status: string;
+      refunded?: boolean;
+      error?: string;
+      stage?: number;
+      totalStages?: number;
+      stageKey?: string;
+      progressPercent?: number;
+      progressText?: string;
+      qaScore?: number;
+      updatedAt?: number;
+    }>(`/api/ai/creation-status?id=${encodeURIComponent(creationId)}&_t=${Date.now()}`);
   },
 
   async saveAiContent(data: {

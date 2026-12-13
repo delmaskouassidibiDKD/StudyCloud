@@ -56,12 +56,13 @@ export const CREATION_STAGES: Record<CreationStageNumber, CreationStagePayload> 
   },
 };
 
-let _creationRunsTableReady = false;
-let _aiContentsCols: Set<string> | null = null;
+const ensuredCreationRunsDbs = new WeakSet<object>();
+const cachedAiContentsColsByDb = new WeakMap<object, Set<string>>();
 
 export async function ensureAiGeneratedContentsSchema(db: any): Promise<Set<string>> {
   if (!db) return new Set();
-  if (_aiContentsCols) return _aiContentsCols;
+  const cached = cachedAiContentsColsByDb.get(db as object);
+  if (cached) return cached;
   try {
     await db
       .prepare(`
@@ -92,7 +93,7 @@ export async function ensureAiGeneratedContentsSchema(db: any): Promise<Set<stri
     const cols = new Set<string>(
       Array.isArray(info?.results) ? info.results.map((r: any) => String(r.name || "").trim()) : []
     );
-    if (cols.size > 0) _aiContentsCols = cols;
+    if (cols.size > 0) cachedAiContentsColsByDb.set(db as object, cols);
     return cols;
   } catch {
     return new Set();
@@ -108,9 +109,9 @@ export async function upsertAiGeneratedContent(params: {
   title: string;
   contentObj: any;
   sourceFileName?: string | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const { db, id, userId, conversationId, toolType, title, contentObj, sourceFileName } = params;
-  if (!db || !id || !userId) return;
+  if (!db || !id || !userId) return false;
   const cols = await ensureAiGeneratedContentsSchema(db);
   const contentStr = typeof contentObj === "string" ? contentObj : JSON.stringify(contentObj);
   const nowIso = new Date().toISOString();
@@ -163,13 +164,15 @@ export async function upsertAiGeneratedContent(params: {
         .run()
         .catch(() => {});
     }
+    return true;
   } catch {
     // Non-bloquant (ex: contrainte FK sur un userId de test synthétique)
+    return false;
   }
 }
 
 export async function ensureCreationRunsTable(db: any): Promise<void> {
-  if (!db || _creationRunsTableReady) return;
+  if (!db || ensuredCreationRunsDbs.has(db as object)) return;
   try {
     await db
       .prepare(`
@@ -211,7 +214,7 @@ export async function ensureCreationRunsTable(db: any): Promise<void> {
       .prepare("CREATE INDEX IF NOT EXISTS idx_ai_creation_runs_created ON ai_creation_runs(created_at DESC)")
       .run()
       .catch(() => {});
-    _creationRunsTableReady = true;
+    ensuredCreationRunsDbs.add(db as object);
   } catch {
     // Non-bloquant
   }
@@ -346,7 +349,8 @@ export async function recordAiCreationRun(params: {
   totalTokens: number;
   creditsDeducted: number;
   latencyMs: number;
-  status: "ready" | "failed" | "refunded";
+  status: "ready" | "failed" | "refunded" | "insufficient_credits";
+  progressText?: string;
 }): Promise<void> {
   const { db } = params;
   if (!db) return;
@@ -412,8 +416,13 @@ export async function recordAiCreationRun(params: {
         params.status,
         4,
         params.status === "ready" ? 100 : 0,
-        params.status === "ready" ? "done" : "failed",
-        params.status === "ready" ? "Création prête !" : "Échec (crédits remboursés)",
+        params.status === "ready" ? "done" : params.status === "insufficient_credits" ? "insufficient_credits" : "failed",
+        params.progressText ||
+          (params.status === "ready"
+            ? "Création prête !"
+            : params.status === "insufficient_credits"
+              ? "Crédit IA insuffisant"
+              : "Échec (crédits remboursés)"),
         Date.now(),
         Date.now()
       )

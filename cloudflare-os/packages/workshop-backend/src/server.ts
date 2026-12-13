@@ -1185,6 +1185,20 @@ function constantTimeSecretEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 42_000
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext) {
     let url = new URL(req.url);
@@ -2846,6 +2860,7 @@ ${combinedTeacherFileContent}
               openRouterUsage: undefined,
               ingestionCache: { fingerprint: docFingerprint || undefined, visionCacheHit, blueprintCacheHit },
               creationPipeline: undefined,
+              persistedToCloud: false,
               refunded: true,
               rejectionReason: "empty_source_document",
               httpStatus: 422,
@@ -3590,21 +3605,29 @@ CONSIGNES STRICTES DE CONTINUATION :
                       )
                     : cfMessages;
                   for (const modelCandidate of candidateWorkerModels) {
-                    cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-                      method: "POST",
-                      headers: {
-                        "Authorization": `Bearer ${cfToken}`,
-                        "Content-Type": "application/json",
-                      },
-                      body: JSON.stringify({
-                        model: modelCandidate,
-                        messages: fallbackCfMessages,
-                        max_tokens: chatConciseness ? chatConciseness.maxTokens : 8192,
-                      }),
-                    });
-                    if (cfRes.ok) {
-                      directModelUsed = modelCandidate;
-                      break;
+                    try {
+                      cfRes = await fetchWithTimeout(
+                        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                        {
+                          method: "POST",
+                          headers: {
+                            "Authorization": `Bearer ${cfToken}`,
+                            "Content-Type": "application/json",
+                          },
+                          body: JSON.stringify({
+                            model: modelCandidate,
+                            messages: fallbackCfMessages,
+                            max_tokens: chatConciseness ? chatConciseness.maxTokens : 8192,
+                          }),
+                        },
+                        45_000
+                      );
+                      if (cfRes.ok) {
+                        directModelUsed = modelCandidate;
+                        break;
+                      }
+                    } catch {
+                      cfRes = null;
                     }
                   }
                 }
@@ -3632,14 +3655,22 @@ CONSIGNES STRICTES DE CONTINUATION :
                         return cm;
                       });
                       for (const modelCandidate of candidateWorkerModels) {
-                        cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-                          method: "POST",
-                          headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
-                          body: JSON.stringify({ model: modelCandidate, messages: textFallbackMessages, max_tokens: 8192 }),
-                        });
-                        if (cfRes.ok) {
-                          directModelUsed = modelCandidate;
-                          break;
+                        try {
+                          cfRes = await fetchWithTimeout(
+                            `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                            {
+                              method: "POST",
+                              headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
+                              body: JSON.stringify({ model: modelCandidate, messages: textFallbackMessages, max_tokens: 8192 }),
+                            },
+                            45_000
+                          );
+                          if (cfRes.ok) {
+                            directModelUsed = modelCandidate;
+                            break;
+                          }
+                        } catch {
+                          cfRes = null;
                         }
                       }
                     }
@@ -3780,18 +3811,27 @@ CONSIGNES STRICTES DE CONTINUATION :
                 );
 
                 for (const fbModel of emergencyFallbackChain) {
-                  const cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-                    method: "POST",
-                    headers: {
-                      "Authorization": `Bearer ${cfToken}`,
-                      "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                      model: fbModel,
-                      messages: cfMessages,
-                      max_tokens: 8192,
-                    }),
-                  });
+                  let cfRes: Response;
+                  try {
+                    cfRes = await fetchWithTimeout(
+                      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                      {
+                        method: "POST",
+                        headers: {
+                          "Authorization": `Bearer ${cfToken}`,
+                          "Content-Type": "application/json",
+                        },
+                        body: JSON.stringify({
+                          model: fbModel,
+                          messages: cfMessages,
+                          max_tokens: 8192,
+                        }),
+                      },
+                      40_000
+                    );
+                  } catch {
+                    continue;
+                  }
 
                   if (cfRes.ok) {
                     const cfData: any = await cfRes.json();
@@ -3859,7 +3899,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
 
               for (const rModel of repairModels) {
                 try {
-                  const rRes = await fetch(
+                  const rRes = await fetchWithTimeout(
                     `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
                     {
                       method: "POST",
@@ -3878,7 +3918,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                         ],
                         max_tokens: 8192,
                       }),
-                    }
+                    },
+                    35_000
                   );
                   if (!rRes.ok) continue;
                   const rData: any = await rRes.json();
@@ -4241,6 +4282,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             }
           }
 
+          let persistedToCloud = false;
+
+          // 1. Persistance historique chat (conversations + messages), ignorée si skipChatHistory = true
           if (convId && !body.skipChatHistory) {
             const db = getD1Database();
             if (db) {
@@ -4295,9 +4339,19 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                 await db.prepare(`
                 UPDATE conversations SET updated_at = datetime('now') WHERE id = ?
               `).bind(convId).run().catch(() => { });
+              } catch (autoSaveErr) {
+                logger.warn("Erreur auto-save D1 chat", { event: "d1_autosave_warning", error: autoSaveErr });
+              }
+            }
+          }
 
-                // 3. Si une création a été générée, l'enregistrer dans ai_creations et ai_generated_contents
-                if (creationRes.creation_data) {
+          // 2. LOT 4 : Persistance création DÉCOUPLÉE de skipChatHistory (toujours sauvegardée en D1 même en arrière-plan !)
+          if (creationRes.creation_data) {
+            const db = getD1Database();
+            if (db) {
+              try {
+                await ensureConversationsSchema(db);
+                if (convId) {
                   await db.prepare(`
                   INSERT INTO ai_creations (id, conversation_id, message_id, type, title, content, created_at)
                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
@@ -4310,44 +4364,44 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                     creationRes.creation_title || 'Création Studio',
                     JSON.stringify(creationRes.creation_data)
                   ).run().catch(() => { });
-
-                  // Table globale ai_generated_contents avec crédits / tokens inclus (migration conversation_id garantie)
-                  const creationPayload = {
-                    status: 'ready',
-                    stage: 4,
-                    totalStages: 4,
-                    progressPercent: 100,
-                    qaScore: creationPipelineMeta?.qaScore ?? 100,
-                    data: creationRes.creation_data || creationRes,
-                    tokens: calculatedTokens,
-                    credits: creditsDeducted,
-                  };
-
-                  await upsertAiGeneratedContent({
-                    db,
-                    id: creationId,
-                    userId,
-                    conversationId: convId || null,
-                    toolType: creationRes.creation_type || body.requested_type || 'creation',
-                    title: creationRes.creation_title || creationTitle || 'Création Studio',
-                    contentObj: creationPayload,
-                    sourceFileName: docName || null,
-                  });
-
-                  // Phase 3 : Notification persistante dans la cloche D1 à la fin d'une création asynchrone
-                  if (isAsync && !failedWithoutDeliverable && userId && userId !== "default-user") {
-                    await insertCreationReadyNotification({
-                      db,
-                      userId,
-                      creationId,
-                      title: creationRes.creation_title || creationTitle || "Création Studio",
-                      toolType: creationRes.creation_type || body.requested_type || "creation",
-                      docName,
-                    });
-                  }
                 }
-              } catch (autoSaveErr) {
-                logger.warn("Erreur auto-save D1 chat", { event: "d1_autosave_warning", error: autoSaveErr });
+
+                // Table globale ai_generated_contents avec crédits / tokens inclus (migration conversation_id garantie)
+                const creationPayload = {
+                  status: 'ready',
+                  stage: 4,
+                  totalStages: 4,
+                  progressPercent: 100,
+                  qaScore: creationPipelineMeta?.qaScore ?? 100,
+                  data: creationRes.creation_data || creationRes,
+                  tokens: calculatedTokens,
+                  credits: creditsDeducted,
+                };
+
+                persistedToCloud = await upsertAiGeneratedContent({
+                  db,
+                  id: creationId,
+                  userId,
+                  conversationId: convId || null,
+                  toolType: creationRes.creation_type || body.requested_type || 'creation',
+                  title: creationRes.creation_title || creationTitle || 'Création Studio',
+                  contentObj: creationPayload,
+                  sourceFileName: docName || null,
+                });
+
+                // Phase 3 : Notification persistante dans la cloche D1 à la fin d'une création asynchrone
+                if (isAsync && !failedWithoutDeliverable && userId && userId !== "default-user") {
+                  await insertCreationReadyNotification({
+                    db,
+                    userId,
+                    creationId,
+                    title: creationRes.creation_title || creationTitle || "Création Studio",
+                    toolType: creationRes.creation_type || body.requested_type || "creation",
+                    docName,
+                  });
+                }
+              } catch (saveCreationErr) {
+                logger.warn("Erreur sauvegarde création D1", { event: "d1_creation_save_warning", error: saveCreationErr });
               }
             }
           }
@@ -4427,6 +4481,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               blueprintCacheHit,
             },
             creationPipeline: creationPipelineMeta,
+            persistedToCloud,
             refunded: failedWithoutDeliverable,
             rejectionReason: deliverableRejectionReason || undefined,
             httpStatus: 200,
@@ -4441,25 +4496,50 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               await refundCreditReservation(db, activeCreditReservation, "bg_exception").catch(() => {});
             }
             const isInsufficient = bgErr?.code === 'INSUFFICIENT_CREDITS' || String(bgErr?.message || '').includes('INSUFFICIENT_CREDITS') || String(bgErr?.message || '').toLowerCase().includes('crédit');
+            const bgErrText = isInsufficient
+              ? "Crédit insuffisant"
+              : "La génération a été interrompue. Aucun crédit n'a été prélevé (remboursement automatique à 100 %).";
             if (db && creationId) {
-              await db.prepare(`
-                UPDATE ai_generated_contents
-                SET content_json = ?, updated_at = ?
-                WHERE id = ?
-              `).bind(
-                JSON.stringify({
+              // LOT 4 : Met à jour À LA FOIS `ai_generated_contents` (upsert sûr) ET `ai_creation_runs` (zéro spinner infini)
+              await upsertAiGeneratedContent({
+                db,
+                id: creationId,
+                userId,
+                conversationId: convId || null,
+                toolType: requestedType || "creation",
+                title: creationTitle || "Création Studio",
+                contentObj: {
                   status: isInsufficient ? "insufficient_credits" : "failed",
                   refunded: !isInsufficient,
                   credits: 0,
-                  error: isInsufficient
-                    ? "Crédit insuffisant"
-                    : "La génération a été interrompue. Aucun crédit n'a été prélevé (remboursement automatique à 100 %).",
+                  error: bgErrText,
                   title: creationTitle,
                   toolType: requestedType,
-                }),
-                Date.now(),
-                creationId
-              ).run().catch(() => { });
+                },
+                sourceFileName: docName || null,
+              }).catch(() => {});
+
+              await recordAiCreationRun({
+                db,
+                creationId,
+                userId,
+                toolType: requestedType || "creation",
+                title: creationTitle || "Création Studio",
+                pole: "pole1_evaluation",
+                modelUsed: targetModel || "",
+                fanOutBranches: 1,
+                surgicalRepairs: [],
+                qaScore: 0,
+                visionCacheHit: false,
+                blueprintCacheHit: false,
+                promptTokens: 0,
+                completionTokens: 0,
+                totalTokens: 0,
+                creditsDeducted: 0,
+                latencyMs: 0,
+                status: isInsufficient ? "insufficient_credits" : "failed",
+                progressText: bgErrText,
+              }).catch(() => {});
             }
           });
 
@@ -4515,6 +4595,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           openRouterUsage: returnedOpenRouterUsage,
           ingestionCache: returnedIngestionCache,
           creationPipeline: returnedCreationPipeline,
+          persistedToCloud: returnedPersistedToCloud,
           refunded: returnedRefunded,
           rejectionReason: returnedRejectionReason,
           httpStatus: returnedHttpStatus,
@@ -4530,6 +4611,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           creation_title: creationRes.creation_title,
           creation_data: creationRes.creation_data,
           creation_id: creationRes.creation_data ? creationId : undefined,
+          persistedToCloud: Boolean(returnedPersistedToCloud),
           refunded: Boolean(returnedRefunded),
           rejection_reason: returnedRejectionReason || undefined,
           conversation_id: convId || undefined,
@@ -4957,18 +5039,22 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           .catch(() => null);
 
         if (runRow) {
+          const st = String(runRow.status || "generating");
+          const isTerminalErr = st === "failed" || st === "refunded" || st === "insufficient_credits";
           return new Response(
             JSON.stringify({
               success: true,
               id: runRow.id,
               toolType: runRow.tool_type,
               title: runRow.title,
-              status: runRow.status || "generating",
-              stage: Number(runRow.stage || (runRow.status === "ready" ? 4 : 1)),
+              status: st,
+              refunded: st === "refunded" || st === "failed",
+              error: isTerminalErr ? (runRow.progress_text || "Échec de la génération (crédits remboursés)") : undefined,
+              stage: Number(runRow.stage || (st === "ready" ? 4 : 1)),
               totalStages: 4,
-              stageKey: runRow.stage_key || (runRow.status === "ready" ? "done" : "analyzing"),
-              progressPercent: Number(runRow.progress_percent ?? (runRow.status === "ready" ? 100 : 18)),
-              progressText: runRow.progress_text || (runRow.status === "ready" ? "Création prête !" : "Étape 1/4 • Analyse du document..."),
+              stageKey: runRow.stage_key || (st === "ready" ? "done" : isTerminalErr ? "failed" : "analyzing"),
+              progressPercent: Number(runRow.progress_percent ?? (st === "ready" ? 100 : isTerminalErr ? 0 : 18)),
+              progressText: runRow.progress_text || (st === "ready" ? "Création prête !" : "Étape 1/4 • Analyse du document..."),
               qaScore: runRow.qa_score ?? undefined,
               updatedAt: runRow.updated_at,
             }),

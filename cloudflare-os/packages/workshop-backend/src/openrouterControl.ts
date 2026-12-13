@@ -901,23 +901,40 @@ export function createOpenRouterRequester(params: {
         }
       }
 
-      return fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": "https://studycloud.delmaskouassidibi.workers.dev",
-          "X-Title": "StudyCloud Assistant Delmas",
-        },
-        body: JSON.stringify(bodyObj),
-      });
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 55_000);
+      try {
+        return await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://studycloud.delmaskouassidibi.workers.dev",
+            "X-Title": "StudyCloud Assistant Delmas",
+          },
+          body: JSON.stringify(bodyObj),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
     };
 
-    let res = await executeFetch({ includeReasoning: useReasoning, includeCacheControl: useCaching, includePdfNativePlugin: hasNativePdfPart });
+    let res: Response;
+    try {
+      res = await executeFetch({ includeReasoning: useReasoning, includeCacheControl: useCaching, includePdfNativePlugin: hasNativePdfPart });
 
-    // Si un futur modèle OpenRouter rejette `reasoning`, `cache_control` ou `plugins` en 400/422, retente sans ces options
-    if (!res.ok && (res.status === 400 || res.status === 422) && (useReasoning || useCaching || hasNativePdfPart)) {
-      res = await executeFetch({ includeReasoning: false, includeCacheControl: false, includePdfNativePlugin: false });
+      // Si un futur modèle OpenRouter rejette `reasoning`, `cache_control` ou `plugins` en 400/422, retente sans ces options
+      if (!res.ok && (res.status === 400 || res.status === 422) && (useReasoning || useCaching || hasNativePdfPart)) {
+        res = await executeFetch({ includeReasoning: false, includeCacheControl: false, includePdfNativePlugin: false });
+      }
+    } catch (fetchErr: any) {
+      return {
+        ok: false,
+        status: 504,
+        unsupportedTools: false,
+        errorText: fetchErr?.name === "AbortError" ? "Timeout OpenRouter (55s)" : String(fetchErr?.message || fetchErr || "Erreur réseau OpenRouter").slice(0, 300),
+      };
     }
 
     if (!res.ok) {
@@ -1086,16 +1103,26 @@ export async function fetchLiveOpenRouterKeyTelemetry(
   }
 
   try {
-    const [keyRes, creditsRes] = await Promise.all([
-      fetch("https://openrouter.ai/api/v1/auth/key", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${apiKey}` },
-      }),
-      fetch("https://openrouter.ai/api/v1/credits", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${apiKey}` },
-      }).catch(() => null),
-    ]);
+    const telemetryCtrl = new AbortController();
+    const telemetryTimer = setTimeout(() => telemetryCtrl.abort(), 12_000);
+    let keyRes: Response;
+    let creditsRes: Response | null = null;
+    try {
+      [keyRes, creditsRes] = await Promise.all([
+        fetch("https://openrouter.ai/api/v1/auth/key", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: telemetryCtrl.signal,
+        }),
+        fetch("https://openrouter.ai/api/v1/credits", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: telemetryCtrl.signal,
+        }).catch(() => null),
+      ]);
+    } finally {
+      clearTimeout(telemetryTimer);
+    }
 
     if (!keyRes.ok) {
       const txt = await keyRes.text().catch(() => "");

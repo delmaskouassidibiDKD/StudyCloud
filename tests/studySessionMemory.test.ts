@@ -35,6 +35,11 @@ import {
   saveDocumentVisionOcrCache,
   getCachedDocumentIngestion,
 } from '../cloudflare-os/packages/workshop-backend/src/creations/documentIngestionCache';
+import {
+  upsertAiGeneratedContent,
+  updateAsyncCreationStage,
+  recordAiCreationRun,
+} from '../cloudflare-os/packages/workshop-backend/src/creations/creationTelemetry';
 
 interface MockDocRow {
   id: string;
@@ -1001,4 +1006,146 @@ test('Lot 3 Gardes statiques: Auth JWT stricte, Admin guard, 0 DDL/requête, 0 d
   assert.ok(workerChatBranchSlice.length > 500 && directCreateSlice.length > 500);
   assert.ok(!workerChatBranchSlice.includes('deductUserAiCredits('), 'La branche Worker /api/ai/chat ne doit plus double-facturer côté client');
   assert.ok(!directCreateSlice.includes('deductUserAiCredits('), 'generateDirectAiCreation ne doit plus double-facturer côté client');
+});
+
+// ============================================================================
+// LOT 4 — FIABILITÉ ASYNC, REPRISE F5, ANTI-ÉCRASEMENT LOCALSTORAGE & TIMEOUTS
+// ============================================================================
+
+test('Lot 4 creationTelemetry (SQLite réel): cycle complet 4 étapes, échec async mettant à jour ai_creation_runs + ai_generated_contents et isolation WeakSet', async () => {
+  const db1 = createRealSqliteD1Adapter();
+  const db2 = createRealSqliteD1Adapter();
+
+  // Étape 2/4 pendant exécution async
+  await updateAsyncCreationStage({
+    db: db1,
+    creationId: 'crea_async_1',
+    userId: 'u_student_1',
+    conversationId: 'conv_1',
+    toolType: 'questionnaire',
+    title: 'Quiz Thermodynamique',
+    stage: 2,
+    customText: 'Étape 2/4 • Cartographie des notions clés...',
+  });
+
+  const runGenerating: any = db1.sqlite
+    .prepare('SELECT status, stage, progress_percent, progress_text FROM ai_creation_runs WHERE id = ?')
+    .get('crea_async_1');
+  assert.equal(runGenerating.status, 'generating');
+  assert.equal(runGenerating.stage, 2);
+  assert.equal(runGenerating.progress_percent, 40);
+
+  // Simulation d un crash async dans ctx.waitUntil -> mise à jour des DEUX tables (zéro spinner infini)
+  const persistedErr = await upsertAiGeneratedContent({
+    db: db1,
+    id: 'crea_async_1',
+    userId: 'u_student_1',
+    conversationId: 'conv_1',
+    toolType: 'questionnaire',
+    title: 'Quiz Thermodynamique',
+    contentObj: { status: 'failed', refunded: true, error: 'Génération interrompue (remboursée)' },
+  });
+  assert.equal(persistedErr, true);
+
+  await recordAiCreationRun({
+    db: db1,
+    creationId: 'crea_async_1',
+    userId: 'u_student_1',
+    toolType: 'questionnaire',
+    title: 'Quiz Thermodynamique',
+    pole: 'pole1_evaluation',
+    modelUsed: '@cf/google/gemma-4-26b-a4b-it',
+    fanOutBranches: 1,
+    surgicalRepairs: [],
+    qaScore: 0,
+    visionCacheHit: false,
+    blueprintCacheHit: false,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    creditsDeducted: 0,
+    latencyMs: 1200,
+    status: 'insufficient_credits',
+    progressText: 'Crédit insuffisant',
+  });
+
+  const runFailed: any = db1.sqlite
+    .prepare('SELECT status, stage_key, progress_percent, progress_text FROM ai_creation_runs WHERE id = ?')
+    .get('crea_async_1');
+  assert.equal(runFailed.status, 'insufficient_credits');
+  assert.equal(runFailed.stage_key, 'insufficient_credits');
+  assert.equal(runFailed.progress_percent, 0);
+  assert.equal(runFailed.progress_text, 'Crédit insuffisant');
+
+  // Isolation WeakSet : une 2e instance SQLite vierge initialise bien ses tables sans être bloquée par db1
+  const persistedDb2 = await upsertAiGeneratedContent({
+    db: db2,
+    id: 'crea_db2_1',
+    userId: 'u_student_2',
+    conversationId: 'conv_2',
+    toolType: 'resume',
+    title: 'Fiche Droit',
+    contentObj: { status: 'ready', data: { overview: 'Synthese complete' } },
+  });
+  assert.equal(persistedDb2, true);
+  const rowDb2: any = db2.sqlite.prepare('SELECT id, title FROM ai_generated_contents WHERE id = ?').get('crea_db2_1');
+  assert.equal(rowDb2?.title, 'Fiche Droit');
+});
+
+test('Lot 4 Gardes statiques: async executeCreationApiCall, skipChatHistory découplé, bgPromise.catch -> ai_creation_runs, anti-écrasement convA->convB et timeouts fetch()', () => {
+  const root = process.cwd();
+  const serverSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'server.ts'),
+    'utf8'
+  );
+  const orSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'openrouterControl.ts'),
+    'utf8'
+  );
+  const chatSrc = fs.readFileSync(path.join(root, 'src', 'components', 'AssistantChat.tsx'), 'utf8');
+  const bgSrc = fs.readFileSync(path.join(root, 'src', 'services', 'aiBackgroundManager.ts'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(root, 'src', 'services', 'api.ts'), 'utf8');
+
+  // 1. server.ts : persistance création découplée de skipChatHistory + persistedToCloud retourné
+  const skipBlockStart = serverSrc.indexOf('if (convId && !body.skipChatHistory)');
+  const decoupledStart = serverSrc.indexOf('// 2. LOT 4 : Persistance création DÉCOUPLÉE de skipChatHistory');
+  assert.ok(skipBlockStart > 0 && decoupledStart > skipBlockStart);
+  const chatOnlyBlock = serverSrc.slice(skipBlockStart, decoupledStart);
+  assert.ok(!chatOnlyBlock.includes('upsertAiGeneratedContent'), 'upsertAiGeneratedContent ne doit plus dépendre de !body.skipChatHistory');
+  assert.ok(serverSrc.includes('persistedToCloud: Boolean(returnedPersistedToCloud)'));
+
+  // 2. server.ts : bgPromise.catch met à jour ai_generated_contents ET ai_creation_runs
+  const bgCatchSlice = serverSrc.slice(
+    serverSrc.indexOf('const bgPromise = executeGenerationAndPersist().catch('),
+    serverSrc.indexOf('if (ctx && typeof (ctx as any).waitUntil === "function")')
+  );
+  assert.ok(bgCatchSlice.includes('upsertAiGeneratedContent('), 'bgPromise.catch doit mettre à jour ai_generated_contents');
+  assert.ok(bgCatchSlice.includes('recordAiCreationRun('), 'bgPromise.catch doit mettre à jour ai_creation_runs');
+
+  // 3. Zéro appel fetch() LLM non borné par AbortController/fetchWithTimeout dans server.ts et openrouterControl.ts
+  assert.ok(serverSrc.includes('async function fetchWithTimeout('));
+  assert.ok(orSrc.includes('Timeout OpenRouter (55s)'));
+  assert.ok(orSrc.includes('telemetryCtrl.signal'));
+
+  // 4. AssistantChat.tsx : executeCreationApiCall gère async:true / status:'generating' AVANT hasRealCreationData
+  const execStart = chatSrc.indexOf('const executeCreationApiCall = async');
+  const asyncGuardIdx = chatSrc.indexOf("if ((aiResult as any)?.async === true || (aiResult as any)?.status === 'generating')", execStart);
+  const realDataCheckIdx = chatSrc.indexOf('if (!finalContent || !hasRealCreationData(normType, finalContent))', execStart);
+  assert.ok(asyncGuardIdx > execStart && realDataCheckIdx > asyncGuardIdx, 'executeCreationApiCall doit gérer le mode async avant de valider finalContent');
+
+  // 5. AssistantChat.tsx : garde anti-écrasement inter-conversations (messagesOwnerConvIdRef) + isolation handleReady + déduplication D1
+  assert.ok(chatSrc.includes('const messagesOwnerConvIdRef = useRef<string>(currentConversationId);'));
+  assert.ok(chatSrc.includes('messagesOwnerConvIdRef.current === currentConversationId'));
+  assert.ok(chatSrc.includes("messagesOwnerConvIdRef.current = '';"));
+  assert.ok(chatSrc.includes('const serverAlreadyPersisted = Boolean((aiResult as any)?.persistedToCloud);'));
+  assert.ok(chatSrc.includes('const alreadyPersisted = Boolean((creation as any)?.persistedToCloud);'));
+  assert.ok(chatSrc.includes('if (targetConvId === currentConversationIdRef.current)'));
+
+  // 6. aiBackgroundManager.ts & api.ts : reprise F5 autonome + /api/ai/creation-status + déduplication D1
+  assert.ok(apiSrc.includes('async getAiCreationStatus(creationId: string)'));
+  assert.ok(apiSrc.includes('persistedToCloud: Boolean(data.persistedToCloud)'));
+  assert.ok(bgSrc.includes('cloudDispatched?: boolean;'));
+  assert.ok(bgSrc.includes('StudyCloudAPI.getAiCreationStatus(task.creationId)'));
+  assert.ok(bgSrc.includes('!resultCreation.persistedToCloud'));
+  assert.ok(bgSrc.includes('aiBackgroundManager.processNextInQueue();'));
 });
