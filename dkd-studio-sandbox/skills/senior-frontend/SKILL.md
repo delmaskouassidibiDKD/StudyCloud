@@ -27,6 +27,6 @@ Chaque vue interactive doit gérer proprement les 4 états :
 - **Responsive impeccable (390px → 1440px)** : zéro débordement horizontal (`overflow-x-hidden` sur le conteneur racine), grilles adaptatives (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-3`), espacements équilibrés sur mobile.
 
 ## 4. Discipline d'Architecture & Réutilisation
-- **Réutilise systématiquement** les composants pré-installés dans `src/components/ui/` (`Button`, `Card`, `Badge`, `Input`, `Tabs`, `Modal`, `Drawer`, `Accordion`, `Toast`, `EmptyState`, `StatCard`, `BentoGrid`, `MagicEffects`, `MotionPrimitives`) plutôt que de recoder des primitives fragiles.
+- **Réutilise systématiquement** les exports pré-installés depuis `@/components/ui` (`Button`, `Card`, `Badge`, `Input`, `Textarea`, `Select`, `Tabs`, `Modal`, `Drawer`, `Accordion`, `ToastBanner`, `useToastState`, `EmptyState`, `StatCard`, `BentoGrid`, `BentoCard`, `SpotlightCard`, `BorderBeamCard`, `GlassCard`, `AmbientGlow`, `Marquee`, `NumberTicker`, `FadeInSection`, `StaggerGrid`, `HoverLiftCard`) plutôt que de recoder des primitives fragiles.
 - Découpe proprement : `src/types.ts`, `src/data/*.ts`, `src/components/*.tsx`, `src/App.tsx`.
 - **Interdit** : `any` abusif, emojis à la place d'icônes `lucide-react`, clés React instables (`key={index}` sur listes mutables), `window.alert()` ou `window.confirm()` natifs (utilise `Modal` et `Toast`).

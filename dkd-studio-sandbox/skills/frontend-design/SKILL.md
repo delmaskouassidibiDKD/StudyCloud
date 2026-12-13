@@ -21,7 +21,7 @@ Avant d'écrire le moindre composant, verrouille un parti pris esthétique fort 
   - Éditorial / Luxe / Gastronomie / Culture : `Playfair Display` ou `Instrument Serif` (titres `font-display`) + `Plus Jakarta Sans` ou `DM Sans` (corps).
   - Tech / SaaS / IA / Fintech : `Space Grotesk`, `Bricolage Grotesque` ou `Outfit` (titres) + `Plus Jakarta Sans` ou `DM Sans` (corps) + `JetBrains Mono` (chiffres/métriques).
   - Studio Créatif / Agence / Mode : `Syne` ou `Outfit` (titres) + `Plus Jakarta Sans` (corps).
-- Crée une vraie tension d'échelle typographique : `<h1>` Hero massif et serré (`text-5xl md:text-7xl font-bold tracking-tight leading-none font-display`), sur-titres discrets (`text-xs uppercase tracking-[0.18em]`), sous-titres adoucis (`text-brand-muted` / `text-slate-400`).
+- Crée une vraie tension d'échelle typographique : `<h1>` Hero massif et serré (`text-5xl md:text-7xl font-bold tracking-tight leading-none font-display`), sur-titres discrets (`text-xs uppercase tracking-[0.18em]`), sous-titres adoucis (`text-brand-muted`).
 
 ## 3. Mises en page modernes (Bento Grid & Asymétrie)
 - **Interdiction des grilles monotones** : ne fais jamais uniquement des grilles symétriques ennuyeuses de 3 colonnes identiques.
@@ -32,4 +32,4 @@ Avant d'écrire le moindre composant, verrouille un parti pris esthétique fort 
 ## 4. Données Réalistes, Graphiques Recharts & Médias HD
 - **Zéro Lorem Ipsum, zéro texte générique** : rédige de vrais titres percutants en français, des KPIs crédibles (`$482,230`, `+12.4%`, `4.9/5`), et des témoignages authentiques.
 - **Vrais graphiques `Recharts`** : pour tout dashboard, portefeuille, finance ou analytics, utilise `ResponsiveContainer` avec `AreaChart`, `BarChart`, `PieChart` (donut) ou `RadarChart` — jamais de faux graphiques SVG dessinés à la main.
-- **Vraies images HD obligatoires** : génère 2 visuels signature cohérents (`./images/hero-main.jpg` + `./images/feature-showcase.jpg`) via `generate_image()` complétés par des photos HD `search_media()`, affichés avec `object-cover`. Jamais de boîtes grises vides ni d'URL placeholder cassées.
+- **Vraies images HD obligatoires** : utilise les visuels locaux `./images/...` (extension réelle `.jpg`, `.png` ou `.webp`) déjà préparés par l'Équipe Multi-Agents s'ils sont fournis, sinon génère 1 à 2 visuels signature via `generate_image()` complétés par `search_media()`, affichés avec `object-cover`. Jamais de boîtes grises vides ni d'URL placeholder cassées.

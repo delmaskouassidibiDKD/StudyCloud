@@ -515,10 +515,10 @@ export const DESIGN_SYSTEMS: Record<string, DesignSystemPreset> = {
     designMd: `# DESIGN SYSTEM : AGENCE CROISSANCE CINÉMATIQUE (STYLE BILI.)
 - **Atmosphère** : Obsidienne chaude \`#0B0908\` + halos lumineux ambre/orange brûlé (\`<AmbientGlow />\`, \`blur-3xl opacity-20\`) + cartes contraste élevé crème \`#FAF6F2\` et verre fumé \`bg-white/10 backdrop-blur-md border border-white/15\`.
 - **Anatomie Obligatoire** :
-  1. **Hero Cinématique Plein Cadre (\`rounded-3xl overflow-hidden\`)** : photo éditoriale sombre/ambrée en fond (\`./images/hero-main.jpg\`) avec dégradé lisible, navbar pilule flottante en haut, titre monumental \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` à gauche, **carte contact Glassmorphism flottante** à droite, et **2 tuiles KPI en bas à gauche** (1 crème \`500+ Projets\`, 1 verre \`98 % Rétention\`) + 2 CTA (*Démarrer un projet* + *Nos réalisations*).
+  1. **Hero Cinématique Plein Cadre (\`rounded-3xl overflow-hidden\`)** : photo éditoriale sombre/ambrée en fond (\`./images/hero-main.*\`) avec dégradé lisible, navbar pilule flottante en haut, titre monumental \`text-5xl md:text-7xl font-bold tracking-tight leading-none\` à gauche, **carte contact Glassmorphism flottante** à droite, et **2 tuiles KPI en bas à gauche** (1 crème \`500+ Projets\`, 1 verre \`98 % Rétention\`) + 2 CTA (*Démarrer un projet* + *Nos réalisations*).
   2. **Ruban Partenaires (\`<Marquee />\`)** discret sur fond noir.
-  3. **Section À Propos en Bento Grid Asymétrique (\`grid-cols-1 lg:grid-cols-12 gap-6\`)** : grande image verticale \`lg:col-span-5\` (\`./images/feature-showcase.jpg\`) + \`lg:col-span-7\` texte stratégique + 2 blocs métriques contrastés (\`350+\` sur surface crème \`#FAF6F2\` texte sombre + \`400+\` sur visuel doré).
-  4. **Section Services (3 blocs asymétriques)** : 1 bloc crème, 1 bloc orange signature \`bg-brand-primary text-white\`, 1 bloc crème + clic ouvrant \`<Modal />\` étude de cas / devis + Footer.`,
+  3. **Section À Propos en Bento Grid Asymétrique (\`grid-cols-1 lg:grid-cols-12 gap-6\`)** : grande image verticale \`lg:col-span-5\` (\`./images/feature-showcase.*\`) + \`lg:col-span-7\` texte stratégique + 2 blocs métriques contrastés (\`350+\` sur surface crème \`#FAF6F2\` texte sombre + \`400+\` sur visuel doré).
+  4. **Section Services (3 blocs asymétriques)** : 1 bloc crème, 1 bloc orange signature \`bg-brand-primary text-brand-primaryFg\`, 1 bloc crème + clic ouvrant \`<Modal />\` étude de cas / devis + Footer.`,
   },
 
   "agency-cambased": {
