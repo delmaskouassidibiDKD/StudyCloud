@@ -65,6 +65,7 @@ import {
   upsertAiGeneratedContent,
 } from "./creations/creationTelemetry";
 import {
+  reclaimExpiredHeldReservations,
   reserveCreditsAtomically,
   settleCreditReservation,
   refundCreditReservation,
@@ -1169,6 +1170,21 @@ function getFileDescriptorBackend(name?: string, mime?: string, hasImg?: boolean
   return { kind: 'document', label: 'document', article: 'ce document' };
 }
 
+// Caches DDL au niveau module (hors fetch()) : évite d'exécuter ~19 requêtes CREATE/ALTER TABLE sur chaque appel HTTP !
+const _ensuredAiBillingDbs = new WeakSet<object>();
+const _ensuredWorkersAiColsDbs = new WeakSet<object>();
+const _ensuredConversationsDbs = new WeakSet<object>();
+const _ensuredDkdStudioUsersDbs = new WeakSet<object>();
+
+function constantTimeSecretEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext) {
     let url = new URL(req.url);
@@ -1177,7 +1193,7 @@ export default {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id, x-studio-token",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id, x-studio-token, X-Admin-Key",
     };
 
     function getD1Database(): D1Database | null {
@@ -1207,10 +1223,9 @@ export default {
       );
     }
 
-    let _aiBillingTablesEnsured = false;
     async function ensureAiBillingTables(db: D1Database | null) {
-      if (!db || _aiBillingTablesEnsured) return;
-      _aiBillingTablesEnsured = true;
+      if (!db || _ensuredAiBillingDbs.has(db as unknown as object)) return;
+      _ensuredAiBillingDbs.add(db as unknown as object);
       try {
         await db.prepare(`
           CREATE TABLE IF NOT EXISTS ai_billing_config (
@@ -1298,12 +1313,11 @@ export default {
       };
     }
 
-    let _workersAiBillingColsEnsured = false;
     async function getWorkersAiModelBillingRule(db: D1Database | null, targetModelId: string) {
       if (!db || !targetModelId) return null;
       try {
-        if (!_workersAiBillingColsEnsured) {
-          _workersAiBillingColsEnsured = true;
+        if (!_ensuredWorkersAiColsDbs.has(db as unknown as object)) {
+          _ensuredWorkersAiColsDbs.add(db as unknown as object);
           const alterCols = [
             "ALTER TABLE robot_rouge_models ADD COLUMN billing_mode TEXT DEFAULT 'sum_tokens'",
             "ALTER TABLE robot_rouge_models ADD COLUMN tokens_per_credit INTEGER DEFAULT 1000",
@@ -1592,6 +1606,77 @@ export default {
       return { userId: fallback, verified: false, blocked: false };
     };
 
+    // Garde d'authentification stricte sur toutes les routes privées/facturées `/api/ai/*` :
+    // exige une session vérifiée (`verified === true`) et interdit définitivement `default-user`.
+    const requireVerifiedAiUser = async (
+      requestObj: Request,
+      db: any,
+      fallbackUserId?: string | null
+    ): Promise<{ ok: true; userId: string } | { ok: false; response: Response }> => {
+      const authRes = await resolveVerifiedStudyCloudUser(requestObj, db, fallbackUserId);
+      if (authRes.blocked) {
+        return {
+          ok: false,
+          response: new Response(
+            JSON.stringify({
+              success: false,
+              error: "Compte suspendu.",
+              code: "ACCOUNT_BLOCKED",
+              accountBlocked: true,
+            }),
+            { status: 403, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          ),
+        };
+      }
+      if (!authRes.verified || !authRes.userId || authRes.userId === "default-user") {
+        return {
+          ok: false,
+          response: new Response(
+            JSON.stringify({
+              success: false,
+              code: "AUTH_REQUIRED",
+              error: "Authentification StudyCloud requise. Veuillez vous connecter à votre compte.",
+            }),
+            { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          ),
+        };
+      }
+      return { ok: true, userId: authRes.userId };
+    };
+
+    // Garde administrateur stricte pour `/api/ai/admin/*` et `POST /api/ai/billing/config`
+    const verifyWorkshopAdminAuth = async (requestObj: Request, db: any): Promise<boolean> => {
+      const configuredSecret = String(
+        (env as any).ADMIN_API_SECRET || (env as any).STUDYCLOUD_ADMIN_SECRET || ""
+      ).trim();
+      const headerKey = String(
+        requestObj.headers.get("X-Admin-Key") || requestObj.headers.get("x-admin-key") || ""
+      ).trim();
+      const authHeader = requestObj.headers.get("Authorization") || "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+
+      if (configuredSecret) {
+        if (headerKey && constantTimeSecretEqual(headerKey, configuredSecret)) return true;
+        if (bearer && constantTimeSecretEqual(bearer, configuredSecret)) return true;
+      }
+
+      if (db && bearer) {
+        const authRes = await resolveVerifiedStudyCloudUser(requestObj, db, null);
+        if (authRes.verified && authRes.userId && !authRes.blocked) {
+          const roleRow: any = await db
+            .prepare("SELECT role, is_admin FROM users WHERE id = ? LIMIT 1")
+            .bind(authRes.userId)
+            .first()
+            .catch(() => null);
+          const role = String(roleRow?.role || "").trim().toLowerCase();
+          if (Number(roleRow?.is_admin || 0) === 1 || role === "admin" || role === "superadmin") {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
     const checkQuickD1StorageQuota = async (
       db: any,
       targetUserId: string,
@@ -1649,7 +1734,8 @@ export default {
     };
 
     const ensureDkdStudioUsersTable = async (db: any) => {
-      if (!db) return;
+      if (!db || _ensuredDkdStudioUsersDbs.has(db as object)) return;
+      _ensuredDkdStudioUsersDbs.add(db as object);
       await db.prepare(`
         CREATE TABLE IF NOT EXISTS dkd_studio_users (
           studio_username TEXT PRIMARY KEY,
@@ -1664,6 +1750,45 @@ export default {
         )
       `).run().catch(() => {});
       await db.prepare("CREATE INDEX IF NOT EXISTS idx_dkd_studio_users_sc_uid ON dkd_studio_users(studycloud_user_id)").run().catch(() => {});
+    };
+
+    const ensureConversationsSchema = async (db: D1Database | null) => {
+      if (!db || _ensuredConversationsDbs.has(db as unknown as object)) return;
+      _ensuredConversationsDbs.add(db as unknown as object);
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS conversations (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          is_pinned INTEGER DEFAULT 0,
+          pinned_at TEXT,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run().catch(() => { });
+      await db.prepare("ALTER TABLE conversations ADD COLUMN is_pinned INTEGER DEFAULT 0").run().catch(() => { });
+      await db.prepare("ALTER TABLE conversations ADD COLUMN pinned_at TEXT").run().catch(() => { });
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          metadata TEXT,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run().catch(() => { });
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS ai_creations (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL,
+          message_id TEXT,
+          type TEXT NOT NULL,
+          title TEXT,
+          content TEXT NOT NULL,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run().catch(() => { });
     };
 
     // 1. Ancien SSO Cloudflare OS désactivé définitivement (remplacé par DKD Studio natif dans StudyCloud)
@@ -1701,14 +1826,9 @@ export default {
         const body: any = await req.json();
         const db = getD1Database();
         const bucket = getR2Bucket();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         const conversationId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
         const fileId = String(body.fileId || body.id || body.fileName || "").trim();
         const fileName = String(body.fileName || body.name || "Document d'étude").trim();
@@ -1769,13 +1889,8 @@ export default {
     if (url.pathname === "/api/ai/session-documents" && req.method === "GET") {
       try {
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
         const conversationId = String(
           url.searchParams.get("conversationId") || url.searchParams.get("sessionId") || ""
         ).trim();
@@ -1785,7 +1900,7 @@ export default {
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
-        const docs = await listSessionDocuments(db, conversationId, authRes.userId);
+        const docs = await listSessionDocuments(db, conversationId, authCheck.userId);
         return new Response(JSON.stringify({ success: true, data: docs }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -1802,13 +1917,8 @@ export default {
       try {
         const db = getD1Database();
         const bucket = getR2Bucket();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
         const conversationId = String(url.searchParams.get("conversationId") || "").trim();
         const docId = String(url.searchParams.get("docId") || url.searchParams.get("fileId") || url.searchParams.get("id") || "").trim();
         if (!conversationId || !docId) {
@@ -1817,8 +1927,8 @@ export default {
             { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
           );
         }
-        const delRes = await removeSessionDocument(db, bucket, conversationId, docId, authRes.userId);
-        const remaining = await listSessionDocuments(db, conversationId, authRes.userId);
+        const delRes = await removeSessionDocument(db, bucket, conversationId, docId, authCheck.userId);
+        const remaining = await listSessionDocuments(db, conversationId, authCheck.userId);
         return new Response(
           JSON.stringify({ success: true, deleted: delRes.deleted, data: remaining }),
           { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } }
@@ -1835,13 +1945,8 @@ export default {
       try {
         const body: any = await req.json();
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
         const conversationId = String(body.conversationId || body.conversation_id || "").trim();
         const selectedFileIds = Array.isArray(body.selectedFileIds) ? body.selectedFileIds : [];
         if (!conversationId) {
@@ -1850,7 +1955,7 @@ export default {
             { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
           );
         }
-        const docs = await updateSessionDocumentSelection(db, conversationId, authRes.userId, selectedFileIds);
+        const docs = await updateSessionDocumentSelection(db, conversationId, authCheck.userId, selectedFileIds);
         return new Response(JSON.stringify({ success: true, data: docs }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
@@ -1946,14 +2051,9 @@ export default {
         const body: any = await req.json().catch(() => ({}));
         const isAsync = Boolean(body.async || body.isBackground || body.runInBackground || url.pathname === "/api/ai/async-create");
         const convId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
-        const authResolvedChat = await resolveVerifiedStudyCloudUser(req, getD1Database(), body.userId);
-        if (authResolvedChat.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", code: "ACCOUNT_BLOCKED", accountBlocked: true }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authResolvedChat.userId;
+        const authCheckChat = await requireVerifiedAiUser(req, getD1Database(), body.userId);
+        if (!authCheckChat.ok) return authCheckChat.response;
+        const userId = authCheckChat.userId;
         if (isAsync || Boolean(body.isAgentCreationTask || body.mode === "agent_creation")) {
           const quotaCheck = await checkQuickD1StorageQuota(getD1Database(), userId, 16384);
           if (!quotaCheck.allowed) {
@@ -2472,8 +2572,9 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
           const mediaDesc = getFileDescriptorBackend(docName, mimeType, Boolean(imageBase64), Boolean(videoBase64 || videoFrames.length > 0), Boolean(audioBase64));
           const hasActiveFile = Boolean(hasMedia || (docContent && docContent.trim().length > 0) || (docName && docName.trim().length > 0));
 
-          // Phase 1 — Empreinte SHA-256 & Cache d'Ingestion Universel (OCR Vision + Blueprint partagés, création toujours unique !)
+          // Phase 1 — Empreinte SHA-256 isolée par utilisateur (zéro fuite inter-comptes, 0 double appel OCR/Blueprint)
           const docFingerprint = await computeSha256DocumentFingerprint({
+            userId,
             docName,
             docContent,
             imageBase64,
@@ -3279,22 +3380,44 @@ CONSIGNES STRICTES DE CONTINUATION :
                         ],
                       });
                     } else if (extractedVisionReport || docContent || docName || audioTranscript) {
+                      // Lot 3 — Anti-duplication 2x : en mode chat, si docContent/vision/audio est déjà dans systemPrompt, ne jamais le réinjecter dans le message user !
+                      const visionAlreadyInSys =
+                        !isAgentCreationTask &&
+                        extractedVisionReport.length >= 40 &&
+                        systemPrompt.includes(extractedVisionReport.slice(0, 60));
+                      const docAlreadyInSys =
+                        !isAgentCreationTask &&
+                        docContent.length >= 60 &&
+                        systemPrompt.includes(docContent.slice(0, 80));
+                      const audioAlreadyInSys =
+                        !isAgentCreationTask &&
+                        audioTranscript.length >= 40 &&
+                        systemPrompt.includes(audioTranscript.slice(0, 60));
+
                       const activeInfo = [
-                        extractedVisionReport ? `[CONTENU VISUEL OBSERVÉ DANS LE DOCUMENT / PAGES SCANNÉES] :\n${extractedVisionReport}` : "",
-                        docContent,
-                        audioTranscript,
+                        extractedVisionReport && !visionAlreadyInSys
+                          ? `[CONTENU VISUEL OBSERVÉ DANS LE DOCUMENT / PAGES SCANNÉES] :\n${extractedVisionReport}`
+                          : "",
+                        docContent && !docAlreadyInSys ? docContent : "",
+                        audioTranscript && !audioAlreadyInSys ? audioTranscript : "",
                       ]
                         .filter(Boolean)
                         .join("\n\n");
-                      const stratifiedActiveInfo = activeInfo
-                        ? buildStratifiedDocumentExcerpt(activeInfo, routedMaxCtxChars)
-                        : "Fichier joint par l'étudiant.";
-                      cfMessages.push({
-                        role: "user",
-                        content: isAgentCreationTask
-                          ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${stratifiedActiveInfo}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${stratifiedActiveInfo}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu ce fichier plus haut dans la discussion. Interdiction absolue de redire « J'ai bien sous les yeux... » ou de résumer à nouveau le fichier. Réponds DIRECTEMENT à la nouvelle question.]" : "[CONSIGNE : Appuie-toi directement sur le contenu réel du fichier pour répondre de façon naturelle, sans dire « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
-                      });
+
+                      if (!isAgentCreationTask && !activeInfo) {
+                        // Le contenu complet du document est déjà injecté une seule fois dans systemPrompt
+                        cfMessages.push({ role: "user", content: m.content });
+                      } else {
+                        const stratifiedActiveInfo = activeInfo
+                          ? buildStratifiedDocumentExcerpt(activeInfo, routedMaxCtxChars)
+                          : "Fichier joint par l'étudiant.";
+                        cfMessages.push({
+                          role: "user",
+                          content: isAgentCreationTask
+                            ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${stratifiedActiveInfo}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
+                            : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${stratifiedActiveInfo}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu ce fichier plus haut dans la discussion. Interdiction absolue de redire « J'ai bien sous les yeux... » ou de résumer à nouveau le fichier. Réponds DIRECTEMENT à la nouvelle question.]" : "[CONSIGNE : Appuie-toi directement sur le contenu réel du fichier pour répondre de façon naturelle, sans dire « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
+                        });
+                      }
                     } else {
                       cfMessages.push({ role: m.role, content: m.content });
                     }
@@ -4122,33 +4245,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             const db = getD1Database();
             if (db) {
               try {
-                // 1. Initialiser la conversation si besoin
-                await db.prepare(`
-                CREATE TABLE IF NOT EXISTS conversations (
-                  id TEXT PRIMARY KEY,
-                  user_id TEXT NOT NULL,
-                  title TEXT NOT NULL,
-                  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-                )
-              `).run().catch(() => { });
+                // LOT 3: Initialisation unique mise en cache au niveau du module (0 DDL par requête)
+                await ensureConversationsSchema(db);
 
                 await db.prepare(`
                 INSERT OR IGNORE INTO conversations (id, user_id, title, created_at, updated_at)
                 VALUES (?, ?, ?, datetime('now'), datetime('now'))
               `).bind(convId, userId, docName ? `Étude : ${docName}` : 'Discussion IA').run().catch(() => { });
-
-                // 2. Table messages
-                await db.prepare(`
-                CREATE TABLE IF NOT EXISTS messages (
-                  id TEXT PRIMARY KEY,
-                  conversation_id TEXT NOT NULL,
-                  role TEXT NOT NULL,
-                  content TEXT NOT NULL,
-                  metadata TEXT,
-                  created_at TEXT DEFAULT CURRENT_TIMESTAMP
-                )
-              `).run().catch(() => { });
 
                 // Si message utilisateur fourni (uniquement pour le chat principal, jamais pour les agents de création en arrière-plan)
                 if (!isAgentCreationTask && userMsgId && userPrompt) {
@@ -4195,18 +4298,6 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
 
                 // 3. Si une création a été générée, l'enregistrer dans ai_creations et ai_generated_contents
                 if (creationRes.creation_data) {
-                  await db.prepare(`
-                  CREATE TABLE IF NOT EXISTS ai_creations (
-                    id TEXT PRIMARY KEY,
-                    conversation_id TEXT NOT NULL,
-                    message_id TEXT,
-                    type TEXT NOT NULL,
-                    title TEXT,
-                    content TEXT NOT NULL,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-                  )
-                `).run().catch(() => { });
-
                   await db.prepare(`
                   INSERT INTO ai_creations (id, conversation_id, message_id, type, title, content, created_at)
                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
@@ -4503,36 +4594,16 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
 
     // ══════════════════════════════════════════════════════════════════════════════
     // GESTION DE L'HISTORIQUE DES CONVERSATIONS & MESSAGES (CLOUDFLARE D1)
+    // (ensureConversationsSchema est défini en tête de fetch() avec cache WeakSet)
     // ══════════════════════════════════════════════════════════════════════════════
-
-    const ensureConversationsSchema = async (db: D1Database) => {
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS conversations (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          title TEXT NOT NULL,
-          is_pinned INTEGER DEFAULT 0,
-          pinned_at TEXT,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run().catch(() => { });
-      await db.prepare("ALTER TABLE conversations ADD COLUMN is_pinned INTEGER DEFAULT 0").run().catch(() => { });
-      await db.prepare("ALTER TABLE conversations ADD COLUMN pinned_at TEXT").run().catch(() => { });
-    };
 
     // 1. Liste des conversations de l'utilisateur (Historique Récent, isolé strictement par user_id vérifié)
     if (url.pathname === "/api/ai/conversations" && req.method === "GET") {
       try {
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         if (!db) {
           return new Response(JSON.stringify({ success: true, data: [] }), {
             status: 200,
@@ -4568,14 +4639,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const body: any = await req.json().catch(() => ({}));
         const id = String(body.id || `conv-${Date.now()}`).trim();
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         const title = String(body.title || "Nouvelle discussion").trim();
 
         if (db) {
@@ -4629,14 +4695,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const body: any = await req.json().catch(() => ({}));
         const id = String(body.id || "").trim();
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         const isPinned = body.isPinned === true || body.isPinned === 1 ? 1 : 0;
         const pinnedAt = isPinned ? new Date().toISOString() : null;
 
@@ -4699,14 +4760,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         }
 
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         if (db) {
           const ownerRow: any = await db.prepare("SELECT user_id, LENGTH(COALESCE(title, '')) AS tLen FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
           if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
@@ -4767,31 +4823,16 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           });
         }
 
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
+        await ensureConversationsSchema(db);
         const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authRes.userId) {
+        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authCheck.userId) {
           return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette discussion.", data: [] }), {
             status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
-
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS messages (
-            id TEXT PRIMARY KEY,
-            conversation_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            metadata TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run().catch(() => { });
 
         const { results } = await db.prepare(
           "SELECT id, conversation_id, role, content, metadata, created_at FROM messages WHERE conversation_id = ? AND id NOT LIKE 'ai-bg-%' AND id NOT LIKE 'agent-%' ORDER BY REPLACE(created_at, ' ', 'T') ASC, rowid ASC"
@@ -4832,14 +4873,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const createdAt = String(body.created_at || body.createdAt || new Date().toISOString()).trim();
 
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         if (db) {
           await ensureConversationsSchema(db);
           const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
@@ -4864,17 +4900,6 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               VALUES (?, ?, ?, datetime('now'), datetime('now'))
             `).bind(conversationId, userId, autoTitle).run().catch(() => {});
           }
-
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS messages (
-              id TEXT PRIMARY KEY,
-              conversation_id TEXT NOT NULL,
-              role TEXT NOT NULL,
-              content TEXT NOT NULL,
-              metadata TEXT,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run().catch(() => { });
 
           await db.prepare(`
             INSERT INTO messages (id, conversation_id, role, content, metadata, created_at)
@@ -4922,19 +4947,14 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
-        const scopedUserId = authRes.userId && authRes.userId !== "default-user" ? authRes.userId : null;
-        const runRow: any = scopedUserId
-          ? await db
-              .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ? AND user_id = ?")
-              .bind(id, scopedUserId)
-              .first()
-              .catch(() => null)
-          : await db
-              .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ?")
-              .bind(id)
-              .first()
-              .catch(() => null);
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
+        const scopedUserId = authCheck.userId;
+        const runRow: any = await db
+          .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ? AND user_id = ?")
+          .bind(id, scopedUserId)
+          .first()
+          .catch(() => null);
 
         if (runRow) {
           return new Response(
@@ -5027,26 +5047,16 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           });
         }
 
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+        if (!authCheck.ok) return authCheck.response;
+        await ensureConversationsSchema(db);
         const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
-        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authRes.userId) {
+        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authCheck.userId) {
           return new Response(JSON.stringify({ success: false, error: "Accès refusé.", data: [] }), {
             status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
-
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS ai_creations (
-            id TEXT PRIMARY KEY,
-            conversation_id TEXT NOT NULL,
-            message_id TEXT,
-            type TEXT NOT NULL,
-            title TEXT,
-            content TEXT NOT NULL,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run().catch(() => { });
 
         const { results } = await db.prepare(
           "SELECT id, conversation_id, message_id, type, title, content, created_at FROM ai_creations WHERE conversation_id = ? ORDER BY created_at DESC"
@@ -5086,14 +5096,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const content = typeof body.content === "object" ? JSON.stringify(body.content) : String(body.content || "");
 
         const db = getD1Database();
-        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
-        if (authRes.blocked) {
-          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
-            status: 403,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        }
-        const userId = authRes.userId;
+        const authCheck = await requireVerifiedAiUser(req, db, body.userId);
+        if (!authCheck.ok) return authCheck.response;
+        const userId = authCheck.userId;
         if (db) {
           await ensureConversationsSchema(db);
           const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
@@ -5117,18 +5122,6 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               VALUES (?, ?, ?, datetime('now'), datetime('now'))
             `).bind(conversationId, userId, title || "Création Studio").run().catch(() => {});
           }
-
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS ai_creations (
-              id TEXT PRIMARY KEY,
-              conversation_id TEXT NOT NULL,
-              message_id TEXT,
-              type TEXT NOT NULL,
-              title TEXT,
-              content TEXT NOT NULL,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run().catch(() => { });
 
           await db.prepare(`
             INSERT INTO ai_creations (id, conversation_id, message_id, type, title, content, created_at)
@@ -5157,7 +5150,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
     // MODULE ADMIN FACTURATION & GESTION DES CRÉDITS IA (FORMULE 2 - D1)
     // ══════════════════════════════════════════════════════════════════════════════
 
-    // 1. Configuration de facturation (Taux tokens/crédits, bienvenue, renouvellement journalier)
+    // 1. Configuration de facturation (GET public sur /api/ai/billing/config ; POST & /api/ai/admin/* strictement admin)
     if (url.pathname === "/api/ai/billing/config" || url.pathname === "/api/ai/admin/billing/config") {
       const db = getD1Database();
       if (!db) {
@@ -5165,6 +5158,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           status: 500,
           headers: { "Content-Type": "application/json", ...corsHeaders }
         });
+      }
+      if (url.pathname === "/api/ai/admin/billing/config" || req.method === "POST") {
+        const isAdmin = await verifyWorkshopAdminAuth(req, db);
+        if (!isAdmin) {
+          return new Response(JSON.stringify({ success: false, error: "Accès administrateur requis." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders }
+          });
+        }
       }
       await ensureAiBillingTables(db);
 
@@ -5219,9 +5221,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 2. Liste de tous les utilisateurs avec leurs crédits IA en temps réel
+    // 2. Liste de tous les utilisateurs avec leurs crédits IA en temps réel (ADMIN UNIQUEMENT)
     if (url.pathname === "/api/ai/admin/users" && req.method === "GET") {
       const db = getD1Database();
+      if (!(await verifyWorkshopAdminAuth(req, db))) {
+        return new Response(JSON.stringify({ success: false, error: "Accès administrateur requis.", users: [] }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
       if (!db) {
         return new Response(JSON.stringify({ success: false, error: "Base D1 non accessible", users: [] }), {
           status: 500,
@@ -5287,9 +5295,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 3. Ajustement / Recharge de crédits pour un utilisateur spécifique
+    // 3. Ajustement / Recharge de crédits pour un utilisateur spécifique (ADMIN UNIQUEMENT)
     if (url.pathname === "/api/ai/admin/user/credits" && req.method === "POST") {
       const db = getD1Database();
+      if (!(await verifyWorkshopAdminAuth(req, db))) {
+        return new Response(JSON.stringify({ success: false, error: "Accès administrateur requis." }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
       if (!db) {
         return new Response(JSON.stringify({ success: false, error: "Base D1 non accessible" }), {
           status: 500,
@@ -5365,10 +5379,12 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 4. Consultation du solde en direct par l'utilisateur connecté
+    // 4. Consultation du solde en direct par l'utilisateur connecté (session vérifiée obligatoire + récupération holds orphelins)
     if (url.pathname === "/api/ai/user/credits" && req.method === "GET") {
       const db = getD1Database();
-      const targetUserId = String(url.searchParams.get("userId") || req.headers.get("x-user-id") || "default-user").trim();
+      const authCheck = await requireVerifiedAiUser(req, db, url.searchParams.get("userId"));
+      if (!authCheck.ok) return authCheck.response;
+      const targetUserId = authCheck.userId;
       if (!db) {
         return new Response(JSON.stringify({
           success: true,
@@ -5379,6 +5395,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         });
       }
       await ensureAiBillingTables(db);
+      await reclaimExpiredHeldReservations(db, targetUserId).catch(() => {});
       const config = await getAiBillingConfig(db);
       const userCredits = await getUserAiCredits(db, targetUserId, config);
 
@@ -5403,9 +5420,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       });
     }
 
-    // 5. Journal des consommations et audits d'usage IA
+    // 5. Journal des consommations et audits d'usage IA (ADMIN UNIQUEMENT)
     if (url.pathname === "/api/ai/admin/logs" && req.method === "GET") {
       const db = getD1Database();
+      if (!(await verifyWorkshopAdminAuth(req, db))) {
+        return new Response(JSON.stringify({ success: false, error: "Accès administrateur requis.", logs: [] }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
       if (!db) {
         return new Response(JSON.stringify({ success: true, logs: [] }), {
           status: 200,

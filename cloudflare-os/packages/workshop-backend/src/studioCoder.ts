@@ -457,7 +457,7 @@ export async function handleStudioCoderRequest(params: {
     const accountId = String(remote?.config?.cf_account_id || env?.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
 
     if (!cfToken) {
-      await refundCreditReservation({ db, reservation, reason: "missing_cf_token" });
+      await refundCreditReservation(db, reservation, "missing_cf_token");
       return new Response(
         JSON.stringify({ success: false, error: "Moteur IA temporairement non configuré (CF_AI_TOKEN)." }),
         { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders } }
@@ -601,7 +601,7 @@ ${prompt || "Reproduis fidèlement cette maquette/image avec un design moderne, 
     }
 
     if (!rawAnswer) {
-      await refundCreditReservation({ db, reservation, reason: `ai_failed:${lastErrorDetail}` });
+      await refundCreditReservation(db, reservation, `ai_failed:${lastErrorDetail}`);
       return new Response(
         JSON.stringify({
           success: false,
@@ -659,7 +659,7 @@ ${prompt || "Reproduis fidèlement cette maquette/image avec un design moderne, 
       { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } }
     );
   } catch (err: any) {
-    await refundCreditReservation({ db, reservation, reason: err?.message || "exception" });
+    await refundCreditReservation(db, reservation, err?.message || "exception");
     return new Response(
       JSON.stringify({
         success: false,

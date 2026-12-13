@@ -135,10 +135,10 @@ export const DEFAULT_GEMINI_4_NEON_MODEL: OpenRouterModelConfig = {
   notes: "Modèle multimodal natif 1M contexte (texte, images, PDF, audio) — idéal pour le Mode Puissant Assistant Delmas.",
 };
 
-let _openRouterTablesEnsured = false;
+const ensuredOpenRouterDbs = new WeakSet<object>();
 
 export async function ensureOpenRouterTables(db: any): Promise<void> {
-  if (!db || _openRouterTablesEnsured) return;
+  if (!db || ensuredOpenRouterDbs.has(db as object)) return;
   try {
     await db
       .prepare(`
@@ -277,7 +277,7 @@ export async function ensureOpenRouterTables(db: any): Promise<void> {
       .run()
       .catch(() => {});
 
-    _openRouterTablesEnsured = true;
+    ensuredOpenRouterDbs.add(db as object);
   } catch {
     // Non-blocking: retry on next call
   }

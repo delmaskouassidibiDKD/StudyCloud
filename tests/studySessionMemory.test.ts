@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   ingestSessionDocument,
   listSessionDocuments,
@@ -23,6 +24,17 @@ import {
   computeCreationGroundingAudit,
   validateCreationDeliverableForBilling,
 } from '../cloudflare-os/packages/workshop-backend/src/creations/deterministicQa';
+import {
+  reserveCreditsAtomically,
+  settleCreditReservation,
+  refundCreditReservation,
+  reclaimExpiredHeldReservations,
+} from '../cloudflare-os/packages/workshop-backend/src/billing/atomicCredits';
+import {
+  computeSha256DocumentFingerprint,
+  saveDocumentVisionOcrCache,
+  getCachedDocumentIngestion,
+} from '../cloudflare-os/packages/workshop-backend/src/creations/documentIngestionCache';
 
 interface MockDocRow {
   id: string;
@@ -637,4 +649,356 @@ test('Lot 2 Gardes statiques & Regex Chat: zéro faux positif "question", Power 
 
   // 7. api.ts gère HTTP 422 / EMPTY_SOURCE_DOCUMENT proprement
   assert.ok(apiSrc.includes("response.status === 422 || err.code === 'EMPTY_SOURCE_DOCUMENT'"));
+});
+
+// ============================================================================
+// LOT 3 — SÉCURITÉ AUTH/ADMIN, ATOMICITÉ FINANCIÈRE SQLITE & CACHE PAR USER
+// ============================================================================
+
+function createRealSqliteD1Adapter() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(`
+    CREATE TABLE user_ai_credits (
+      user_id TEXT PRIMARY KEY,
+      credits_balance REAL DEFAULT 50.0,
+      remaining_credits REAL DEFAULT 50.0,
+      gift_remaining REAL,
+      purchased_remaining REAL DEFAULT 0.0,
+      total_tokens_consumed INTEGER DEFAULT 0,
+      total_credits_consumed REAL DEFAULT 0.0,
+      is_blocked INTEGER DEFAULT 0,
+      last_usage_at TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE ai_usage_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      action_type TEXT,
+      prompt_tokens INTEGER,
+      completion_tokens INTEGER,
+      total_tokens INTEGER,
+      credits_deducted REAL,
+      balance_after REAL,
+      model_used TEXT,
+      created_at TEXT
+    );
+  `);
+
+  let batchCalls = 0;
+
+  const makeStmt = (sql: string, args: any[] = []) => ({
+    sql,
+    args,
+    bind(...params: any[]) {
+      return makeStmt(sql, params);
+    },
+    async run() {
+      const info = sqlite.prepare(sql).run(...args);
+      return { success: true, meta: { changes: Number(info.changes || 0) } };
+    },
+    async first() {
+      const row = sqlite.prepare(sql).get(...args);
+      return row ?? null;
+    },
+    async all() {
+      const results = sqlite.prepare(sql).all(...args);
+      return { success: true, results };
+    },
+  });
+
+  const db: any = {
+    sqlite,
+    getBatchCalls: () => batchCalls,
+    prepare(sql: string) {
+      return makeStmt(sql, []);
+    },
+    async batch(stmts: any[]) {
+      batchCalls++;
+      const out: any[] = [];
+      sqlite.exec('BEGIN');
+      try {
+        for (const st of stmts) {
+          const isSelect = /^\s*SELECT\b/i.test(st.sql);
+          if (isSelect) {
+            const results = sqlite.prepare(st.sql).all(...st.args);
+            out.push({ success: true, results });
+          } else {
+            const info = sqlite.prepare(st.sql).run(...st.args);
+            out.push({ success: true, meta: { changes: Number(info.changes || 0) } });
+          }
+        }
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
+
+  return db;
+}
+
+test('Lot 3 atomicCredits (SQLite réel): compte hérité gift_remaining=NULL, delta > 0 atomique via db.batch, et delta < 0', async () => {
+  const db = createRealSqliteD1Adapter();
+
+  // Compte hérité : gift_remaining = NULL, total = 10.0, purchased = 4.0 -> gift effectif = 6.0
+  db.sqlite
+    .prepare(
+      `INSERT INTO user_ai_credits (user_id, credits_balance, remaining_credits, gift_remaining, purchased_remaining)
+       VALUES (?, ?, ?, NULL, ?)`
+    )
+    .run('u_legacy', 10.0, 10.0, 4.0);
+
+  const resv = await reserveCreditsAtomically({
+    db,
+    userId: 'u_legacy',
+    creationId: 'cr_1',
+    actionType: 'resume',
+    isAgentCreationTask: true,
+  });
+  assert.equal(resv.ok, true, 'La pré-réservation doit réussir même si gift_remaining IS NULL');
+  assert.ok(resv.reservation);
+  assert.equal(resv.reservation.heldCredits, 0.55);
+  assert.equal(resv.reservation.heldFromGift, 0.55);
+  assert.equal(resv.reservation.heldFromPurchased, 0);
+
+  // Après pré-réservation : gift = 5.45, paid = 4.0, total = 9.45
+  let row: any = db.sqlite.prepare('SELECT * FROM user_ai_credits WHERE user_id = ?').get('u_legacy');
+  assert.equal(row.gift_remaining, 5.45);
+  assert.equal(row.purchased_remaining, 4.0);
+  assert.equal(row.credits_balance, 9.45);
+
+  // Règlement avec delta > 0 (coût réel = 7.00 -> surplus 6.45 : vide les 5.45 gift restants + prend 1.00 sur purchased)
+  const settled = await settleCreditReservation({
+    db,
+    reservation: resv.reservation,
+    actualCredits: 7.0,
+    totalTokens: 7000,
+    promptTokens: 4000,
+    completionTokens: 3000,
+    actionType: 'resume',
+    modelLabel: 'Agent Delmas',
+  });
+  assert.equal(settled.settled, true);
+  assert.equal(settled.giftRemaining, 0);
+  assert.equal(settled.purchasedRemaining, 3.0);
+  assert.equal(settled.remainingCredits, 3.0);
+  assert.equal(db.getBatchCalls(), 1, 'settleCreditReservation doit utiliser db.batch([...])');
+
+  // Idempotence stricte : un 2e settle sur la même réservation est ignoré
+  const settledTwice = await settleCreditReservation({
+    db,
+    reservation: { ...resv.reservation, settled: false },
+    actualCredits: 7.0,
+    totalTokens: 7000,
+    promptTokens: 4000,
+    completionTokens: 3000,
+    actionType: 'resume',
+    modelLabel: 'Agent Delmas',
+  });
+  assert.equal(settledTwice.settled, false);
+
+  // Vérification delta < 0 (trop-perçu remboursé sur purchased)
+  const resv2 = await reserveCreditsAtomically({
+    db,
+    userId: 'u_legacy',
+    creationId: 'cr_2',
+    actionType: 'devoir-complet',
+    isAgentCreationTask: true,
+  });
+  assert.equal(resv2.ok, true);
+  assert.equal(resv2.reservation?.heldCredits, 0.85);
+  assert.equal(resv2.reservation?.heldFromPurchased, 0.85);
+
+  const settled2 = await settleCreditReservation({
+    db,
+    reservation: resv2.reservation!,
+    actualCredits: 0.25,
+    totalTokens: 250,
+    promptTokens: 150,
+    completionTokens: 100,
+    actionType: 'devoir-complet',
+    modelLabel: 'Agent Delmas',
+  });
+  assert.equal(settled2.settled, true);
+  assert.equal(settled2.purchasedRemaining, 2.75);
+  assert.equal(settled2.remainingCredits, 2.75);
+});
+
+test('Lot 3 atomicCredits (SQLite réel): récupération des réservations orphelines > 12 min + refund dual-signature idempotent', async () => {
+  const db = createRealSqliteD1Adapter();
+  db.sqlite
+    .prepare(
+      `INSERT INTO user_ai_credits (user_id, credits_balance, remaining_credits, gift_remaining, purchased_remaining)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run('u_orphan', 8.3, 8.3, 5.3, 3.0);
+
+  // Forcer la création de la table ai_credit_reservations
+  await reclaimExpiredHeldReservations(db, 'u_orphan');
+
+  const now = Date.now();
+  // 1 hold orphelin expiré (15 min) : 1.2 cr (0.7 gift + 0.5 paid)
+  db.sqlite
+    .prepare(
+      `INSERT INTO ai_credit_reservations (reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)`
+    )
+    .run('resv_expired', 'u_orphan', 'cr_old', 'studio_coder', 1.2, 0.7, 0.5, now - 15 * 60 * 1000);
+
+  // 1 hold récent (2 min) qui NE DOIT PAS être remboursé
+  db.sqlite
+    .prepare(
+      `INSERT INTO ai_credit_reservations (reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)`
+    )
+    .run('resv_fresh', 'u_orphan', 'cr_new', 'chat', 0.5, 0.5, 0, now - 2 * 60 * 1000);
+
+  const sweep = await reclaimExpiredHeldReservations(db, 'u_orphan', 12 * 60 * 1000);
+  assert.equal(sweep.reclaimedCount, 1);
+  assert.equal(sweep.reclaimedCredits, 1.2);
+
+  const rowAfter: any = db.sqlite.prepare('SELECT * FROM user_ai_credits WHERE user_id = ?').get('u_orphan');
+  assert.equal(rowAfter.gift_remaining, 6.0);
+  assert.equal(rowAfter.purchased_remaining, 3.5);
+  assert.equal(rowAfter.credits_balance, 9.5);
+
+  const freshRow: any = db.sqlite
+    .prepare('SELECT status FROM ai_credit_reservations WHERE reservation_id = ?')
+    .get('resv_fresh');
+  assert.equal(freshRow.status, 'held', 'Une réservation récente ne doit jamais être annulée prématurément');
+
+  // Test refundCreditReservation en signature positionnelle (3 args) + idempotence en signature objet
+  const resvObj = await reserveCreditsAtomically({
+    db,
+    userId: 'u_orphan',
+    creationId: 'cr_refund',
+    actionType: 'qcm',
+    isAgentCreationTask: true,
+  });
+  assert.equal(resvObj.ok, true);
+  const refunded1 = await refundCreditReservation(db, resvObj.reservation!, 'test_positional_refund');
+  assert.equal(refunded1, true);
+  const refunded2 = await refundCreditReservation({
+    db,
+    reservation: { ...resvObj.reservation!, settled: false },
+    reason: 'duplicate_object_refund',
+  });
+  assert.equal(refunded2, false, 'Un double remboursement doit être bloqué par le verrou SQL');
+});
+
+test('Lot 3 documentIngestionCache (SQLite réel): cloisonnement SHA-256 par userId + rejet strict des refus OCR', async () => {
+  const db = createRealSqliteD1Adapter();
+  const sampleCourse =
+    'Chapitre 4 : La thermodynamique statistique, l entropie de Boltzmann S = k ln W, les transformations adiabatiques réversibles et le cycle de Carnot pour les machines thermiques modernes.';
+
+  const fpAlice = await computeSha256DocumentFingerprint({
+    userId: 'user_alice',
+    docName: 'Cours_Thermo.pdf',
+    docContent: sampleCourse,
+  });
+  const fpBob = await computeSha256DocumentFingerprint({
+    userId: 'user_bob',
+    docName: 'Cours_Thermo.pdf',
+    docContent: sampleCourse,
+  });
+  const fpAliceAgain = await computeSha256DocumentFingerprint({
+    userId: 'user_alice',
+    docName: 'Cours_Thermo_Copie.pdf',
+    docContent: sampleCourse,
+  });
+
+  assert.ok(fpAlice.startsWith('sha256_'));
+  assert.notEqual(fpAlice, fpBob, 'Deux utilisateurs ne doivent jamais partager la même empreinte de cache');
+  assert.equal(fpAlice, fpAliceAgain, 'Un même utilisateur réutilise son cache sur le même document');
+
+  // Tentative de cacher un refus OCR -> doit être ignorée
+  await saveDocumentVisionOcrCache({
+    db,
+    fingerprint: fpAlice,
+    docName: 'Scan_Flou.pdf',
+    docCharLen: 200,
+    visionOcrText:
+      'Je ne peux pas lire cette image car le texte est illisible et je suis un assistant IA qui ne voit pas le document.',
+  });
+  const afterRefusal = await getCachedDocumentIngestion(db, fpAlice);
+  assert.equal(afterRefusal, null, 'Un refus OCR ne doit jamais être enregistré en cache');
+
+  // Enregistrement d un vrai OCR valide -> doit être conservé et relu
+  const validOcr =
+    'TRANSCRIPTION PAGE 1 : Théorème de Carnot — Le rendement maximal d une machine ditherme est eta = 1 - T_f / T_c avec T_f et T_c en Kelvin. Exercice 1 : Calculer le travail W pour un gaz parfait monoatomique.';
+  await saveDocumentVisionOcrCache({
+    db,
+    fingerprint: fpAlice,
+    docName: 'Cours_Thermo.pdf',
+    docCharLen: sampleCourse.length,
+    visionOcrText: validOcr,
+  });
+  const cachedAlice = await getCachedDocumentIngestion(db, fpAlice);
+  assert.ok(cachedAlice);
+  assert.equal(cachedAlice.vision_ocr_text, validOcr);
+
+  // Bob ne voit PAS le cache d Alice
+  const cachedBob = await getCachedDocumentIngestion(db, fpBob);
+  assert.equal(cachedBob, null, 'Isolation stricte : Bob ne doit jamais lire le cache OCR d Alice');
+});
+
+test('Lot 3 Gardes statiques: Auth JWT stricte, Admin guard, 0 DDL/requête, 0 double docContent, 0 double facturation front', () => {
+  const root = process.cwd();
+  const serverSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'server.ts'),
+    'utf8'
+  );
+  const studioSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'studioCoder.ts'),
+    'utf8'
+  );
+  const apiSrc = fs.readFileSync(path.join(root, 'src', 'services', 'api.ts'), 'utf8');
+
+  // 1. Caches DDL au niveau module (AVANT export default { async fetch)
+  const fetchIdx = serverSrc.indexOf('async fetch(req: Request');
+  assert.ok(fetchIdx > 0);
+  for (const cacheName of [
+    '_ensuredAiBillingDbs',
+    '_ensuredWorkersAiColsDbs',
+    '_ensuredConversationsDbs',
+    '_ensuredDkdStudioUsersDbs',
+  ]) {
+    const idx = serverSrc.indexOf(`const ${cacheName} = new WeakSet`);
+    assert.ok(idx > 0 && idx < fetchIdx, `${cacheName} doit être déclaré au niveau module avant fetch()`);
+  }
+
+  // 2. Zéro CREATE TABLE inline dans executeGenerationAndPersist (remplacé par ensureConversationsSchema)
+  const persistBlock = serverSrc.slice(
+    serverSrc.indexOf('if (convId && !body.skipChatHistory)'),
+    serverSrc.indexOf('// Table globale ai_generated_contents avec crédits')
+  );
+  assert.ok(persistBlock.includes('await ensureConversationsSchema(db);'));
+  assert.ok(!persistBlock.includes('CREATE TABLE IF NOT EXISTS'));
+
+  // 3. requireVerifiedAiUser + verifyWorkshopAdminAuth présents et branchés
+  assert.ok(serverSrc.includes('const requireVerifiedAiUser = async'));
+  assert.ok(serverSrc.includes('const verifyWorkshopAdminAuth = async'));
+  assert.ok(serverSrc.includes('code: "AUTH_REQUIRED"'));
+  assert.ok(serverSrc.includes('reclaimExpiredHeldReservations(db, targetUserId)'));
+
+  // 4. Déduplication 2x docContent dans le chat Workers AI
+  assert.ok(serverSrc.includes('const docAlreadyInSys ='));
+  assert.ok(serverSrc.includes('const visionAlreadyInSys ='));
+
+  // 5. studioCoder.ts utilise la signature 3 arguments de refundCreditReservation
+  assert.ok(!studioSrc.includes('refundCreditReservation({'));
+
+  // 6. api.ts ne double-déduit plus côté client après /api/ai/chat ou dans generateDirectAiCreation
+  const workerChatBranchSlice = apiSrc.slice(
+    apiSrc.indexOf("// Appel vers le Neurone d'Agent StudyCloud"),
+    apiSrc.indexOf('export async function generateDirectAiCreation(')
+  );
+  const directStart = apiSrc.indexOf('export async function generateDirectAiCreation(');
+  const directEnd = apiSrc.indexOf('\nexport ', directStart + 40);
+  const directCreateSlice = apiSrc.slice(directStart, directEnd > directStart ? directEnd : directStart + 6000);
+  assert.ok(workerChatBranchSlice.length > 500 && directCreateSlice.length > 500);
+  assert.ok(!workerChatBranchSlice.includes('deductUserAiCredits('), 'La branche Worker /api/ai/chat ne doit plus double-facturer côté client');
+  assert.ok(!directCreateSlice.includes('deductUserAiCredits('), 'generateDirectAiCreation ne doit plus double-facturer côté client');
 });

@@ -854,7 +854,7 @@ export async function sendChatMessageToAi(params: {
     ? data.credits_deducted
     : (typeof data.credits === 'number' && data.credits < (data.tokens || Infinity) && data.credits < 30 ? data.credits : undefined);
 
-  // Émission d'événement en temps réel directement avec les données de la base de données D1 (PAS DE LOCAL)
+  // Émission d'événement en temps réel directement avec les données de la base de données D1 (PAS DE DOUBLE DÉDUCTION CLIENT)
   if (typeof data.remaining_credits === 'number') {
     try {
       window.dispatchEvent(new CustomEvent('studycloud_user_credits_updated', {
@@ -868,19 +868,10 @@ export async function sendChatMessageToAi(params: {
         }
       }));
     } catch {}
-  } else if (!isAsyncBackground && currentUserId) {
-    // Si la route appelée n'a pas inclus de déduction serveur D1, on déclenche la déduction réelle en base D1 !
-    const promptLen = (params.prompt || params.message || '').length;
-    const estimatedTokens = typeof data.tokens === 'number' ? data.tokens : Math.max(35, Math.ceil((promptLen + (finalResponse || '').length) / 3.8));
-    deductUserAiCredits({
-      userId: currentUserId,
-      tokens: estimatedTokens,
-      model: data.model || 'Delmas IA',
-      promptPreview: (params.prompt || params.message || '').substring(0, 100),
-      responsePreview: (finalResponse || '').substring(0, 150),
-      operationType: 'chat',
-      explicitCredits: respCreditsDeducted
-    }).catch(e => console.warn('[StudyCloud AI] Erreur déduction D1:', e));
+  } else if (!isAsyncBackground && currentUserId && currentUserId !== 'default-user' && !data.refunded && data.success !== false) {
+    // La facturation atomique est exclusivement gérée côté serveur (atomicCredits.ts) :
+    // on rafraîchit simplement le solde réel en lecture seule sans JAMAIS redéduire côté client.
+    getUserAiCreditsLive(currentUserId).catch(() => {});
   }
 
   return {
@@ -1067,17 +1058,9 @@ export async function generateDirectAiCreation(params: {
       }
     }
 
-    if (currentUserId) {
-      const promptLen = (params.prompt || params.docName || '').length;
-      const estTokens = Math.max(60, Math.ceil((promptLen + (rawTextCandidate || '').length) / 3.5));
-      deductUserAiCredits({
-        userId: currentUserId,
-        tokens: estTokens,
-        model: modelName || 'Delmas IA Créations',
-        promptPreview: (params.prompt || params.docName || '').substring(0, 100),
-        responsePreview: (finalTitle || '').substring(0, 150),
-        operationType: 'creation'
-      }).catch(() => {});
+    if (currentUserId && currentUserId !== 'default-user') {
+      // Facturation atomique gérée côté serveur : rafraîchissement lecture seule du solde réel D1
+      getUserAiCreditsLive(currentUserId).catch(() => {});
     }
 
     return {
@@ -4654,11 +4637,16 @@ export async function saveAiBillingConfig(
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
+  const authToken = getStoredAuthToken();
   for (const workerUrl of candidateUrls) {
     try {
       const res = await fetch(`${workerUrl}/api/ai/billing/config`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify(config)
       });
       if (res.ok) {
@@ -4679,11 +4667,16 @@ export async function getAiAdminUsers(): Promise<{ success: boolean; users: AiUs
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
+  const authToken = getStoredAuthToken();
   for (const workerUrl of candidateUrls) {
     try {
       const res = await fetch(`${workerUrl}/api/ai/admin/users`, {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        }
       });
       if (res.ok) {
         const data = await res.json();
@@ -4708,11 +4701,16 @@ export async function adjustUserAiCredits(
     getWorkerApiUrl().replace(/\/+$/, ''),
     getAiWorkerUrl().replace(/\/+$/, '')
   ];
+  const authToken = getStoredAuthToken();
   for (const workerUrl of candidateUrls) {
     try {
       const res = await fetch(`${workerUrl}/api/ai/admin/user/credits`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({ userId, user_id: userId, amount, action, operation: action, reason })
       });
       if (res.ok) {
@@ -4810,9 +4808,14 @@ export const getUserAiCredits = getUserAiCreditsLive;
 export async function getAiUsageLogs(): Promise<{ success: boolean; logs: AiUsageLogItem[]; error?: string }> {
   try {
     const workerUrl = getAiWorkerUrl();
+    const authToken = getStoredAuthToken();
     const res = await fetch(`${workerUrl}/api/ai/admin/logs`, {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' }
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      }
     });
     if (res.ok) {
       const data = await res.json();

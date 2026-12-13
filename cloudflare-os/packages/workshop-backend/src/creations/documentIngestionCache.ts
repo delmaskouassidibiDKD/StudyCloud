@@ -17,6 +17,7 @@
 
 import { safeJsonParse } from "./validator.js";
 import type { DocumentBlueprint } from "./documentBlueprint.js";
+import { isInvalidOcrRefusal } from "../sessionDocuments.js";
 
 export interface CachedDocumentIngestion {
   fingerprint: string;
@@ -32,10 +33,10 @@ export interface CachedDocumentIngestion {
 }
 
 const INGESTION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours
-let _ingestionTableReady = false;
+const ensuredIngestionDbs = new WeakSet<object>();
 
 export async function ensureDocumentIngestionTable(db: any): Promise<void> {
-  if (!db || _ingestionTableReady) return;
+  if (!db || ensuredIngestionDbs.has(db as object)) return;
   try {
     await db
       .prepare(`
@@ -54,7 +55,7 @@ export async function ensureDocumentIngestionTable(db: any): Promise<void> {
         )
       `)
       .run();
-    _ingestionTableReady = true;
+    ensuredIngestionDbs.add(db as object);
   } catch {
     // Non-bloquant
   }
@@ -68,16 +69,19 @@ function sampleLargeString(str: string): string {
 }
 
 /**
- * Empreinte cryptographique SHA-256 stable du document (texte + pages visuelles).
- * Ne dépend PAS du userId afin de mutualiser l'OCR/Blueprint sur un même PDF
- * (ex: polycopié partagé dans une classe) tout en gardant chaque création unique.
+ * Empreinte cryptographique SHA-256 strictement isolée par utilisateur (`userId`) :
+ * évite toute fuite de cache OCR ou Blueprint entre deux utilisateurs distincts,
+ * tout en mutualisant l'analyse entre tous les formats (QCM, Résumé, Carte Mentale...)
+ * demandés par le même étudiant sur son cours.
  */
 export async function computeSha256DocumentFingerprint(params: {
+  userId?: string;
   docName?: string;
   docContent?: string;
   imageBase64?: string;
   documentImages?: Array<{ base64?: string; name?: string }>;
 }): Promise<string> {
+  const cleanUserId = String(params.userId || "anon").trim().toLowerCase() || "anon";
   const cleanText = String(params.docContent || "")
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]+/g, " ")
@@ -105,7 +109,8 @@ export async function computeSha256DocumentFingerprint(params: {
   }
 
   const canonicalPayload = [
-    `v1`,
+    `v2`,
+    `uid:${cleanUserId}`,
     `len:${cleanText.length}`,
     `txt:${sampleLargeString(cleanText)}`,
     imgParts.length > 0 ? `vis:${imgParts.join("|")}` : "",
@@ -170,11 +175,14 @@ export async function getCachedDocumentIngestion(
       .run()
       .catch(() => {});
 
+    const rawVisionText = String(row.vision_ocr_text || "");
+    const safeCachedVision = rawVisionText && !isInvalidOcrRefusal(rawVisionText) ? rawVisionText : "";
+
     return {
       fingerprint: String(row.fingerprint),
       doc_name: String(row.doc_name || ""),
       doc_char_len: Number(row.doc_char_len || 0),
-      vision_ocr_text: String(row.vision_ocr_text || ""),
+      vision_ocr_text: safeCachedVision,
       blueprint,
       discipline: String(row.discipline || blueprint?.discipline || ""),
       is_scientific_or_math: Boolean(Number(row.is_scientific_or_math) === 1 || blueprint?.is_scientific_or_math),
@@ -196,6 +204,8 @@ export async function saveDocumentVisionOcrCache(params: {
 }): Promise<void> {
   const { db, fingerprint, docName, docCharLen = 0, visionOcrText } = params;
   if (!db || !fingerprint || !visionOcrText || visionOcrText.trim().length < 20) return;
+  // Ne JAMAIS mettre en cache une réponse de refus OCR ("Je ne peux pas lire cette image...")
+  if (isInvalidOcrRefusal(visionOcrText)) return;
   try {
     await ensureDocumentIngestionTable(db);
     const now = Date.now();

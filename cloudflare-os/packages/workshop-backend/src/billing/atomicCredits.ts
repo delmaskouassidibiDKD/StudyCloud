@@ -2,16 +2,15 @@
  * ============================================================================
  * STUDYCLOUD - RÉSERVATION ATOMIQUE DE CRÉDITS IA (PRE-HOLD -> CAPTURE / REFUND)
  * ============================================================================
- * Phase 1 (Sécurité Financière & Rentabilité Cloud) :
+ * Lot 3 (Sécurité Financière & Atomicité D1) :
  *  - Empêche les soldes négatifs et les courses critiques lorsque 3 créations
  *    sont lancées en parallèle sur le même compte.
- *  - Étape 1 (Avant appel IA) : `reserveCreditsAtomically` bloque atomiquement
- *    en SQL conditionnel un montant estimatif (plafonné au solde disponible).
- *  - Étape 2 (Succès IA) : `settleCreditReservation` ajuste exactement au coût
- *    réel en jetons (rembourse le trop-perçu ou complète l'écart sans jamais
- *    passer sous 0) et journalise dans `ai_usage_logs`.
- *  - Étape 3 (Échec / Saturation / Annulation) : `refundCreditReservation`
- *    restitue 100 % des crédits réservés de manière idempotente.
+ *  - Gère proprement les comptes hérités où `gift_remaining IS NULL` grâce à
+ *    un fallback SQL cohérent (`COALESCE(gift_remaining, MAX(0, ...))`).
+ *  - Utilise des deltas SQL atomiques + `db.batch([...])` (zéro read-modify-write
+ *    périmé sous concurrence).
+ *  - Nettoie automatiquement les réservations `held` orphelines (> 12 min)
+ *    suite à un crash brutal de Worker (`reclaimExpiredHeldReservations`).
  * ============================================================================
  */
 
@@ -42,10 +41,16 @@ export interface SettleCreditsResult {
   actualCredits: number;
 }
 
-let _reservationTableReady = false;
+const ensuredReservationDbs = new WeakSet<object>();
+const lastOrphanSweepByUser = new Map<string, number>();
+
+const SQL_EFF_GIFT =
+  "COALESCE(gift_remaining, MAX(0, COALESCE(credits_balance, remaining_credits, 0) - COALESCE(purchased_remaining, 0)))";
+const SQL_EFF_PAID = "COALESCE(purchased_remaining, 0)";
 
 export async function ensureCreditReservationTable(db: any): Promise<void> {
-  if (!db || _reservationTableReady) return;
+  if (!db) return;
+  if (ensuredReservationDbs.has(db as object)) return;
   try {
     await db
       .prepare(`
@@ -65,7 +70,13 @@ export async function ensureCreditReservationTable(db: any): Promise<void> {
         )
       `)
       .run();
-    _reservationTableReady = true;
+    await db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS idx_ai_credit_resv_user_status ON ai_credit_reservations(user_id, status, created_at)"
+      )
+      .run()
+      .catch(() => {});
+    ensuredReservationDbs.add(db as object);
   } catch {
     // Non-bloquant
   }
@@ -96,7 +107,94 @@ function round2(n: number): number {
 }
 
 /**
- * Pré-réservation atomique SQL (avec 1 tentative de relecture en cas de contention parallèle).
+ * Rembourse automatiquement les réservations `held` orphelines expirées (> 12 min par défaut)
+ * après un crash Worker ou une coupure réseau brutale.
+ */
+export async function reclaimExpiredHeldReservations(
+  db: any,
+  userId?: string,
+  maxAgeMs = 12 * 60 * 1000
+): Promise<{ reclaimedCount: number; reclaimedCredits: number }> {
+  if (!db) return { reclaimedCount: 0, reclaimedCredits: 0 };
+  await ensureCreditReservationTable(db);
+
+  const cutoff = Date.now() - Math.max(1_000, maxAgeMs);
+  let rows: any[] = [];
+  try {
+    const res = userId
+      ? await db
+          .prepare(
+            `SELECT reservation_id, user_id, held_credits, held_from_gift, held_from_purchased
+             FROM ai_credit_reservations
+             WHERE user_id = ? AND status = 'held' AND created_at < ?
+             ORDER BY created_at ASC
+             LIMIT 20`
+          )
+          .bind(userId, cutoff)
+          .all()
+      : await db
+          .prepare(
+            `SELECT reservation_id, user_id, held_credits, held_from_gift, held_from_purchased
+             FROM ai_credit_reservations
+             WHERE status = 'held' AND created_at < ?
+             ORDER BY created_at ASC
+             LIMIT 25`
+          )
+          .bind(cutoff)
+          .all();
+    rows = Array.isArray(res?.results) ? res.results : [];
+  } catch {
+    return { reclaimedCount: 0, reclaimedCredits: 0 };
+  }
+
+  let reclaimedCount = 0;
+  let reclaimedCredits = 0;
+  const now = Date.now();
+
+  for (const r of rows) {
+    const resvId = String(r?.reservation_id || "");
+    const uid = String(r?.user_id || "");
+    if (!resvId || !uid) continue;
+
+    const lockRes = await db
+      .prepare(`
+        UPDATE ai_credit_reservations
+        SET status = 'refunded', actual_credits = 0, reason = 'expired_orphan_hold', settled_at = ?
+        WHERE reservation_id = ? AND status = 'held'
+      `)
+      .bind(now, resvId)
+      .run()
+      .catch(() => null);
+
+    if (Number(lockRes?.meta?.changes || 0) === 0) continue;
+
+    const heldGift = round2(Number(r.held_from_gift || 0));
+    const heldPaid = round2(Number(r.held_from_purchased || 0));
+    await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          gift_remaining = ROUND(${SQL_EFF_GIFT} + ?, 2),
+          purchased_remaining = ROUND(${SQL_EFF_PAID} + ?, 2),
+          credits_balance = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+          remaining_credits = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+      `)
+      .bind(heldGift, heldPaid, heldGift, heldPaid, heldGift, heldPaid, uid)
+      .run()
+      .catch(() => {});
+
+    reclaimedCount++;
+    reclaimedCredits = round2(reclaimedCredits + heldGift + heldPaid);
+  }
+
+  return { reclaimedCount, reclaimedCredits };
+}
+
+/**
+ * Pré-réservation atomique SQL (avec gestion `gift_remaining IS NULL`,
+ * récupération des holds orphelins expirés et 1 retry en cas de contention parallèle).
  */
 export async function reserveCreditsAtomically(params: {
   db: any;
@@ -112,6 +210,18 @@ export async function reserveCreditsAtomically(params: {
   }
 
   await ensureCreditReservationTable(db);
+
+  // Balayage paresseux (max 1x par minute par utilisateur) pour libérer tout hold orphelin > 12 min
+  const lastSweep = lastOrphanSweepByUser.get(userId) || 0;
+  if (Date.now() - lastSweep > 60_000) {
+    lastOrphanSweepByUser.set(userId, Date.now());
+    if (lastOrphanSweepByUser.size > 500) {
+      const oldestKey = lastOrphanSweepByUser.keys().next().value;
+      if (oldestKey) lastOrphanSweepByUser.delete(oldestKey);
+    }
+    await reclaimExpiredHeldReservations(db, userId).catch(() => {});
+  }
+
   const targetHold = estimateHoldCredits(actionType, isAgentCreationTask);
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -163,20 +273,20 @@ export async function reserveCreditsAtomically(params: {
       holdFromPurchased = round2(actualHold - giftAvail);
     }
 
-    // UPDATE SQL atomique avec conditions strictes (zéro course critique si 3 créations arrivent au même ms !)
+    // UPDATE SQL atomique avec fallback SQL `gift_remaining IS NULL` (zéro échec sur comptes anciens)
     const upd = await db
       .prepare(`
         UPDATE user_ai_credits
         SET
-          gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
-          purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
-          credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
-          remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+          gift_remaining = ROUND(MAX(0, ${SQL_EFF_GIFT} - ?), 2),
+          purchased_remaining = ROUND(MAX(0, ${SQL_EFF_PAID} - ?), 2),
+          credits_balance = ROUND(MAX(0, ${SQL_EFF_GIFT} - ? + ${SQL_EFF_PAID} - ?), 2),
+          remaining_credits = ROUND(MAX(0, ${SQL_EFF_GIFT} - ? + ${SQL_EFF_PAID} - ?), 2),
           updated_at = datetime('now')
         WHERE user_id = ?
           AND COALESCE(is_blocked, 0) = 0
-          AND ROUND(COALESCE(gift_remaining, 0), 2) >= ?
-          AND ROUND(COALESCE(purchased_remaining, 0), 2) >= ?
+          AND ROUND(${SQL_EFF_GIFT}, 2) >= ?
+          AND ROUND(${SQL_EFF_PAID}, 2) >= ?
       `)
       .bind(
         holdFromGift,
@@ -195,7 +305,7 @@ export async function reserveCreditsAtomically(params: {
     const changes = Number(upd?.meta?.changes || 0);
     if (changes > 0) {
       const reservationId = `resv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await db
+      const ins = await db
         .prepare(`
           INSERT INTO ai_credit_reservations (
             reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at
@@ -213,7 +323,26 @@ export async function reserveCreditsAtomically(params: {
           Date.now()
         )
         .run()
-        .catch(() => {});
+        .catch(() => null);
+
+      if (!ins) {
+        // Si l'insertion du ticket de réservation échoue, restituer immédiatement les crédits retenus
+        await db
+          .prepare(`
+            UPDATE user_ai_credits
+            SET
+              gift_remaining = ROUND(${SQL_EFF_GIFT} + ?, 2),
+              purchased_remaining = ROUND(${SQL_EFF_PAID} + ?, 2),
+              credits_balance = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+              remaining_credits = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+              updated_at = datetime('now')
+            WHERE user_id = ?
+          `)
+          .bind(holdFromGift, holdFromPurchased, holdFromGift, holdFromPurchased, holdFromGift, holdFromPurchased, userId)
+          .run()
+          .catch(() => {});
+        return { ok: false, reason: "DB_UNAVAILABLE" };
+      }
 
       return {
         ok: true,
@@ -237,8 +366,9 @@ export async function reserveCreditsAtomically(params: {
 }
 
 /**
- * Règlement final exact après succès : ajuste la différence (rembourse le trop-perçu ou déduit le surplus),
- * met à jour les compteurs totaux atomiquement et insère la ligne d'audit dans `ai_usage_logs`.
+ * Règlement final exact après succès : ajuste la différence par delta SQL atomique
+ * (sans lecture-réécriture périmée sous concurrence) et journalise dans `ai_usage_logs`
+ * via `db.batch([...])`.
  */
 export async function settleCreditReservation(params: {
   db: any;
@@ -287,21 +417,22 @@ export async function settleCreditReservation(params: {
   reservation.settled = true;
 
   const delta = Math.round((actualCredits - reservation.heldCredits) * 100) / 100;
+  let balanceStmt: any;
 
   if (delta < 0) {
-    // Coût réel INFÉRIEUR à la pré-réservation -> remboursement immédiat du trop-perçu (priorité au crédit acheté !)
+    // Coût réel INFÉRIEUR à la pré-réservation -> remboursement immédiat du trop-perçu (priorité au crédit acheté)
     const refundTotal = round2(Math.abs(delta));
     const refundPaid = round2(Math.min(refundTotal, reservation.heldFromPurchased));
     const refundGift = round2(Math.min(round2(refundTotal - refundPaid), reservation.heldFromGift));
 
-    await db
+    balanceStmt = db
       .prepare(`
         UPDATE user_ai_credits
         SET
-          gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
-          purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
-          credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
-          remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+          gift_remaining = ROUND(${SQL_EFF_GIFT} + ?, 2),
+          purchased_remaining = ROUND(${SQL_EFF_PAID} + ?, 2),
+          credits_balance = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+          remaining_credits = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
           total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
           total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
           last_usage_at = datetime('now'),
@@ -318,61 +449,44 @@ export async function settleCreditReservation(params: {
         totalTokens,
         actualCredits,
         reservation.userId
-      )
-      .run()
-      .catch(() => {});
+      );
   } else if (delta > 0) {
-    // Coût réel SUPÉRIEUR à la pré-réservation -> prélever l'écart sur le solde courant (plafonné à 0)
-    const freshRow = await db
-      .prepare(`SELECT gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ?`)
-      .bind(reservation.userId)
-      .first()
-      .catch(() => null);
-
-    const curGift = round2(Number(freshRow?.gift_remaining || 0));
-    const curPaid = round2(Number(freshRow?.purchased_remaining || 0));
-    let extraGift = 0;
-    let extraPaid = 0;
+    // Coût réel SUPÉRIEUR à la pré-réservation -> delta SQL 100 % atomique (zéro race condition)
     if (reservation.purchasedOnly) {
-      extraPaid = round2(Math.min(delta, curPaid));
-    } else if (curGift >= delta) {
-      extraGift = delta;
+      balanceStmt = db
+        .prepare(`
+          UPDATE user_ai_credits
+          SET
+            purchased_remaining = ROUND(MAX(0, ${SQL_EFF_PAID} - ?), 2),
+            credits_balance = ROUND(${SQL_EFF_GIFT} + MAX(0, ${SQL_EFF_PAID} - ?), 2),
+            remaining_credits = ROUND(${SQL_EFF_GIFT} + MAX(0, ${SQL_EFF_PAID} - ?), 2),
+            total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+            total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+            last_usage_at = datetime('now'),
+            updated_at = datetime('now')
+          WHERE user_id = ?
+        `)
+        .bind(delta, delta, delta, totalTokens, actualCredits, reservation.userId);
     } else {
-      extraGift = curGift;
-      extraPaid = round2(Math.min(round2(delta - curGift), curPaid));
+      // Déduit d'abord de gift_remaining, puis le surplus de purchased_remaining en une seule instruction SQL atomique
+      balanceStmt = db
+        .prepare(`
+          UPDATE user_ai_credits
+          SET
+            gift_remaining = ROUND(MAX(0, ${SQL_EFF_GIFT} - ?), 2),
+            purchased_remaining = ROUND(MAX(0, ${SQL_EFF_PAID} - MAX(0, ? - ${SQL_EFF_GIFT})), 2),
+            credits_balance = ROUND(MAX(0, ${SQL_EFF_GIFT} + ${SQL_EFF_PAID} - ?), 2),
+            remaining_credits = ROUND(MAX(0, ${SQL_EFF_GIFT} + ${SQL_EFF_PAID} - ?), 2),
+            total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+            total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+            last_usage_at = datetime('now'),
+            updated_at = datetime('now')
+          WHERE user_id = ?
+        `)
+        .bind(delta, delta, delta, delta, totalTokens, actualCredits, reservation.userId);
     }
-    const effectiveConsumed = round2(reservation.heldCredits + extraGift + extraPaid);
-
-    await db
-      .prepare(`
-        UPDATE user_ai_credits
-        SET
-          gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
-          purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
-          credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
-          remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
-          total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
-          total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
-          last_usage_at = datetime('now'),
-          updated_at = datetime('now')
-        WHERE user_id = ?
-      `)
-      .bind(
-        extraGift,
-        extraPaid,
-        extraGift,
-        extraPaid,
-        extraGift,
-        extraPaid,
-        totalTokens,
-        effectiveConsumed,
-        reservation.userId
-      )
-      .run()
-      .catch(() => {});
   } else {
-    // Coût réel == pré-réservation : incrémenter uniquement les totaux consommés
-    await db
+    balanceStmt = db
       .prepare(`
         UPDATE user_ai_credits
         SET
@@ -382,16 +496,26 @@ export async function settleCreditReservation(params: {
           updated_at = datetime('now')
         WHERE user_id = ?
       `)
-      .bind(totalTokens, actualCredits, reservation.userId)
-      .run()
-      .catch(() => {});
+      .bind(totalTokens, actualCredits, reservation.userId);
   }
 
-  const afterRow = await db
+  const readAfterStmt = db
     .prepare(`SELECT credits_balance, gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ?`)
-    .bind(reservation.userId)
-    .first()
-    .catch(() => null);
+    .bind(reservation.userId);
+
+  let afterRow: any = null;
+  if (typeof db.batch === "function") {
+    try {
+      const batchRes = await db.batch([balanceStmt, readAfterStmt]);
+      afterRow = batchRes?.[1]?.results?.[0] || null;
+    } catch {
+      await balanceStmt.run().catch(() => {});
+      afterRow = await readAfterStmt.first().catch(() => null);
+    }
+  } else {
+    await balanceStmt.run().catch(() => {});
+    afterRow = await readAfterStmt.first().catch(() => null);
+  }
 
   const remainingCredits = round2(Number(afterRow?.credits_balance || 0));
   const giftRemaining = round2(Number(afterRow?.gift_remaining || 0));
@@ -430,12 +554,26 @@ export async function settleCreditReservation(params: {
 
 /**
  * Remboursement automatique 100 % idempotent si la génération échoue, est annulée ou renvoie un repli saturé.
+ * Supporte à la fois la signature positionnelle `(db, reservation, reason)` et l'objet `{ db, reservation, reason }`.
  */
 export async function refundCreditReservation(
-  db: any,
-  reservation: CreditReservation | null | undefined,
-  reason = "generation_failed"
+  dbOrParams:
+    | any
+    | { db: any; reservation: CreditReservation | null | undefined; reason?: string },
+  reservationArg?: CreditReservation | null | undefined,
+  reasonArg = "generation_failed"
 ): Promise<boolean> {
+  const isObjCall =
+    dbOrParams &&
+    typeof dbOrParams === "object" &&
+    "reservation" in dbOrParams &&
+    "db" in dbOrParams &&
+    typeof dbOrParams.prepare !== "function";
+
+  const db = isObjCall ? dbOrParams.db : dbOrParams;
+  const reservation = isObjCall ? dbOrParams.reservation : reservationArg;
+  const reason = isObjCall ? (dbOrParams.reason || "generation_failed") : reasonArg;
+
   if (!db || !reservation || reservation.settled) return false;
 
   const lockRes = await db
@@ -458,10 +596,10 @@ export async function refundCreditReservation(
     .prepare(`
       UPDATE user_ai_credits
       SET
-        gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
-        purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
-        credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
-        remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+        gift_remaining = ROUND(${SQL_EFF_GIFT} + ?, 2),
+        purchased_remaining = ROUND(${SQL_EFF_PAID} + ?, 2),
+        credits_balance = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
+        remaining_credits = ROUND(${SQL_EFF_GIFT} + ? + ${SQL_EFF_PAID} + ?, 2),
         updated_at = datetime('now')
       WHERE user_id = ?
     `)
