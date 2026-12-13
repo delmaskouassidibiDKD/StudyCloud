@@ -441,7 +441,7 @@ export function parseBlueprintFromLlmText(
   designSystem?: DesignSystemPreset | null
 ): ProjectBlueprint {
   const fb = buildFallbackBlueprint(projectName, prompt);
-  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : true;
+  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : false;
   if (isLightDs && /glassmorphism-dark|dark/i.test(fb.artDirection.visualDepthStyle)) {
     fb.artDirection.visualDepthStyle = "vibrant-multi-color";
     fb.artDirection.heroLayout = "split-asymmetric-showcase";
@@ -509,6 +509,13 @@ export function parseBlueprintFromLlmText(
     ? rawAd.kpiHighlights.map((k: any) => String(k || "").trim()).filter(Boolean).slice(0, 6)
     : [];
 
+  const rawDepth = allowedDepth.has(String(rawAd.visualDepthStyle || ""))
+    ? (rawAd.visualDepthStyle as ArtDirectionContract["visualDepthStyle"])
+    : fb.artDirection.visualDepthStyle;
+  // Garde-fou contraste : ne JAMAIS imposer glassmorphism-dark sur un Design System clair !
+  const safeDepth: ArtDirectionContract["visualDepthStyle"] =
+    isLightDs && /glassmorphism-dark/i.test(rawDepth) ? fb.artDirection.visualDepthStyle : rawDepth;
+
   return {
     title: String(parsed.title || "").trim().slice(0, 72) || fb.title,
     planSteps: rawSteps.length >= 3 ? rawSteps : fb.planSteps,
@@ -527,14 +534,15 @@ export function parseBlueprintFromLlmText(
     interactiveFeatures: rawFeatures.length >= 2 ? rawFeatures : fb.interactiveFeatures,
     storageKey: sanitizeSlugPrefix(parsed.storageKey, fb.storageKey).replace(/-/g, "_"),
     artDirection: {
-      visualDepthStyle: allowedDepth.has(String(rawAd.visualDepthStyle || ""))
-        ? (rawAd.visualDepthStyle as ArtDirectionContract["visualDepthStyle"])
-        : fb.artDirection.visualDepthStyle,
+      visualDepthStyle: safeDepth,
       heroLayout: allowedHero.has(String(rawAd.heroLayout || ""))
         ? (rawAd.heroLayout as ArtDirectionContract["heroLayout"])
         : fb.artDirection.heroLayout,
       bentoLayoutPlan: String(rawAd.bentoLayoutPlan || "").trim().slice(0, 260) || fb.artDirection.bentoLayoutPlan,
-      ambientLighting: String(rawAd.ambientLighting || "").trim().slice(0, 220) || fb.artDirection.ambientLighting,
+      ambientLighting:
+        isLightDs && /glassmorphism-dark/i.test(rawDepth)
+          ? fb.artDirection.ambientLighting
+          : String(rawAd.ambientLighting || "").trim().slice(0, 220) || fb.artDirection.ambientLighting,
       typographyRule: String(rawAd.typographyRule || "").trim().slice(0, 220) || fb.artDirection.typographyRule,
       chartsRequired: rawCharts.length > 0 ? rawCharts : fb.artDirection.chartsRequired,
       kpiHighlights: rawKpis.length >= 2 ? rawKpis : fb.artDirection.kpiHighlights,
@@ -542,9 +550,64 @@ export function parseBlueprintFromLlmText(
   };
 }
 
+function hasBalancedDelimiters(code: string): boolean {
+  let braces = 0;
+  let brackets = 0;
+  let parens = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    const next = code[i + 1] || "";
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === "'" || ch === "\n") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === '"' || ch === "\n") inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === "`") inTemplate = false;
+      continue;
+    }
+    if (ch === "/" && next === "/") { inLineComment = true; i++; continue; }
+    if (ch === "/" && next === "*") { inBlockComment = true; i++; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === "`") { inTemplate = true; continue; }
+
+    if (ch === "{") braces++;
+    else if (ch === "}") { braces--; if (braces < 0) return false; }
+    else if (ch === "[") brackets++;
+    else if (ch === "]") { brackets--; if (brackets < 0) return false; }
+    else if (ch === "(") parens++;
+    else if (ch === ")") { parens--; if (parens < 0) return false; }
+  }
+  return !inSingle && !inDouble && !inTemplate && !inBlockComment && braces === 0 && brackets === 0 && parens === 0;
+}
+
 /**
  * Extrait un fichier TypeScript propre et complet de la sortie texte de l'Agent 3 (Données).
- * Retourne `null` si la sortie est vide, tronquée ou sans export valide.
+ * Retourne `null` si la sortie est vide, tronquée (ellipses FR/EN ou accolades déséquilibrées) ou sans export valide.
  */
 export function extractTypeScriptCodeFromResponse(rawText: string): string | null {
   const str = String(rawText || "").trim();
@@ -555,15 +618,23 @@ export function extractTypeScriptCodeFromResponse(rawText: string): string | nul
   if (fenced?.[1]) {
     code = fenced[1].trim();
   } else {
+    // Si une balise ouvrante ```ts est présente SANS fermeture, c'est une sortie tronquée -> rejeter !
+    const openFenceIdx = str.search(/```(?:typescript|ts|tsx)?\s*\n/i);
+    if (openFenceIdx >= 0) {
+      return null;
+    }
     code = str.replace(/^```(?:typescript|ts|tsx)?\s*/i, "").replace(/\s*```$/i, "").trim();
   }
 
   if (code.length < 180) return null;
   if (!/\bexport\s+(?:interface|type|const|function)\b/.test(code)) return null;
   if (
-    /\/\/\s*\.\.\.\s*(rest|remaining|existing|more|unchanged)/i.test(code) ||
-    /\/\*\s*\.\.\.\s*(rest|remaining|existing|unchanged)/i.test(code)
+    /\/\/\s*\.\.\.\s*(rest|remaining|existing|more|unchanged|reste|autres|suite|existant|etc)/i.test(code) ||
+    /\/\*\s*\.\.\.\s*(rest|remaining|existing|unchanged|reste|autres|suite|etc)/i.test(code)
   ) {
+    return null;
+  }
+  if (!hasBalancedDelimiters(code)) {
     return null;
   }
   return code;
@@ -572,8 +643,9 @@ export function extractTypeScriptCodeFromResponse(rawText: string): string | nul
 /**
  * Réconcilie de manière 100 % déterministe les chemins d'images prédits dans `mockData.ts`
  * avec les VRAIS fichiers écrits sur disque par l'Agent 2 (Médias) :
+ *  - Normalise `/images/...` -> `./images/...`
  *  - Aligne l'extension réelle (`.jpg` / `.png` / `.webp`)
- *  - Boucle proprement modulo `mediaPaths.length` si moins d'images ont été téléchargées
+ *  - Boucle proprement modulo `effectivePool.length` (même si seul le Hero Flux a réussi)
  *  - Garantit ZÉRO image cassée (`naturalWidth = 0`) malgré l'exécution 100 % parallèle Agents 2 & 3 !
  */
 export function reconcileMockDataMediaPaths(params: {
@@ -588,7 +660,8 @@ export function reconcileMockDataMediaPaths(params: {
   const fallbackImg = actualMediaPaths[0] || actualHeroPath || actualSecondaryPath || "";
   if (!fallbackImg) return code;
 
-  let out = code;
+  // Normaliser d'abord tout `/images/...` en `./images/...` pour qu'aucun chemin n'échappe à la réconciliation
+  let out = code.replace(/(["'`])\/images\/([A-Za-z0-9._/-]+)\1/g, "$1./images/$2$1");
 
   // 1. Réconcilier la bannière Hero et le visuel éditorial secondaire
   const resolvedHero = actualHeroPath || actualMediaPaths[0] || fallbackImg;
@@ -596,19 +669,24 @@ export function reconcileMockDataMediaPaths(params: {
   out = out.replace(/\.\/images\/hero-main\.(?:jpg|jpeg|png|webp)/gi, resolvedHero);
   out = out.replace(/\.\/images\/feature-showcase\.(?:jpg|jpeg|png|webp)/gi, resolvedSecondary);
 
-  // 2. Réconcilier tous les chemins `./images/<prefix>-<N>.(jpg|png|webp)`
-  if (actualMediaPaths.length > 0) {
+  // 2. Pool effectif (photos stock si présentes, sinon repli sur Hero / Secondary pour zéro 404 !)
+  const effectivePool =
+    actualMediaPaths.length > 0
+      ? actualMediaPaths
+      : Array.from(new Set([resolvedHero, resolvedSecondary].filter(Boolean)));
+
+  if (effectivePool.length > 0) {
     const itemRe = new RegExp(`\\.\\/images\\/${safePrefix}-(\\d+)\\.(?:jpg|jpeg|png|webp)`, "gi");
     out = out.replace(itemRe, (_match, numStr: string) => {
       const idx = Math.max(0, Number(numStr || 1) - 1);
-      return actualMediaPaths[idx % actualMediaPaths.length];
+      return effectivePool[idx % effectivePool.length];
     });
 
-    // 3. Remplacer toute autre référence `./images/<inexistant>.ext` vers une vraie image locale
-    const validSet = new Set([resolvedHero, resolvedSecondary, ...actualMediaPaths]);
+    // 3. Remplacer toute autre référence `./images/<inexistant>.ext` vers une vraie image locale vérifiée
+    const validSet = new Set([resolvedHero, resolvedSecondary, ...effectivePool]);
     out = out.replace(/\.\/images\/[a-z0-9._-]+\.(?:jpg|jpeg|png|webp)/gi, (found) => {
       if (validSet.has(found)) return found;
-      return actualMediaPaths[0];
+      return effectivePool[0];
     });
   }
 
@@ -645,6 +723,10 @@ export function formatCrewHandoffContext(outcome: Phase5CrewOutcome): string {
         (outcome.secondaryImagePath ? `\n  * Visuel Éditorial / Section Mise en Avant : \`${outcome.secondaryImagePath}\`` : "") +
         (mediaList ? `\n  * Photos locales vérifiées : ${mediaList}` : "")
     );
+  } else {
+    lines.push(
+      `- **Agent 2 (MÉDIAS MANQUANTS)** : Aucune image n'a pu être pré-téléchargée. Appelle \`search_media()\` et \`generate_image()\` avant d'afficher des \`<img src="./images/..." />\`.`
+    );
   }
 
   if (outcome.mockDataWritten) {
@@ -653,6 +735,10 @@ export function formatCrewHandoffContext(outcome: Phase5CrewOutcome): string {
         (outcome.mockDataSymbols
           ? `  Exports exacts disponibles dans \`@/data/mockData\` :\n\`\`\`ts\n${outcome.mockDataSymbols}\n\`\`\``
           : `  Importe directement depuis \`@/data/mockData\` (entité \`${bp.dataEntityName}\`, liste \`${bp.dataExportName}\`).`)
+    );
+  } else {
+    lines.push(
+      `- **Agent 3 (DONNÉES MANQUANTES)** : \`src/data/mockData.ts\` n'a pas pu être généré par l'Agent Données. Écris d'abord \`src/data/mockData.ts\` complet (entité \`${bp.dataEntityName}\`, liste \`${bp.dataExportName}\`) avant \`src/App.tsx\`.`
     );
   }
 
@@ -785,7 +871,7 @@ export async function runPhase5SpecializedCrew(params: {
     taskRole: "architect",
   });
 
-  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : true;
+  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : false;
   let blueprint = parseBlueprintFromLlmText("", projectName, prompt, designSystem);
   try {
     const dsHint = designSystem
@@ -921,7 +1007,8 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
 
     const emptyGen = Promise.resolve({ ok: false, base64: "", ext: "jpg" as const });
 
-    const [stockAssets, heroGen] = await Promise.all([
+    // Lancer stock HD + Hero Flux + Visuel Secondaire Flux EN PARALLÈLE (-4 à 8s de latence !)
+    const [stockAssets, heroGen, secondaryGen] = await Promise.all([
       fetchStockMediaAssets({
         query: blueprint.stockMediaQuery,
         count: blueprint.stockMediaCount,
@@ -934,22 +1021,14 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
             ext: "jpg" as const,
           }))
         : emptyGen,
-    ]);
-
-    if (await checkCancelled()) {
-      updateCrew("media", "skipped", "Interrompu");
-      emit("tool_end", { id: mediaToolId, tool: "search_media", ok: false, summary: "Interrompu" });
-      return { heroImagePath, secondaryImagePath, mediaImages };
-    }
-
-    const secondaryGen =
       env.AI && blueprint.secondaryImagePrompt
-        ? await generateWorkspaceImageBase64(env, blueprint.secondaryImagePrompt).catch(() => ({
+        ? generateWorkspaceImageBase64(env, blueprint.secondaryImagePrompt).catch(() => ({
             ok: false,
             base64: "",
             ext: "jpg" as const,
           }))
-        : { ok: false, base64: "", ext: "jpg" as const };
+        : emptyGen,
+    ]);
 
     if (await checkCancelled()) {
       updateCrew("media", "skipped", "Interrompu");
@@ -1018,7 +1097,7 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
     emit("tool_end", {
       id: mediaToolId,
       tool: "search_media",
-      ok: true,
+      ok: totalSaved > 0,
       summary:
         totalSaved > 0
           ? `${mediaImages.length} photo(s) HD${genCount > 0 ? ` + ${genCount} visuel(s) Flux` : ""} prêt(s)`
@@ -1116,16 +1195,20 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
   let mockDataWritten = false;
   let mockDataSymbols = "";
 
-  if (dataRes.code) {
+  const totalCrewMediaCount =
+    mediaRes.mediaImages.length + (mediaRes.heroImagePath ? 1 : 0) + (mediaRes.secondaryImagePath ? 1 : 0);
+
+  if (dataRes.code && totalCrewMediaCount > 0) {
     const actualMediaPaths = mediaRes.mediaImages.map((m) => m.src);
-    const reconciled = reconcileMockDataMediaPaths({
-      code: dataRes.code,
+    // Appliquer d'abord l'autofixer composite, PUIS la réconciliation des chemins d'images (évite `/images/` non réconcilié)
+    const autofixedFirst = runCompositeCodeAutofix("src/data/mockData.ts", dataRes.code).content;
+    const cleanCode = reconcileMockDataMediaPaths({
+      code: autofixedFirst,
       predictedPrefix: blueprint.stockMediaPrefix,
       actualHeroPath: mediaRes.heroImagePath,
       actualSecondaryPath: mediaRes.secondaryImagePath,
       actualMediaPaths,
     });
-    const cleanCode = runCompositeCodeAutofix("src/data/mockData.ts", reconciled).content;
     try {
       const wr = await stub.writeFile("src/data/mockData.ts", cleanCode, projectId);
       recordWrittenFile(wr.path, cleanCode);

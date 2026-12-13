@@ -107,7 +107,7 @@ export function extractExportedTypeSummary(relPath: string, content: string): st
 
   const lines: string[] = [];
 
-  // Extraire les interfaces / types exportés complets (scan équilibré sur `{ ... }` sans couper au premier `;`)
+  // Extraire les interfaces / types exportés complets (scan équilibré `{ ... }` + gestion ASI sans `;`)
   const declStartRegex = /export\s+(?:interface|type)\s+[A-Za-z0-9_]+/g;
   let m: RegExpExecArray | null;
   while ((m = declStartRegex.exec(content)) !== null) {
@@ -115,8 +115,9 @@ export function extractExportedTypeSummary(relPath: string, content: string): st
     const afterName = startIdx + m[0].length;
     const braceIdx = content.indexOf("{", afterName);
     const semiIdx = content.indexOf(";", afterName);
+    const nlIdx = content.indexOf("\n", afterName);
     let endIdx = -1;
-    if (braceIdx >= 0 && (semiIdx === -1 || braceIdx < semiIdx)) {
+    if (braceIdx >= 0 && (semiIdx === -1 || braceIdx < semiIdx) && (nlIdx === -1 || braceIdx <= nlIdx + 120)) {
       let depth = 0;
       for (let i = braceIdx; i < content.length; i++) {
         const ch = content[i];
@@ -129,27 +130,65 @@ export function extractExportedTypeSummary(relPath: string, content: string): st
           }
         }
       }
-    } else if (semiIdx >= 0) {
+    } else if (semiIdx >= 0 && (nlIdx === -1 || semiIdx < nlIdx)) {
       endIdx = semiIdx + 1;
+    } else if (nlIdx >= 0) {
+      endIdx = nlIdx;
+    } else {
+      endIdx = content.length;
     }
     if (endIdx > startIdx) {
-      lines.push(content.slice(startIdx, endIdx).replace(/\s+/g, " ").trim().slice(0, 320));
+      lines.push(content.slice(startIdx, endIdx).replace(/\s+/g, " ").trim().slice(0, 380));
       declStartRegex.lastIndex = endIdx;
       if (lines.length >= 6) break;
     }
   }
 
-  // Extraire les constantes/fonctions/composants exportés
+  // Extraire aussi les clés réelles des `export const` structurés (HERO_DATA, KPI_METRICS, TESTIMONIALS, CHART_SERIES…)
   const expNames: string[] = [];
+  const constShapes: string[] = [];
   const constRegex = /export\s+(?:default\s+)?(?:const|function|let|class)\s+([A-Za-z0-9_]+)/g;
   while ((m = constRegex.exec(content)) !== null) {
-    if (!expNames.includes(m[1])) expNames.push(m[1]);
+    const sym = m[1];
+    if (!expNames.includes(sym)) expNames.push(sym);
+    if (constShapes.length < 6 && /^[A-Z][A-Z0-9_]{2,}$/.test(sym)) {
+      const tail = content.slice(m.index + m[0].length, m.index + m[0].length + 600);
+      const isArr = /^[^=\n]*=\s*\[/.test(tail);
+      const firstObjIdx = tail.indexOf("{");
+      if (firstObjIdx >= 0) {
+        let depth = 0;
+        let closeIdx = -1;
+        for (let i = firstObjIdx; i < tail.length; i++) {
+          if (tail[i] === "{") depth++;
+          else if (tail[i] === "}") {
+            depth--;
+            if (depth === 0) {
+              closeIdx = i;
+              break;
+            }
+          }
+        }
+        if (closeIdx > firstObjIdx) {
+          const objBody = tail.slice(firstObjIdx + 1, closeIdx);
+          const keys = Array.from(objBody.matchAll(/(?:^|[,\n{])\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/g))
+            .map((km) => km[1])
+            .filter((k, idx, arr) => arr.indexOf(k) === idx)
+            .slice(0, 10);
+          if (keys.length > 0) {
+            constShapes.push(`${sym}${isArr ? "[]" : ""}: { ${keys.join(", ")} }`);
+          }
+        }
+      }
+    }
+  }
+  if (constShapes.length > 0) {
+    lines.push(`Formes exactes des constantes : ${constShapes.join(" | ")}`);
   }
   if (expNames.length > 0) {
-    lines.push(`Exports disponibles : ${expNames.slice(0, 12).join(", ")}`);
+    lines.push(`Exports disponibles : ${expNames.slice(0, 14).join(", ")}`);
   }
 
-  return lines.join("\n").slice(0, 1100);
+  return lines.join("\n").slice(0, 1600);
 }
 
 /**
@@ -255,6 +294,12 @@ export function composeAgentPrompts(params: {
 
   const isPlanReadOnly = permissionMode === "plan" || mode === "plan";
   const hasCrewHandoff = Boolean(crewHandoffContext && crewHandoffContext.trim());
+  const crewMissingMedia = crewHandoffContext.includes("MÉDIAS MANQUANTS");
+  const crewMissingData = crewHandoffContext.includes("DONNÉES MANQUANTES");
+  const crewReadySummary =
+    !crewMissingMedia && !crewMissingData
+      ? "L'Équipe Multi-Agents a DÉJÀ créé le plan, téléchargé les images `./images/...` et écrit `src/data/mockData.ts`. NE rappelle PAS `set_plan`, `search_media` ni `generate_image` :"
+      : `L'Équipe Multi-Agents a validé le plan (${crewMissingMedia ? "MAIS les médias manquent : appelle `search_media`/`generate_image`" : "médias prêts"} · ${crewMissingData ? "MAIS `src/data/mockData.ts` manque : crée-le d'abord" : "`src/data/mockData.ts` prêt"}) :`;
 
   const pipelineSection = isPlanReadOnly
     ? `## 2. MODE PLAN INTERACTIF (LECTURE SEULE — VALIDATION AVANT CODE)
@@ -271,8 +316,8 @@ Cette application fonctionne DÉJÀ. Ne la reconstruis PAS de zéro sauf demande
 3. **Qualité** : ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`, responsive mobile parfait.
 4. **Validation** : lance \`run_command("npm run build")\`, puis \`start_preview()\` si besoin, puis \`inspect_and_test_preview()\`, puis appelle \`finish()\`.`
       : hasCrewHandoff
-        ? `## 2. PIPELINE AGENT 4 — ASSEMBLAGE & QA (MÉDIAS & DONNÉES DÉJÀ PRÊTS)
-L'Équipe Multi-Agents a DÉJÀ créé le plan, téléchargé les images \`./images/...\` et écrit \`src/data/mockData.ts\`. NE rappelle PAS \`set_plan\`, \`search_media\` ni \`generate_image\` :
+        ? `## 2. PIPELINE AGENT 4 — ASSEMBLAGE & QA
+${crewReadySummary}
 1. **Application complète niveau studio** : écris \`src/App.tsx\` (et 1 à 2 composants métier dans \`src/components/\` si utile) en important directement \`@/data/mockData\` et \`@/components/ui\`, en appliquant strictement le Design System multi-couleurs ci-dessous :
    - ZÉRO bouton mort (\`onClick={() => {}}\` interdit), ZÉRO \`alert()\`/\`confirm()\`.
    - États complets : \`<EmptyState />\` si filtre vide, \`<ToastBanner />\` sur chaque action, persistance \`localStorage\` (\`try/catch\`), responsive mobile parfait.
@@ -293,7 +338,7 @@ L'Équipe Multi-Agents a DÉJÀ créé le plan, téléchargé les images \`./ima
 Vite 5 + React 18 + TypeScript + Tailwind v3 + \`framer-motion\` + \`lucide-react\` + \`recharts\` + \`clsx\` + \`tailwind-merge\` sont DÉJÀ installés.
 - **N'importe JAMAIS de package non installé** (ex: \`zod\`, \`zustand\`, \`axios\`, \`date-fns\`) sans avoir d'abord lancé \`run_command("npm install <pkg>")\`. Privilégie TypeScript natif et les packages déjà installés.
 - **Imports obligatoires avec alias \`@/\`** :
-  - Composants UI/Magic : \`import { Button, Card, Badge, Input, Tabs, TabsList, TabsTrigger, TabsContent, Modal, Drawer, Accordion, ToastBanner, useToastState, EmptyState, StatCard, BentoGrid, BentoCard, SpotlightCard, BorderBeamCard, GlassCard, AmbientGlow, GridPatternBackground, Marquee, NumberTicker, GradientText, FadeInSection, HoverLiftCard } from "@/components/ui";\`
+  - Composants UI/Magic : \`import { Button, Card, CardHeader, CardContent, CardFooter, Badge, Input, Textarea, Select, Tabs, TabsList, TabsTrigger, TabsContent, Modal, Drawer, Accordion, ToastBanner, useToastState, EmptyState, StatCard, BentoGrid, BentoCard, SpotlightCard, BorderBeamCard, GlassCard, AmbientGlow, GridPatternBackground, Marquee, NumberTicker, GradientText, FadeInSection, StaggerGrid, StaggerItem, HoverLiftCard } from "@/components/ui";\`
   - Données métier : \`import { ... } from "@/data/mockData";\`
   - Graphiques : \`import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, RadarChart, PolarGrid, PolarAngleAxis, Radar, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";\`
   - Icônes : \`lucide-react\` (JAMAIS d'emojis à la place d'icônes).
@@ -318,11 +363,11 @@ Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JA
 3. **Typographie & Hiérarchie** :
    - Exploite la police Google Fonts moderne chargée dans \`src/index.css\` (\`Plus Jakarta Sans\`, \`Outfit\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Syne\`).
    - Les titres principaux (Hero \`<h1>\`) doivent être **massifs et serrés** : \`text-5xl md:text-7xl font-bold tracking-tight leading-none font-display\`.
-   - Crée un fort contraste entre le titre principal, le sous-titre adouci (\`text-brand-muted\` ou \`text-slate-400 text-lg\`), et un sur-titre / badge subtil (\`text-xs uppercase tracking-[0.18em]\`).
+   - Crée un fort contraste entre le titre principal, le sous-titre adouci (\`text-brand-muted text-lg\`), et un sur-titre / badge subtil (\`text-xs uppercase tracking-[0.18em]\`).
 4. **Données réalistes, Graphiques \`Recharts\` & Visuels HD** :
    - **Zéro Lorem Ipsum** : utilise des chiffres crédibles (\`$482,230\`, \`+12.4%\`, \`4.9/5\`, \`1,200+ clients\`), de vrais noms de marques/produits et des témoignages réalistes.
    - Pour tout dashboard, finance, analytics ou carte portefeuille, dessine de **vrais graphiques interactifs \`Recharts\`** (\`AreaChart\` avec dégradé SVG, \`BarChart\`, \`PieChart\` donut ou \`RadarChart\` dans \`<ResponsiveContainer width="100%" height={220}>\`). Ne bricole JAMAIS de faux graphiques en barres \`<div>\` statiques ou en SVG brut.
-   - Intègre **toujours** les vraies images HD \`./images/hero-main.jpg\`, \`./images/feature-showcase.jpg\` et les photos \`./images/...\` téléchargées dans des cadres soignés (\`object-cover\`, ombres douces, overlay lisible si texte dessus).
+   - Intègre **toujours** les vraies images HD locales \`./images/...\` (avec leur extension exacte \`.jpg\`, \`.png\` ou \`.webp\`) dans des cadres soignés (\`object-cover\`, ombres douces, overlay lisible si texte dessus).
 
 ## 3. EXÉCUTION PARALLÈLE, SOUS-AGENTS, TODO, HOOKS & MÉMOIRE PROJET
 - **Accélération parallèle** : DKD Studio exécute automatiquement en parallèle jusqu'à 4 appels indépendants émis dans un même tour (\`search_media\` + \`generate_image\`, plusieurs \`read_file\`, plusieurs \`spawn_subagent\`, ou plusieurs \`write_file\` sur des fichiers distincts). Regroupe tes actions indépendantes dans le même tour (garde \`edit_file\`, \`multi_edit\`, \`run_command\`, \`start_preview\`, \`inspect_and_test_preview\` et \`finish\` séquentiels).
@@ -342,7 +387,9 @@ Ton objectif est un rendu de niveau **Dribbble / agence design / Figma Pro**, JA
         : mode === "lite"
           ? "Mode Rapide : applique la modification ciblée, compile avec `npm run build` et vérifie l'aperçu."
           : crewHandoffContext.trim()
-            ? "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : la Direction Artistique, les médias `./images/...` et `src/data/mockData.ts` sont DÉJÀ prêts. Assemble directement l'application complète (`src/App.tsx` + composants) en respectant strictement le contrat de Direction Artistique, compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
+            ? crewMissingMedia || crewMissingData
+              ? "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : le plan et la Direction Artistique sont prêts ; complète les médias ou `src/data/mockData.ts` manquants si signalé, assemble `src/App.tsx`, compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
+              : "Mode Multi-Agents (Agent 4 — Intégrateur & QA) : la Direction Artistique, les médias `./images/...` et `src/data/mockData.ts` sont DÉJÀ prêts. Assemble directement l'application complète (`src/App.tsx` + composants) en respectant strictement le contrat de Direction Artistique, compile (`npm run build`), lance `start_preview()`, valide avec `inspect_and_test_preview()` et termine avec `finish()`."
             : "Mode Complet : construis toute l'application proprement en 4 étapes (Médias → `src/data/mockData.ts` → `src/App.tsx` complet → Build + Preview + QA).";
 
   const dsSection =

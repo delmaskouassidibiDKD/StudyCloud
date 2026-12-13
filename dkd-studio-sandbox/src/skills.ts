@@ -196,24 +196,34 @@ export function getArtDirectorKnowledgeBase(): string {
  * et du skill métier actif — garantit que 100 % des directives design sont réellement injectées
  * sans gonfler inutilement le budget de tokens.
  */
+function truncateAtLineBoundary(text: string, maxChars: number): string {
+  const s = String(text || "").trim();
+  if (s.length <= maxChars) return s;
+  const cut = s.slice(0, maxChars);
+  const lastNl = cut.lastIndexOf("\n");
+  return (lastNl > Math.floor(maxChars * 0.55) ? cut.slice(0, lastNl) : cut).trim();
+}
+
 export function buildCompactDesignSkillsBrief(activeSkills: InternalSkill[], isDarkTheme: boolean): string {
   const sections: string[] = [];
 
   const fd = INTERNAL_SKILLS["frontend-design"]?.instructions || "";
   if (fd) {
     sections.push(
-      `### FRONTEND DESIGN & DIRECTION ARTISTIQUE (skills/frontend-design/SKILL.md)\n${fd.slice(0, 1050)}`
+      `### FRONTEND DESIGN & DIRECTION ARTISTIQUE (skills/frontend-design/SKILL.md)\n${truncateAtLineBoundary(fd, 1150)}`
     );
   }
 
   const ux = INTERNAL_SKILLS["ui-ux-pro-max"]?.instructions || "";
   if (ux) {
-    const uxExcerpt = ux
-      .split(/\r?\n/)
-      .filter((l) => l.trim() && !l.startsWith("---"))
-      .slice(0, 14)
-      .join("\n")
-      .slice(0, 750);
+    const uxExcerpt = truncateAtLineBoundary(
+      ux
+        .split(/\r?\n/)
+        .filter((l) => l.trim() && !l.startsWith("---"))
+        .slice(0, 14)
+        .join("\n"),
+      800
+    );
     sections.push(
       `### UI/UX PRO MAX — COULEURS & CONTRASTE (${isDarkTheme ? "THÈME SOMBRE" : "THÈME CLAIR / MULTICOLORE"})\n` +
         `- Exploite toute la palette multi-couleurs : \`bg-brand-primary\`, \`bg-brand-accent\`, \`bg-brand-secondary\`, \`bg-brand-tertiary\`, \`bg-brand-surfaceTint\` et \`var(--chart-1)..var(--chart-5)\`.\n` +
@@ -224,22 +234,24 @@ export function buildCompactDesignSkillsBrief(activeSkills: InternalSkill[], isD
 
   const sf = INTERNAL_SKILLS["senior-frontend"]?.instructions || "";
   if (sf) {
-    const sfExcerpt = sf
-      .split(/\r?\n/)
-      .filter((l) => l.trim() && !l.startsWith("---"))
-      .slice(0, 10)
-      .join("\n")
-      .slice(0, 650);
+    const sfExcerpt = truncateAtLineBoundary(
+      sf
+        .split(/\r?\n/)
+        .filter((l) => l.trim() && !l.startsWith("---"))
+        .slice(0, 10)
+        .join("\n"),
+      700
+    );
     sections.push(`### SENIOR FRONTEND — FINITION & ACCESSIBILITÉ (skills/senior-frontend/SKILL.md)\n${sfExcerpt}`);
   }
 
   for (const s of activeSkills) {
     if (s.category === "domain" && s.instructions) {
-      sections.push(s.instructions.slice(0, 1250));
+      sections.push(truncateAtLineBoundary(s.instructions, 1300));
     }
   }
 
-  return sections.join("\n\n").slice(0, 3800);
+  return truncateAtLineBoundary(sections.join("\n\n"), 4000);
 }
 
 /**

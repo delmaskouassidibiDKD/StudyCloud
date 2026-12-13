@@ -64,6 +64,7 @@ function buildConsoleBridgeScript(): string {
   });
   window.addEventListener('error', function(e) {
     var msg = (e && e.message) ? e.message : 'Erreur JavaScript';
+    if (String(msg).indexOf('ResizeObserver loop') !== -1) return;
     if (e && e.lineno) msg += ' (ligne ' + e.lineno + ')';
     send('error', [msg], 'runtime');
   });
@@ -736,6 +737,9 @@ function buildReactProjectBundle(
       render() {
         if (this.state.error) {
           var msgStr = String(this.state.error.message || this.state.error);
+          var stackStr = String(this.state.error.stack || '').slice(0, 600);
+          var fullErr = stackStr ? ('Erreur React: ' + msgStr + '\\n' + stackStr) : ('Erreur React: ' + msgStr);
+          var showAutofix = ${includeConsoleBridge ? 'Boolean(window.parent && window.parent !== window)' : 'false'};
           return React.createElement('div', {
             style: { minHeight: '100vh', background: '#0b0e17', color: '#f8fafc', padding: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }
           }, React.createElement('div', {
@@ -743,11 +747,11 @@ function buildReactProjectBundle(
           },
             React.createElement('div', { style: { fontSize: '13px', fontWeight: 700, color: '#fb7185', marginBottom: '8px' } }, 'Erreur d’exécution React'),
             React.createElement('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', color: '#e2e8f0', background: '#0c101b', padding: '12px', borderRadius: '10px', overflow: 'auto', marginBottom: '12px' } }, msgStr),
-            React.createElement('button', {
+            showAutofix ? React.createElement('button', {
               type: 'button',
-              onClick: function() { try { window.parent.postMessage({ type: 'DKD_PREVIEW_AUTOFIX', error: 'Erreur React: ' + msgStr }, '*'); } catch(e) {} },
+              onClick: function() { try { window.parent.postMessage({ type: 'DKD_PREVIEW_AUTOFIX', error: fullErr }, '*'); } catch(e) {} },
               style: { padding: '8px 14px', borderRadius: '10px', background: '#2563eb', color: '#ffffff', fontSize: '12px', fontWeight: 600, border: 'none', cursor: 'pointer' }
-            }, 'Corriger avec Agent Delmas')
+            }, 'Corriger avec Agent Delmas') : null
           ));
         }
         return this.props.children;

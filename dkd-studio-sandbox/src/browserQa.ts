@@ -5,6 +5,8 @@ import { WORKERS_AI_MODELS } from "./llmProvider";
 export interface BrowserQaReport {
   ok: boolean;
   hasJsCrash?: boolean;
+  infraError?: boolean;
+  infraMessage?: string;
   runtimeErrorDetail?: string;
   url: string;
   consoleErrors: string[];
@@ -26,6 +28,73 @@ export interface BrowserQaReport {
   screenshotDataUrl?: string;
 }
 
+/**
+ * Extrait proprement le texte brut d'une réponse Workers AI / OpenAI-compat Vision,
+ * y compris lorsque `res.response` est un objet `{ role, content }` (évite "[object Object]").
+ */
+export function extractVisionRawText(res: any): string {
+  if (!res) return "";
+  if (typeof res === "string") return res.trim();
+  if (typeof res.response === "string") return res.response.trim();
+  if (res.response && typeof res.response === "object") {
+    if (typeof res.response.content === "string") return res.response.content.trim();
+    if (Array.isArray(res.response.content)) {
+      return res.response.content
+        .map((p: any) => (typeof p === "string" ? p : String(p?.text || "")))
+        .join("\n")
+        .trim();
+    }
+  }
+  const choiceContent = res.choices?.[0]?.message?.content;
+  if (typeof choiceContent === "string") return choiceContent.trim();
+  if (Array.isArray(choiceContent)) {
+    return choiceContent
+      .map((p: any) => (typeof p === "string" ? p : String(p?.text || "")))
+      .join("\n")
+      .trim();
+  }
+  if (typeof res.output_text === "string") return res.output_text.trim();
+  return "";
+}
+
+/**
+ * Détecte si une couleur CSS calculée (rgb/rgba OU Chromium `color(srgb r g b / a)` issu de Tailwind `color-mix()`)
+ * est réellement chromatique (hors noir, blanc et gris neutres).
+ */
+export function isChromaticCssColor(cssColor: string): boolean {
+  const s = String(cssColor || "");
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 1;
+
+  const rgbMatch = s.match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/i);
+  if (rgbMatch) {
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+    if (rgbMatch[4] !== undefined) {
+      a = rgbMatch[4].endsWith("%") ? parseFloat(rgbMatch[4]) / 100 : Number(rgbMatch[4]);
+    }
+  } else {
+    const srgbMatch = s.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)/i);
+    if (!srgbMatch) return false;
+    r = Number(srgbMatch[1]) * 255;
+    g = Number(srgbMatch[2]) * 255;
+    b = Number(srgbMatch[3]) * 255;
+    if (srgbMatch[4] !== undefined) {
+      a = srgbMatch[4].endsWith("%") ? parseFloat(srgbMatch[4]) / 100 : Number(srgbMatch[4]);
+    }
+  }
+
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || a < 0.18) return false;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const chroma = max - min;
+  const sat = max > 0 ? chroma / max : 0;
+  return chroma >= 48 && sat >= 0.38;
+}
+
 function uint8ToBase64(bytes: Uint8Array): string {
   let bin = "";
   const chunk = 0x8000;
@@ -35,8 +104,22 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+async function runPromiseWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout (${Math.round(timeoutMs / 1000)}s)`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
- * Inspecte visuellement la capture réelle avec Gemma 4 26B Vision (Workers AI)
+ * Inspecte visuellement la capture réelle avec Gemma 4 26B Vision (et secours Llama 4 Scout Vision)
  * pour détecter tout problème esthétique, de contraste, d'alignement ou de page vide.
  */
 async function runVisualCritique(
@@ -59,8 +142,8 @@ Inspecte cette capture d'écran réelle d'une application web développée pour 
 
 Barème strict :
 - 8 à 10 : magnifique, coloré, moderne, riche et prêt pour un client.
-- 7 : bon et propre, quelques détails perfectibles.
-- 1 à 6 : trop terne, noir-et-blanc, plat, pauvre en contenu ou cassé -> nécessite une amélioration immédiate.
+- 6 à 7 : bon et propre, quelques détails perfectibles.
+- 1 à 5 : trop terne, noir-et-blanc, plat, pauvre en contenu ou cassé -> nécessite une amélioration immédiate.
 
 Réponds STRICTEMENT en JSON valide (sans markdown) :
 {
@@ -69,37 +152,43 @@ Réponds STRICTEMENT en JSON valide (sans markdown) :
   "fixes": ["Amélioration concrète 1 (palette, image Flux, section, contraste...) si score < 8", "Amélioration concrète 2"]
 }`;
 
-  try {
-    const res: any = await env.AI.run(WORKERS_AI_MODELS.TUTOR_VISION, {
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: prompt },
+  const visionModels = [WORKERS_AI_MODELS.TUTOR_VISION, WORKERS_AI_MODELS.FALLBACK_VISION];
+  for (const modelId of visionModels) {
+    try {
+      const res: any = await runPromiseWithTimeout(
+        env.AI.run(modelId, {
+          messages: [
             {
-              type: "image_url",
-              image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` },
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                {
+                  type: "image_url",
+                  image_url: { url: `data:image/jpeg;base64,${screenshotBase64}` },
+                },
+              ],
             },
           ],
-        },
-      ],
-      temperature: 0.15,
-      max_tokens: 700,
-    });
+          temperature: 0.15,
+          max_tokens: 700,
+        }),
+        18_000
+      );
 
-    const raw = String(res?.response || res?.choices?.[0]?.message?.content || "").trim();
-    const start = raw.indexOf("{");
-    const end = raw.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      const parsed = JSON.parse(raw.slice(start, end + 1));
-      return {
-        score: typeof parsed.score === "number" ? Math.max(1, Math.min(10, Math.round(parsed.score))) : null,
-        critique: String(parsed.critique || "").trim(),
-        fixes: Array.isArray(parsed.fixes) ? parsed.fixes.map(String).filter(Boolean).slice(0, 5) : [],
-      };
+      const raw = extractVisionRawText(res);
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        const parsed = JSON.parse(raw.slice(start, end + 1));
+        return {
+          score: typeof parsed.score === "number" ? Math.max(1, Math.min(10, Math.round(parsed.score))) : null,
+          critique: String(parsed.critique || "").trim(),
+          fixes: Array.isArray(parsed.fixes) ? parsed.fixes.map(String).filter(Boolean).slice(0, 5) : [],
+        };
+      }
+    } catch {
+      // Essayer le modèle Vision de secours
     }
-  } catch {
-    // Non-bloquant
   }
   return { score: null, critique: "", fixes: [] };
 }
@@ -118,9 +207,12 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
   if (!env.BROWSER) {
     return {
-      ok: false,
+      ok: true,
+      hasJsCrash: false,
+      infraError: true,
+      infraMessage: "Binding Cloudflare Browser Rendering non activé.",
       url: previewUrl,
-      consoleErrors: ["Binding Cloudflare Browser Rendering non activé."],
+      consoleErrors: [],
       pageErrors: [],
       failedRequests: [],
       brokenImages: [],
@@ -145,13 +237,12 @@ export async function inspectAndTestPreviewInBrowser(params: {
   let browser: any = null;
 
   try {
-    browser = await puppeteer.launch(env.BROWSER);
+    browser = await runPromiseWithTimeout(puppeteer.launch(env.BROWSER), 18_000);
     const page = await browser.newPage();
 
     await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 
-    // Pré-installer le cookie d'aperçu strictement sur l'origine et le chemin /preview/<projectId>
-    // afin que TOUS les modules ES Vite, CSS, images et appels /api/* passent sans jamais lever de 401.
+    // Pré-installer le cookie d'aperçu strictement sur l'origine et `/preview/<projectId>/` (cohérent avec index.ts)
     try {
       const parsedPreview = new URL(previewUrl);
       const pt = parsedPreview.searchParams.get("pt") || "";
@@ -161,7 +252,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
           name: `dkd_pv_${m[1]}`,
           value: encodeURIComponent(pt),
           url: parsedPreview.origin,
-          path: `/preview/${m[1]}`,
+          path: `/preview/${m[1]}/`,
           secure: parsedPreview.protocol === "https:",
           httpOnly: true,
           sameSite: "None",
@@ -178,6 +269,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
           const isNoise =
             !txt ||
             txt.includes("favicon.ico") ||
+            txt.includes("ResizeObserver loop") ||
             txt.includes("Consider adding an error boundary") ||
             txt.includes("React will try to recreate this component tree") ||
             txt.includes("fonts.googleapis.com") ||
@@ -194,7 +286,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
     page.on("pageerror", (err: any) => {
       const txt = String(err?.message || err || "").trim().slice(0, 350);
-      if (txt && !pageErrors.includes(txt) && pageErrors.length < 8) {
+      if (txt && !txt.includes("ResizeObserver loop") && !pageErrors.includes(txt) && pageErrors.length < 8) {
         pageErrors.push(txt);
       }
     });
@@ -215,15 +307,26 @@ export async function inspectAndTestPreviewInBrowser(params: {
       } catch {}
     });
 
-    await page.goto(previewUrl, { waitUntil: "networkidle2", timeout: 20_000 }).catch(async () => {
+    await page.goto(previewUrl, { waitUntil: "networkidle2", timeout: 22_000 }).catch(async () => {
       await page.goto(previewUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
     });
 
-    // Laisser React hydrater et absorber un éventuel rechargement initial Vite (Optimized Dependencies)
-    await new Promise((r) => setTimeout(r, 1100));
-    await page.waitForFunction(() => document.readyState === "complete", { timeout: 4000 }).catch(() => {});
+    // Attendre le montage réel de React (#root peuplé) OU l'apparition d'un overlay Vite / ErrorBoundary
+    await page
+      .waitForFunction(
+        () => {
+          const root = document.getElementById("root");
+          const hasRootContent = Boolean(root && (root.childElementCount > 0 || (root.innerText || "").trim().length > 20));
+          const hasOverlay = Boolean(document.querySelector("vite-error-overlay"));
+          const hasErr = Boolean((window as any).__DKD_RUNTIME_ERROR__);
+          return document.readyState === "complete" && (hasRootContent || hasOverlay || hasErr);
+        },
+        { timeout: 6_500 }
+      )
+      .catch(() => {});
+    await new Promise((r) => setTimeout(r, 950));
 
-    // 1. Audit DOM initial (page blanche, ErrorBoundary, diagnostic exact, images cassées, débordement, couleurs)
+    // 1. Audit DOM initial (page blanche, ErrorBoundary, Vite overlay Shadow DOM, images cassées, débordement, couleurs)
     const domAudit: {
       textLen: number;
       brokenImages: string[];
@@ -247,20 +350,32 @@ export async function inspectAndTestPreviewInBrowser(params: {
         return r.width >= 120 && r.height >= 80;
       }).length;
 
-      // Détection anti-noir-et-blanc : vérifie la présence réelle de couleurs chromatiques (hors gris/slate/noir/blanc)
+      // Supporte rgb/rgba ET color(srgb r g b / a) généré par Tailwind color-mix() dans Chromium
       const isChromatic = (cssColor: string): boolean => {
-        const m = String(cssColor || "").match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-        if (!m) return false;
-        const r = Number(m[1]);
-        const g = Number(m[2]);
-        const b = Number(m[3]);
-        const a = m[4] !== undefined ? Number(m[4]) : 1;
+        const s = String(cssColor || "");
+        let r = 0, g = 0, b = 0, a = 1;
+        const m = s.match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/i);
+        if (m) {
+          r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+          if (m[4] !== undefined) a = m[4].endsWith("%") ? parseFloat(m[4]) / 100 : Number(m[4]);
+        } else {
+          const sm = s.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)/i);
+          if (!sm) return false;
+          r = Number(sm[1]) * 255; g = Number(sm[2]) * 255; b = Number(sm[3]) * 255;
+          if (sm[4] !== undefined) a = sm[4].endsWith("%") ? parseFloat(sm[4]) / 100 : Number(sm[4]);
+        }
         if (a < 0.18) return false;
         const max = Math.max(r, g, b);
         const min = Math.min(r, g, b);
         const chroma = max - min;
         const sat = max > 0 ? chroma / max : 0;
-        return chroma >= 55 && sat >= 0.42;
+        return chroma >= 48 && sat >= 0.38;
+      };
+
+      const gradientHasColor = (bgImg: string): boolean => {
+        if (!bgImg || !bgImg.includes("gradient")) return false;
+        const stops = bgImg.match(/rgba?\([^)]+\)|color\([^)]+\)/gi) || [];
+        return stops.some((st) => isChromatic(st));
       };
 
       const sampleEls = Array.from(
@@ -274,7 +389,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
           isChromatic(st.backgroundColor) ||
           isChromatic(st.color) ||
           isChromatic(st.borderColor) ||
-          (st.backgroundImage && st.backgroundImage.includes("gradient"))
+          gradientHasColor(st.backgroundImage)
         ) {
           chromaticElements++;
         }
@@ -282,9 +397,15 @@ export async function inspectAndTestPreviewInBrowser(params: {
 
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 12;
       const errObj: any = (window as any).__DKD_RUNTIME_ERROR__ || null;
+      const viteOverlay = document.querySelector("vite-error-overlay") as any;
+      const viteOverlayText = viteOverlay?.shadowRoot?.textContent
+        ? String(viteOverlay.shadowRoot.textContent).replace(/\s+/g, " ").trim().slice(0, 500)
+        : "";
       const hasErrBoundary =
         Boolean(document.querySelector('[data-dkd-runtime-error="true"]')) ||
         Boolean(errObj) ||
+        Boolean(viteOverlayText) ||
+        text.includes("Erreur d'affichage détectée") ||
         text.includes("Erreur d'exécution détectée") ||
         text.includes("Actualisation de l'interface requise");
       const hasPlaceholderScreen =
@@ -292,7 +413,9 @@ export async function inspectAndTestPreviewInBrowser(params: {
         text.includes("Espace de travail prêt");
 
       let runtimeErrorDetail = "";
-      if (errObj) {
+      if (viteOverlayText) {
+        runtimeErrorDetail = `Vite Error Overlay: ${viteOverlayText}`;
+      } else if (errObj) {
         runtimeErrorDetail = [
           errObj.message ? `Message: ${String(errObj.message)}` : "",
           errObj.componentStack ? `Composants React:\n${String(errObj.componentStack).slice(0, 500)}` : "",
@@ -323,80 +446,89 @@ export async function inspectAndTestPreviewInBrowser(params: {
     const shotBytes = rawShot instanceof Uint8Array ? rawShot : new Uint8Array(rawShot);
     const shotBase64 = uint8ToBase64(shotBytes);
 
-    // 3. Test RÉEL des boutons et onglets visibles (clics réels + détection crash/réaction)
+    // 3. Test RÉEL des boutons, onglets et CTA visibles (marqueurs stables anti-dérive d'index + anti faux-positifs d'animations)
     const buttonDetails: Array<{ label: string; reacted: boolean; error?: string }> = [];
-    const candidatesCount: number = await page.evaluate(() => {
-      const els = Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[];
-      return els.filter((el) => {
+    const taggedIds: string[] = await page.evaluate(() => {
+      const selector = 'button, [role="tab"], [role="button"], input[type="submit"], a[href^="#"]';
+      const all = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
+      const picked: string[] = [];
+      for (const el of all) {
+        if (picked.length >= 6) break;
         const r = el.getBoundingClientRect();
         const style = window.getComputedStyle(el);
-        const disabled = (el as HTMLButtonElement).disabled;
-        const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+        const disabled = (el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true";
+        const txt = (el.innerText || el.getAttribute("aria-label") || (el as HTMLInputElement).value || "").trim().toLowerCase();
         const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
-        return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
-      }).length;
+        if (!disabled && !isDestructive && style.visibility !== "hidden" && style.display !== "none" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 1400) {
+          const id = `qa_btn_${picked.length}`;
+          el.setAttribute("data-dkd-qa-id", id);
+          picked.push(id);
+        }
+      }
+      return picked;
     });
 
-    const maxClicks = Math.min(candidatesCount, 5);
-    for (let idx = 0; idx < maxClicks; idx++) {
+    let clickCrashDetail = "";
+    for (const qaId of taggedIds) {
       const errorsBefore = consoleErrors.length + pageErrors.length;
-      const clickResult: { label: string; beforeSnap: string; clicked: boolean } = await page.evaluate((targetIndex: number) => {
-        const els = (Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[]).filter((el) => {
-          const r = el.getBoundingClientRect();
-          const style = window.getComputedStyle(el);
-          const disabled = (el as HTMLButtonElement).disabled;
-          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
-          const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
-          return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
-        });
-        const target = els[targetIndex];
+      const clickResult: { label: string; beforeSnap: string; clicked: boolean } = await page.evaluate((id: string) => {
+        const target = document.querySelector(`[data-dkd-qa-id="${id}"]`) as HTMLElement | null;
         if (!target) return { label: "", beforeSnap: "", clicked: false };
-        const label = (target.innerText || target.getAttribute("aria-label") || `Bouton #${targetIndex + 1}`).trim().slice(0, 40);
+        const label = (target.innerText || target.getAttribute("aria-label") || (target as HTMLInputElement).value || id).trim().slice(0, 40);
+        // Normaliser les chiffres animés (NumberTicker) pour éviter qu'une animation de compteur valide un bouton mort !
+        const stableText = (document.body.innerText || "").replace(/\d+[.,]?\d*/g, "#").slice(0, 3500);
         const beforeSnap = [
-          document.body.innerHTML.length,
           document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]').length,
+          document.querySelectorAll("button, a, input, select, section, article, li, tr").length,
           window.location.hash,
+          Math.round(window.scrollY / 80),
           target.getAttribute("aria-pressed") || "",
           target.getAttribute("aria-selected") || "",
           target.getAttribute("aria-expanded") || "",
           target.className,
-          (document.body.innerText || "").slice(0, 4000),
+          stableText,
         ].join("|");
+        target.scrollIntoView({ block: "center", behavior: "instant" as any });
         target.click();
         return { label, beforeSnap, clicked: true };
-      }, idx);
+      }, qaId);
 
       if (!clickResult.clicked) continue;
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 280));
 
-      const afterSnap: string = await page.evaluate((targetIndex: number) => {
-        const els = (Array.from(document.querySelectorAll('button, [role="tab"]')) as HTMLElement[]).filter((el) => {
-          const r = el.getBoundingClientRect();
-          const style = window.getComputedStyle(el);
-          const disabled = (el as HTMLButtonElement).disabled;
-          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
-          const isDestructive = /(supprim|delete|effac|reset|déconnex|logout)/i.test(txt);
-          return !disabled && !isDestructive && style.visibility !== "hidden" && r.width > 12 && r.height > 12 && r.top >= 0 && r.top < 780;
-        });
-        const target = els[targetIndex];
-        return [
-          document.body.innerHTML.length,
+      const afterEval: { afterSnap: string; runtimeErr: string } = await page.evaluate((id: string) => {
+        const target = document.querySelector(`[data-dkd-qa-id="${id}"]`) as HTMLElement | null;
+        const stableText = (document.body.innerText || "").replace(/\d+[.,]?\d*/g, "#").slice(0, 3500);
+        const afterSnap = [
           document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]').length,
+          document.querySelectorAll("button, a, input, select, section, article, li, tr").length,
           window.location.hash,
+          Math.round(window.scrollY / 80),
           target?.getAttribute("aria-pressed") || "",
           target?.getAttribute("aria-selected") || "",
           target?.getAttribute("aria-expanded") || "",
           target?.className || "",
-          (document.body.innerText || "").slice(0, 4000),
+          stableText,
         ].join("|");
-      }, idx);
+        const errObj: any = (window as any).__DKD_RUNTIME_ERROR__ || null;
+        const runtimeErr = errObj?.message ? String(errObj.message).slice(0, 350) : "";
+        return { afterSnap, runtimeErr };
+      }, qaId);
+
+      if (afterEval.runtimeErr && !clickCrashDetail) {
+        clickCrashDetail = `Crash après clic sur "${clickResult.label}" : ${afterEval.runtimeErr}`;
+        if (!pageErrors.includes(clickCrashDetail)) pageErrors.push(clickCrashDetail);
+      }
 
       const errorsAfter = consoleErrors.length + pageErrors.length;
-      const newErr = errorsAfter > errorsBefore ? (pageErrors[pageErrors.length - 1] || consoleErrors[consoleErrors.length - 1]) : undefined;
-      const reacted = clickResult.beforeSnap !== afterSnap;
+      const newErr =
+        errorsAfter > errorsBefore
+          ? pageErrors[pageErrors.length - 1] || consoleErrors[consoleErrors.length - 1]
+          : undefined;
+      const reacted = clickResult.beforeSnap !== afterEval.afterSnap;
 
       buttonDetails.push({
-        label: clickResult.label || `Bouton ${idx + 1}`,
+        label: clickResult.label || qaId,
         reacted,
         error: newErr,
       });
@@ -414,14 +546,17 @@ export async function inspectAndTestPreviewInBrowser(params: {
     );
 
     const isBlankPage = domAudit.textLen < 120 || domAudit.hasErrorBoundary;
+    const criticalFailedRequests = failedRequests.filter((r) =>
+      /^HTTP\s+5\d\d\b|\/api\/|\/images\/|\.(?:js|mjs|css)\b/i.test(r)
+    );
     const hasJsCrash =
       isBlankPage ||
       domAudit.hasErrorBoundary ||
       pageErrors.length > 0 ||
-      consoleErrors.length > 0;
+      consoleErrors.length > 0 ||
+      Boolean(clickCrashDetail);
 
-    // 5. Audit visuel par Vision LLM (Gemma 4 26B) UNIQUEMENT si la page tourne sans crash JS
-    // (évite de perdre 5s à critiquer un écran d'erreur avant l'auto-réparation immédiate !)
+    // 5. Audit visuel par Vision LLM (Gemma 4 26B + fallback Llama 4 Scout) UNIQUEMENT si la page tourne sans crash JS
     const vision = hasJsCrash
       ? { score: null, critique: "", fixes: [] }
       : await runVisualCritique(env, shotBase64, userGoal);
@@ -431,12 +566,12 @@ export async function inspectAndTestPreviewInBrowser(params: {
     );
     const monochromeWarning = !isBlankPage && !userExplicitlyWantsMonochrome && domAudit.chromaticElements < 2;
 
-    // Ne bloquer la livraison QUE pour de vrais problèmes (crash JS, page blanche, images cassées ou rendu très dégradé <= 4/10)
-    // afin d'éviter les boucles de "polish" coûteuses en crédits quand le site fonctionne déjà proprement.
+    // Critères bloquants cohérents avec le barème Vision (<= 5), images cassées et erreurs HTTP critiques (/api/*, 5xx)
     const hasFatalErrors =
       hasJsCrash ||
       domAudit.brokenImages.length > 0 ||
-      (vision.score !== null && vision.score <= 4);
+      criticalFailedRequests.length > 0 ||
+      (vision.score !== null && vision.score <= 5);
 
     const visualFixes = [...vision.fixes];
     if (monochromeWarning) {
@@ -448,7 +583,7 @@ export async function inspectAndTestPreviewInBrowser(params: {
     return {
       ok: !hasFatalErrors,
       hasJsCrash,
-      runtimeErrorDetail: domAudit.runtimeErrorDetail || undefined,
+      runtimeErrorDetail: domAudit.runtimeErrorDetail || clickCrashDetail || undefined,
       url: previewUrl,
       consoleErrors,
       pageErrors,
@@ -469,10 +604,14 @@ export async function inspectAndTestPreviewInBrowser(params: {
       screenshotDataUrl: hasJsCrash ? undefined : `data:image/jpeg;base64,${shotBase64}`,
     };
   } catch (err: any) {
+    // Panne infra Browser Rendering (timeout, 429, contexte détruit) : NE PAS déguiser en crash JS applicatif !
     return {
-      ok: false,
+      ok: true,
+      hasJsCrash: false,
+      infraError: true,
+      infraMessage: String(err?.message || "Browser Rendering indisponible temporairement").slice(0, 240),
       url: previewUrl,
-      consoleErrors: [...consoleErrors, `Browser QA exception: ${err?.message || "erreur"}`],
+      consoleErrors,
       pageErrors,
       failedRequests,
       brokenImages: [],

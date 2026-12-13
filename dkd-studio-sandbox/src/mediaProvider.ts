@@ -16,6 +16,8 @@
  * ============================================================================
  */
 
+import { detectImageMagicExt } from "./imageGen";
+
 export interface StockMediaCandidate {
   url: string;
   title: string;
@@ -86,8 +88,8 @@ function inferDummyJsonCategories(query: string): string[] {
   if (/(sport|fitness|gym|velo|ball|outdoor)/i.test(q)) {
     cats.push("sports-accessories", "mens-shoes");
   }
-  if (/(auto|car|voiture|moto|vehicle|industr|machine|tool|outil|equip|cargo|factory)/i.test(q)) {
-    cats.push("vehicle", "motorcycle", "laptops", "mobile-accessories");
+  if (/(auto|car|voiture|moto|vehicle)/i.test(q)) {
+    cats.push("vehicle", "motorcycle");
   }
   if (/(food|grocery|aliment|epicerie|fruit|boisson|drink|cafe|coffee)/i.test(q)) {
     cats.push("groceries", "kitchen-accessories");
@@ -206,6 +208,7 @@ async function searchFakeStoreProducts(query: string, limit: number): Promise<St
         const hits = words.reduce((s, w) => s + (hay.includes(w) ? 1 : 0), 0);
         return { it, hits };
       })
+      .filter((x) => x.hits > 0)
       .sort((a, b) => b.hits - a.hits);
 
     return scored.slice(0, limit).map(({ it }) => ({
@@ -346,12 +349,13 @@ async function downloadVerifiedImage(cand: StockMediaCandidate): Promise<Downloa
     if (!ct.startsWith("image/") || ct.includes("svg")) return null;
 
     const ab = await res.arrayBuffer();
-    // Accepter entre 2 Ko et 3,5 Mo pour éviter de rejeter des photos HD légitimes
+    // Accepter entre 2 Ko et 3,5 Mo et vérifier les magic bytes réels (JPEG / PNG / WebP uniquement)
     if (ab.byteLength < 2048 || ab.byteLength > 3_500_000) return null;
-
-    const ext: "jpg" | "png" | "webp" = ct.includes("png") ? "png" : ct.includes("webp") ? "webp" : "jpg";
+    const bytes = new Uint8Array(ab);
+    const ext = detectImageMagicExt(bytes);
+    if (!ext) return null;
     return {
-      base64: uint8ToBase64(new Uint8Array(ab)),
+      base64: uint8ToBase64(bytes),
       ext,
       title: cand.title,
       source: cand.source,

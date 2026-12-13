@@ -2884,6 +2884,142 @@ test('Lot 6A — Vérité Build/TS/QA, Normalisation Chemins & Hooks, Autofixer 
   assert.ok(studioSrc.includes('jobHasUnresolvedError'), 'Frontend attachToBackgroundJob doit respecter le Preview Gate');
 });
 
+test('Lot 6B — Browser QA & Vision, Magic Bytes Images, Crew Honnête, Template Doré & Parité PreviewPane', async () => {
+  const fs = await import('node:fs');
+  const { extractVisionRawText, isChromaticCssColor } = await import('../dkd-studio-sandbox/src/browserQa');
+  const { detectImageMagicExt, extractVerifiedImageBase64, stripDataUrlBase64Prefix } = await import(
+    '../dkd-studio-sandbox/src/imageGen'
+  );
+  const {
+    extractTypeScriptCodeFromResponse,
+    reconcileMockDataMediaPaths,
+    parseBlueprintFromLlmText,
+    formatCrewHandoffContext,
+  } = await import('../dkd-studio-sandbox/src/phase5Crew');
+  const { DESIGN_SYSTEMS } = await import('../dkd-studio-sandbox/src/designSystems');
+  const { extractExportedTypeSummary, composeAgentPrompts } = await import('../dkd-studio-sandbox/src/promptComposer');
+  const { getGoldenReactTemplateFiles } = await import('../dkd-studio-sandbox/src/goldenTemplate');
+
+  // 1. Vision QA : parsing objet { role, content } (jamais "[object Object]") + color(srgb ...)
+  assert.equal(
+    extractVisionRawText({ response: { role: 'assistant', content: '{"score":8,"critique":"Superbe"}' } }),
+    '{"score":8,"critique":"Superbe"}'
+  );
+  assert.equal(isChromaticCssColor('color(srgb 0.145 0.388 0.922 / 0.85)'), true, 'Bleu srgb (color-mix) doit être chromatique');
+  assert.equal(isChromaticCssColor('color(srgb 0.1 0.1 0.1 / 0.9)'), false, 'Gris neutre srgb ne doit pas être chromatique');
+  assert.equal(isChromaticCssColor('rgb(255, 106, 0)'), true);
+  assert.equal(isChromaticCssColor('rgb(30, 30, 32)'), false);
+
+  // 2. Magic bytes réels sur imageGen : rejette HTTP 500 JSON / octets HTML, valide JPEG / PNG / WebP
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(140).fill(0x11)]);
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(140).fill(0x22)]);
+  const jsonErrBytes = new TextEncoder().encode(JSON.stringify({ error: '500 Internal Server Error '.repeat(10) }));
+  assert.equal(detectImageMagicExt(jpegBytes), 'jpg');
+  assert.equal(detectImageMagicExt(pngBytes), 'png');
+  assert.equal(detectImageMagicExt(jsonErrBytes), null, 'Un corps JSON ne doit JAMAIS passer pour une image');
+
+  const http500Res = new Response(jsonErrBytes, { status: 500, headers: { 'content-type': 'application/json' } });
+  assert.equal(await extractVerifiedImageBase64(http500Res), null, 'HTTP 500 ne doit jamais produire une image');
+  const okPngRes = new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+  const extractedPng = await extractVerifiedImageBase64(okPngRes);
+  assert.equal(extractedPng?.ext, 'png');
+  assert.equal(stripDataUrlBase64Prefix('data:image/png;base64,AAAA'), 'AAAA');
+
+  // 3. Crew Multi-Agents : balance accolades, ellipses FR, réconciliation /images/ & pool Hero, blocage dark sur thème clair
+  const truncatedBraceTs =
+    '```ts\nexport interface Item { id: string; name: string; }\nexport const ITEMS: Item[] = [\n  { id: "1", name: "Test" }\n' +
+    ' '.repeat(180);
+  assert.equal(extractTypeScriptCodeFromResponse(truncatedBraceTs), null, 'Un bloc TS non fermé / accolades déséquilibrées doit être rejeté');
+
+  const frenchEllipsisTs =
+    '```ts\nexport interface Item { id: string; name: string; }\nexport const ITEMS: Item[] = [\n  { id: "1", name: "A" },\n  // ... suite des articles\n];\n```' +
+    ' '.repeat(120);
+  assert.equal(extractTypeScriptCodeFromResponse(frenchEllipsisTs), null, 'Une ellipse française doit être rejetée');
+
+  const reconciledHeroOnly = reconcileMockDataMediaPaths({
+    code: 'export const HERO = { image: "/images/hero-main.jpg" }; export const ITEMS = [{ image: "/images/prod-1.jpg" }, { image: "./images/ghost.png" }];',
+    predictedPrefix: 'prod',
+    actualHeroPath: './images/hero-main.png',
+    actualSecondaryPath: null,
+    actualMediaPaths: [],
+  });
+  assert.ok(!reconciledHeroOnly.includes('prod-1.jpg') && !reconciledHeroOnly.includes('ghost.png'), 'Même si stock=0, tous les chemins doivent converger vers le Hero réel sans 404');
+  assert.ok(reconciledHeroOnly.includes('./images/hero-main.png'));
+
+  const lightDs = DESIGN_SYSTEMS['vibrant-pop-studio'];
+  const bpNoDark = parseBlueprintFromLlmText(
+    JSON.stringify({ title: 'Boutique Pop', artDirection: { visualDepthStyle: 'glassmorphism-dark' } }),
+    'Boutique Pop',
+    'Boutique colorée',
+    lightDs
+  );
+  assert.notEqual(bpNoDark.artDirection.visualDepthStyle, 'glassmorphism-dark', 'Un thème clair ne doit JAMAIS accepter glassmorphism-dark');
+
+  // Handoff honnête quand Médias ou Données ont échoué
+  const honestHandoff = formatCrewHandoffContext({
+    activated: true,
+    blueprint: bpNoDark,
+    heroImagePath: null,
+    secondaryImagePath: null,
+    mediaImages: [],
+    mockDataWritten: false,
+    mockDataSymbols: '',
+    crewStates: [],
+    promptTokens: 0,
+    completionTokens: 0,
+    creditsSpent: 0,
+    cancelled: false,
+  });
+  assert.ok(honestHandoff.includes('MÉDIAS MANQUANTS') && honestHandoff.includes('DONNÉES MANQUANTES'));
+  const composedWithMissing = composeAgentPrompts({
+    projectName: 'Test',
+    template: 'web-react',
+    prompt: 'Site boutique',
+    mode: 'agent',
+    isPurePython: false,
+    isExistingApp: false,
+    designSystem: lightDs,
+    existingEntries: [],
+    matchedPublicApis: [],
+    crewHandoffContext: honestHandoff,
+  });
+  assert.ok(
+    !composedWithMissing.systemPrompt.includes('NE rappelle PAS `set_plan`, `search_media` ni `generate_image`'),
+    'Ne doit pas interdire search_media/generate_image quand les médias Crew manquent'
+  );
+
+  // extractExportedTypeSummary expose aussi la forme des constantes HERO_DATA / KPI_METRICS
+  const summaryWithConsts = extractExportedTypeSummary(
+    'src/data/mockData.ts',
+    `export type Status = "open" | "closed"\nexport const HERO_DATA = { title: "Bonjour", subtitle: "Sous-titre", image: "./images/hero-main.jpg" };\nexport const KPI_METRICS = [{ label: "Clients", value: "1200", delta: "+12%" }];`
+  );
+  assert.ok(summaryWithConsts.includes('HERO_DATA: { title, subtitle, image }'), 'Doit exposer les clés réelles de HERO_DATA');
+  assert.ok(summaryWithConsts.includes('KPI_METRICS[]: { label, value, delta }'), 'Doit exposer les clés réelles de KPI_METRICS');
+
+  // 4. Template Doré + PreviewPane + Browser QA structurels
+  const tpl = getGoldenReactTemplateFiles('Demo');
+  assert.ok(tpl['src/main.tsx'].includes('ResizeObserver loop'), 'src/main.tsx doit filtrer ResizeObserver loop');
+  assert.ok(tpl['src/main.tsx'].includes('__dkdOrigConsoleError'), 'src/main.tsx doit relayer console.error');
+  assert.ok(tpl['index.html'].includes('source: "preboot"'), 'index.html doit capter les erreurs pré-boot');
+  assert.ok(tpl['src/components/ui/Button.tsx'].includes('asChild: _asChild'), 'Button doit filtrer asChild/fullWidth');
+  assert.ok(tpl['src/components/ui/Input.tsx'].includes('onValueChange?.(e.target.value)'), 'Select doit supporter onValueChange');
+  assert.ok(tpl['src/components/ui/Drawer.tsx'].includes('className?: string'), 'Drawer doit accepter className');
+  assert.ok(tpl['src/components/ui/Accordion.tsx'].includes('renderSafeNode('), 'Accordion doit rendre du JSX via renderSafeNode');
+  assert.ok(tpl['src/components/ui/BentoGrid.tsx'].includes('rowSpan === 2'), 'BentoCard doit supporter rowSpan={2}');
+  assert.ok(tpl['src/components/ui/MagicEffects.tsx'].includes('inferredDecimals'), 'NumberTicker doit préserver les décimales');
+
+  const previewPaneSrc = fs.readFileSync('src/components/dkd-studio/PreviewPane.tsx', 'utf8');
+  assert.ok(previewPaneSrc.includes('lum(base.primary) > 0.22'), 'PreviewPane doit utiliser le seuil contraste 0.22');
+  assert.ok(previewPaneSrc.includes('color\\(\\s*srgb'), 'rgbToHexSafe doit supporter color(srgb)');
+  assert.ok(previewPaneSrc.includes('dismissedErrorText'), 'Bandeau erreur PreviewPane doit être fermable');
+
+  const browserQaSrc = fs.readFileSync('dkd-studio-sandbox/src/browserQa.ts', 'utf8');
+  assert.ok(browserQaSrc.includes('infraError: true'), 'browserQa doit distinguer panne infra vs crash JS');
+  assert.ok(browserQaSrc.includes('FALLBACK_VISION'), 'Vision QA doit basculer sur FALLBACK_VISION');
+  assert.ok(browserQaSrc.includes('vite-error-overlay'), 'browserQa doit lire vite-error-overlay');
+  assert.ok(browserQaSrc.includes('data-dkd-qa-id'), 'browserQa doit tagger les boutons avec un identifiant stable');
+});
+
 
 
 

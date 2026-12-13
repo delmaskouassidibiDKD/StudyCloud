@@ -57,10 +57,16 @@ const DESIGN_FONT_CHOICES = [
 function rgbToHexSafe(value: string, fallback = '#ffffff'): string {
   const v = String(value || '').trim();
   if (/^#[0-9a-f]{6}$/i.test(v)) return v;
-  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(v);
-  if (!m) return fallback;
-  const toHex = (n: string) => Math.max(0, Math.min(255, Number(n) || 0)).toString(16).padStart(2, '0');
-  return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
+  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n) || 0)).toString(16).padStart(2, '0');
+  const m = /rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(v);
+  if (m) {
+    return `#${toHex(Number(m[1]))}${toHex(Number(m[2]))}${toHex(Number(m[3]))}`;
+  }
+  const srgb = /color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.exec(v);
+  if (srgb) {
+    return `#${toHex(Number(srgb[1]) * 255)}${toHex(Number(srgb[2]) * 255)}${toHex(Number(srgb[3]) * 255)}`;
+  }
+  return fallback;
 }
 
 interface PreviewPaneProps {
@@ -148,6 +154,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [draftElPrompt, setDraftElPrompt] = useState('');
   const [elBgTouched, setElBgTouched] = useState(false);
   const [elColorTouched, setElColorTouched] = useState(false);
+  const [dismissedErrorText, setDismissedErrorText] = useState<string>('');
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const deviceMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -212,8 +219,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const isDarkBg = lum(base.bg) < 0.28;
     return {
       ...base,
-      primaryFg: lum(base.primary) > 0.42 ? '#09090B' : '#FFFFFF',
-      accentFg: lum(base.accent) > 0.42 ? '#09090B' : '#FFFFFF',
+      // Seuil WCAG AA cohérent avec goldenTemplate.ts & DkdReplitStudio.tsx (0.22)
+      primaryFg: lum(base.primary) > 0.22 ? '#09090B' : '#FFFFFF',
+      accentFg: lum(base.accent) > 0.22 ? '#09090B' : '#FFFFFF',
       muted: isDarkBg ? '#A1A1AA' : '#475569',
       border: isDarkBg ? '#27272A' : '#E2E8F0',
     };
@@ -627,9 +635,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         )}
 
-        {!isAgentBuilding && recentErrors.length > 0 && (
+        {!isAgentBuilding && recentErrors.length > 0 && recentErrors[recentErrors.length - 1] !== dismissedErrorText && (
           <div className="absolute bottom-3 left-3 right-3 z-30 flex justify-center pointer-events-none">
-            <div className="pointer-events-auto flex items-center gap-3 rounded-xl bg-[#1a1a1e] border border-rose-500/40 px-3.5 py-2 shadow-2xl max-w-md w-full">
+            <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl bg-[#1a1a1e] border border-rose-500/40 px-3.5 py-2 shadow-2xl max-w-md w-full">
               <div className="flex-1 min-w-0">
                 <p className="text-[11px] font-semibold text-rose-400">Erreur détectée</p>
                 <p className="text-[11px] text-neutral-300 truncate font-mono">
@@ -643,6 +651,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               >
                 <Wrench className="w-3 h-3" />
                 Corriger
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedErrorText(recentErrors[recentErrors.length - 1] || '')}
+                aria-label="Fermer l'alerte d'erreur"
+                title="Fermer"
+                className="p-1 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>

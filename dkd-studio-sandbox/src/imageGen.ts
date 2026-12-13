@@ -9,7 +9,68 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-async function streamToBase64(stream: ReadableStream<Uint8Array>): Promise<string> {
+export type VerifiedImageExt = "jpg" | "png" | "webp";
+
+/**
+ * Inspecte les magic bytes réels d'un tampon binaire pour garantir qu'il s'agit
+ * bien d'une image JPEG, PNG ou WebP valide (rejette tout JSON/HTML d'erreur HTTP).
+ */
+export function detectImageMagicExt(bytes: Uint8Array): VerifiedImageExt | null {
+  if (!bytes || bytes.byteLength < 12) return null;
+  // JPEG : FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "jpg";
+  }
+  // PNG : 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "png";
+  }
+  // WEBP : "RIFF" .... "WEBP"
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "webp";
+  }
+  return null;
+}
+
+export function stripDataUrlBase64Prefix(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "")
+    .replace(/\s+/g, "");
+}
+
+function decodeBase64HeaderBytes(cleanB64: string): Uint8Array | null {
+  try {
+    const sample = cleanB64.slice(0, 24);
+    const padLen = (4 - (sample.length % 4)) % 4;
+    const bin = atob(sample + "=".repeat(padLen));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function streamToUint8(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -27,30 +88,60 @@ async function streamToBase64(stream: ReadableStream<Uint8Array>): Promise<strin
     merged.set(c, offset);
     offset += c.byteLength;
   }
-  return uint8ToBase64(merged);
+  return merged;
 }
 
-async function extractImageBase64(res: any): Promise<{ base64: string; ext: "jpg" | "png" } | null> {
+export async function extractVerifiedImageBase64(
+  res: any
+): Promise<{ base64: string; ext: VerifiedImageExt } | null> {
   if (!res) return null;
   if (typeof res?.image === "string" && res.image.length > 100) {
-    return { base64: res.image, ext: "jpg" };
+    const cleanB64 = stripDataUrlBase64Prefix(res.image);
+    const hdr = decodeBase64HeaderBytes(cleanB64);
+    const ext = hdr ? detectImageMagicExt(hdr) : null;
+    if (!ext) return null;
+    return { base64: cleanB64, ext };
   }
   if (res instanceof Response) {
+    if (!res.ok) return null;
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    if (ct && !ct.startsWith("image/") && !ct.includes("octet-stream")) return null;
     const ab = await res.arrayBuffer();
-    if (ab.byteLength > 100) {
-      const ct = String(res.headers.get("content-type") || "").toLowerCase();
-      return { base64: uint8ToBase64(new Uint8Array(ab)), ext: ct.includes("png") ? "png" : "jpg" };
-    }
+    if (ab.byteLength <= 100) return null;
+    const bytes = new Uint8Array(ab);
+    const ext = detectImageMagicExt(bytes);
+    if (!ext) return null;
+    return { base64: uint8ToBase64(bytes), ext };
   }
   if (res instanceof ReadableStream) {
-    const b64 = await streamToBase64(res);
-    if (b64.length > 100) return { base64: b64, ext: "png" };
+    const bytes = await streamToUint8(res);
+    if (bytes.byteLength <= 100) return null;
+    const ext = detectImageMagicExt(bytes);
+    if (!ext) return null;
+    return { base64: uint8ToBase64(bytes), ext };
   }
   if (res instanceof Uint8Array || res instanceof ArrayBuffer) {
     const bytes = res instanceof Uint8Array ? res : new Uint8Array(res);
-    if (bytes.byteLength > 100) return { base64: uint8ToBase64(bytes), ext: "png" };
+    if (bytes.byteLength <= 100) return null;
+    const ext = detectImageMagicExt(bytes);
+    if (!ext) return null;
+    return { base64: uint8ToBase64(bytes), ext };
   }
   return null;
+}
+
+async function runAiWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout génération image (${Math.round(timeoutMs / 1000)}s)`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -62,7 +153,7 @@ async function extractImageBase64(res: any): Promise<{ base64: string; ext: "jpg
 export async function generateWorkspaceImageBase64(
   env: Env,
   prompt: string
-): Promise<{ ok: boolean; base64: string; ext: "jpg" | "png"; error?: string }> {
+): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
   }
@@ -97,11 +188,11 @@ export async function generateWorkspaceImageBase64(
     },
   ];
 
-  let lastErr = "Aucune image retournée par Workers AI.";
+  let lastErr = "Aucune image valide retournée par Workers AI.";
   for (const att of attempts) {
     try {
-      const res: any = await env.AI.run(att.model as any, att.payload);
-      const extracted = await extractImageBase64(res);
+      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), 28_000);
+      const extracted = await extractVerifiedImageBase64(res);
       if (extracted) {
         return { ok: true, base64: extracted.base64, ext: extracted.ext };
       }

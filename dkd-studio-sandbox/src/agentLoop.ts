@@ -825,6 +825,7 @@ export async function runAutonomousAgentSse(params: {
       let visualPolishCount = 0;
       let imagesGeneratedCount = 0;
       let stockMediaDownloadedCount = 0;
+      const usedMediaPrefixCounters = new Map<string, number>();
       let currentPlan: AgentPlanStep[] = [];
       let currentPlanTitle = projectName;
       let finalSummary = "";
@@ -1384,22 +1385,24 @@ export async function runAutonomousAgentSse(params: {
             previewUrl,
             userGoal: prompt || projectName,
           });
-          if (env.BROWSER) {
+          if (env.BROWSER && !report.infraError) {
             accumulatedCredits += BROWSER_QA_CREDITS;
           }
 
           const blockingCodeErrors = lastCodeReviewIssues.filter((i) => i.severity === "error");
           const hasJsCrash = Boolean(
-            report.hasJsCrash ||
-              report.isBlankPage ||
-              report.pageErrors.length > 0 ||
-              report.consoleErrors.length > 0
+            !report.infraError &&
+              (report.hasJsCrash ||
+                report.isBlankPage ||
+                report.pageErrors.length > 0 ||
+                report.consoleErrors.length > 0)
           );
           report.hasJsCrash = hasJsCrash;
 
-          // Vérité QA honnête : ne jamais falsifier report.ok ni les compteurs d'erreurs !
+          // Vérité QA honnête : ne jamais falsifier report.ok ni pénaliser l'utilisateur sur une panne infra Browser Rendering
           const hasBlockingQualityIssue =
-            blockingCodeErrors.length > 0 || report.brokenImages.length > 0 || !report.ok;
+            blockingCodeErrors.length > 0 ||
+            (!report.infraError && (report.brokenImages.length > 0 || !report.ok));
           const genuineOk = !hasJsCrash && !hasBlockingQualityIssue;
           const shouldRequireRepair =
             hasJsCrash || (hasBlockingQualityIssue && visualPolishCount < MAX_VISUAL_POLISH_REPAIRS);
@@ -1415,33 +1418,37 @@ export async function runAutonomousAgentSse(params: {
               previewExposedToUser = true;
               emit("preview_ready", { url: previewUrl, port: previewPort, command: "vite" });
             }
-            emit("qa_report", {
-              ok: genuineOk,
-              consoleErrorsCount: report.consoleErrors.length + report.pageErrors.length,
-              brokenImagesCount: report.brokenImages.length,
-              isBlankPage: report.isBlankPage,
-              mobileOverflow: report.mobileOverflow,
-              monochromeWarning: report.monochromeWarning,
-              hasVisualMedia: report.hasVisualMedia,
-              codeReviewErrorsCount: blockingCodeErrors.length,
-              buttonsTested: report.buttonsTested,
-              buttonsReacted: report.buttonsReacted,
-              visualScore: report.visualScore,
-              visualCritique: report.visualCritique,
-              visualFixes: report.visualFixes,
-              screenshotDataUrl: report.screenshotDataUrl,
-            });
+            if (!report.infraError) {
+              emit("qa_report", {
+                ok: genuineOk,
+                consoleErrorsCount: report.consoleErrors.length + report.pageErrors.length,
+                brokenImagesCount: report.brokenImages.length,
+                isBlankPage: report.isBlankPage,
+                mobileOverflow: report.mobileOverflow,
+                monochromeWarning: report.monochromeWarning,
+                hasVisualMedia: report.hasVisualMedia,
+                codeReviewErrorsCount: blockingCodeErrors.length,
+                buttonsTested: report.buttonsTested,
+                buttonsReacted: report.buttonsReacted,
+                visualScore: report.visualScore,
+                visualCritique: report.visualCritique,
+                visualFixes: report.visualFixes,
+                screenshotDataUrl: report.screenshotDataUrl,
+              });
+            }
           }
 
           // Journal purement informatif dans le Terminal (jamais en stderr pour éviter toute alerte rouge avant fin)
-          const qaLogLine = genuineOk
-            ? `[QA Navigateur] VALIDÉ · 0 erreur JS · Boutons testés: ${report.buttonsReacted}/${report.buttonsTested}` +
-              (report.visualScore != null ? ` · Note visuelle: ${report.visualScore}/10` : "")
-            : `[QA Navigateur] ${
-                hasJsCrash
-                  ? `Crash JS (${report.consoleErrors.length + report.pageErrors.length} err)`
-                  : `Ajustement qualité (${blockingCodeErrors.length} audit · ${report.brokenImages.length} img cassées)`
-              }`;
+          const qaLogLine = report.infraError
+            ? `[QA Navigateur] Indisponible temporairement (${report.infraMessage || "fallback audit statique"}) · Audit statique : ${blockingCodeErrors.length} err`
+            : genuineOk
+              ? `[QA Navigateur] VALIDÉ · 0 erreur JS · Boutons testés: ${report.buttonsReacted}/${report.buttonsTested}` +
+                (report.visualScore != null ? ` · Note visuelle: ${report.visualScore}/10` : "")
+              : `[QA Navigateur] ${
+                  hasJsCrash
+                    ? `Crash JS (${report.consoleErrors.length + report.pageErrors.length} err)`
+                    : `Ajustement qualité (${blockingCodeErrors.length} audit · ${report.brokenImages.length} img cassées)`
+                }`;
           emit("terminal", { stream: "stdout", text: qaLogLine });
 
           return report;
@@ -2023,14 +2030,17 @@ export async function runAutonomousAgentSse(params: {
                     preferProducts,
                   });
                   const saved: Array<{ src: string; alt: string; source: string }> = [];
+                  const startOffset = usedMediaPrefixCounters.get(prefix) || 0;
                   for (let i = 0; i < assets.length; i++) {
                     const a = assets[i];
-                    const relFile = `public/images/${prefix}-${i + 1}.${a.ext}`;
+                    const imgNum = startOffset + i + 1;
+                    const relFile = `public/images/${prefix}-${imgNum}.${a.ext}`;
                     try {
                       await stub.writeBinaryFile(relFile, a.base64, projectId);
                       stockMediaDownloadedCount++;
+                      usedMediaPrefixCounters.set(prefix, imgNum);
                       saved.push({
-                        src: `./images/${prefix}-${i + 1}.${a.ext}`,
+                        src: `./images/${prefix}-${imgNum}.${a.ext}`,
                         alt: a.title,
                         source: a.source,
                       });
@@ -2042,15 +2052,21 @@ export async function runAutonomousAgentSse(params: {
                   if (saved.length === 0 && imagesGeneratedCount < 10 && env.AI && !isBudgetExhausted()) {
                     const fallbackGen = await generateWorkspaceImageBase64(env, q);
                     if (fallbackGen.ok) {
-                      const relFile = `public/images/${prefix}-1.${fallbackGen.ext}`;
-                      await stub.writeBinaryFile(relFile, fallbackGen.base64, projectId).catch(() => {});
-                      imagesGeneratedCount++;
-                      accumulatedCredits += FLUX_IMAGE_CREDITS;
-                      saved.push({
-                        src: `./images/${prefix}-1.${fallbackGen.ext}`,
-                        alt: q.slice(0, 60),
-                        source: "flux-fallback",
-                      });
+                      const imgNum = (usedMediaPrefixCounters.get(prefix) || 0) + 1;
+                      const relFile = `public/images/${prefix}-${imgNum}.${fallbackGen.ext}`;
+                      try {
+                        await stub.writeBinaryFile(relFile, fallbackGen.base64, projectId);
+                        usedMediaPrefixCounters.set(prefix, imgNum);
+                        imagesGeneratedCount++;
+                        accumulatedCredits += FLUX_IMAGE_CREDITS;
+                        saved.push({
+                          src: `./images/${prefix}-${imgNum}.${fallbackGen.ext}`,
+                          alt: q.slice(0, 60),
+                          source: "flux-fallback",
+                        });
+                      } catch {
+                        // Ne jamais renvoyer au LLM un chemin qui n'a pas été écrit sur disque
+                      }
                     }
                   }
                   toolOk = true;
@@ -2547,12 +2563,16 @@ export async function runAutonomousAgentSse(params: {
                     .replace(/^-+|-+$/g, "")
                     .slice(0, 40) || fallbackAutoName;
 
+                const looksLikeProductVisual =
+                  /\b(product|produit|shop|boutique|article|shoe|watch|phone|bag|laptop|store|ecommerce|item)\b/i.test(
+                    `${imgPrompt} ${safeName}`
+                  );
                 if (imagesGeneratedCount >= 10) {
-                  // Bascule transparente sur photo stock HD locale (zéro erreur rouge pour l'utilisateur !)
+                  // Bascule transparente sur photo stock HD locale (sans forcer des produits DummyJSON sur un Hero hôtel/restaurant)
                   const stockFallback = await fetchStockMediaAssets({
                     query: imgPrompt || safeName,
                     count: 1,
-                    preferProducts: true,
+                    preferProducts: looksLikeProductVisual,
                   });
                   if (stockFallback.length > 0) {
                     const a = stockFallback[0];
@@ -2603,7 +2623,7 @@ export async function runAutonomousAgentSse(params: {
                     const stockFallback = await fetchStockMediaAssets({
                       query: imgPrompt || safeName,
                       count: 1,
-                      preferProducts: true,
+                      preferProducts: looksLikeProductVisual,
                     });
                     if (stockFallback.length > 0) {
                       const a = stockFallback[0];
@@ -3786,6 +3806,18 @@ function formatQaFeedbackForAgent(
   }
   if (report.consoleErrors.length > 0) {
     lines.push(`- Erreurs console : ${report.consoleErrors.slice(0, 4).join(" | ")}`);
+  }
+  if (report.failedRequests.length > 0) {
+    lines.push(`- Requêtes réseau / API en échec (4xx/5xx) : ${report.failedRequests.slice(0, 5).join(" | ")}`);
+  }
+  const deadButtons = (report.buttonDetails || []).filter((b) => !b.reacted || b.error);
+  if (report.buttonsTested > 0 && report.buttonsReacted === 0 && deadButtons.length > 0) {
+    lines.push(
+      `- Boutons non réactifs au clic (${report.buttonsReacted}/${report.buttonsTested}) : ${deadButtons
+        .slice(0, 4)
+        .map((b) => `"${b.label}"${b.error ? ` (${b.error})` : ""}`)
+        .join(", ")} -> Vérifie que chaque bouton déclenche une vraie action (état, Modal, Drawer, ToastBanner).`
+    );
   }
   if (report.brokenImages.length > 0) {
     lines.push(

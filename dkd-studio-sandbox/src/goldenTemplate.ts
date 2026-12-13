@@ -354,6 +354,22 @@ export default {
       href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&family=Syne:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        window.addEventListener("error", function (ev) {
+          var msg = String((ev && (ev.error && ev.error.message || ev.message)) || "");
+          if (!msg || msg.indexOf("ResizeObserver loop") !== -1) return;
+          if (!window.__DKD_RUNTIME_ERROR__) {
+            window.__DKD_RUNTIME_ERROR__ = { message: msg, stack: String((ev && ev.error && ev.error.stack) || "").slice(0, 900) };
+          }
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: "DKD_PREVIEW_CONSOLE", level: "error", text: msg.slice(0, 2000), source: "preboot" }, "*");
+            }
+          } catch (e) {}
+        });
+      })();
+    </script>
   </head>
   <body class="antialiased">
     <div id="root"></div>
@@ -397,6 +413,8 @@ function notifyStudioParentError(message: string, source: string) {
 
 window.addEventListener("error", (ev) => {
   const msg = String(ev.error?.message || ev.message || "Erreur JavaScript");
+  // Ignorer le bruit bénin ResizeObserver loop (fréquent avec Recharts ResponsiveContainer)
+  if (msg.includes("ResizeObserver loop")) return;
   if (!window.__DKD_RUNTIME_ERROR__) {
     window.__DKD_RUNTIME_ERROR__ = {
       message: msg,
@@ -405,6 +423,23 @@ window.addEventListener("error", (ev) => {
   }
   notifyStudioParentError(msg, "vite-runtime");
 });
+
+// Relayer aussi console.error vers PreviewPane (parité avec previewBundler, hors bruit bénin)
+const __dkdOrigConsoleError = console.error.bind(console);
+console.error = (...args: any[]) => {
+  try {
+    const joined = args.map((a) => (a instanceof Error ? a.stack || a.message : typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+    if (
+      joined &&
+      !joined.includes("ResizeObserver loop") &&
+      !joined.includes("Consider adding an error boundary") &&
+      !joined.includes("React will try to recreate this component tree")
+    ) {
+      notifyStudioParentError(joined, "vite-console");
+    }
+  } catch {}
+  __dkdOrigConsoleError(...args);
+};
 
 window.addEventListener("unhandledrejection", (ev) => {
   const reason: any = ev.reason;
@@ -464,8 +499,16 @@ class AppErrorBoundary extends React.Component<
                   type="button"
                   onClick={() => {
                     try {
+                      const rt = window.__DKD_RUNTIME_ERROR__;
+                      const diag = [
+                        "Erreur React: " + errMsg,
+                        rt?.componentStack ? "Composants:\\n" + rt.componentStack.slice(0, 500) : "",
+                        rt?.stack ? "Stack:\\n" + rt.stack.slice(0, 500) : "",
+                      ]
+                        .filter(Boolean)
+                        .join("\\n");
                       window.parent.postMessage(
-                        { type: "DKD_PREVIEW_AUTOFIX", error: "Erreur React: " + errMsg },
+                        { type: "DKD_PREVIEW_AUTOFIX", error: diag },
                         "*"
                       );
                     } catch {}
@@ -711,6 +754,10 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: "sm" | "md" | "lg" | "icon" | "default" | (string & {});
   isLoading?: boolean;
   loading?: boolean;
+  fullWidth?: boolean;
+  asChild?: boolean;
+  leftIcon?: any;
+  rightIcon?: any;
 }
 
 export const Button: React.FC<ButtonProps> = ({
@@ -718,6 +765,10 @@ export const Button: React.FC<ButtonProps> = ({
   size = "md",
   isLoading = false,
   loading = false,
+  fullWidth = false,
+  asChild: _asChild,
+  leftIcon: _leftIcon,
+  rightIcon: _rightIcon,
   disabled,
   className,
   children,
@@ -751,6 +802,7 @@ export const Button: React.FC<ButtonProps> = ({
         "inline-flex items-center justify-center font-semibold transition-all duration-200 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-brand-bg disabled:opacity-50 disabled:pointer-events-none",
         variantClasses[variant] || variantClasses.primary,
         sizes[size] || sizes.md,
+        fullWidth && "w-full",
         className
       )}
       {...props}
@@ -956,9 +1008,20 @@ export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElemen
   label?: string;
   error?: string;
   options?: Array<{ value: string; label: string } | string>;
+  onValueChange?: (value: string) => void;
 }
 
-export const Select: React.FC<SelectProps> = ({ label, error, options = [], className, id, children, ...props }) => {
+export const Select: React.FC<SelectProps> = ({
+  label,
+  error,
+  options = [],
+  onValueChange,
+  onChange,
+  className,
+  id,
+  children,
+  ...props
+}) => {
   const selId = id || (label ? \`sel-\${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}\` : undefined);
   const normalized = Array.isArray(options)
     ? options.map((o) => (typeof o === "string" ? { value: o, label: o } : { value: String(o?.value ?? ""), label: String(o?.label ?? o?.value ?? "") }))
@@ -973,6 +1036,10 @@ export const Select: React.FC<SelectProps> = ({ label, error, options = [], clas
       <select
         id={selId}
         aria-invalid={Boolean(error) || undefined}
+        onChange={(e) => {
+          onChange?.(e);
+          onValueChange?.(e.target.value);
+        }}
         className={cn(
           "w-full h-10 rounded-xl border border-brand-border bg-brand-surface px-3.5 text-sm text-brand-ink transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary/40 focus-visible:border-brand-primary cursor-pointer",
           error && "border-rose-500",
@@ -1006,6 +1073,22 @@ interface TabsCtx {
 
 const TabsContext = createContext<TabsCtx | null>(null);
 
+function findFirstTabValue(node: React.ReactNode): string {
+  let found = "";
+  React.Children.forEach(node, (child) => {
+    if (found || !React.isValidElement(child)) return;
+    const p: any = child.props;
+    if (typeof p?.value === "string" && p.value) {
+      found = p.value;
+      return;
+    }
+    if (p?.children) {
+      found = findFirstTabValue(p.children);
+    }
+  });
+  return found;
+}
+
 export const Tabs: React.FC<{
   value?: string;
   defaultValue?: string;
@@ -1015,7 +1098,7 @@ export const Tabs: React.FC<{
   children?: React.ReactNode;
 }> = ({ value, defaultValue = "", onValueChange, onChange, className, children }) => {
   const groupId = useId();
-  const [internalVal, setInternalVal] = useState(defaultValue);
+  const [internalVal, setInternalVal] = useState(() => defaultValue || findFirstTabValue(children));
   const currentVal = value !== undefined ? value : internalVal;
   const handleChange = (next: string) => {
     setInternalVal(next);
@@ -1129,14 +1212,19 @@ export const Modal: React.FC<ModalProps> = ({
   children,
 }) => {
   const visible = Boolean(open ?? isOpen);
-  const handleClose = () => {
+  const closeRef = React.useRef(() => {
+    onClose?.();
+    onOpenChange?.(false);
+  });
+  closeRef.current = () => {
     onClose?.();
     onOpenChange?.(false);
   };
+  const handleClose = () => closeRef.current();
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
+      if (e.key === "Escape") closeRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1193,6 +1281,7 @@ export const Modal: React.FC<ModalProps> = ({
     "src/components/ui/Drawer.tsx": `import React, { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
+import { cn } from "../../lib/cn";
 
 export interface DrawerProps {
   open?: boolean;
@@ -1202,6 +1291,7 @@ export interface DrawerProps {
   title?: React.ReactNode;
   side?: "right" | "left";
   footer?: React.ReactNode;
+  className?: string;
   children?: React.ReactNode;
 }
 
@@ -1213,17 +1303,23 @@ export const Drawer: React.FC<DrawerProps> = ({
   title,
   side = "right",
   footer,
+  className,
   children,
 }) => {
   const visible = Boolean(open ?? isOpen);
-  const handleClose = () => {
+  const closeRef = React.useRef(() => {
+    onClose?.();
+    onOpenChange?.(false);
+  });
+  closeRef.current = () => {
     onClose?.();
     onOpenChange?.(false);
   };
+  const handleClose = () => closeRef.current();
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
+      if (e.key === "Escape") closeRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1247,9 +1343,11 @@ export const Drawer: React.FC<DrawerProps> = ({
             animate={{ x: 0 }}
             exit={{ x: initialX }}
             transition={{ type: "spring", stiffness: 360, damping: 34 }}
-            className={\`relative z-10 flex flex-col w-full max-w-md h-full bg-brand-surface text-brand-ink border-brand-border shadow-2xl \${
-              side === "right" ? "ml-auto border-l" : "mr-auto border-r"
-            }\`}
+            className={cn(
+              "relative z-10 flex flex-col w-full max-w-md h-full bg-brand-surface text-brand-ink border-brand-border shadow-2xl",
+              side === "right" ? "ml-auto border-l" : "mr-auto border-r",
+              className
+            )}
           >
             <div className="px-5 py-4 border-b border-brand-border flex items-center justify-between gap-3 shrink-0">
               <h3 className="text-base font-display font-bold">{title || ""}</h3>
@@ -1276,14 +1374,14 @@ export const Drawer: React.FC<DrawerProps> = ({
     "src/components/ui/Accordion.tsx": `import React, { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown } from "lucide-react";
-import { cn } from "../../lib/cn";
+import { cn, renderSafeNode } from "../../lib/cn";
 
 export interface AccordionItem {
   id?: string;
-  question?: string;
-  answer?: string;
-  title?: string;
-  content?: string;
+  question?: React.ReactNode;
+  answer?: React.ReactNode;
+  title?: React.ReactNode;
+  content?: React.ReactNode;
 }
 
 export const Accordion: React.FC<{ items?: AccordionItem[]; className?: string; children?: React.ReactNode }> = ({
@@ -1293,8 +1391,8 @@ export const Accordion: React.FC<{ items?: AccordionItem[]; className?: string; 
 }) => {
   const normalized = (Array.isArray(items) ? items : []).map((it, idx) => ({
     id: String(it?.id ?? \`acc-\${idx}\`),
-    question: String(it?.question ?? it?.title ?? ""),
-    answer: String(it?.answer ?? it?.content ?? ""),
+    question: renderSafeNode(it?.question ?? it?.title ?? ""),
+    answer: renderSafeNode(it?.answer ?? it?.content ?? ""),
   }));
   const [openId, setOpenId] = useState<string | null>(normalized[0]?.id ?? null);
 
@@ -1678,6 +1776,7 @@ const SPAN_CLASSES: Record<number, string> = {
 
 export const BentoCard: React.FC<{
   colSpan?: number;
+  rowSpan?: number;
   title?: React.ReactNode;
   description?: React.ReactNode;
   badge?: string;
@@ -1687,14 +1786,27 @@ export const BentoCard: React.FC<{
   onClick?: () => void;
   className?: string;
   children?: React.ReactNode;
-}> = ({ colSpan = 6, title, description, badge, image, icon, cta, onClick, className, children }) => {
+}> = ({ colSpan = 6, rowSpan, title, description, badge, image, icon, cta, onClick, className, children }) => {
   const safeIcon = renderSafeIcon(icon, "w-5 h-5 shrink-0");
   return (
     <article
       onClick={onClick}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
       className={cn(
         "group relative overflow-hidden rounded-2xl border border-brand-border bg-brand-surface flex flex-col justify-between transition-all duration-300 hover:-translate-y-1 hover:border-brand-primary/50 hover:shadow-xl hover:shadow-brand-primary/10",
         SPAN_CLASSES[colSpan] || "md:col-span-6",
+        rowSpan === 2 && "md:row-span-2",
         onClick && "cursor-pointer",
         className
       )}
@@ -1881,11 +1993,17 @@ export const NumberTicker: React.FC<{
   suffix?: string;
   decimals?: number;
   className?: string;
-}> = ({ value = 0, prefix = "", suffix = "", decimals = 0, className }) => {
+}> = ({ value = 0, prefix = "", suffix = "", decimals, className }) => {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref, { once: true, amount: "some" });
   const numericTarget = typeof value === "number" ? value : Number(String(value ?? "0").replace(/[^0-9.-]/g, ""));
   const safeTarget = Number.isFinite(numericTarget) ? numericTarget : 0;
+  const inferredDecimals =
+    typeof decimals === "number"
+      ? decimals
+      : Number.isInteger(safeTarget)
+        ? 0
+        : Math.min(2, (String(safeTarget).split(".")[1] || "").length || 1);
   const [display, setDisplay] = useState(0);
 
   useEffect(() => {
@@ -1904,8 +2022,8 @@ export const NumberTicker: React.FC<{
   }, [inView, safeTarget]);
 
   const formatted = display.toLocaleString("fr-FR", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
+    minimumFractionDigits: inferredDecimals,
+    maximumFractionDigits: inferredDecimals,
   });
 
   return (
