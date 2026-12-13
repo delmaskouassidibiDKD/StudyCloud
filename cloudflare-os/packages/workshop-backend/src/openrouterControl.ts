@@ -27,6 +27,7 @@ export interface OpenRouterGlobalConfig {
   is_power_mode_enabled: number;
   active_power_model_id: string;
   standard_model_id: string;
+  openrouter_api_key?: string;
   reasoning_effort: OpenRouterReasoningEffort;
   max_output_tokens: number;
   max_tool_steps: number;
@@ -50,7 +51,9 @@ export interface OpenRouterGlobalConfig {
 export interface OpenRouterModelConfig {
   model_id: string;
   display_name: string;
+  nickname?: string;
   secret_env_name: string;
+  api_token?: string;
   provider_input_price_per_1m: number;
   provider_output_price_per_1m: number;
   provider_cache_read_per_1m: number;
@@ -202,8 +205,11 @@ export async function ensureOpenRouterTables(db: any): Promise<void> {
       `)
       .run();
 
+    await db.prepare("ALTER TABLE openrouter_global_config ADD COLUMN openrouter_api_key TEXT DEFAULT ''").run().catch(() => {});
     await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0").run().catch(() => {});
     await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0").run().catch(() => {});
+    await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''").run().catch(() => {});
+    await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN api_token TEXT DEFAULT ''").run().catch(() => {});
 
     await db
       .prepare(`
@@ -297,6 +303,7 @@ export async function getOpenRouterGlobalConfig(db: any): Promise<OpenRouterGlob
         String(row.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID).trim(),
         DEFAULT_STANDARD_DELMAS_MODEL_ID
       ),
+      openrouter_api_key: String(row.openrouter_api_key || "").trim(),
       reasoning_effort: validEffort,
       max_output_tokens: Math.max(256, Math.min(32768, Number(row.max_output_tokens || 4096))),
       max_tool_steps: Math.max(1, Math.min(6, Number(row.max_tool_steps || 3))),
@@ -346,7 +353,9 @@ export async function getOpenRouterModelConfig(
     return {
       model_id: String(row.model_id),
       display_name: String(row.display_name || row.model_id),
+      nickname: String(row.nickname || "").trim(),
       secret_env_name: String(row.secret_env_name || DEFAULT_OPENROUTER_SECRET_NAME).trim(),
+      api_token: String(row.api_token || "").trim(),
       provider_input_price_per_1m: Math.max(0, Number(row.provider_input_price_per_1m ?? 3.0)),
       provider_output_price_per_1m: Math.max(0, Number(row.provider_output_price_per_1m ?? 15.0)),
       provider_cache_read_per_1m: Math.max(0, Number(row.provider_cache_read_per_1m ?? 0.15)),
@@ -375,7 +384,8 @@ export async function getOpenRouterModelConfig(
 
 export function resolveOpenRouterApiKey(
   env: Record<string, any>,
-  preferredSecretName?: string
+  preferredSecretName?: string,
+  d1FallbackKeys?: Array<string | undefined>
 ): { apiKey: string; secretNameUsed: string } {
   const candidates = [
     preferredSecretName,
@@ -388,6 +398,14 @@ export function resolveOpenRouterApiKey(
     const val = env?.[name];
     if (typeof val === "string" && val.trim().length >= 12) {
       return { apiKey: val.trim(), secretNameUsed: name };
+    }
+  }
+  if (Array.isArray(d1FallbackKeys)) {
+    for (const k of d1FallbackKeys) {
+      const clean = String(k || "").trim();
+      if (clean.length >= 12) {
+        return { apiKey: clean, secretNameUsed: "D1_OPENROUTER_KEY" };
+      }
     }
   }
   return { apiKey: "", secretNameUsed: preferredSecretName || DEFAULT_OPENROUTER_SECRET_NAME };
@@ -490,7 +508,10 @@ export async function checkOpenRouterGuardrails(params: {
     };
   }
 
-  const { apiKey } = resolveOpenRouterApiKey(env, modelCfg.secret_env_name);
+  const { apiKey } = resolveOpenRouterApiKey(env, modelCfg.secret_env_name, [
+    modelCfg.api_token,
+    globalCfg.openrouter_api_key,
+  ]);
   if (!apiKey) {
     return {
       allowed: false,

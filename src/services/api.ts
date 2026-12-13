@@ -3168,6 +3168,15 @@ export const StudyCloudAPI = {
     }
   },
 
+  async getAppAiConfig(appId: string) {
+    try {
+      const res = await fetch(`https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/app-ai-config?app=${encodeURIComponent(appId)}&_t=${Date.now()}`);
+      return await res.json();
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Erreur réseau', models: [] };
+    }
+  },
+
   // --------------------------------------------------------------------------
   // Conversations et Historique de Chat (Style Gemini - Worker IA Dédié)
   // --------------------------------------------------------------------------

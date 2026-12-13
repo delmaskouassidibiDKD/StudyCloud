@@ -121,6 +121,12 @@ export interface LlmTurnResult {
 }
 
 let cachedDashboard: { fetchedAt: number; data: any } | null = null;
+let cachedD1Catalog: { fetchedAt: number; data: { models: StudioModelConfig[]; maintenance: boolean; hasExplicitAssignments: boolean } } | null = null;
+
+export function clearStudioCatalogCache(): void {
+  cachedDashboard = null;
+  cachedD1Catalog = null;
+}
 
 export async function fetchDashboardConfig(): Promise<any | null> {
   if (cachedDashboard && Date.now() - cachedDashboard.fetchedAt < 45_000) {
@@ -144,14 +150,22 @@ export async function fetchDashboardConfig(): Promise<any | null> {
 
 function normalizeProvider(raw: string, modelId: string, apiUrl: string): StudioModelConfig["provider"] {
   const p = String(raw || "").toLowerCase().trim();
-  if (p === "openrouter" || apiUrl.includes("openrouter.ai")) return "openrouter";
-  if (p === "anthropic" || apiUrl.includes("anthropic.com") || modelId.startsWith("claude-")) return "anthropic";
-  if (p === "deepseek" || apiUrl.includes("deepseek.com")) return "deepseek";
-  if (p === "google" || p === "gemini" || apiUrl.includes("generativelanguage.googleapis.com")) return "google";
-  if (p === "openai" || apiUrl.includes("api.openai.com")) return "openai";
-  if (p === "custom" || (apiUrl && !apiUrl.includes("api.cloudflare.com"))) return "custom";
-  if (modelId.startsWith("@cf/") || modelId.startsWith("@hf/")) return "cloudflare";
-  if (modelId.includes("/")) return "openrouter";
+  const mid = String(modelId || "").toLowerCase().trim();
+  const u = String(apiUrl || "").toLowerCase().trim();
+  if (p === "openrouter" || u.includes("openrouter.ai")) return "openrouter";
+  if (p === "anthropic" || u.includes("anthropic.com") || mid.startsWith("claude-")) return "anthropic";
+  if (p === "deepseek" || u.includes("deepseek.com") || mid.startsWith("deepseek-")) return "deepseek";
+  if (p === "google" || p === "gemini" || u.includes("generativelanguage.googleapis.com") || (mid.startsWith("gemini-") && !mid.includes("/"))) return "google";
+  if (p === "openai" || u.includes("api.openai.com") || /^(gpt-|o1-|o3-|o4-)/.test(mid)) return "openai";
+  if (p === "groq" || u.includes("api.groq.com")) return "groq";
+  if (p === "mistral" || u.includes("api.mistral.ai") || mid.startsWith("codestral") || mid.startsWith("mistral-")) return "mistral";
+  if (p === "xai" || u.includes("api.x.ai") || mid.startsWith("grok-")) return "xai";
+  if (p === "together" || u.includes("api.together.xyz")) return "together";
+  if (mid.startsWith("@cf/") || mid.startsWith("@hf/")) return "cloudflare";
+  if (p === "cloudflare") return "cloudflare";
+  if (!u && mid.includes("/")) return "openrouter";
+  if (p === "custom" || (u && !u.includes("api.cloudflare.com"))) return "custom";
+  if (mid.includes("/")) return "openrouter";
   return "cloudflare";
 }
 
@@ -167,6 +181,14 @@ function resolveDefaultApiUrl(provider: StudioModelConfig["provider"], accountId
       return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
     case "anthropic":
       return "https://api.anthropic.com/v1/messages";
+    case "groq":
+      return "https://api.groq.com/openai/v1/chat/completions";
+    case "mistral":
+      return "https://api.mistral.ai/v1/chat/completions";
+    case "xai":
+      return "https://api.x.ai/v1/chat/completions";
+    case "together":
+      return "https://api.together.xyz/v1/chat/completions";
     case "cloudflare":
     default:
       return `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
@@ -207,36 +229,239 @@ function resolveProviderToken(
   provider: StudioModelConfig["provider"],
   explicitToken: string,
   env: Env,
-  remoteConfig: any
+  globalD1Config: any,
+  openRouterGlobalConfig?: any,
+  secretEnvName?: string
 ): string {
-  // Priorité stricte aux Worker Secrets (jamais écrasés par un endpoint public)
+  const cleanExplicit = String(explicitToken || "").trim();
+  const dynamicEnvSecret = secretEnvName ? String((env as any)?.[secretEnvName] || "").trim() : "";
+
   if (provider === "openrouter") {
-    return String(env.OPENROUTER_API_KEY || explicitToken || remoteConfig?.openrouter_api_key || "").trim();
+    return String(
+      cleanExplicit ||
+        openRouterGlobalConfig?.openrouter_api_key ||
+        dynamicEnvSecret ||
+        env.OPENROUTER_API_KEY ||
+        globalD1Config?.openrouter_api_key ||
+        ""
+    ).trim();
   }
   if (provider === "openai") {
-    return String(env.OPENAI_API_KEY || explicitToken || remoteConfig?.openai_api_key || "").trim();
+    return String(cleanExplicit || globalD1Config?.openai_api_key || env.OPENAI_API_KEY || "").trim();
   }
   if (provider === "deepseek") {
-    return String(env.DEEPSEEK_API_KEY || explicitToken || remoteConfig?.deepseek_api_key || "").trim();
+    return String(cleanExplicit || globalD1Config?.deepseek_api_key || env.DEEPSEEK_API_KEY || "").trim();
   }
   if (provider === "google") {
-    return String(env.GEMINI_API_KEY || explicitToken || remoteConfig?.gemini_api_key || "").trim();
+    return String(cleanExplicit || globalD1Config?.gemini_api_key || env.GEMINI_API_KEY || "").trim();
   }
   if (provider === "anthropic") {
-    return String(env.ANTHROPIC_API_KEY || explicitToken || remoteConfig?.anthropic_api_key || "").trim();
+    return String(cleanExplicit || globalD1Config?.anthropic_api_key || env.ANTHROPIC_API_KEY || "").trim();
   }
-  return String(env.CF_AI_TOKEN || explicitToken || remoteConfig?.cf_ai_token || "").trim();
+  if (provider === "cloudflare") {
+    return String(cleanExplicit || globalD1Config?.cf_ai_token || env.CF_AI_TOKEN || "").trim();
+  }
+  return String(cleanExplicit || dynamicEnvSecret || "").trim();
+}
+
+function detectSupportsVision(modelId: string, explicitFlag?: any): boolean {
+  if (explicitFlag !== undefined && explicitFlag !== null) return Number(explicitFlag) === 1;
+  const mid = String(modelId || "").toLowerCase();
+  return (
+    mid.includes("gemma-4") ||
+    mid.includes("scout") ||
+    mid.includes("gemini") ||
+    mid.includes("claude") ||
+    mid.includes("gpt-4") ||
+    mid.includes("gpt-5") ||
+    mid.includes("vision")
+  );
+}
+
+function formatProviderBadge(provider: StudioModelConfig["provider"]): string {
+  switch (provider) {
+    case "cloudflare": return "Workers AI";
+    case "openrouter": return "OpenRouter";
+    case "anthropic": return "Claude";
+    case "openai": return "OpenAI";
+    case "google": return "Gemini";
+    case "deepseek": return "DeepSeek";
+    case "groq": return "Groq";
+    case "mistral": return "Mistral";
+    case "xai": return "xAI";
+    case "together": return "Together";
+    default: return "API Externe";
+  }
 }
 
 /**
- * Construit le catalogue unifié des moteurs IA actifs (Cloudflare Workers AI + Modèles externes
- * configurés dans le Tableau de bord StudyCloud ou via secrets Worker).
+ * Lit directement la base D1 partagée `d1-studycloud` (zéro appel HTTP same-account / zéro 1042) :
+ * - `robot_rouge_models` + `robot_rouge_global_config` (Cloudflare + clés externes)
+ * - `openrouter_models_config` + `openrouter_global_config` (modèles OpenRouter + clé directe D1)
+ * - `ai_app_model_assignments` pour `app_id = 'dkd-studio'` (affectations, surnoms et tarifs dédiés)
+ */
+async function loadStudioCatalogFromD1(env: Env): Promise<{
+  models: StudioModelConfig[];
+  maintenance: boolean;
+  hasExplicitAssignments: boolean;
+} | null> {
+  if (!env?.DB || typeof env.DB.prepare !== "function") return null;
+  if (cachedD1Catalog && Date.now() - cachedD1Catalog.fetchedAt < 15_000) {
+    return cachedD1Catalog.data;
+  }
+
+  try {
+    const [rrCfg, rrModelsRes, orCfg, orModelsRes, assignRes] = await Promise.all([
+      env.DB.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first<any>().catch(() => null),
+      env.DB.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all<any>().catch(() => ({ results: [] })),
+      env.DB.prepare("SELECT * FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first<any>().catch(() => null),
+      env.DB.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all<any>().catch(() => ({ results: [] })),
+      env.DB.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = 'dkd-studio' ORDER BY is_default DESC, sort_order ASC").all<any>().catch(() => ({ results: [] })),
+    ]);
+
+    const rrRows = Array.isArray(rrModelsRes?.results) ? rrModelsRes.results : [];
+    const orRows = Array.isArray(orModelsRes?.results) ? orModelsRes.results : [];
+    const assignRows = Array.isArray(assignRes?.results) ? assignRes.results : [];
+    const defaultAccountId = String(rrCfg?.cf_account_id || env.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
+
+    if (rrRows.length === 0 && orRows.length === 0 && !rrCfg && !orCfg) {
+      return null;
+    }
+
+    const pool = new Map<string, StudioModelConfig & { _active: boolean }>();
+
+    for (const m of rrRows) {
+      const modelId = String(m.model_id || m.id || "").trim();
+      if (!modelId) continue;
+      const rawUrl = String(m.api_url || "").trim();
+      const provider = normalizeProvider(m.provider, modelId, rawUrl);
+      const token = resolveProviderToken(provider, String(m.api_token || "").trim(), env, rrCfg, orCfg);
+      if (provider !== "cloudflare" && !token) continue;
+      const validatedUrl = rawUrl ? validateTrustedLlmApiUrl(rawUrl) : "";
+      if (rawUrl && !validatedUrl) continue;
+      const acct = String(m.account_id || defaultAccountId).trim();
+      const nick = String(m.nickname || "").trim();
+      const baseName = String(m.name || modelId).trim();
+      const resolvedName = nick || baseName;
+
+      const entry: StudioModelConfig & { _active: boolean } = {
+        id: String(m.id || modelId),
+        modelId,
+        name: resolvedName,
+        nickname: nick || undefined,
+        provider,
+        source: "robot_rouge",
+        apiUrl: validatedUrl || resolveDefaultApiUrl(provider, acct),
+        apiToken: token,
+        accountId: acct,
+        contextWindow: Number(m.context_window || 131072),
+        outputLimit: Math.max(4096, Number(m.output_limit || 16384)),
+        tokensPerCredit: Math.max(50, Number(m.tokens_per_credit || 1000)),
+        isDefault: Number(m.is_default || 0) === 1,
+        badge: formatProviderBadge(provider),
+        supportsVision: detectSupportsVision(modelId),
+        supportsTools: true,
+        _active: Number(m.is_active ?? 1) === 1,
+      };
+      pool.set(`robot_rouge:${entry.id}`, entry);
+      pool.set(`robot_rouge:${entry.modelId}`, entry);
+    }
+
+    for (const m of orRows) {
+      const modelId = String(m.model_id || "").trim();
+      if (!modelId) continue;
+      const token = resolveProviderToken(
+        "openrouter",
+        String(m.api_token || "").trim(),
+        env,
+        rrCfg,
+        orCfg,
+        String(m.secret_env_name || "").trim()
+      );
+      if (!token) continue;
+      const nick = String(m.nickname || "").trim();
+      const baseName = String(m.display_name || modelId).trim();
+      const resolvedName = nick || baseName;
+
+      const entry: StudioModelConfig & { _active: boolean } = {
+        id: modelId,
+        modelId,
+        name: resolvedName,
+        nickname: nick || undefined,
+        provider: "openrouter",
+        source: "openrouter",
+        apiUrl: "https://openrouter.ai/api/v1/chat/completions",
+        apiToken: token,
+        accountId: "",
+        contextWindow: 200000,
+        outputLimit: 16384,
+        tokensPerCredit: Math.max(50, Number(m.tokens_per_credit || 500)),
+        isDefault: orCfg?.active_power_model_id === modelId,
+        badge: "OpenRouter",
+        supportsVision: detectSupportsVision(modelId, m.supports_vision),
+        supportsTools: Number(m.supports_tools ?? 1) === 1,
+        _active: Number(m.is_enabled ?? 1) === 1,
+      };
+      pool.set(`openrouter:${modelId}`, entry);
+    }
+
+    const models: StudioModelConfig[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (cfg: StudioModelConfig) => {
+      if (!cfg.id || seen.has(cfg.id)) return;
+      seen.add(cfg.id);
+      models.push(cfg);
+    };
+
+    const hasExplicitAssignments = assignRows.length > 0;
+    if (hasExplicitAssignments) {
+      for (const a of assignRows) {
+        if (Number(a.is_enabled) !== 1) continue;
+        const source = a.source === "openrouter" ? "openrouter" : "robot_rouge";
+        const found = pool.get(`${source}:${String(a.model_id || "").trim()}`);
+        if (!found || !found._active) continue;
+        const customNick = String(a.custom_nickname || "").trim();
+        const customTpc = Number(a.custom_tokens_per_credit || 0);
+        const { _active, ...cleanFound } = found;
+        pushUnique({
+          ...cleanFound,
+          name: customNick || cleanFound.nickname || cleanFound.name,
+          nickname: customNick || cleanFound.nickname,
+          tokensPerCredit: customTpc > 0 ? Math.max(50, customTpc) : cleanFound.tokensPerCredit,
+          isDefault: Number(a.is_default || 0) === 1,
+        });
+      }
+    } else {
+      // Aucune affectation manuelle pour dkd-studio : exposer tous les modèles actifs configurés (externes + Workers AI)
+      for (const entry of pool.values()) {
+        if (!entry._active) continue;
+        const { _active, ...cleanEntry } = entry;
+        pushUnique(cleanEntry);
+      }
+    }
+
+    const result = {
+      models,
+      maintenance: Boolean(rrCfg?.is_maintenance === 1 || rrCfg?.is_maintenance === true),
+      hasExplicitAssignments,
+    };
+    cachedD1Catalog = { fetchedAt: Date.now(), data: result };
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Construit le catalogue unifié des moteurs IA actifs (lecture directe D1 `d1-studycloud`,
+ * affectations `Applications IA -> dkd-studio`, surnoms admin, clés externes + Workers AI).
  */
 export async function resolveStudioCatalog(env: Env): Promise<{
   models: StudioModelConfig[];
   maintenance: boolean;
 }> {
-  const remote = await fetchDashboardConfig();
+  const d1Data = await loadStudioCatalogFromD1(env);
+  const remote = d1Data ? null : await fetchDashboardConfig();
   const remoteCfg = remote?.config || {};
   const defaultAccountId = String(remoteCfg.cf_account_id || env.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
 
@@ -249,8 +474,11 @@ export async function resolveStudioCatalog(env: Env): Promise<{
     models.push(cfg);
   };
 
-  // 1. Modèles configurés dans le Tableau de bord (Cloudflare Workers AI + OpenRouter/OpenAI/DeepSeek/Anthropic/Gemini)
-  if (Array.isArray(remote?.models)) {
+  // 1A. Catalogue prioritaire depuis D1 (partagé directement avec worker-tableaux-de-bord)
+  if (d1Data) {
+    for (const m of d1Data.models) pushUnique(m);
+  } else if (Array.isArray(remote?.models)) {
+    // 1B. Repli HTTP legacy uniquement si env.DB absent
     for (const m of remote.models) {
       if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
       const modelId = String(m.model_id || m.id || "").trim();
@@ -258,47 +486,44 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       const rawUrl = String(m.api_url || "").trim();
       const provider = normalizeProvider(m.provider, modelId, rawUrl);
       const token = resolveProviderToken(provider, String(m.api_token || "").trim(), env, remoteCfg);
-
-      // Ignorer un modèle externe uniquement si aucune clé n'est configurée
       if (provider !== "cloudflare" && !token) continue;
-
       const acct = String(m.account_id || defaultAccountId).trim();
       const validatedRemoteUrl = rawUrl ? validateTrustedLlmApiUrl(rawUrl) : "";
       if (rawUrl && !validatedRemoteUrl) continue;
       const apiUrl = validatedRemoteUrl || resolveDefaultApiUrl(provider, acct);
-      const isVision =
-        modelId.includes("gemma-4") ||
-        modelId.includes("scout") ||
-        modelId.includes("gemini") ||
-        modelId.includes("claude") ||
-        modelId.includes("gpt-4") ||
-        modelId.includes("gpt-5");
+      const nick = String(m.nickname || "").trim();
 
       pushUnique({
         id: String(m.id || modelId),
         modelId,
-        name: String(m.name || modelId),
+        name: nick || String(m.name || modelId),
+        nickname: nick || undefined,
         provider,
         apiUrl,
         apiToken: token,
         accountId: acct,
         contextWindow: Number(m.context_window || 131072),
         outputLimit: Math.max(4096, Number(m.output_limit || 16384)),
-        tokensPerCredit: Math.max(100, Number(m.tokens_per_credit || 1000)),
-        badge: provider === "cloudflare" ? "Workers AI" : provider.toUpperCase(),
-        supportsVision: isVision,
+        tokensPerCredit: Math.max(50, Number(m.tokens_per_credit || 1000)),
+        badge: formatProviderBadge(provider),
+        supportsVision: detectSupportsVision(modelId),
         supportsTools: true,
       });
     }
   }
 
-  // 2. Modèles Frontier additionnels si des clés secrètes Worker sont présentes
-  if (env.OPENROUTER_API_KEY) {
+  // Si l'admin a explicitement configuré les IA de `dkd-studio` dans Applications IA ET qu'au moins 1 IA est active,
+  // respecter strictement sa sélection (sans réinjecter de modèles non souhaités) !
+  const respectExplicitSelection = Boolean(d1Data?.hasExplicitAssignments && models.length > 0);
+
+  // 2. Modèles Frontier additionnels si des clés secrètes Worker sont présentes (mode auto)
+  if (!respectExplicitSelection && env.OPENROUTER_API_KEY) {
     pushUnique({
       id: "anthropic/claude-sonnet-4",
       modelId: "anthropic/claude-sonnet-4",
       name: "Claude Sonnet 4 (OpenRouter Code)",
       provider: "openrouter",
+      source: "env",
       apiUrl: "https://openrouter.ai/api/v1/chat/completions",
       apiToken: env.OPENROUTER_API_KEY.trim(),
       accountId: "",
@@ -315,6 +540,7 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       modelId: "deepseek/deepseek-chat-v3-0324",
       name: "DeepSeek V3 Code (OpenRouter)",
       provider: "openrouter",
+      source: "env",
       apiUrl: "https://openrouter.ai/api/v1/chat/completions",
       apiToken: env.OPENROUTER_API_KEY.trim(),
       accountId: "",
@@ -327,12 +553,13 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       supportsTools: true,
     });
   }
-  if (env.DEEPSEEK_API_KEY) {
+  if (!respectExplicitSelection && env.DEEPSEEK_API_KEY) {
     pushUnique({
       id: "deepseek-chat",
       modelId: "deepseek-chat",
       name: "DeepSeek V3 (API Directe)",
       provider: "deepseek",
+      source: "env",
       apiUrl: "https://api.deepseek.com/v1/chat/completions",
       apiToken: env.DEEPSEEK_API_KEY.trim(),
       accountId: "",
@@ -344,12 +571,13 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       supportsTools: true,
     });
   }
-  if (env.GEMINI_API_KEY) {
+  if (!respectExplicitSelection && env.GEMINI_API_KEY) {
     pushUnique({
       id: "gemini-2.5-pro",
       modelId: "gemini-2.5-pro",
       name: "Gemini 2.5 Pro (Code & Vision)",
       provider: "google",
+      source: "env",
       apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       apiToken: env.GEMINI_API_KEY.trim(),
       accountId: "",
@@ -361,12 +589,13 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       supportsTools: true,
     });
   }
-  if (env.ANTHROPIC_API_KEY) {
+  if (!respectExplicitSelection && env.ANTHROPIC_API_KEY) {
     pushUnique({
       id: "claude-sonnet-4-20250514",
       modelId: "claude-sonnet-4-20250514",
       name: "Claude Sonnet 4 (Anthropic)",
       provider: "anthropic",
+      source: "env",
       apiUrl: "https://api.anthropic.com/v1/messages",
       apiToken: env.ANTHROPIC_API_KEY.trim(),
       accountId: "",
@@ -379,63 +608,67 @@ export async function resolveStudioCatalog(env: Env): Promise<{
     });
   }
 
-  // 3. Garantir toujours les meilleurs modèles Workers AI actifs (Option B)
-  const cfToken = resolveProviderToken("cloudflare", "", env, remoteCfg);
-  const cfDefaults: StudioModelConfig[] = [
-    {
-      id: WORKERS_AI_MODELS.REASONING_CODE,
-      modelId: WORKERS_AI_MODELS.REASONING_CODE,
-      name: "GPT-OSS 120B (Code & Architecture)",
-      provider: "cloudflare",
-      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
-      apiToken: cfToken,
-      accountId: defaultAccountId,
-      contextWindow: 131072,
-      outputLimit: 16384,
-      tokensPerCredit: 1000,
-      badge: "Workers AI",
-      description: "Puissant pour l'architecture React/TypeScript, Tailwind et Python.",
-      supportsVision: false,
-      supportsTools: true,
-    },
-    {
-      id: WORKERS_AI_MODELS.TUTOR_VISION,
-      modelId: WORKERS_AI_MODELS.TUTOR_VISION,
-      name: "Gemma 4 26B (Vision & Design UI)",
-      provider: "cloudflare",
-      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
-      apiToken: cfToken,
-      accountId: defaultAccountId,
-      contextWindow: 262144,
-      outputLimit: 12288,
-      tokensPerCredit: 1500,
-      badge: "Vision",
-      description: "Idéal avec maquette/image ou grand contexte.",
-      supportsVision: true,
-      supportsTools: true,
-    },
-    {
-      id: WORKERS_AI_MODELS.STRUCTURED_FAST,
-      modelId: WORKERS_AI_MODELS.STRUCTURED_FAST,
-      name: "GLM 4.7 Flash (Rapide & Éco)",
-      provider: "cloudflare",
-      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
-      apiToken: cfToken,
-      accountId: defaultAccountId,
-      contextWindow: 131072,
-      outputLimit: 8192,
-      tokensPerCredit: 1500,
-      badge: "Éco",
-      description: "Éditions rapides et économiques en crédits.",
-      supportsVision: false,
-      supportsTools: true,
-    },
-  ];
-  for (const d of cfDefaults) pushUnique(d);
+  // 3. Garantir toujours les modèles Workers AI actifs (si mode auto ou catalogue vide)
+  if (!respectExplicitSelection || models.length === 0) {
+    const cfToken = resolveProviderToken("cloudflare", "", env, remoteCfg);
+    const cfDefaults: StudioModelConfig[] = [
+      {
+        id: WORKERS_AI_MODELS.REASONING_CODE,
+        modelId: WORKERS_AI_MODELS.REASONING_CODE,
+        name: "GPT-OSS 120B (Code & Architecture)",
+        provider: "cloudflare",
+        apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+        apiToken: cfToken,
+        accountId: defaultAccountId,
+        contextWindow: 131072,
+        outputLimit: 16384,
+        tokensPerCredit: 1000,
+        badge: "Workers AI",
+        description: "Puissant pour l'architecture React/TypeScript, Tailwind et Python.",
+        supportsVision: false,
+        supportsTools: true,
+      },
+      {
+        id: WORKERS_AI_MODELS.TUTOR_VISION,
+        modelId: WORKERS_AI_MODELS.TUTOR_VISION,
+        name: "Gemma 4 26B (Vision & Design UI)",
+        provider: "cloudflare",
+        apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+        apiToken: cfToken,
+        accountId: defaultAccountId,
+        contextWindow: 262144,
+        outputLimit: 12288,
+        tokensPerCredit: 1500,
+        badge: "Vision",
+        description: "Idéal avec maquette/image ou grand contexte.",
+        supportsVision: true,
+        supportsTools: true,
+      },
+      {
+        id: WORKERS_AI_MODELS.STRUCTURED_FAST,
+        modelId: WORKERS_AI_MODELS.STRUCTURED_FAST,
+        name: "GLM 4.7 Flash (Rapide & Éco)",
+        provider: "cloudflare",
+        apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+        apiToken: cfToken,
+        accountId: defaultAccountId,
+        contextWindow: 131072,
+        outputLimit: 8192,
+        tokensPerCredit: 1500,
+        badge: "Éco",
+        description: "Éditions rapides et économiques en crédits.",
+        supportsVision: false,
+        supportsTools: true,
+      },
+    ];
+    for (const d of cfDefaults) pushUnique(d);
+  }
 
   return {
     models,
-    maintenance: Boolean(remoteCfg.is_maintenance === 1 || remoteCfg.is_maintenance === true),
+    maintenance: d1Data
+      ? d1Data.maintenance
+      : Boolean(remoteCfg.is_maintenance === 1 || remoteCfg.is_maintenance === true),
   };
 }
 
@@ -463,6 +696,7 @@ export function selectCandidateModels(params: {
     }
   }
 
+  const defaultExplicit = catalog.find((m) => m.isDefault);
   const externals = catalog.filter((m) => m.provider !== "cloudflare");
   const cfCode = catalog.find((m) => m.modelId === WORKERS_AI_MODELS.REASONING_CODE);
   const cfVision = catalog.find((m) => m.modelId === WORKERS_AI_MODELS.TUTOR_VISION);
@@ -470,23 +704,28 @@ export function selectCandidateModels(params: {
 
   const ordered: StudioModelConfig[] = [];
   if (hasImage) {
+    if (defaultExplicit?.supportsVision) ordered.push(defaultExplicit);
     ordered.push(...externals.filter((m) => m.supportsVision));
     if (cfVision) ordered.push(cfVision);
     if (cfCode) ordered.push(cfCode);
   } else if (mode === "lite" || taskRole === "fast_fix") {
     // Retouches rapides / corrections ciblées : rapide & économique en crédits
     if (cfFast) ordered.push(cfFast);
+    if (defaultExplicit) ordered.push(defaultExplicit);
     if (cfCode) ordered.push(cfCode);
     ordered.push(...externals);
     if (cfVision) ordered.push(cfVision);
   } else {
     // Mode Agent Complet (architect / coding) :
-    // 1. Modèles Frontier externes configurés (Claude Sonnet 4 / Gemini 2.5 Pro / DeepSeek V3)
-    // 2. Sur Workers AI : GPT-OSS 120B (architecture & TypeScript complexe) -> Gemma 4 26B (256K & UI) -> GLM 4.7 Flash
+    // 1. Modèle désigné par défaut par l'admin dans Applications IA -> DKD Studio (s'il existe)
+    // 2. Modèles Frontier externes configurés (Claude / GPT / Gemini / DeepSeek / OpenRouter)
+    // 3. Sur Workers AI : GPT-OSS 120B -> Gemma 4 26B -> GLM 4.7 Flash
+    if (defaultExplicit) ordered.push(defaultExplicit);
     ordered.push(...externals);
     if (cfCode) ordered.push(cfCode);
     if (cfVision) ordered.push(cfVision);
     if (cfFast) ordered.push(cfFast);
+    ordered.push(...catalog);
   }
 
   const seen = new Set<string>();

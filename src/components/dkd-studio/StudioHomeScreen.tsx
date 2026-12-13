@@ -514,7 +514,7 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                     </button>
 
                     {modelMenuOpen && (
-                      <div className="absolute left-0 bottom-full mb-1.5 w-64 rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1.5 space-y-0.5">
+                      <div className="absolute left-0 bottom-full mb-1.5 w-72 max-h-72 overflow-y-auto rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1.5 space-y-0.5">
                         {models.map((m) => (
                           <button
                             key={m.id}
@@ -529,7 +529,10 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                                 : 'text-neutral-300 hover:bg-neutral-800/60'
                             }`}
                           >
-                            <span className="truncate">{m.name}</span>
+                            <div className="min-w-0">
+                              <div className="truncate">{m.name}</div>
+                              {m.badge && <div className="text-[10px] text-neutral-500">{m.badge}</div>}
+                            </div>
                             {m.id === selectedModel && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                           </button>
                         ))}

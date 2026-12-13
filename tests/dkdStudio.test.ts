@@ -3020,6 +3020,212 @@ test('Lot 6B — Browser QA & Vision, Magic Bytes Images, Crew Honnête, Templat
   assert.ok(browserQaSrc.includes('data-dkd-qa-id'), 'browserQa doit tagger les boutons avec un identifiant stable');
 });
 
+test('Hub Applications IA & Clés API Externes — D1 direct dans DKD Studio, surnoms, OpenRouter et intégrité Dashboard', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const { resolveStudioCatalog, clearStudioCatalogCache, selectCandidateModels } = await import(
+    '../dkd-studio-sandbox/src/llmProvider'
+  );
+
+  // 1. Mock D1 avec clés externes (Anthropic, OpenAI, Gemini, OpenRouter) + surnoms + affectations dkd-studio
+  const makeMockDb = (assignments: any[]) => ({
+    prepare(sql: string) {
+      const q = sql.toLowerCase();
+      return {
+        bind() { return this; },
+        async first() {
+          if (q.includes('from robot_rouge_global_config')) {
+            return { is_maintenance: 0, openai_api_key: 'sk-global-openai-123456', gemini_api_key: 'AIzaGlobalGemini123456' };
+          }
+          if (q.includes('from openrouter_global_config')) {
+            return { openrouter_api_key: 'sk-or-v1-global-openrouter-123456', active_power_model_id: 'anthropic/claude-sonnet-4' };
+          }
+          return null;
+        },
+        async all() {
+          if (q.includes('from robot_rouge_models')) {
+            return {
+              results: [
+                {
+                  id: 'claude-sonnet-4-20250514',
+                  model_id: 'claude-sonnet-4-20250514',
+                  provider: 'anthropic',
+                  name: 'Claude Sonnet 4',
+                  nickname: 'Delmas Claude Pro',
+                  api_token: 'sk-ant-api03-secret-test-999999',
+                  is_active: 1,
+                  is_default: 0,
+                  tokens_per_credit: 400,
+                },
+                {
+                  id: 'gemini-2.5-pro',
+                  model_id: 'gemini-2.5-pro',
+                  provider: 'google',
+                  name: 'Gemini 2.5 Pro',
+                  nickname: 'Delmas Gemini',
+                  api_token: '',
+                  is_active: 1,
+                  is_default: 0,
+                  tokens_per_credit: 600,
+                },
+                {
+                  id: 'meta/muse-ember-1.1:free',
+                  model_id: 'meta/muse-ember-1.1:free',
+                  provider: 'custom',
+                  name: 'Muse Ember',
+                  nickname: 'DKD',
+                  api_token: 'sk-or-v1-model-test-123456',
+                  api_url: '',
+                  is_active: 1,
+                  is_default: 0,
+                  tokens_per_credit: 1000,
+                },
+                {
+                  id: '@cf/google/gemma-4-26b-a4b-it',
+                  model_id: '@cf/google/gemma-4-26b-a4b-it',
+                  provider: 'cloudflare',
+                  name: 'Gemma 4 26B',
+                  nickname: 'Agent Delmas',
+                  api_token: '',
+                  is_active: 1,
+                  is_default: 1,
+                  tokens_per_credit: 1500,
+                },
+              ],
+            };
+          }
+          if (q.includes('from openrouter_models_config')) {
+            return {
+              results: [
+                {
+                  model_id: 'anthropic/claude-sonnet-4',
+                  display_name: 'Claude Sonnet 4 OR',
+                  nickname: 'Delmas OpenRouter',
+                  api_token: '',
+                  is_enabled: 1,
+                  tokens_per_credit: 450,
+                  supports_vision: 1,
+                  supports_tools: 1,
+                },
+              ],
+            };
+          }
+          if (q.includes('from ai_app_model_assignments')) {
+            return { results: assignments };
+          }
+          return { results: [] };
+        },
+      };
+    },
+  });
+
+  // 1A. Mode Auto (aucune affectation explicite) : toutes les clés externes + OpenRouter + surnoms apparaissent !
+  clearStudioCatalogCache();
+  const autoRes = await resolveStudioCatalog({ DB: makeMockDb([]) } as any);
+  const autoIds = autoRes.models.map((m) => m.id);
+  assert.ok(autoIds.includes('claude-sonnet-4-20250514'), 'Claude externe doit apparaître dans DKD Studio');
+  assert.ok(autoIds.includes('gemini-2.5-pro'), 'Gemini (clé globale D1) doit apparaître dans DKD Studio');
+  assert.ok(autoIds.includes('anthropic/claude-sonnet-4'), 'OpenRouter (clé globale D1) doit apparaître dans DKD Studio');
+  assert.equal(
+    autoRes.models.find((m) => m.id === 'claude-sonnet-4-20250514')?.name,
+    'Delmas Claude Pro',
+    'Le surnom admin doit être affiché côté DKD Studio'
+  );
+  assert.equal(
+    autoRes.models.find((m) => m.id === 'anthropic/claude-sonnet-4')?.name,
+    'Delmas OpenRouter',
+    'Le surnom OpenRouter doit être affiché côté DKD Studio'
+  );
+  const museModel = autoRes.models.find((m) => m.id === 'meta/muse-ember-1.1:free');
+  assert.equal(museModel?.provider, 'openrouter', 'Un modèle slash/OpenRouter enregistré en custom sans api_url doit router vers OpenRouter');
+  assert.equal(museModel?.apiUrl, 'https://openrouter.ai/api/v1/chat/completions');
+
+  // 1B. Mode Affectation explicite (Applications IA -> dkd-studio) : surcharge surnom, tarif, défaut et filtrage strict !
+  clearStudioCatalogCache();
+  const explicitRes = await resolveStudioCatalog({
+    DB: makeMockDb([
+      {
+        app_id: 'dkd-studio',
+        source: 'openrouter',
+        model_id: 'anthropic/claude-sonnet-4',
+        is_enabled: 1,
+        is_default: 1,
+        custom_nickname: 'Studio Ultra',
+        custom_tokens_per_credit: 350,
+        sort_order: 0,
+      },
+      {
+        app_id: 'dkd-studio',
+        source: 'robot_rouge',
+        model_id: 'claude-sonnet-4-20250514',
+        is_enabled: 0,
+        is_default: 0,
+        custom_nickname: '',
+        custom_tokens_per_credit: 0,
+        sort_order: 1,
+      },
+    ]),
+  } as any);
+  assert.equal(explicitRes.models.length, 1, 'Seules les IA activées pour dkd-studio doivent être exposées');
+  assert.equal(explicitRes.models[0].id, 'anthropic/claude-sonnet-4');
+  assert.equal(explicitRes.models[0].name, 'Studio Ultra', 'Le surnom personnalisé par app doit primer');
+  assert.equal(explicitRes.models[0].tokensPerCredit, 350, 'Le tarif tokens/crédit par app doit primer');
+  assert.equal(explicitRes.models[0].isDefault, true);
+
+  const selected = selectCandidateModels({
+    catalog: explicitRes.models,
+    requestedModelId: 'agent-delmas',
+    mode: 'agent',
+    hasImage: false,
+  });
+  assert.equal(selected[0].id, 'anthropic/claude-sonnet-4', 'Agent Delmas doit prioriser le modèle par défaut de l’app');
+  clearStudioCatalogCache();
+
+  // 2. Vérification structurelle & syntaxe JS navigateur de worker/WORKER_TABLEAU_DE_BORD.js
+  const dashSrc = fs.readFileSync('worker/WORKER_TABLEAU_DE_BORD.js', 'utf8');
+  assert.ok(
+    !dashSrc.includes("DELETE FROM robot_rouge_models WHERE provider IN ('google', 'anthropic', 'openai')"),
+    'Ne doit plus supprimer automatiquement les fournisseurs externes (OpenAI/Anthropic/Google)'
+  );
+  assert.ok(
+    !dashSrc.includes("UPDATE robot_rouge_global_config SET gemini_api_key = ''"),
+    'Ne doit plus effacer gemini_api_key au démarrage'
+  );
+  assert.ok(dashSrc.includes('CREATE TABLE IF NOT EXISTS ai_apps_registry'), 'Table ai_apps_registry requise');
+  assert.ok(dashSrc.includes('CREATE TABLE IF NOT EXISTS ai_app_model_assignments'), 'Table ai_app_model_assignments requise');
+  assert.ok(dashSrc.includes('/api/admin/ai-apps/overview'), 'Route /api/admin/ai-apps/overview requise');
+  assert.ok(dashSrc.includes('/api/admin/ai-apps/assign'), 'Route /api/admin/ai-apps/assign requise');
+  assert.ok(dashSrc.includes('/api/admin/ai-models/test'), 'Route /api/admin/ai-models/test requise');
+  assert.ok(dashSrc.includes('/api/public/app-ai-config'), 'Route publique /api/public/app-ai-config requise');
+  assert.ok(dashSrc.includes('id="view-ai-apps"'), 'Vue HTML Applications IA requise');
+
+  // Valider que le script JS client généré par le template HTML ne contient aucune SyntaxError navigateur !
+  const scriptMatches = dashSrc.match(/<script>([\s\S]*?)<\/script>/g) || [];
+  assert.ok(scriptMatches.length >= 2, 'Les blocs <script> du Dashboard doivent être présents');
+  for (let i = 0; i < scriptMatches.length; i++) {
+    const raw = scriptMatches[i].replace(/^<script>|<\/script>$/g, '');
+    let out = '';
+    for (let j = 0; j < raw.length; j++) {
+      if (raw[j] === '\\' && j + 1 < raw.length) {
+        out += raw[j] + raw[j + 1];
+        j++;
+        continue;
+      }
+      if (raw[j] === '$' && raw[j + 1] === '{') {
+        const end = raw.indexOf('}', j + 2);
+        if (end !== -1) {
+          out += 'null';
+          j = end;
+          continue;
+        }
+      }
+      out += raw[j];
+    }
+    const evaluated = new Function('return `' + out + '`;')();
+    new vm.Script(evaluated, { filename: `dashboard_script_${i}.js` });
+  }
+});
+
 
 
 

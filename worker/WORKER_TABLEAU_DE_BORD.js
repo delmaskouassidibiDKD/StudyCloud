@@ -317,6 +317,7 @@ async function ensureStorageTables(db) {
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN openai_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN anthropic_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN gemini_api_key TEXT DEFAULT ''").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN deepseek_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN cf_ai_token TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN system_instructions TEXT DEFAULT 'Tu es Agent Delmas, l''assistant d''étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair.'").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN cost_per_request INTEGER DEFAULT 1").run(); } catch (e) {}
@@ -342,11 +343,11 @@ async function ensureStorageTables(db) {
       )
     `).run().catch(() => {});
 
-    // Migration Option B (100% actifs Free+Paid) : Purge automatique des modèles retirés par Cloudflare le 20 nov. 2026 (HTTP 410 / 5028)
+    // Purge uniquement les modèles Cloudflare officiellement retirés (HTTP 410 / 5028) — préserve 100 % des modèles externes & clés API ajoutés par l'admin !
     try {
       const retiredSqlIn = "('@cf/moonshotai/kimi-k2.7-code','@cf/moonshotai/kimi-k2.6','@cf/moonshotai/kimi-k2.5','@cf/zai-org/glm-5.3-flash','@cf/zai-org/glm-5.2','@cf/deepseek-ai/deepseek-v4-pro-0813','@cf/deepseek-ai/deepseek-v4-flash-0731','@cf/deepseek-ai/deepseek-r1-distill-qwen-32b','@cf/qwen/qwq-32b','@cf/qwen/qwen3-30b-a3b-fp8','@cf/meta/llama-3.2-11b-vision-instruct')";
-      await db.prepare(`UPDATE robot_rouge_global_config SET default_model = '@cf/google/gemma-4-26b-a4b-it' WHERE default_model LIKE '%gemini%' OR default_model = '' OR default_model IS NULL OR default_model IN ${retiredSqlIn}`).run().catch(() => {});
-      await db.prepare(`UPDATE robot_rouge_global_config SET fallback_model = '@cf/meta/llama-4-scout-17b-16e-instruct' WHERE fallback_model LIKE '%gemini%' OR fallback_model = '' OR fallback_model IS NULL OR fallback_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET default_model = '@cf/google/gemma-4-26b-a4b-it' WHERE default_model = '' OR default_model IS NULL OR default_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET fallback_model = '@cf/meta/llama-4-scout-17b-16e-instruct' WHERE fallback_model = '' OR fallback_model IS NULL OR fallback_model IN ${retiredSqlIn}`).run().catch(() => {});
       await db.prepare(`UPDATE robot_rouge_global_config SET role_tutor_model = '@cf/google/gemma-4-26b-a4b-it' WHERE role_tutor_model IS NULL OR role_tutor_model = '' OR role_tutor_model IN ${retiredSqlIn}`).run().catch(() => {});
       await db.prepare(`UPDATE robot_rouge_global_config SET role_reasoning_model = '@cf/openai/gpt-oss-120b' WHERE role_reasoning_model IS NULL OR role_reasoning_model = '' OR role_reasoning_model IN ${retiredSqlIn}`).run().catch(() => {});
       await db.prepare(`UPDATE robot_rouge_global_config SET role_structured_model = '@cf/zai-org/glm-4.7-flash' WHERE role_structured_model IS NULL OR role_structured_model = '' OR role_structured_model IN ${retiredSqlIn}`).run().catch(() => {});
@@ -354,10 +355,7 @@ async function ensureStorageTables(db) {
       await db.prepare(`UPDATE robot_rouge_global_config SET role_fallback_model = '@cf/meta/llama-4-scout-17b-16e-instruct' WHERE role_fallback_model IS NULL OR role_fallback_model = '' OR role_fallback_model IN ${retiredSqlIn}`).run().catch(() => {});
       await db.prepare(`UPDATE openrouter_global_config SET standard_model_id = '@cf/google/gemma-4-26b-a4b-it' WHERE standard_model_id IN ${retiredSqlIn}`).run().catch(() => {});
 
-      // Suppression définitive des modèles supprimés par Cloudflare + anciens modèles externes non-Workers (en préservant @cf/openai/gpt-oss-120b et @cf/google/gemma-4-26b-a4b-it !)
       await db.prepare(`DELETE FROM robot_rouge_models WHERE id IN ${retiredSqlIn} OR model_id IN ${retiredSqlIn}`).run().catch(() => {});
-      await db.prepare("DELETE FROM robot_rouge_models WHERE provider IN ('google', 'anthropic', 'openai') OR (id NOT LIKE '@cf/%' AND (id LIKE '%gemini%' OR model_id LIKE '%gemini%' OR id LIKE '%claude%' OR model_id LIKE '%claude%' OR id LIKE '%gpt%' OR model_id LIKE '%gpt%'))").run().catch(() => {});
-      // Supprimer l'ancien doublon llama-3.3-70b-instruct pour éviter les doublons de surnom
       await db.prepare("DELETE FROM robot_rouge_models WHERE id = '@cf/meta/llama-3.3-70b-instruct' OR model_id = '@cf/meta/llama-3.3-70b-instruct'").run().catch(() => {});
 
       await db.prepare("UPDATE robot_rouge_models SET name = REPLACE(name, ' (Workers AI)', '') WHERE name LIKE '%(Workers AI)%'").run().catch(() => {});
@@ -368,7 +366,7 @@ async function ensureStorageTables(db) {
       await db.prepare("UPDATE robot_rouge_models SET nickname = REPLACE(nickname, ' Workers AI', '') WHERE nickname LIKE '%Workers AI%'").run().catch(() => {});
     } catch (eMigrateCfg) {}
 
-    // Table D1 des Modèles IA configurés (Cloudflare OS & Robot Rouge)
+    // Table D1 des Modèles IA configurés (Cloudflare OS & Robot Rouge & Fournisseurs Externes)
     await db.prepare(`
       CREATE TABLE IF NOT EXISTS robot_rouge_models (
         id TEXT PRIMARY KEY,
@@ -404,12 +402,11 @@ async function ensureStorageTables(db) {
       try { await db.prepare(sql).run(); } catch (e) {}
     }
 
-    // Initialisation automatique de la flotte Option B (100 % actifs Gratuit + Paid, tarifs officiels Cloudflare)
+    // Initialisation non destructive de la flotte de base Workers AI (INSERT OR IGNORE pour préserver les choix admin)
     try {
-      await db.prepare("UPDATE robot_rouge_global_config SET gemini_api_key = ''").run().catch(() => {});
       await db.batch([
         db.prepare(`
-          INSERT INTO robot_rouge_models (
+          INSERT OR IGNORE INTO robot_rouge_models (
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
@@ -417,17 +414,9 @@ async function ensureStorageTables(db) {
             '@cf/google/gemma-4-26b-a4b-it', 1, 1, 262144, 8192, '',
             'sum_tokens', 1500, 0.01, 0.10, 0.30
           )
-          ON CONFLICT(id) DO UPDATE SET
-            name = 'Gemma 4 26B (Vision + 256K)',
-            provider = 'cloudflare',
-            is_active = 1,
-            context_window = 262144,
-            output_limit = 8192,
-            provider_input_price_per_1m = 0.10,
-            provider_output_price_per_1m = 0.30
         `),
         db.prepare(`
-          INSERT INTO robot_rouge_models (
+          INSERT OR IGNORE INTO robot_rouge_models (
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
@@ -435,17 +424,9 @@ async function ensureStorageTables(db) {
             '@cf/openai/gpt-oss-120b', 0, 1, 131072, 8192, '',
             'sum_tokens', 1000, 0.02, 0.35, 0.75
           )
-          ON CONFLICT(id) DO UPDATE SET
-            name = 'GPT-OSS 120B (Maths, Code & Examens)',
-            provider = 'cloudflare',
-            is_active = 1,
-            context_window = 131072,
-            output_limit = 8192,
-            provider_input_price_per_1m = 0.35,
-            provider_output_price_per_1m = 0.75
         `),
         db.prepare(`
-          INSERT INTO robot_rouge_models (
+          INSERT OR IGNORE INTO robot_rouge_models (
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
@@ -453,17 +434,9 @@ async function ensureStorageTables(db) {
             '@cf/zai-org/glm-4.7-flash', 0, 1, 131072, 8192, '',
             'sum_tokens', 1500, 0.01, 0.0605, 0.40
           )
-          ON CONFLICT(id) DO UPDATE SET
-            name = 'GLM 4.7 Flash (JSON Rapide & Éco)',
-            provider = 'cloudflare',
-            is_active = 1,
-            context_window = 131072,
-            output_limit = 8192,
-            provider_input_price_per_1m = 0.0605,
-            provider_output_price_per_1m = 0.40
         `),
         db.prepare(`
-          INSERT INTO robot_rouge_models (
+          INSERT OR IGNORE INTO robot_rouge_models (
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
@@ -471,17 +444,9 @@ async function ensureStorageTables(db) {
             '@cf/meta/llama-4-scout-17b-16e-instruct', 0, 1, 131072, 8192, '',
             'sum_tokens', 1200, 0.01, 0.27, 0.85
           )
-          ON CONFLICT(id) DO UPDATE SET
-            name = 'Llama 4 Scout 17B (Secours Vision)',
-            provider = 'cloudflare',
-            is_active = 1,
-            context_window = 131072,
-            output_limit = 8192,
-            provider_input_price_per_1m = 0.27,
-            provider_output_price_per_1m = 0.85
         `),
         db.prepare(`
-          INSERT INTO robot_rouge_models (
+          INSERT OR IGNORE INTO robot_rouge_models (
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
@@ -489,17 +454,59 @@ async function ensureStorageTables(db) {
             '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 1, 131072, 8192, '',
             'sum_tokens', 1000, 0.02, 0.293, 2.253
           )
-          ON CONFLICT(id) DO UPDATE SET
-            name = 'Llama 3.3 70B Fast (Secours Texte)',
-            provider = 'cloudflare',
-            is_default = 0,
-            context_window = 131072,
-            output_limit = 8192,
-            provider_input_price_per_1m = 0.293,
-            provider_output_price_per_1m = 2.253
         `)
       ]).catch(() => {});
     } catch (eInitModels) {}
+
+    // Extensions OpenRouter (clé API directe en D1 + surnom + token par modèle)
+    try { await db.prepare("ALTER TABLE openrouter_global_config ADD COLUMN openrouter_api_key TEXT DEFAULT ''").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN api_token TEXT DEFAULT ''").run(); } catch (e) {}
+
+    // Hub Central : Registre des Applications StudyCloud utilisant l'IA + Affectations Modèles par App
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS ai_apps_registry (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT DEFAULT 'Application StudyCloud',
+        description TEXT DEFAULT '',
+        icon TEXT DEFAULT 'APP',
+        is_active INTEGER DEFAULT 1,
+        is_builtin INTEGER DEFAULT 0,
+        sort_order INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run().catch(() => {});
+
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS ai_app_model_assignments (
+        id TEXT PRIMARY KEY,
+        app_id TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'robot_rouge',
+        model_id TEXT NOT NULL,
+        is_enabled INTEGER DEFAULT 1,
+        is_default INTEGER DEFAULT 0,
+        custom_nickname TEXT DEFAULT '',
+        custom_tokens_per_credit INTEGER DEFAULT 0,
+        custom_min_credits REAL DEFAULT 0,
+        sort_order INTEGER DEFAULT 0,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(app_id, source, model_id)
+      )
+    `).run().catch(() => {});
+
+    try {
+      await db.batch([
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('dkd-studio', 'DKD Studio', 'IDE & Développement', 'Création de sites web, apps React/Python et aperçu Linux en direct.', 'IDE', 1, 1, 1)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('assistant-delmas', 'Assistant Delmas', 'Chat & Tuteur IA', 'Discussion pédagogique principale, aide aux devoirs et analyse de cours.', 'CHAT', 1, 1, 2)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('creation-ia', 'Menu Création IA', 'Génération de documents', 'Fiches de révision, QCM, flashcards, cartes mentales, schémas et PDF.', 'DOC', 1, 1, 3)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('moyennes', 'Moyennes', 'Scolarité & Notes', 'Carnet de notes, calculs de moyennes et assistant enseignant/élève.', 'NOTE', 1, 1, 4)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('cliptok', 'ClipTok / ClipChat', 'Média & Communauté', 'Résumés intelligents, modération, légendes et discussions vidéo.', 'CLIP', 1, 1, 5)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('seller-center', 'StudyMarket', 'Boutiques & Ventes', 'Assistance vendeurs, fiches produits et support marketplace.', 'SHOP', 1, 1, 6)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`)
+      ]).catch(() => {});
+    } catch (eInitApps) {}
 
     // 1. Colonnes indispensables sur 'users' (garantit qu'aucun SELECT ne plantera)
     const userAlterCols = [
@@ -4357,27 +4364,19 @@ function renderDashboardHtml(data) {
         </div>
       </button>
 
+      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-violet-400/90">Intelligence Artificielle</div>
       <button 
-        onclick="switchView('demandes-ia')" 
-        id="nav-btn-demandes-ia"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
-      >
-        <span class="text-base">🤖</span>
-        <span>Demandes de crédits IA</span>
-      </button>
-
-      <button 
-        onclick="switchView('facturation-ia')" 
-        id="nav-btn-facturation-ia"
+        onclick="switchView('ai-apps')" 
+        id="nav-btn-ai-apps"
         class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
       >
-        <span class="text-base text-amber-400 group-hover:scale-110 transition-transform">🪙</span>
+        <span class="text-base text-sky-400 group-hover:scale-110 transition-transform">🧩</span>
         <div class="flex-1 overflow-hidden">
           <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Facturation &amp; Quotas IA</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono">Formule 2</span>
+            <span>Applications IA</span>
+            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-mono">Hub</span>
           </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Tokens/Crédit, Bienvenue &amp; Quotidien</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">DKD Studio, Création, Moyennes, ClipTok...</div>
         </div>
       </button>
 
@@ -4389,10 +4388,10 @@ function renderDashboardHtml(data) {
         <span class="text-base text-red-500 group-hover:scale-110 transition-transform">🤖</span>
         <div class="flex-1 overflow-hidden">
           <div class="text-xs font-bold text-white flex items-center gap-1.5">
-            <span>Robot Rouge (Studio IA)</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 font-mono">Cloudflare OS</span>
+            <span>Robot Rouge &amp; Fournisseurs</span>
+            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 font-mono">Clés API</span>
           </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Gestion modèles, clés API &amp; quotas</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Workers AI, OpenAI, Claude, Gemini, DeepSeek</div>
         </div>
       </button>
 
@@ -4405,10 +4404,34 @@ function renderDashboardHtml(data) {
         <div class="flex-1 overflow-hidden">
           <div class="text-xs font-bold text-white flex items-center gap-1.5">
             <span>OpenRouter &amp; Mode Puissant</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/35 font-mono">Gemini 4 Neon</span>
+            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/35 font-mono">Multi-IA</span>
           </div>
-          <div class="text-[10px] text-slate-400 font-normal truncate">Coût USD/FCFA, crédits, puissance &amp; limites</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Modèles OpenRouter, clé, budgets &amp; tests</div>
         </div>
+      </button>
+
+      <button 
+        onclick="switchView('facturation-ia')" 
+        id="nav-btn-facturation-ia"
+        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
+      >
+        <span class="text-base text-amber-400 group-hover:scale-110 transition-transform">🪙</span>
+        <div class="flex-1 overflow-hidden">
+          <div class="text-xs font-bold text-white flex items-center gap-1.5">
+            <span>Facturation &amp; Quotas IA</span>
+            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono">Crédits</span>
+          </div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Tokens/Crédit, Bienvenue &amp; Quotidien</div>
+        </div>
+      </button>
+
+      <button 
+        onclick="switchView('demandes-ia')" 
+        id="nav-btn-demandes-ia"
+        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+      >
+        <span class="text-base">📥</span>
+        <span>Demandes de crédits IA</span>
       </button>
 
       <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-orange-400/90">E-Commerce &amp; Boutiques</div>
@@ -7936,922 +7959,478 @@ function renderDashboardHtml(data) {
   </div>
 
   <!-- ================================================================== -->
-  <!-- VUE 12 : ROBOT ROUGE & STUDIO IA (GESTION CLOUDFLARE OS & CLÉS API) -->
+  <!-- VUE HUB : APPLICATIONS IA (AFFECTATION, SURNOMS, CONSO & TESTS)    -->
   <!-- ================================================================== -->
-  <div id="view-robot-rouge" class="hidden w-full h-full overflow-y-auto space-y-5 pb-24 pr-1 overscroll-contain" style="display: none;">
-    
-    <!-- En-tête / Bannière Principale Robot Rouge -->
-    <div class="neo-card p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-[#1f1224] to-slate-900 border-l-4 border-l-red-500 shrink-0">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+  <div id="view-ai-apps" class="hidden w-full h-full overflow-y-auto space-y-4 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
+    <div class="neo-card p-3.5 sm:p-4 bg-[#0d1424] border border-slate-800 shrink-0">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div class="flex items-center gap-2.5">
-            <span class="text-2xl">🤖</span>
-            <h3 class="text-base sm:text-lg font-extrabold text-white">
-              Robot Rouge & Studio IA • Contrôle à Distance Cloudflare OS
-            </h3>
-            <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 font-bold font-mono">
-              Pilotage Centralisé
-            </span>
+          <div class="flex items-center gap-2">
+            <span class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono font-black text-[11px] flex items-center justify-center">IA</span>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">Applications IA StudyCloud</h3>
+            <span id="ai-apps-summary-badge" class="text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 font-mono">0 app • 0 IA</span>
           </div>
-          <p class="text-xs text-slate-400 mt-1 max-w-4xl leading-relaxed">
-            Gérez ici l'ensemble des <strong>modèles d'IA</strong>, les <strong>clés API maîtres</strong> et les <strong>directives pédagogiques</strong> du Robot Rouge. Vos étudiants accèdent directement au studio sans aucune configuration ni clé API requise de leur part.
+          <p class="text-[11px] text-slate-400 mt-1">
+            Sélectionnez une application pour choisir ses IA actives (Robot Rouge + OpenRouter), définir leur surnom utilisateur, régler la consommation et les tester en direct.
           </p>
         </div>
-
-        <div class="flex items-center gap-2.5 shrink-0 flex-wrap">
-          <button 
-            type="button" 
-            onclick="openAddAiModelModal()" 
-            id="btn-open-add-model"
-            class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-stone-900 font-black text-xs shadow-lg shadow-orange-500/30 flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-          >
-            <span>✨</span>
-            <span>+ Ajouter un modèle d'IA</span>
-          </button>
-          <button 
-            type="button" 
-            onclick="saveRobotRougeConfig()" 
-            id="btn-save-robot-rouge"
-            class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-red-600 via-orange-600 to-red-600 hover:from-red-500 hover:to-orange-500 text-white font-extrabold text-xs shadow-lg shadow-red-600/30 flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-          >
-            <span>💾</span>
-            <span>Enregistrer dans D1</span>
-          </button>
-          <button 
-            type="button" 
-            onclick="testRobotRougeEdgeConnection()" 
-            id="btn-test-robot-rouge-edge"
-            class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-700"
-          >
-            <span>⚡</span>
-            <span>Tester Connexion Edge</span>
-          </button>
-          <button 
-            type="button" 
-            onclick="loadRobotRougeConfig()" 
-            class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <span>🔄</span>
-            <span>Actualiser</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- 4 Badges Récapitulatifs -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-800/80 text-xs">
-        <div class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-3">
-          <span class="text-xl">🚀</span>
-          <div class="overflow-hidden">
-            <div class="text-[10px] text-slate-400 font-bold uppercase">Moteur Principal</div>
-            <div id="stat-robot-model" class="text-xs font-black text-white font-mono truncate">${safeHtml(rc.default_model, 'Llama 3.3 70B')}</div>
-          </div>
-        </div>
-        <div class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-3">
-          <span class="text-xl">📡</span>
-          <div>
-            <div class="text-[10px] text-slate-400 font-bold uppercase">Statut Edge</div>
-            <div id="stat-robot-status" class="text-xs font-black text-emerald-400 font-mono">${rc.is_maintenance ? '🟠 En Maintenance' : '🟢 En ligne (Actif)'}</div>
-          </div>
-        </div>
-        <div class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-3">
-          <span class="text-xl">🪙</span>
-          <div>
-            <div class="text-[10px] text-slate-400 font-bold uppercase">Coût Requête</div>
-            <div id="stat-robot-cost" class="text-xs font-black text-amber-400 font-mono">${rc.cost_per_request !== undefined ? rc.cost_per_request : 1} Crédit(s)</div>
-          </div>
-        </div>
-        <div class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-3">
-          <span class="text-xl">🎁</span>
-          <div>
-            <div class="text-[10px] text-slate-400 font-bold uppercase">Crédits Bienvenue</div>
-            <div id="stat-robot-welcome" class="text-xs font-black text-blue-400 font-mono">${rc.welcome_credits !== undefined ? rc.welcome_credits : 50} Crédits</div>
-          </div>
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <button type="button" onclick="openCreateAiAppModal()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer transition">+ Nouvelle application</button>
+          <button type="button" onclick="switchView('robot-rouge')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs cursor-pointer transition">Fournisseurs</button>
+          <button type="button" onclick="switchView('openrouter')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-violet-300 border border-slate-700 font-semibold text-xs cursor-pointer transition">OpenRouter</button>
+          <button type="button" onclick="loadAiAppsOverview(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs cursor-pointer transition">↻</button>
         </div>
       </div>
     </div>
 
-    <!-- ================================================================== -->
-    <!-- SECTION 0 (PHASE 3) : RENTABILITÉ, CACHE SHA-256 & SANTÉ IA        -->
-    <!-- ================================================================== -->
-    <div class="neo-card p-4 sm:p-5 space-y-4 border-l-4 border-l-emerald-500 shrink-0">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-        <div>
-          <div class="flex items-center gap-2 text-white font-extrabold text-sm sm:text-base">
-            <span>📊</span>
-            <span>Rentabilité, Cache SHA-256 &amp; Santé des Créations IA (Agent Delmas)</span>
-            <span id="ai-health-period-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold border border-emerald-500/30">
-              30 derniers jours
-            </span>
-          </div>
-          <p class="text-xs text-slate-400 mt-0.5">
-            Télémétrie temps réel Cloudflare D1 : qualité QA, taux de réutilisation du cache d'ingestion SHA-256, vitesse du Fan-Out parallèle, coût réel Cloudflare et sécurité des crédits.
-          </p>
-        </div>
-        <button
-          type="button"
-          onclick="loadAiCreationHealth()"
-          class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-extrabold text-xs flex items-center gap-1.5 border border-emerald-500/30 active:scale-95 transition-all cursor-pointer shrink-0"
-        >
-          <span>🔄</span>
-          <span>Actualiser Télémétrie</span>
-        </button>
-      </div>
-
-      <!-- 5 Cartes KPI Rentabilité & Qualité -->
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">🎯 Score QA &amp; Succès</div>
-          <div id="kpi-ai-qa" class="text-lg font-black text-emerald-400 font-mono">--</div>
-          <div id="kpi-ai-qa-sub" class="text-[10px] text-slate-400">Chargement...</div>
-        </div>
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">⚡ Cache SHA-256</div>
-          <div id="kpi-ai-cache" class="text-lg font-black text-sky-400 font-mono">--</div>
-          <div id="kpi-ai-cache-sub" class="text-[10px] text-slate-400">0 doc indexé</div>
-        </div>
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">🚀 Vitesse Fan-Out</div>
-          <div id="kpi-ai-speed" class="text-lg font-black text-amber-400 font-mono">--</div>
-          <div id="kpi-ai-speed-sub" class="text-[10px] text-slate-400">Latence moyenne</div>
-        </div>
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">💵 Coût Cloudflare Réel</div>
-          <div id="kpi-ai-cost" class="text-lg font-black text-violet-300 font-mono">--</div>
-          <div id="kpi-ai-cost-sub" class="text-[10px] text-slate-400">Crédits facturés : --</div>
-        </div>
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1 col-span-2 lg:col-span-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">🛡️ Sécurité Crédits</div>
-          <div id="kpi-ai-refunds" class="text-lg font-black text-teal-300 font-mono">--</div>
-          <div id="kpi-ai-refunds-sub" class="text-[10px] text-slate-400">0 crédit perdu</div>
-        </div>
-      </div>
-
-      <!-- Répartition par format -->
-      <div id="ai-health-format-pills" class="flex flex-wrap gap-2 text-[11px]"></div>
-
-      <!-- Tableau des dernières créations Enterprise -->
-      <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/60">
-        <table class="w-full text-left text-[11px]">
-          <thead class="bg-slate-900/90 text-slate-400 uppercase text-[10px] border-b border-slate-800">
-            <tr>
-              <th class="px-3 py-2">Format / Titre</th>
-              <th class="px-3 py-2">Pôle &amp; Fan-Out</th>
-              <th class="px-3 py-2">Score QA</th>
-              <th class="px-3 py-2">Cache SHA-256</th>
-              <th class="px-3 py-2">Temps</th>
-              <th class="px-3 py-2">Tokens</th>
-              <th class="px-3 py-2">Coût Est.</th>
-              <th class="px-3 py-2">Statut</th>
-            </tr>
-          </thead>
-          <tbody id="ai-health-runs-tbody" class="divide-y divide-slate-800/70 text-slate-300">
-            <tr>
-              <td colspan="8" class="px-3 py-4 text-center text-slate-500">Chargement des exécutions récentes...</td>
-            </tr>
-          </tbody>
-        </table>
+    <!-- Grille de petites cartes carrées simples (zéro grosse image) -->
+    <div id="ai-apps-cards-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
+      <div class="col-span-full p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">
+        Chargement des applications IA...
       </div>
     </div>
+  </div>
 
-    <!-- ================================================================== -->
-    <!-- SECTION 1 : MODÈLES D'IA CONFIGURÉS DANS D1 (ACTIFS ÉTUDIANTS)     -->
-    <!-- ================================================================== -->
-    <div class="neo-card p-4 sm:p-5 space-y-4 border-l-4 border-l-amber-500 shrink-0">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-        <div>
-          <div class="flex items-center gap-2 text-white font-extrabold text-sm sm:text-base">
-            <span>🧠</span>
-            <span>Modèles d'IA Connectés dans la Base D1</span>
-            <span id="badge-models-count" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
-              0 modèle
-            </span>
+  <!-- ================================================================== -->
+  <!-- VUE 12 : ROBOT ROUGE & FOURNISSEURS IA (COMPACT PAR SOUS-ONGLETS)  -->
+  <!-- ================================================================== -->
+  <div id="view-robot-rouge" class="hidden w-full h-full overflow-y-auto space-y-4 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
+
+    <!-- Barre d'en-tête compacte -->
+    <div class="neo-card p-3.5 sm:p-4 bg-[#0d1424] border border-slate-800 shrink-0 space-y-3">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/30 text-red-400 font-mono font-black text-[11px] flex items-center justify-center">AI</span>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">Robot Rouge &amp; Fournisseurs IA</h3>
+            <span id="badge-models-count" class="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-800 text-amber-300 border border-slate-700 font-bold">0 modèle</span>
+            <span id="stat-robot-status" class="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 text-emerald-400 border border-slate-800 font-bold">${rc.is_maintenance ? 'Maintenance' : 'En ligne'}</span>
           </div>
-          <p class="text-xs text-slate-400 mt-0.5">
-            Vos clés API sont stockées ici de manière sécurisée. L'application StudyCloud et les élèves s'y connectent sans jamais voir vos clés.
-          </p>
+          <div class="flex items-center gap-3 flex-wrap mt-1 text-[11px] text-slate-400">
+            <span>Défaut : <strong id="stat-robot-model" class="text-slate-200 font-mono">${safeHtml(rc.default_model, 'Gemma 4 26B')}</strong></span>
+            <span>• Coût : <strong id="stat-robot-cost" class="text-amber-300 font-mono">${rc.cost_per_request !== undefined ? rc.cost_per_request : 1} cr</strong></span>
+            <span>• Bienvenue : <strong id="stat-robot-welcome" class="text-sky-300 font-mono">${rc.welcome_credits !== undefined ? rc.welcome_credits : 50} cr</strong></span>
+          </div>
         </div>
-        <button 
-          type="button" 
-          onclick="openAddAiModelModal()" 
-          class="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-900 font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-orange-500/20 active:scale-95 transition-all cursor-pointer shrink-0"
-        >
-          <span>➕</span>
-          <span>Ajouter un Modèle d'IA</span>
-        </button>
+
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <button type="button" onclick="openAddAiModelModal()" id="btn-open-add-model" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs cursor-pointer transition">+ Ajouter une IA</button>
+          <button type="button" onclick="testAllRobotRougeModels()" id="btn-test-all-rr" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/35 font-bold text-xs cursor-pointer transition">Tester tout</button>
+          <button type="button" onclick="saveRobotRougeConfig()" id="btn-save-robot-rouge" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-xs cursor-pointer transition">Enregistrer</button>
+          <button type="button" onclick="loadRobotRougeConfig()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer transition">↻</button>
+        </div>
       </div>
 
-      <!-- Grille Dynamique des Modèles D1 -->
-      <div id="robot-models-list-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-1">
-        <div class="p-6 rounded-2xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400 col-span-full">
-          Chargement des modèles depuis la base D1...
+      <!-- Sous-onglets propres -->
+      <div class="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-800/80">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" id="rr-subtab-btn-models" onclick="switchRobotRougeTab('models')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-red-600 text-white cursor-pointer transition">Modèles &amp; Clés API</button>
+          <button type="button" id="rr-subtab-btn-config" onclick="switchRobotRougeTab('config')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Orchestration &amp; Coffre-fort</button>
+          <button type="button" id="rr-subtab-btn-health" onclick="switchRobotRougeTab('health')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Santé &amp; Console Test</button>
+        </div>
+        <div id="rr-models-filter-bar" class="flex items-center gap-1 text-[11px]">
+          <button type="button" onclick="setRobotModelsFilter('all')" id="rr-filter-all" class="px-2 py-1 rounded-md bg-slate-800 text-white font-bold cursor-pointer">Tous</button>
+          <button type="button" onclick="setRobotModelsFilter('external')" id="rr-filter-external" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Clés Externes</button>
+          <button type="button" onclick="setRobotModelsFilter('cloudflare')" id="rr-filter-cloudflare" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Workers AI</button>
         </div>
       </div>
     </div>
 
-    <!-- Conteneur 2 Colonnes -->
-    <div class="space-y-5">
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        
-        <!-- BLOC 1 : CHOIX DU MOTEUR & FOURNISSEUR -->
-        <div class="neo-card p-4 sm:p-5 space-y-4">
-          <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
-            <div class="flex items-center gap-2 text-white font-bold text-xs sm:text-sm">
-              <span class="text-base">🧠</span>
-              <span>Modèle d'IA Actif & Fournisseur</span>
-            </div>
-            <span class="text-[10px] px-2 py-0.5 rounded-md bg-red-500/10 text-red-400 border border-red-500/20 font-bold">
-              Imposé à tous les élèves
-            </span>
-          </div>
+    <!-- SOUS-ONGLET 1 : PETITES CARTES COMPACTES DE MODÈLES -->
+    <div id="rr-tab-models" class="space-y-3">
+      <div id="robot-models-list-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+        <div class="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400 col-span-full">
+          Chargement des modèles depuis D1...
+        </div>
+      </div>
+    </div>
 
-          <!-- Modèle Principal -->
-          <div class="space-y-1.5">
-            <label class="text-[11px] font-bold text-slate-300 block">Modèle Principal par Défaut (Option B — 100 % Actif Free+Paid) *</label>
-            <select 
-              id="robot-default-model" 
-              class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition cursor-pointer"
-            >
-              <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.default_model || rc.default_model === '@cf/google/gemma-4-26b-a4b-it' || rc.default_model.includes('gemini') ? 'selected' : ''}>🌟 Gemma 4 26B — Vision + 256K ($0.10 / $0.30)</option>
-              <option value="@cf/openai/gpt-oss-120b" ${rc.default_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>🧠 GPT-OSS 120B — Maths, Code & Examens ($0.35 / $0.75)</option>
-              <option value="@cf/zai-org/glm-4.7-flash" ${rc.default_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>⚡ GLM 4.7 Flash — JSON Rapide & Éco (~$0.06 / ~$0.40)</option>
-              <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.default_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>👁️ Llama 4 Scout 17B — Multimodal Vision ($0.27 / $0.85)</option>
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.default_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' || rc.default_model === '@cf/meta/llama-3.3-70b-instruct' ? 'selected' : ''}>🚀 Llama 3.3 70B Fast — Secours Texte ($0.29 / $2.25)</option>
-            </select>
-            <p class="text-[10px] text-slate-400">L'élève voit uniquement <strong>Agent Delmas</strong>. En coulisses, ce modèle pilote les échanges généraux.</p>
+    <!-- SOUS-ONGLET 2 : ORCHESTRATION, COFFRE-FORT CLÉS GLOBALES & PROMPT MAÎTRE -->
+    <div id="rr-tab-config" class="hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Rôles & Routage -->
+        <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+            <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Orchestration &amp; Rôles Agent Delmas</h4>
+            <button type="button" onclick="testRobotRougeEdgeConnection()" id="btn-test-robot-rouge-edge" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-200 cursor-pointer">Tester Edge</button>
           </div>
-
-          <!-- Modèle de Secours -->
-          <div class="space-y-1.5">
-            <label class="text-[11px] font-bold text-slate-300 block">Modèle de Secours Automatique (Anti-Panne / Anti-Quota) *</label>
-            <select 
-              id="robot-fallback-model" 
-              class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition cursor-pointer"
-            >
-              <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${!rc.fallback_model || rc.fallback_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>👁️ Llama 4 Scout 17B — Secours Vision ($0.27 / $0.85)</option>
-              <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.fallback_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>🌟 Gemma 4 26B — Vision + 256K ($0.10 / $0.30)</option>
-              <option value="@cf/zai-org/glm-4.7-flash" ${rc.fallback_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>⚡ GLM 4.7 Flash — Éco (~$0.06 / ~$0.40)</option>
-              <option value="@cf/openai/gpt-oss-120b" ${rc.fallback_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>🧠 GPT-OSS 120B — Raisonnement ($0.35 / $0.75)</option>
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.fallback_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>🚀 Llama 3.3 70B Fast ($0.29 / $2.25)</option>
-            </select>
-            <p class="text-[10px] text-slate-400">Si le modèle principal échoue ou sature, Agent Delmas bascule silencieusement sur ce secours.</p>
-          </div>
-
-          <!-- Rôles Spécialisés Internes d'Agent Delmas (Option B) -->
-          <div class="p-3 rounded-xl bg-slate-950/80 border border-indigo-500/30 space-y-2.5">
-            <div class="flex items-center justify-between gap-2">
-              <div class="text-[11px] font-extrabold text-indigo-300">🎛️ Orchestration Interne — Rôles d'Agent Delmas (Option B)</div>
-              <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">Invisible élève</span>
-            </div>
-            <p class="text-[10px] text-slate-400 leading-snug">Assignez chaque modèle actif Cloudflare (100 % Free+Paid, zéro modèle retiré) à une spécialité. Agent Delmas choisit automatiquement le bon selon la demande.</p>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label class="text-[10px] font-bold text-slate-300 block mb-1">📘 Tuteur, Longs Cours (256K) & Synthèses</label>
-                <select id="robot-role-tutor" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
-                  <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.role_tutor_model || rc.role_tutor_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
-                  <option value="@cf/openai/gpt-oss-120b" ${rc.role_tutor_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
-                  <option value="@cf/zai-org/glm-4.7-flash" ${rc.role_tutor_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
-                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_tutor_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout ($0.27/$0.85)</option>
-                  <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_tutor_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B ($0.29/$2.25)</option>
-                </select>
-              </div>
-              <div>
-                <label class="text-[10px] font-bold text-slate-300 block mb-1">🧮 Maths, Sciences, Code, Devoirs & Exercices</label>
-                <select id="robot-role-reasoning" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
-                  <option value="@cf/openai/gpt-oss-120b" ${!rc.role_reasoning_model || rc.role_reasoning_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
-                  <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_reasoning_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
-                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_reasoning_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout ($0.27/$0.85)</option>
-                  <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_reasoning_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B ($0.29/$2.25)</option>
-                </select>
-              </div>
-              <div>
-                <label class="text-[10px] font-bold text-slate-300 block mb-1">⚡ QCM, Vrai/Faux & Flashcards (JSON Éco)</label>
-                <select id="robot-role-structured" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
-                  <option value="@cf/zai-org/glm-4.7-flash" ${!rc.role_structured_model || rc.role_structured_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
-                  <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_structured_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
-                  <option value="@cf/openai/gpt-oss-120b" ${rc.role_structured_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
-                </select>
-              </div>
-              <div>
-                <label class="text-[10px] font-bold text-slate-300 block mb-1">👁️ Vision, PDF Scannés, Schémas & OCR</label>
-                <select id="robot-role-vision" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
-                  <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.role_vision_model || rc.role_vision_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B Vision ($0.10/$0.30)</option>
-                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_vision_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout Vision ($0.27/$0.85)</option>
-                </select>
-              </div>
-            </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label class="text-[10px] font-bold text-slate-300 block mb-1">🛡️ Secours Multimodal Automatique</label>
-              <select id="robot-role-fallback" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
-                <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${!rc.role_fallback_model || rc.role_fallback_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout 17B Vision ($0.27/$0.85)</option>
-                <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_fallback_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B Vision ($0.10/$0.30)</option>
-                <option value="@cf/zai-org/glm-4.7-flash" ${rc.role_fallback_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
-                <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_fallback_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B Fast ($0.29/$2.25)</option>
+              <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Modèle Principal</label>
+              <select id="robot-default-model" class="w-full bg-slate-950 text-white text-xs rounded-lg px-2.5 py-2 border border-slate-700 outline-none focus:border-red-500">
+                <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.default_model || rc.default_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B</option>
               </select>
             </div>
-          </div>
-
-          <!-- URL du Déploiement Edge Router -->
-          <div class="space-y-1.5">
-            <label class="text-[11px] font-bold text-slate-300 block">URL du Service Cloudflare Edge (Router / Backend)</label>
-            <input 
-              type="text" 
-              id="robot-edge-url" 
-              value="${safeAttr(rc.edge_router_url, 'https://router.delmaskouassidibi.workers.dev')}"
-              class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition font-mono"
-            >
-            <p class="text-[10px] text-slate-400">Adresse du Worker Cloudflare OS déployé sur le réseau Edge.</p>
-          </div>
-
-          <!-- Bascule Mode Maintenance -->
-          <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
             <div>
-              <div class="text-xs font-bold text-white">Mode Maintenance du Robot Rouge</div>
-              <div class="text-[10px] text-slate-400">Suspend temporairement les requêtes étudiantes avec message amical.</div>
+              <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Modèle de Secours</label>
+              <select id="robot-fallback-model" class="w-full bg-slate-950 text-white text-xs rounded-lg px-2.5 py-2 border border-slate-700 outline-none focus:border-red-500">
+                <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${!rc.fallback_model || rc.fallback_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout 17B</option>
+              </select>
             </div>
-            <label class="relative inline-flex items-center cursor-pointer">
-              <input type="checkbox" id="robot-is-maintenance" class="sr-only peer" ${rc.is_maintenance ? 'checked' : ''}>
-              <div class="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-600"></div>
+            <div>
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">Tuteur &amp; Synthèses</label>
+              <select id="robot-role-tutor" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none"></select>
+            </div>
+            <div>
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">Maths, Sciences &amp; Code</label>
+              <select id="robot-role-reasoning" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none"></select>
+            </div>
+            <div>
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">QCM &amp; JSON Rapide</label>
+              <select id="robot-role-structured" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none"></select>
+            </div>
+            <div>
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">Vision, PDF &amp; OCR</label>
+              <select id="robot-role-vision" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none"></select>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">Secours Multimodal</label>
+              <select id="robot-role-fallback" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none"></select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80 items-center">
+            <div>
+              <label class="text-[10.5px] font-bold text-slate-400 block mb-1">URL Edge Router</label>
+              <input type="text" id="robot-edge-url" value="${safeAttr(rc.edge_router_url, 'https://router.delmaskouassidibi.workers.dev')}" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 font-mono outline-none">
+            </div>
+            <label class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer mt-3 sm:mt-4">
+              <span class="text-xs font-bold text-white">Mode Maintenance</span>
+              <input type="checkbox" id="robot-is-maintenance" class="w-4 h-4 accent-orange-500" ${rc.is_maintenance ? 'checked' : ''}>
             </label>
           </div>
-
         </div>
 
-        <!-- BLOC 2 : COFFRE-FORT DES CLÉS API (ADMIN SEULEMENT) -->
-        <div class="neo-card p-4 sm:p-5 space-y-4">
-          <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
-            <div class="flex items-center gap-2 text-white font-bold text-xs sm:text-sm">
-              <span class="text-base">🔐</span>
-              <span>Coffre-Fort des Clés des Modèles Workers</span>
-            </div>
-            <span class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
-              100% Invisible pour les étudiants
-            </span>
+        <!-- Coffre-fort Clés API Globales (partagées automatiquement avec DKD Studio & les apps via D1) -->
+        <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-2.5">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+            <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Coffre-Fort Clés API Globales (D1)</h4>
+            <span class="text-[10px] text-emerald-400 font-bold">100% serveur</span>
           </div>
+          <p class="text-[10.5px] text-slate-400">Si un modèle n'a pas de clé individuelle, StudyCloud &amp; DKD Studio utilisent automatiquement la clé globale de son fournisseur ci-dessous.</p>
 
-          <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-300 leading-relaxed">
-            💡 <strong>Modèles Workers :</strong> Tous vos modèles tournent nativement sur Cloudflare Workers (Llama 3.3, Kimi Code, GLM, DeepSeek). Aucun coût externe, aucune clé tierce obligatoire.
-          </div>
-
-          <input type="hidden" id="robot-gemini-key" value="">
-
-          <!-- Token Cloudflare AI -->
-          <div class="space-y-1">
-            <div class="flex items-center justify-between">
-              <label class="text-[11px] font-bold text-slate-300">Token API Cloudflare (Optionnel)</label>
-              <span id="badge-key-cf" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">${rc.cf_ai_token ? '✓ Configuré' : 'Utilise Binding natif'}</span>
+          <div class="space-y-2">
+            <div>
+              <div class="flex justify-between text-[10.5px] mb-0.5"><label class="font-bold text-slate-300">OpenAI (GPT)</label><span id="badge-key-openai" class="text-[10px] font-mono text-slate-400">${rc.openai_api_key ? '✓ Configurée' : 'Vide'}</span></div>
+              <div class="relative">
+                <input type="text" id="robot-openai-key" name="sc_sec_openai" autocomplete="off" value="${safeAttr(rc.openai_api_key, '')}" placeholder="sk-..." class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-1.5 pr-8 border border-slate-700 font-mono outline-none">
+                <button type="button" onclick="toggleSecretVisibility('robot-openai-key')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
+              </div>
             </div>
-            <div class="relative">
-              <input 
-                type="text" 
-                id="robot-cf-token" 
-                name="sc_secret_robot_cf_token"
-                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-                data-lpignore="true" data-1p-ignore="true" data-form-type="other"
-                value="${safeAttr(rc.cf_ai_token, '')}"
-                placeholder="cfut_... ou laisser vide pour le binding AI natif" 
-                class="secret-masked w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 pr-10 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition font-mono"
-              >
-              <button type="button" onclick="toggleSecretVisibility('robot-cf-token')" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer text-xs">👁️</button>
+            <div>
+              <div class="flex justify-between text-[10.5px] mb-0.5"><label class="font-bold text-slate-300">Anthropic (Claude)</label><span id="badge-key-anthropic" class="text-[10px] font-mono text-slate-400">${rc.anthropic_api_key ? '✓ Configurée' : 'Vide'}</span></div>
+              <div class="relative">
+                <input type="text" id="robot-anthropic-key" name="sc_sec_anthropic" autocomplete="off" value="${safeAttr(rc.anthropic_api_key, '')}" placeholder="sk-ant-..." class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-1.5 pr-8 border border-slate-700 font-mono outline-none">
+                <button type="button" onclick="toggleSecretVisibility('robot-anthropic-key')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between text-[10.5px] mb-0.5"><label class="font-bold text-slate-300">Google Gemini</label><span id="badge-key-gemini" class="text-[10px] font-mono text-slate-400">${rc.gemini_api_key ? '✓ Configurée' : 'Vide'}</span></div>
+              <div class="relative">
+                <input type="text" id="robot-gemini-key" name="sc_sec_gemini" autocomplete="off" value="${safeAttr(rc.gemini_api_key, '')}" placeholder="AIza..." class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-1.5 pr-8 border border-slate-700 font-mono outline-none">
+                <button type="button" onclick="toggleSecretVisibility('robot-gemini-key')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between text-[10.5px] mb-0.5"><label class="font-bold text-slate-300">DeepSeek</label><span id="badge-key-deepseek" class="text-[10px] font-mono text-slate-400">${rc.deepseek_api_key ? '✓ Configurée' : 'Vide'}</span></div>
+              <div class="relative">
+                <input type="text" id="robot-deepseek-key" name="sc_sec_deepseek" autocomplete="off" value="${safeAttr(rc.deepseek_api_key, '')}" placeholder="sk-..." class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-1.5 pr-8 border border-slate-700 font-mono outline-none">
+                <button type="button" onclick="toggleSecretVisibility('robot-deepseek-key')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between text-[10.5px] mb-0.5"><label class="font-bold text-slate-300">Token Cloudflare AI (Optionnel)</label><span id="badge-key-cf" class="text-[10px] font-mono text-slate-400">${rc.cf_ai_token ? '✓ Configuré' : 'Binding natif'}</span></div>
+              <div class="relative">
+                <input type="text" id="robot-cf-token" name="sc_secret_robot_cf_token" autocomplete="off" value="${safeAttr(rc.cf_ai_token, '')}" placeholder="Laisser vide pour le binding natif" class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-1.5 pr-8 border border-slate-700 font-mono outline-none">
+                <button type="button" onclick="toggleSecretVisibility('robot-cf-token')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
+              </div>
             </div>
           </div>
-
-        </div>
-
-      </div>
-
-      <!-- BLOC 3 : DIRECTIVES SYSTÈME / PROMPT MAÎTRE -->
-      <div class="w-full">
-        <!-- Instructions Système / Prompt du Robot -->
-        <div class="neo-card p-4 sm:p-5 space-y-3">
-          <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
-            <div class="flex items-center gap-2 text-white font-bold text-xs sm:text-sm">
-              <span class="text-base">📜</span>
-              <span>Instructions Système Pédagogiques (Prompt Maître)</span>
-            </div>
-            <span class="text-[10px] px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-300 border border-purple-500/20 font-bold">
-              Directives Pédagogiques Globales
-            </span>
-          </div>
-          <p class="text-[11px] text-slate-400">
-            Ces directives définissent la personnalité, le comportement et la méthodologie de réponse du Robot Rouge pour tous vos élèves.
-          </p>
-          <textarea 
-            id="robot-system-instructions" 
-            rows="6"
-            class="w-full bg-slate-900 text-white text-xs rounded-xl p-3.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition leading-relaxed resize-y font-sans"
-            placeholder="Tu es l'assistant d'étude officiel de StudyCloud..."
-          >${safeHtml(rc.system_instructions, "Tu es l'assistant d'étude IA officiel de StudyCloud (Robot Rouge). Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.")}</textarea>
         </div>
       </div>
 
-      <!-- BLOC 4 : CONSOLE DE TEST EN DIRECT DU ROBOT ROUGE -->
-      <div class="neo-card p-4 sm:p-5 space-y-3">
-        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
-          <div class="flex items-center gap-2 text-white font-bold text-xs sm:text-sm">
-            <span class="text-base">🧪</span>
-            <span>Console de Test en Direct (Vérifiez la réponse du Robot Rouge)</span>
-          </div>
-          <span class="text-[10px] text-slate-400">Test en direct sans consommer de crédits étudiant</span>
+      <!-- Prompt Maître -->
+      <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-2">
+        <div class="flex items-center justify-between">
+          <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Instructions Système Pédagogiques (Prompt Maître)</h4>
+          <span class="text-[10px] text-slate-400">Agent Delmas</span>
         </div>
+        <textarea id="robot-system-instructions" rows="4" class="w-full bg-slate-950 text-white text-xs rounded-lg p-3 border border-slate-700 outline-none focus:border-red-500 resize-y">${safeHtml(rc.system_instructions, "Tu es Agent Delmas, l'assistant d'étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair.")}</textarea>
+      </div>
+    </div>
 
+    <!-- SOUS-ONGLET 3 : SANTÉ CRÉATIONS IA + CONSOLE TEST DIRECT -->
+    <div id="rr-tab-health" class="hidden space-y-4">
+      <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Santé &amp; Rentabilité des Créations IA</h4>
+            <span id="ai-health-period-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">30j</span>
+          </div>
+          <button type="button" onclick="loadAiCreationHealth()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold text-[11px] cursor-pointer">↻ Actualiser</button>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+          <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-slate-400 font-bold">QA &amp; Succès</div>
+            <div id="kpi-ai-qa" class="text-base font-black text-emerald-400 font-mono">--</div>
+            <div id="kpi-ai-qa-sub" class="text-[10px] text-slate-500 truncate">--</div>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-slate-400 font-bold">Cache SHA-256</div>
+            <div id="kpi-ai-cache" class="text-base font-black text-sky-400 font-mono">--</div>
+            <div id="kpi-ai-cache-sub" class="text-[10px] text-slate-500 truncate">--</div>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-slate-400 font-bold">Vitesse</div>
+            <div id="kpi-ai-speed" class="text-base font-black text-amber-400 font-mono">--</div>
+            <div id="kpi-ai-speed-sub" class="text-[10px] text-slate-500 truncate">--</div>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-slate-400 font-bold">Coût Réel</div>
+            <div id="kpi-ai-cost" class="text-base font-black text-violet-300 font-mono">--</div>
+            <div id="kpi-ai-cost-sub" class="text-[10px] text-slate-500 truncate">--</div>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 col-span-2 lg:col-span-1">
+            <div class="text-[10px] text-slate-400 font-bold">Sécurité Crédits</div>
+            <div id="kpi-ai-refunds" class="text-base font-black text-teal-300 font-mono">--</div>
+            <div id="kpi-ai-refunds-sub" class="text-[10px] text-slate-500 truncate">--</div>
+          </div>
+        </div>
+        <div id="ai-health-format-pills" class="flex flex-wrap gap-1.5 text-[10.5px]"></div>
+        <div class="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
+          <table class="w-full text-left text-[11px]">
+            <thead class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+              <tr>
+                <th class="px-2.5 py-2">Format / Titre</th>
+                <th class="px-2.5 py-2">Pôle</th>
+                <th class="px-2.5 py-2">QA</th>
+                <th class="px-2.5 py-2">Cache</th>
+                <th class="px-2.5 py-2">Temps</th>
+                <th class="px-2.5 py-2">Tokens</th>
+                <th class="px-2.5 py-2">Coût</th>
+                <th class="px-2.5 py-2">Statut</th>
+              </tr>
+            </thead>
+            <tbody id="ai-health-runs-tbody" class="divide-y divide-slate-800/70 text-slate-300">
+              <tr><td colspan="8" class="px-3 py-4 text-center text-slate-500">Chargement...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Console de Test Direct -->
+      <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Console de Test Direct</h4>
+          <span class="text-[10px] text-slate-400">Sans crédit étudiant</span>
+        </div>
         <div class="flex flex-col sm:flex-row gap-2">
-          <input 
-            type="text" 
-            id="robot-test-prompt" 
-            placeholder="Ex: Explique le théorème de Pythagore en 2 phrases simples." 
-            class="flex-1 bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition"
-          >
-          <button 
-            type="button" 
-            onclick="runRobotRougeLiveTest()" 
-            id="btn-run-robot-test"
-            class="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer border border-slate-700"
-          >
-            <span>🚀</span>
-            <span>Envoyer le Test</span>
-          </button>
+          <input type="text" id="robot-test-prompt" placeholder="Ex: Explique Pythagore en 2 phrases." class="flex-1 bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 outline-none focus:border-red-500">
+          <button type="button" onclick="runRobotRougeLiveTest()" id="btn-run-robot-test" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer border border-slate-700">Envoyer le Test</button>
         </div>
-
-        <!-- Résultat du test -->
-        <div id="robot-test-result" class="hidden p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 font-mono space-y-2">
-          <div class="flex items-center justify-between text-[10px] text-slate-400 pb-2 border-b border-slate-800">
-            <span id="robot-test-engine-badge">Moteur : En attente</span>
+        <div id="robot-test-result" class="hidden p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] text-slate-400 pb-1.5 border-b border-slate-800 font-mono">
+            <span id="robot-test-engine-badge">Moteur : --</span>
             <span id="robot-test-latency">0 ms</span>
           </div>
-          <div id="robot-test-output" class="whitespace-pre-wrap font-sans text-xs text-slate-200 leading-relaxed"></div>
+          <div id="robot-test-output" class="whitespace-pre-wrap text-xs text-slate-200 leading-relaxed"></div>
         </div>
       </div>
-
     </div>
   </div>
 
   <!-- ==================================================================== -->
-  <!-- VUE : OPENROUTER & MODE PUISSANT (CONTRÔLE COÛT, PUISSANCE & MODÈLES)-->
+  <!-- VUE : OPENROUTER & MODE PUISSANT (COMPACT PAR SOUS-ONGLETS)          -->
   <!-- ==================================================================== -->
-  <div id="view-openrouter" class="hidden w-full h-full overflow-y-auto space-y-5 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
+  <div id="view-openrouter" class="hidden w-full h-full overflow-y-auto space-y-4 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
 
-    <!-- Bannière Principale + Kill Switch d'Urgence -->
-    <div class="neo-card p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-[#1f1636] to-slate-900 border-l-4 border-l-violet-500 shrink-0">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div class="space-y-1.5">
-          <div class="flex items-center gap-2.5 flex-wrap">
-            <span class="text-2xl">⚡</span>
-            <h3 class="text-base sm:text-lg font-extrabold text-white">
-              OpenRouter &amp; Mode Puissant (Assistant Delmas Moyennes)
-            </h3>
-            <span id="or-live-key-badge" class="text-[10px] px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold font-mono">
-              Chargement clé...
-            </span>
+    <!-- Barre d'en-tête compacte -->
+    <div class="neo-card p-3.5 sm:p-4 bg-[#0d1424] border border-slate-800 shrink-0 space-y-3">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="w-7 h-7 rounded-lg bg-violet-500/15 border border-violet-500/30 text-violet-300 font-mono font-black text-[11px] flex items-center justify-center">OR</span>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">OpenRouter &amp; Mode Puissant</h3>
+            <span id="or-live-key-badge" class="text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 font-mono">Chargement...</span>
           </div>
-          <p class="text-xs text-slate-400 max-w-4xl leading-relaxed">
-            Pilotez en temps réel votre clé OpenRouter (<code class="text-violet-300 font-mono">Studycloud_openrouteur_gemini_4_neon</code>), vos coûts réels en <strong>USD / FCFA</strong>, votre marge bénéficiaire, la puissance du modèle (<code class="text-amber-300 font-mono">google/gemini-4-neon</code> ou tout futur modèle), et vos plafonds anti-dépassement de facture.
-          </p>
+          <p class="text-[11px] text-slate-400 mt-0.5">Enregistrez votre clé OpenRouter et ajoutez plusieurs modèles avec surnom, barème et test en direct — puis assignez-les dans Applications IA.</p>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0 flex-wrap">
-          <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-violet-500/40 cursor-pointer select-none">
-            <input type="checkbox" id="or-cfg-power-enabled" checked class="w-4 h-4 accent-violet-500 cursor-pointer" />
-            <span class="text-xs font-extrabold text-white">Mode Puissant Actif</span>
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer select-none">
+            <input type="checkbox" id="or-cfg-power-enabled" checked class="w-3.5 h-3.5 accent-violet-500 cursor-pointer" />
+            <span class="text-[11px] font-bold text-white">Actif</span>
           </label>
-          <button
-            type="button"
-            onclick="saveOpenRouterGlobalConfig()"
-            id="btn-save-openrouter-cfg"
-            class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 hover:brightness-110 text-white font-black text-xs shadow-lg shadow-violet-600/30 flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-          >
-            <span>💾</span>
-            <span>Enregistrer la Config</span>
-          </button>
-          <button
-            type="button"
-            onclick="testOpenRouterKeyLive()"
-            id="btn-test-openrouter-key"
-            class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <span>🔑</span>
-            <span>Tester Clé Live</span>
-          </button>
-          <button
-            type="button"
-            onclick="loadOpenRouterDashboard(true)"
-            class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <span>🔄</span>
-            <span>Actualiser</span>
-          </button>
+          <button type="button" onclick="openOpenRouterModelModal(null)" class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer transition">+ Ajouter un modèle</button>
+          <button type="button" onclick="saveOpenRouterGlobalConfig()" id="btn-save-openrouter-cfg" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer transition">Enregistrer</button>
+          <button type="button" onclick="loadOpenRouterDashboard(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer transition">↻</button>
         </div>
       </div>
 
-      <!-- Bannière d'alerte budget / erreur clé -->
-      <div id="or-alert-banner" class="hidden mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2"></div>
-    </div>
+      <div id="or-alert-banner" class="hidden px-3 py-2 rounded-lg border text-xs font-bold flex items-center gap-2"></div>
 
-    <!-- 4 CARTES KPI TEMPS RÉEL (OPENROUTER LIVE + D1 + RENTABILITÉ) -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-      <!-- KPI 1 : Télémétrie LIVE de la clé OpenRouter -->
-      <div class="neo-card p-4 bg-slate-900/85 border border-violet-500/30 space-y-1.5">
-        <div class="flex items-center justify-between text-slate-400 text-xs">
-          <span>Clé OpenRouter (Live API)</span>
-          <span class="text-base">🔑</span>
-        </div>
-        <div class="text-xl sm:text-2xl font-black text-white font-mono" id="or-kpi-live-usage">$0.0000</div>
-        <div class="text-[11px] font-bold text-violet-300" id="or-kpi-live-remaining">Solde / Limite : --</div>
-        <div class="text-[10px] text-slate-400" id="or-kpi-live-breakdown">Jour : -- • Semaine : -- • Mois : --</div>
-      </div>
-
-      <!-- KPI 2 : Dépense D1 Jour / Mois vs Plafonds -->
-      <div class="neo-card p-4 bg-slate-900/85 border border-amber-500/30 space-y-2">
-        <div class="flex items-center justify-between text-slate-400 text-xs">
-          <span>Dépense Suivie (Jour / Mois)</span>
-          <span class="text-base">🛡️</span>
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <div class="text-lg sm:text-xl font-black text-amber-300 font-mono" id="or-kpi-today-cost">$0.0000</div>
-          <div class="text-[11px] font-bold text-slate-300 font-mono" id="or-kpi-today-fcfa">0 FCFA</div>
-        </div>
-        <div class="space-y-1">
-          <div class="flex justify-between text-[10px] text-slate-400">
-            <span>Budget Jour</span>
-            <span id="or-kpi-daily-pct">0%</span>
-          </div>
-          <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-            <div id="or-bar-daily" class="h-full bg-emerald-500 transition-all" style="width:0%"></div>
-          </div>
-          <div class="flex justify-between text-[10px] text-slate-400 pt-0.5">
-            <span>Budget Mois (<span id="or-kpi-month-cost">$0.00</span>)</span>
-            <span id="or-kpi-monthly-pct">0%</span>
-          </div>
-          <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-            <div id="or-bar-monthly" class="h-full bg-violet-500 transition-all" style="width:0%"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- KPI 3 : Rentabilité & Marge Nette -->
-      <div class="neo-card p-4 bg-slate-900/85 border border-emerald-500/30 space-y-1.5">
-        <div class="flex items-center justify-between text-slate-400 text-xs">
-          <span>Marge &amp; Crédits Facturés</span>
-          <span class="text-base">💰</span>
-        </div>
-        <div class="text-xl sm:text-2xl font-black text-emerald-400 font-mono" id="or-kpi-margin-fcfa">+0 FCFA</div>
-        <div class="text-[11px] font-bold text-slate-200" id="or-kpi-credits-billed">0 crédits débités aux utilisateurs</div>
-        <div class="text-[10px] text-slate-400" id="or-kpi-cost-vs-rev">Coût payé : 0 FCFA • Revenu est. : 0 FCFA</div>
-      </div>
-
-      <!-- KPI 4 : Tokens, Cache & Latence -->
-      <div class="neo-card p-4 bg-slate-900/85 border border-sky-500/30 space-y-1.5">
-        <div class="flex items-center justify-between text-slate-400 text-xs">
-          <span>Tokens, Cache &amp; Vitesse</span>
-          <span class="text-base">📊</span>
-        </div>
-        <div class="text-xl sm:text-2xl font-black text-sky-300 font-mono" id="or-kpi-total-calls">0 appels</div>
-        <div class="text-[11px] font-bold text-slate-200" id="or-kpi-tokens-io">In : 0 • Out : 0</div>
-        <div class="text-[10px] text-slate-400" id="or-kpi-cache-latency">Cache : 0 • Réflexion : 0 • Latence : 0 ms</div>
+      <!-- Sous-onglets propres -->
+      <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-800/80">
+        <button type="button" id="or-subtab-btn-models" onclick="switchOpenRouterTab('models')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-violet-600 text-white cursor-pointer transition">Modèles &amp; Clé API</button>
+        <button type="button" id="or-subtab-btn-config" onclick="switchOpenRouterTab('config')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Puissance &amp; Budgets</button>
+        <button type="button" id="or-subtab-btn-logs" onclick="switchOpenRouterTab('logs')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Suivi &amp; Journal</button>
       </div>
     </div>
 
-    <!-- GRILLE PRINCIPALE 2 COLONNES : PUISSANCE/MODÈLES + GARDE-FOUS FACTURE -->
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
-
-      <!-- PANNEAU A : PUISSANCE, MODÈLES ACTIFS & OPTIMISATIONS VITESSE -->
-      <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
-          <div class="flex items-center gap-2">
-            <span class="text-lg">🚀</span>
-            <h4 class="text-sm font-black text-white">Réglage de la Puissance &amp; Modèles Actifs</h4>
-          </div>
-          <span class="text-[10px] text-violet-300 font-mono font-bold">Standard + Puissant</span>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-[11px] font-bold text-slate-300 mb-1">Modèle Mode Puissant (OpenRouter)</label>
-            <select id="or-cfg-active-model" onchange="onOpenRouterActiveModelChanged()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-violet-500"></select>
-          </div>
-          <div>
-            <label class="block text-[11px] font-bold text-slate-300 mb-1">Modèle Mode Standard (Cloudflare IA)</label>
-            <select id="or-cfg-standard-model" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-orange-500">
-              <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B Vision + 256K ($0.10/$0.30 — Recommandé)</option>
-              <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B — Maths & Code ($0.35/$0.75)</option>
-              <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash — Ultra-Éco ($0.06/$0.40)</option>
-              <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B Vision ($0.27/$0.85)</option>
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B FP8 Fast ($0.29/$2.25)</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-[11px] font-bold text-slate-300 mb-1">
-            Niveau de puissance / réflexion du Mode Puissant (<code class="text-amber-300">reasoning_effort</code>)
-          </label>
-          <select id="or-cfg-reasoning-effort" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold outline-none focus:border-violet-500">
-            <option value="none">⚡ Désactivé (none) — Vitesse maximale, coût minimum</option>
-            <option value="minimal">🟢 Minimal — Ultra-rapide &amp; très économique</option>
-            <option value="low">🔵 Faible (low) — RECOMMANDÉ : rapide, très intelligent et maîtrisé</option>
-            <option value="medium">🟠 Moyen (medium) — Raisonnement profond (plus de tokens sortie)</option>
-            <option value="high">🔴 Élevé (high) — Puissance maximale (attention : coût sortie élevé)</option>
-          </select>
-          <p class="text-[10px] text-slate-400 mt-1">
-            Astuce facture : sur Gemini 4 Neon, les tokens de réflexion sont facturés au tarif sortie ($15/1M). Le niveau <strong>Faible</strong> ou <strong>Minimal</strong> donne un excellent équilibre vitesse/coût !
-          </p>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max tokens sortie</label>
-            <input type="number" id="or-cfg-max-output" min="256" max="32768" step="256" value="4096" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Étapes outils max</label>
-            <input type="number" id="or-cfg-max-steps" min="1" max="6" value="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max images / appel</label>
-            <input type="number" id="or-cfg-max-images" min="1" max="12" value="6" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max car. contexte</label>
-            <input type="number" id="or-cfg-max-context" min="10000" max="400000" step="5000" value="80000" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
-            <input type="checkbox" id="or-cfg-caching" checked class="w-4 h-4 accent-emerald-500" />
-            <div>
-              <div class="text-[11px] font-bold text-white">Prompt Caching</div>
-              <div class="text-[9.5px] text-slate-400">Jusqu'à -95% en entrée</div>
+    <!-- SOUS-ONGLET 1 : CLÉ API DIRECTE + PETITES CARTES DES MODÈLES OPENROUTER -->
+    <div id="or-tab-models" class="space-y-3">
+      <!-- Bandeau Clé API OpenRouter -->
+      <div class="neo-card p-3.5 bg-[#0d1424] border border-slate-800">
+        <div class="flex flex-col md:flex-row md:items-end gap-2.5">
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[11px] font-bold text-slate-200">Clé API OpenRouter globale (D1 — partagée avec DKD Studio &amp; toutes les apps)</label>
+              <span id="or-direct-key-hint" class="text-[10px] font-mono text-slate-400">Non renseignée</span>
             </div>
-          </label>
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
-            <input type="checkbox" id="or-cfg-native-mm" checked class="w-4 h-4 accent-violet-500" />
-            <div>
-              <div class="text-[11px] font-bold text-white">Multimodal Natif</div>
-              <div class="text-[9.5px] text-slate-400">Images/PDF/Audio direct</div>
+            <div class="relative">
+              <input type="text" id="or-cfg-api-key" name="sc_sec_openrouter_global" autocomplete="off" placeholder="sk-or-v1-... (laisser vide pour conserver la clé enregistrée)" class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 pr-9 border border-slate-700 font-mono outline-none focus:border-violet-500" />
+              <button type="button" onclick="toggleSecretVisibility('or-cfg-api-key')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer">👁️</button>
             </div>
-          </label>
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
-            <input type="checkbox" id="or-cfg-fast-finish" checked class="w-4 h-4 accent-orange-500" />
-            <div>
-              <div class="text-[11px] font-bold text-white">Retour Rapide 1 Appel</div>
-              <div class="text-[9.5px] text-slate-400">-50% latence &amp; coût</div>
-            </div>
-          </label>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" onclick="saveOpenRouterGlobalConfig()" class="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer transition">Enregistrer clé</button>
+            <button type="button" onclick="testOpenRouterKeyLive()" id="btn-test-openrouter-key" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs cursor-pointer transition">Tester Clé Live</button>
+          </div>
         </div>
       </div>
 
-      <!-- PANNEAU B : GARDE-FOUS ANTI-EXPLOSION DE FACTURE -->
-      <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-rose-500/25 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
-          <div class="flex items-center gap-2">
-            <span class="text-lg">🛡️</span>
-            <h4 class="text-sm font-black text-white">Bouclier Anti-Facture &amp; Limites Sécurité</h4>
-          </div>
-          <span class="text-[10px] text-rose-300 font-mono font-bold">Protection Automatique</span>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Budget MAX / Jour ($ USD)</label>
-            <input type="number" id="or-cfg-daily-budget" min="0" step="0.5" value="5" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-            <div class="text-[9.5px] text-slate-500 mt-0.5">0 = illimité</div>
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Budget MAX / Mois ($ USD)</label>
-            <input type="number" id="or-cfg-monthly-budget" min="0" step="1" value="50" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-            <div class="text-[9.5px] text-slate-500 mt-0.5">Coupe auto si atteint</div>
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Seuil d'alerte (%)</label>
-            <input type="number" id="or-cfg-alert-pct" min="10" max="100" value="80" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Max appels / User / Jour</label>
-            <input type="number" id="or-cfg-user-calls" min="0" value="30" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Max dépense / User / Jour ($)</label>
-            <input type="number" id="or-cfg-user-cost" min="0" step="0.05" value="0.50" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Crédits IA min. requis</label>
-            <input type="number" id="or-cfg-min-credits" min="0" step="0.5" value="0.5" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Taux de change 1 $ USD (en FCFA)</label>
-            <input type="number" id="or-cfg-usd-fcfa" min="1" step="10" value="610" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Valeur plancher d’1 Crédit IA vendu (FCFA)</label>
-            <input type="number" id="or-cfg-fcfa-credit" min="0.1" step="0.25" value="6.25" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
-          </div>
-        </div>
-
-        <label class="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
-          <input type="checkbox" id="or-cfg-auto-fallback" checked class="w-4 h-4 accent-amber-500" />
-          <div>
-            <div class="text-xs font-bold text-amber-200">Bascule automatique vers le Mode Standard si plafond atteint ou panne OpenRouter</div>
-            <div class="text-[10px] text-slate-400">Protège votre budget tout en garantissant que l’utilisateur obtient toujours une réponse.</div>
-          </div>
-        </label>
+      <!-- Grille compacte des modèles OpenRouter -->
+      <div id="or-models-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 text-xs text-slate-400">
+        <div class="col-span-full p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center">Chargement des modèles OpenRouter...</div>
       </div>
     </div>
 
-    <!-- SECTION C : CATALOGUE MULTI-MODÈLES OPENROUTER + TARIFICATION UTILISATEUR + SIMULATEUR -->
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-
-      <!-- Éditeur de Modèle & Barème Crédits (7 cols) -->
-      <div class="xl:col-span-7 neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-          <div class="flex items-center gap-2">
-            <span class="text-lg">🧩</span>
-            <h4 class="text-sm font-black text-white">Modèle OpenRouter &amp; Barème de Facturation Crédits IA</h4>
-          </div>
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onclick="resetOpenRouterModelEditor()" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-black cursor-pointer">➕ Nouveau modèle</button>
-            <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-neon')" class="px-2 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 text-[10px] font-bold cursor-pointer">Gemini 4 Neon</button>
-            <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-hydrogen')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">+ Gemini 4 Hydrogen</button>
-            <button type="button" onclick="fillOpenRouterPreset('anthropic/claude-sonnet-4.5')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold cursor-pointer">+ Claude Sonnet</button>
-            <button type="button" onclick="fillOpenRouterPreset('openai/gpt-5-mini')" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer">+ GPT-5 Mini</button>
+    <!-- SOUS-ONGLET 2 : KPI + PUISSANCE & GARDE-FOUS -->
+    <div id="or-tab-config" class="hidden space-y-4">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="neo-card p-3 bg-[#0d1424] border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Clé OpenRouter (Live)</div>
+          <div class="text-base font-black text-white font-mono" id="or-kpi-live-usage">$0.0000</div>
+          <div class="text-[10px] text-violet-300 truncate" id="or-kpi-live-remaining">--</div>
+          <div class="text-[9.5px] text-slate-500 truncate" id="or-kpi-live-breakdown">--</div>
+        </div>
+        <div class="neo-card p-3 bg-[#0d1424] border border-slate-800 space-y-1.5">
+          <div class="flex justify-between text-[10px] text-slate-400 font-bold uppercase"><span>Budget Jour / Mois</span><span id="or-kpi-today-fcfa" class="font-mono text-slate-300">0 F</span></div>
+          <div class="text-base font-black text-amber-300 font-mono" id="or-kpi-today-cost">$0.0000</div>
+          <div class="space-y-1">
+            <div class="flex justify-between text-[9.5px] text-slate-400"><span>Jour</span><span id="or-kpi-daily-pct">0%</span></div>
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"><div id="or-bar-daily" class="h-full bg-emerald-500" style="width:0%"></div></div>
+            <div class="flex justify-between text-[9.5px] text-slate-400"><span>Mois (<span id="or-kpi-month-cost">$0</span>)</span><span id="or-kpi-monthly-pct">0%</span></div>
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"><div id="or-bar-monthly" class="h-full bg-violet-500" style="width:0%"></div></div>
           </div>
         </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">ID Modèle OpenRouter</label>
-            <input type="text" id="or-mod-id" value="google/gemini-4-neon" placeholder="ex: google/gemini-4-neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom affiché dans l’app</label>
-            <input type="text" id="or-mod-name" value="Google Gemini 4 Neon" placeholder="ex: Delmas Pro Vision" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
-          </div>
-          <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Secret Cloudflare (Clé API)</label>
-            <input type="text" id="or-mod-secret" value="Studycloud_openrouteur_gemini_4_neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-violet-300 font-mono" />
-          </div>
+        <div class="neo-card p-3 bg-[#0d1424] border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Marge &amp; Crédits</div>
+          <div class="text-base font-black text-emerald-400 font-mono" id="or-kpi-margin-fcfa">+0 FCFA</div>
+          <div class="text-[10px] text-slate-300 truncate" id="or-kpi-credits-billed">0 cr</div>
+          <div class="text-[9.5px] text-slate-500 truncate" id="or-kpi-cost-vs-rev">--</div>
         </div>
-
-        <div class="grid grid-cols-3 gap-2.5">
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût OpenRouter Entrée ($/1M)</label>
-            <input type="number" id="or-mod-in-price" step="0.05" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût OpenRouter Sortie ($/1M)</label>
-            <input type="number" id="or-mod-out-price" step="0.05" value="15.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-400 mb-1">Cache Read ($/1M)</label>
-            <input type="number" id="or-mod-cache-price" step="0.01" value="0.15" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-          </div>
+        <div class="neo-card p-3 bg-[#0d1424] border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Appels &amp; Latence</div>
+          <div class="text-base font-black text-sky-300 font-mono" id="or-kpi-total-calls">0 appels</div>
+          <div class="text-[10px] text-slate-300 truncate" id="or-kpi-tokens-io">In : 0 • Out : 0</div>
+          <div class="text-[9.5px] text-slate-500 truncate" id="or-kpi-cache-latency">--</div>
         </div>
+      </div>
 
-        <div class="p-3 rounded-xl bg-slate-950/75 border border-amber-500/25 space-y-3">
-          <div class="text-xs font-extrabold text-amber-300">⚖️ Formule de débit dans les Crédits IA de l’utilisateur (Crédit acheté uniquement)</div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div class="sm:col-span-2">
-              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Mode de facturation</label>
-              <select id="or-mod-billing-mode" onchange="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-bold">
-                <option value="cost_multiplier">Coût Réel OpenRouter × Multiplicateur Marge (0 perte !)</option>
-                <option value="weighted_tokens">Pondéré Entrée + Sortie (ex: Sortie ×5)</option>
-                <option value="sum_tokens">Somme brute (Entrée + Sortie) / X tokens</option>
-                <option value="fixed_per_call">Coût fixe par message (ex: 2 crédits / appel)</option>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-3">
+          <h4 class="text-xs font-extrabold text-white uppercase tracking-wider border-b border-slate-800 pb-2">Puissance &amp; Modèles Actifs</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Modèle Mode Puissant</label>
+              <select id="or-cfg-active-model" onchange="onOpenRouterActiveModelChanged()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none"></select>
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Modèle Mode Standard (Repli)</label>
+              <select id="or-cfg-standard-model" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none">
+                <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B Vision + 256K</option>
+                <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B</option>
+                <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash</option>
+                <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B</option>
+                <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B Fast</option>
               </select>
             </div>
-            <div>
-              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Plancher min / appel (cr)</label>
-              <input type="number" id="or-mod-min-credits" min="0.05" step="0.1" value="0.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-            </div>
           </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Tokens / 1 Cr</label>
-              <input type="number" id="or-mod-tpc" min="10" step="50" value="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Entrée</label>
-              <input type="number" id="or-mod-in-w" min="0" step="0.5" value="1" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Sortie</label>
-              <input type="number" id="or-mod-out-w" min="0" step="0.5" value="5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Marge × (Réel)</label>
-              <input type="number" id="or-mod-margin" min="1" step="0.25" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Fixe / msg (cr)</label>
-              <input type="number" id="or-mod-fixed-credits" min="0" step="0.5" value="2.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-amber-300 font-mono" />
-            </div>
-          </div>
-        </div>
-
-        <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/30 cursor-pointer">
-          <input type="checkbox" id="or-mod-show-in-app" class="w-4 h-4 accent-violet-500" />
           <div>
-            <div class="text-xs font-bold text-violet-200">📱 Afficher ce modèle dans le sélecteur Chat IA de l’application</div>
-            <div class="text-[10px] text-slate-400">Visible pour les utilisateurs dans le Chat StudyCloud avec badge « ⚡ Crédit acheté » (bloqué si 0 crédit acheté).</div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Niveau de réflexion (<code class="text-amber-300">reasoning_effort</code>)</label>
+            <select id="or-cfg-reasoning-effort" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white font-bold outline-none">
+              <option value="none">Désactivé (none) — Vitesse max</option>
+              <option value="minimal">Minimal — Ultra-économique</option>
+              <option value="low">Faible (low) — Recommandé</option>
+              <option value="medium">Moyen (medium)</option>
+              <option value="high">Élevé (high)</option>
+            </select>
           </div>
-        </label>
-
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-3 text-[11px] text-slate-300 flex-wrap">
-            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-vision" checked class="accent-violet-500" /> Vision</label>
-            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-pdf" checked class="accent-violet-500" /> PDF</label>
-            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-audio" checked class="accent-violet-500" /> Audio</label>
-            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-tools" checked class="accent-violet-500" /> Outils</label>
-            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-reasoning" checked class="accent-violet-500" /> Réflexion</label>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div><label class="block text-[10px] text-slate-400 mb-1">Max sortie</label><input type="number" id="or-cfg-max-output" min="256" max="32768" step="256" value="4096" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Étapes max</label><input type="number" id="or-cfg-max-steps" min="1" max="6" value="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Max images</label><input type="number" id="or-cfg-max-images" min="1" max="12" value="6" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Max contexte</label><input type="number" id="or-cfg-max-context" min="10000" max="400000" step="5000" value="80000" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
           </div>
-          <button
-            type="button"
-            onclick="saveOpenRouterModelForm()"
-            id="btn-save-openrouter-model"
-            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition"
-          >
-            <span>✅</span>
-            <span>Enregistrer ce Modèle &amp; Barème</span>
-          </button>
+          <div class="grid grid-cols-3 gap-2 text-[11px]">
+            <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="or-cfg-caching" checked class="accent-emerald-500" /><span class="text-slate-200 font-semibold">Caching</span></label>
+            <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="or-cfg-native-mm" checked class="accent-violet-500" /><span class="text-slate-200 font-semibold">Multimodal</span></label>
+            <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="or-cfg-fast-finish" checked class="accent-orange-500" /><span class="text-slate-200 font-semibold">1 Appel</span></label>
+          </div>
         </div>
 
-        <!-- Liste des modèles OpenRouter enregistrés -->
-        <div class="pt-2 border-t border-slate-800">
-          <div class="text-xs font-bold text-slate-300 mb-2">Modèles OpenRouter configurés &amp; visibilité dans l’application</div>
-          <div id="or-models-list" class="space-y-2 text-xs text-slate-400">Chargement...</div>
-        </div>
-      </div>
-
-      <!-- Simulateur Rentabilité Temps Réel + Top Utilisateurs (5 cols) -->
-      <div class="xl:col-span-5 space-y-4">
-        <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-emerald-500/30 space-y-3">
-          <div class="flex items-center gap-2 border-b border-slate-800 pb-2">
-            <span class="text-lg">🧮</span>
-            <h4 class="text-sm font-black text-white">Simulateur de Coût &amp; Rentabilité en Direct</h4>
+        <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-3">
+          <h4 class="text-xs font-extrabold text-white uppercase tracking-wider border-b border-slate-800 pb-2">Bouclier Anti-Facture &amp; Taux</h4>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div><label class="block text-[10px] text-slate-300 mb-1">Max / Jour ($)</label><input type="number" id="or-cfg-daily-budget" min="0" step="0.5" value="5" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Max / Mois ($)</label><input type="number" id="or-cfg-monthly-budget" min="0" step="1" value="50" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Alerte (%)</label><input type="number" id="or-cfg-alert-pct" min="10" max="100" value="80" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Appels/User/J</label><input type="number" id="or-cfg-user-calls" min="0" value="30" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Dép./User/J ($)</label><input type="number" id="or-cfg-user-cost" min="0" step="0.05" value="0.50" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Crédits min.</label><input type="number" id="or-cfg-min-credits" min="0" step="0.5" value="0.5" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Tokens Entrée</label>
-              <input type="number" id="or-sim-in" value="3000" step="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Tokens Sortie</label>
-              <input type="number" id="or-sim-out" value="600" step="100" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
-            </div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">1 $ USD en FCFA</label><input type="number" id="or-cfg-usd-fcfa" min="1" step="10" value="610" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
+            <div><label class="block text-[10px] text-slate-300 mb-1">Valeur 1 Crédit (FCFA)</label><input type="number" id="or-cfg-fcfa-credit" min="0.1" step="0.25" value="6.25" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" /></div>
           </div>
-          <div id="or-sim-result" class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs"></div>
-        </div>
-
-        <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-3">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-            <div class="flex items-center gap-2">
-              <span class="text-lg">🏆</span>
-              <h4 class="text-sm font-black text-white">Top Consommateurs (Mode Puissant)</h4>
-            </div>
-          </div>
-          <div id="or-top-users-list" class="space-y-2 text-xs text-slate-400">Aucun appel pour le moment.</div>
+          <label class="flex items-center gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <input type="checkbox" id="or-cfg-auto-fallback" checked class="w-4 h-4 accent-amber-500" />
+            <span class="text-[11px] font-semibold text-amber-200">Bascule auto vers le Mode Standard si plafond atteint ou erreur</span>
+          </label>
         </div>
       </div>
     </div>
 
-    <!-- JOURNAL DES 50 DERNIERS APPELS OPENROUTER -->
-    <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-3">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-800 pb-2.5">
-        <div class="flex items-center gap-2">
-          <span class="text-lg">📜</span>
-          <h4 class="text-sm font-black text-white">Journal des Appels OpenRouter (Tokens, Coût USD/FCFA, Crédits)</h4>
-        </div>
-        <input
-          type="text"
-          id="or-logs-search"
-          data-no-autofill="1"
-          autocomplete="off"
-          oninput="filterOpenRouterLogs()"
-          placeholder="Filtrer par utilisateur, modèle ou statut..."
-          class="w-full sm:w-72 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white outline-none focus:border-violet-500"
-        />
+    <!-- SOUS-ONGLET 3 : TOP CONSOMMATEURS & JOURNAL -->
+    <div id="or-tab-logs" class="hidden space-y-4">
+      <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-2.5">
+        <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Top Consommateurs OpenRouter</h4>
+        <div id="or-top-users-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs text-slate-400">Aucun appel pour le moment.</div>
       </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-left border-collapse text-[11px]">
-          <thead>
-            <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
-              <th class="py-2 pr-3">Date</th>
-              <th class="py-2 pr-3">Utilisateur</th>
-              <th class="py-2 pr-3">Modèle</th>
-              <th class="py-2 pr-3">Tokens (In / Out / Cache / Réfl.)</th>
-              <th class="py-2 pr-3">Coût OpenRouter</th>
-              <th class="py-2 pr-3">Crédits Débités</th>
-              <th class="py-2 pr-3">Latence</th>
-              <th class="py-2">Statut</th>
-            </tr>
-          </thead>
-          <tbody id="or-logs-tbody" class="divide-y divide-slate-800/70 text-slate-200">
-            <tr><td colspan="8" class="py-6 text-center text-slate-500">Chargement du journal...</td></tr>
-          </tbody>
-        </table>
+      <div class="neo-card p-4 bg-[#0d1424] border border-slate-800 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2">
+          <h4 class="text-xs font-extrabold text-white uppercase tracking-wider">Journal des 50 Derniers Appels</h4>
+          <input type="text" id="or-logs-search" data-no-autofill="1" autocomplete="off" oninput="filterOpenRouterLogs()" placeholder="Filtrer..." class="w-full sm:w-64 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500" />
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-[11px]">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                <th class="py-2 pr-3">Date</th>
+                <th class="py-2 pr-3">Utilisateur</th>
+                <th class="py-2 pr-3">Modèle</th>
+                <th class="py-2 pr-3">Tokens</th>
+                <th class="py-2 pr-3">Coût</th>
+                <th class="py-2 pr-3">Crédits</th>
+                <th class="py-2 pr-3">Latence</th>
+                <th class="py-2">Statut</th>
+              </tr>
+            </thead>
+            <tbody id="or-logs-tbody" class="divide-y divide-slate-800/70 text-slate-200">
+              <tr><td colspan="8" class="py-6 text-center text-slate-500">Chargement...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -9942,202 +9521,351 @@ function renderDashboardHtml(data) {
 </main>
 
   <!-- ================================================================== -->
-  <!-- MODALE INTERACTIVE : AJOUTER OU CONFIGURER UN MODÈLE D'IA (D1)    -->
+  <!-- MODALE 1 : AJOUTER / MODIFIER UN MODÈLE IA (ROBOT ROUGE / EXTERNE) -->
   <!-- ================================================================== -->
   <div id="modal-add-robot-model" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm hidden" style="display: none;">
-    <div class="relative max-w-xl w-full bg-[#0e1628] border-2 border-slate-700 p-6 rounded-3xl shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto">
-      
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3.5">
-        <div class="flex items-center gap-2.5">
-          <span class="text-2xl">🤖</span>
-          <div>
-            <h3 class="text-base sm:text-lg font-extrabold text-white">Ajouter un modèle d'IA</h3>
-            <p class="text-xs text-slate-400">Configurez le modèle d'IA et ses clés d'accès dans votre base D1.</p>
-          </div>
+    <div class="relative max-w-xl w-full bg-[#0d1424] border border-slate-700 p-5 rounded-2xl shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto custom-scrollbar">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-extrabold text-white">Configurer un modèle IA (Robot Rouge / Externe)</h3>
+          <p class="text-[11px] text-slate-400">Stocké dans D1 et disponible immédiatement dans Applications IA &amp; DKD Studio.</p>
         </div>
-        <button type="button" onclick="closeAddAiModelModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer text-sm">✕</button>
+        <button type="button" onclick="closeAddAiModelModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer text-xs">✕</button>
       </div>
 
-      <!-- Étape 1 : Sélectionner un modèle (Identique à la Photo 2 de l'utilisateur) -->
-      <div class="space-y-1.5">
-        <label class="text-xs font-bold text-slate-200 block">Sélectionner un modèle *</label>
-        <select 
-          id="modal-select-ai-catalog" 
-          onchange="onCatalogModelSelected(this.value)"
-          class="w-full bg-slate-900 text-white text-xs sm:text-sm rounded-xl px-4 py-3 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition cursor-pointer"
-        >
-          <option value="">Choisir un modèle d'IA...</option>
-          
-          <optgroup label="Modèles Workers Cloudflare Actifs (Option B — Gratuit + Paid)">
-            <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B — Vision + 256K ($0.10/$0.30)</option>
-            <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B — Maths, Code & Examens ($0.35/$0.75)</option>
-            <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash — JSON Rapide & Éco ($0.06/$0.40)</option>
-            <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B — Vision ($0.27/$0.85)</option>
-            <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B Fast — Secours Texte ($0.29/$2.25)</option>
-            <option value="other-cloudflare">Autre Worker Cloudflare...</option>
-          </optgroup>
-
-          <optgroup label="Personnalisé">
-            <option value="custom-model">Autre modèle d'IA (Custom / Ollama)...</option>
-          </optgroup>
-        </select>
-        <p class="text-[10px] text-slate-400">Dès que vous choisissez un modèle, les champs de configuration et de clés apparaissent ci-dessous.</p>
+      <!-- Préréglage rapide (tous fournisseurs) -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="text-[11px] font-bold text-slate-300 block mb-1">Modèle préréglé</label>
+          <select id="modal-select-ai-catalog" onchange="onCatalogModelSelected(this.value)" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 outline-none focus:border-amber-500 cursor-pointer">
+            <option value="">Choisir un préréglage...</option>
+            <optgroup label="Anthropic (Claude)">
+              <option value="claude-sonnet-4-20250514">Claude Sonnet 4 (Anthropic)</option>
+              <option value="claude-3-7-sonnet-20250219">Claude 3.7 Sonnet (Anthropic)</option>
+              <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Rapide)</option>
+            </optgroup>
+            <optgroup label="OpenAI (GPT)">
+              <option value="gpt-4.1">GPT-4.1 (OpenAI)</option>
+              <option value="gpt-4o">GPT-4o (OpenAI Vision)</option>
+              <option value="gpt-4o-mini">GPT-4o Mini (Éco)</option>
+              <option value="o4-mini">o4-mini (Raisonnement)</option>
+            </optgroup>
+            <optgroup label="Google Gemini">
+              <option value="gemini-2.5-pro">Gemini 2.5 Pro (Code &amp; Vision)</option>
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash (Rapide)</option>
+            </optgroup>
+            <optgroup label="DeepSeek">
+              <option value="deepseek-chat">DeepSeek V3 (Chat &amp; Code)</option>
+              <option value="deepseek-reasoner">DeepSeek R1 (Raisonnement)</option>
+            </optgroup>
+            <optgroup label="OpenRouter / Groq / Mistral / xAI">
+              <option value="anthropic/claude-sonnet-4">Claude Sonnet 4 (via OpenRouter)</option>
+              <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 (via OpenRouter)</option>
+              <option value="llama-3.3-70b-versatile">Llama 3.3 70B (Groq Ultra-Rapide)</option>
+              <option value="codestral-latest">Codestral (Mistral Code)</option>
+              <option value="grok-3-mini">Grok 3 Mini (xAI)</option>
+            </optgroup>
+            <optgroup label="Cloudflare Workers AI">
+              <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B (Vision + 256K)</option>
+              <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B (Maths &amp; Code)</option>
+              <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash (Éco)</option>
+              <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B (Vision)</option>
+              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B Fast</option>
+              <option value="other-cloudflare">Autre modèle Cloudflare (@cf/...)</option>
+            </optgroup>
+            <optgroup label="Personnalisé">
+              <option value="custom-model">Autre fournisseur / API HTTPS compatible OpenAI...</option>
+            </optgroup>
+          </select>
+        </div>
+        <div>
+          <label class="text-[11px] font-bold text-slate-300 block mb-1">Fournisseur *</label>
+          <select id="form-model-provider" onchange="updateProviderDisplay(this.value)" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 outline-none focus:border-amber-500 cursor-pointer">
+            <option value="cloudflare">Cloudflare Workers AI</option>
+            <option value="openai">OpenAI (GPT)</option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="google">Google Gemini</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="groq">Groq</option>
+            <option value="mistral">Mistral AI</option>
+            <option value="xai">xAI (Grok)</option>
+            <option value="together">Together AI</option>
+            <option value="custom">Custom HTTPS</option>
+          </select>
+        </div>
       </div>
 
-      <!-- Étape 2 : Formulaire dynamique qui apparaît dès qu'un modèle est choisi -->
-      <div id="modal-model-form-zone" class="space-y-4 pt-3 border-t border-slate-800/80 hidden" style="display: none;">
-        
-        <!-- En-tête dynamique du fournisseur -->
-        <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-          <div class="flex items-center gap-2.5">
-            <span id="form-provider-icon" class="text-xl">☁️</span>
-            <div>
-              <div id="form-provider-name" class="text-xs font-black text-white uppercase tracking-wider">Cloudflare Edge AI</div>
-              <div id="form-provider-desc" class="text-[10px] text-slate-400">Modèle hébergé sur le réseau Cloudflare</div>
+      <!-- Zone Formulaire -->
+      <div id="modal-model-form-zone" class="space-y-3 pt-2 border-t border-slate-800/80">
+        <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="form-provider-icon" class="text-sm font-mono font-black text-amber-300">AI</span>
+            <div class="min-w-0">
+              <div id="form-provider-name" class="text-xs font-bold text-white truncate">Fournisseur IA</div>
+              <div id="form-provider-desc" class="text-[10px] text-slate-400 truncate">Configuration serveur D1</div>
             </div>
           </div>
-          <span id="form-provider-badge" class="text-[10px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-orange-500/20 text-orange-400 border border-orange-500/30">
-            Cloudflare
-          </span>
+          <span id="form-provider-badge" class="text-[10px] px-2 py-0.5 rounded font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0">API</span>
         </div>
 
-        <!-- Nom original / technique -->
-        <div class="space-y-1">
-          <label class="text-[11px] font-bold text-slate-300 block">Nom du modèle (Catalogue) *</label>
-          <input 
-            type="text" 
-            id="form-model-name" 
-            placeholder="Ex: Kimi K2.7 Code" 
-            class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition"
-          >
-        </div>
-
-        <!-- Surnom affiché aux élèves dans StudyCloud -->
-        <div class="space-y-1">
-          <div class="flex items-center justify-between">
-            <label class="text-[11px] font-bold text-amber-400 block">Surnom du modèle (affiché dans StudyCloud)</label>
-            <span class="text-[9px] text-amber-300 font-extrabold uppercase bg-amber-500/20 px-2 py-0.5 rounded-full border border-amber-500/30">Prioritaire sur l'interface</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Nom technique / Catalogue *</label>
+            <input type="text" id="form-model-name" placeholder="Ex: Claude Sonnet 4" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 outline-none focus:border-amber-500">
           </div>
-          <input 
-            type="text" 
-            id="form-model-nickname" 
-            placeholder="Ex: Mon Tuteur Maths, Flash Ultra, Delmas IA..." 
-            class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-amber-500/50 hover:border-amber-400 focus:border-amber-400 outline-none transition font-medium"
-          >
-          <p class="text-[10px] text-slate-400 leading-tight">Si renseigné, c'est ce surnom qui s'affichera partout dans StudyCloud pour les élèves à la place du nom technique.</p>
+          <div>
+            <label class="text-[10.5px] font-bold text-amber-400 block mb-1">Surnom utilisateur (affiché dans l'app)</label>
+            <input type="text" id="form-model-nickname" placeholder="Ex: Agent Delmas Pro" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-amber-500/50 outline-none focus:border-amber-400">
+          </div>
         </div>
 
-        <!-- Model ID -->
-        <div class="space-y-1">
-          <label class="text-[11px] font-bold text-slate-300 block">Identifiant Technique (Model ID) *</label>
-          <input 
-            type="text" 
-            id="form-model-id" 
-            placeholder="Ex: @cf/google/gemma-4-26b-a4b-it" 
-            class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition font-mono"
-          >
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Model ID exact *</label>
+            <input type="text" id="form-model-id" placeholder="Ex: claude-sonnet-4-20250514" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none focus:border-amber-500">
+          </div>
+          <div>
+            <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Tokens pour 1 Crédit IA</label>
+            <input type="number" id="form-model-tpc" min="50" step="50" value="1000" placeholder="1000" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none">
+          </div>
         </div>
 
-        <!-- Clé API / Jeton d'accès -->
-        <div class="space-y-1">
-          <div class="flex items-center justify-between">
-            <label id="form-token-label" class="text-[11px] font-bold text-slate-300">Clé API / Jeton d'accès *</label>
-            <span id="form-token-opt" class="text-[9px] text-slate-500 uppercase">Obligatoire</span>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label id="form-token-label" class="text-[10.5px] font-bold text-slate-300">Clé API *</label>
+            <span id="form-token-opt" class="text-[9.5px] text-slate-400">Stockée en D1 (invisible élève)</span>
           </div>
           <div class="relative">
-            <input 
-              type="text" 
-              id="form-model-token" 
-              name="sc_secret_form_model_token"
-              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-              data-lpignore="true" data-1p-ignore="true" data-form-type="other"
-              placeholder="sk-..." 
-              class="secret-masked w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 pr-10 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition font-mono"
-            >
-            <button type="button" onclick="toggleSecretVisibility('form-model-token')" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer text-xs">👁️</button>
-          </div>
-          <p id="form-token-desc" class="text-[10px] text-slate-400 leading-tight">Clé maîtresse enregistrée dans D1 pour que vos élèves puissent utiliser ce modèle sans clé.</p>
-        </div>
-
-        <!-- Cloudflare Account ID (si Workers AI) -->
-        <div id="form-cf-account-group" class="space-y-1 hidden">
-          <label class="text-[11px] font-bold text-slate-300 block">Cloudflare Account ID (Optionnel)</label>
-          <input 
-            type="text" 
-            id="form-model-account-id" 
-            placeholder="Ex: c80164ed977e6535efd1b67a54741ed6" 
-            class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition font-mono"
-          >
-        </div>
-
-        <!-- Limite de contexte -->
-        <div class="grid grid-cols-2 gap-3">
-          <div class="space-y-1">
-            <label class="text-[11px] font-bold text-slate-300 block">Fenêtre de contexte (Tokens)</label>
-            <input 
-              type="number" 
-              id="form-model-context" 
-              placeholder="262144" 
-              class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 outline-none transition font-mono"
-            >
-          </div>
-          <div class="space-y-1">
-            <label class="text-[11px] font-bold text-slate-300 block">Limite de sortie (Tokens)</label>
-            <input 
-              type="number" 
-              id="form-model-output" 
-              placeholder="8192" 
-              class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 outline-none transition font-mono"
-            >
+            <input type="text" id="form-model-token" name="sc_secret_form_model_token" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" placeholder="sk-... / AIza... (laisser vide en édition pour conserver)" class="secret-masked w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 pr-9 border border-slate-700 font-mono outline-none focus:border-amber-500">
+            <button type="button" onclick="toggleSecretVisibility('form-model-token')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer text-xs">👁️</button>
           </div>
         </div>
 
-        <!-- Actif / Désactivé pour les élèves -->
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <div class="text-xs font-bold text-white">Activer ce Modèle pour les Élèves</div>
-            <div class="text-[10px] text-slate-400">Si désactivé, ce modèle sera masqué et inaccessible dans l'application StudyCloud.</div>
+            <label class="text-[10.5px] font-bold text-slate-400 block mb-1">URL API (optionnel, auto-remplie)</label>
+            <input type="text" id="form-model-api-url" placeholder="https://api.openai.com/v1/chat/completions" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none">
           </div>
-          <label class="relative inline-flex items-center cursor-pointer">
-            <input type="checkbox" id="form-model-is-active" class="sr-only peer" checked>
-            <div class="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+          <div id="form-cf-account-group" class="hidden">
+            <label class="text-[10.5px] font-bold text-slate-400 block mb-1">Cloudflare Account ID</label>
+            <input type="text" id="form-model-account-id" placeholder="Optionnel" class="w-full bg-slate-950 text-white text-[11px] rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none">
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="text-[10px] font-bold text-slate-400 block mb-1">Contexte</label>
+              <input type="number" id="form-model-context" placeholder="128000" class="w-full bg-slate-950 text-white text-xs rounded-lg px-2.5 py-2 border border-slate-700 font-mono outline-none">
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-slate-400 block mb-1">Sortie max</label>
+              <input type="number" id="form-model-output" placeholder="8192" class="w-full bg-slate-950 text-white text-xs rounded-lg px-2.5 py-2 border border-slate-700 font-mono outline-none">
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <label class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <span class="text-xs font-bold text-white">Modèle Actif</span>
+            <input type="checkbox" id="form-model-is-active" checked class="w-4 h-4 accent-emerald-500">
+          </label>
+          <label class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <span class="text-xs font-bold text-white">Par défaut</span>
+            <input type="checkbox" id="form-model-is-default" class="w-4 h-4 accent-amber-500">
           </label>
         </div>
 
-        <!-- Définir par défaut -->
-        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
-          <div>
-            <div class="text-xs font-bold text-white">Définir comme Modèle Actif par Défaut</div>
-            <div class="text-[10px] text-slate-400">Ce modèle sera activé directement pour tous les élèves dans StudyCloud.</div>
+        <div id="modal-model-test-status" class="hidden px-3 py-2 rounded-lg border text-[11px] font-mono"></div>
+
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800 flex-wrap">
+          <button type="button" onclick="testModelInModal()" id="btn-test-modal-model" class="px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/35 font-bold text-xs cursor-pointer transition">Tester la connexion</button>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="closeAddAiModelModal()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer">Annuler</button>
+            <button type="button" onclick="submitSaveAiModelForm()" id="btn-submit-ai-model" class="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs cursor-pointer transition">Enregistrer dans D1</button>
           </div>
-          <label class="relative inline-flex items-center cursor-pointer">
-            <input type="checkbox" id="form-model-is-default" class="sr-only peer">
-            <div class="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-          </label>
         </div>
+      </div>
+    </div>
+  </div>
 
-        <!-- Boutons d'action -->
-        <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
-          <button 
-            type="button" 
-            onclick="closeAddAiModelModal()" 
-            class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition cursor-pointer"
-          >
-            Annuler
-          </button>
-          <button 
-            type="button" 
-            onclick="submitSaveAiModelForm()" 
-            id="btn-submit-ai-model"
-            class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-900 font-extrabold text-xs shadow-lg shadow-orange-500/30 transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <span>💾</span>
-            <span>Enregistrer dans la base D1</span>
-          </button>
+  <!-- ================================================================== -->
+  <!-- MODALE 2 : ÉDITEUR MODÈLE OPENROUTER (COMPACT & PROPRE)            -->
+  <!-- ================================================================== -->
+  <div id="modal-openrouter-model" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm hidden" style="display: none;">
+    <div class="relative max-w-2xl w-full bg-[#0d1424] border border-slate-700 p-5 rounded-2xl shadow-2xl space-y-3.5 max-h-[92vh] overflow-y-auto custom-scrollbar">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+        <div>
+          <h3 class="text-sm sm:text-base font-extrabold text-white">Modèle OpenRouter &amp; Barème</h3>
+          <p class="text-[11px] text-slate-400">Configurez le modèle, son surnom utilisateur et sa consommation de crédits.</p>
         </div>
-
+        <button type="button" onclick="closeOpenRouterModelModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer text-xs">✕</button>
       </div>
 
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <span class="text-[10px] text-slate-400 font-bold">Préréglages :</span>
+        <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-neon')" class="px-2 py-1 rounded bg-violet-500/20 text-violet-300 text-[10px] font-bold cursor-pointer">Gemini 4 Neon</button>
+        <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-hydrogen')" class="px-2 py-1 rounded bg-sky-500/15 text-sky-300 text-[10px] font-bold cursor-pointer">Gemini 4 Hydrogen</button>
+        <button type="button" onclick="fillOpenRouterPreset('anthropic/claude-sonnet-4.5')" class="px-2 py-1 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold cursor-pointer">Claude Sonnet 4.5</button>
+        <button type="button" onclick="fillOpenRouterPreset('openai/gpt-5-mini')" class="px-2 py-1 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold cursor-pointer">GPT-5 Mini</button>
+        <button type="button" onclick="fillOpenRouterPreset('deepseek/deepseek-chat-v3-0324')" class="px-2 py-1 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold cursor-pointer">DeepSeek V3</button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-300 mb-1">ID Modèle OpenRouter *</label>
+          <input type="text" id="or-mod-id" placeholder="ex: anthropic/claude-sonnet-4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-amber-400 mb-1">Surnom utilisateur (affiché dans l'app)</label>
+          <input type="text" id="or-mod-nickname" placeholder="ex: Delmas Pro Code" class="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom catalogue</label>
+          <input type="text" id="or-mod-name" placeholder="ex: Claude Sonnet 4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Secret Cloudflare (optionnel)</label>
+          <input type="text" id="or-mod-secret" value="Studycloud_openrouteur_gemini_4_neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-violet-300 font-mono outline-none" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Clé API spécifique à ce modèle (optionnel — sinon utilise la clé globale OpenRouter)</label>
+        <div class="relative">
+          <input type="text" id="or-mod-api-token" name="sc_sec_or_mod_token" autocomplete="off" placeholder="sk-or-v1-... (optionnel)" class="secret-masked w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 pr-8 text-xs text-white font-mono outline-none" />
+          <button type="button" onclick="toggleSecretVisibility('or-mod-api-token')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs cursor-pointer">👁️</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <div><label class="block text-[10px] text-slate-400 mb-1">Entrée ($/1M)</label><input type="number" id="or-mod-in-price" step="0.05" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+        <div><label class="block text-[10px] text-slate-400 mb-1">Sortie ($/1M)</label><input type="number" id="or-mod-out-price" step="0.05" value="15.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+        <div><label class="block text-[10px] text-slate-400 mb-1">Cache ($/1M)</label><input type="number" id="or-mod-cache-price" step="0.01" value="0.15" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div class="sm:col-span-2">
+            <label class="block text-[10px] font-bold text-slate-300 mb-1">Mode de facturation</label>
+            <select id="or-mod-billing-mode" onchange="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-bold">
+              <option value="cost_multiplier">Coût Réel × Marge (0 perte)</option>
+              <option value="weighted_tokens">Pondéré Entrée + Sortie</option>
+              <option value="sum_tokens">Somme Tokens / X</option>
+              <option value="fixed_per_call">Coût fixe / appel</option>
+            </select>
+          </div>
+          <div><label class="block text-[10px] font-bold text-slate-300 mb-1">Min / appel (cr)</label><input type="number" id="or-mod-min-credits" min="0.05" step="0.1" value="0.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" /></div>
+        </div>
+        <div class="grid grid-cols-5 gap-1.5">
+          <div><label class="block text-[9.5px] text-slate-400 mb-0.5">Tok/1 Cr</label><input type="number" id="or-mod-tpc" min="10" step="50" value="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-white font-mono" /></div>
+          <div><label class="block text-[9.5px] text-slate-400 mb-0.5">Poids In</label><input type="number" id="or-mod-in-w" min="0" step="0.5" value="1" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-white font-mono" /></div>
+          <div><label class="block text-[9.5px] text-slate-400 mb-0.5">Poids Out</label><input type="number" id="or-mod-out-w" min="0" step="0.5" value="5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-white font-mono" /></div>
+          <div><label class="block text-[9.5px] text-slate-400 mb-0.5">Marge ×</label><input type="number" id="or-mod-margin" min="1" step="0.25" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-white font-mono" /></div>
+          <div><label class="block text-[9.5px] text-slate-400 mb-0.5">Fixe (cr)</label><input type="number" id="or-mod-fixed-credits" min="0" step="0.5" value="2.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-amber-300 font-mono" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2 pt-1">
+          <input type="number" id="or-sim-in" value="3000" step="500" oninput="updateOpenRouterSimulator()" class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[11px] text-slate-300 font-mono" title="Simul. tokens entrée" />
+          <input type="number" id="or-sim-out" value="600" step="100" oninput="updateOpenRouterSimulator()" class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[11px] text-slate-300 font-mono" title="Simul. tokens sortie" />
+        </div>
+        <div id="or-sim-result" class="text-[11px] space-y-1"></div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="or-mod-show-in-app" class="accent-violet-500" /><span class="font-bold text-violet-300">Visible Chat App</span></label>
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-vision" checked class="accent-violet-500" /> Vision</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-pdf" checked class="accent-violet-500" /> PDF</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-audio" checked class="accent-violet-500" /> Audio</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-tools" checked class="accent-violet-500" /> Outils</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-reasoning" checked class="accent-violet-500" /> Réfl.</label>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+        <button type="button" onclick="closeOpenRouterModelModal()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer">Fermer</button>
+        <button type="button" onclick="saveOpenRouterModelForm()" id="btn-save-openrouter-model" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs cursor-pointer">Enregistrer ce Modèle</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- MODALE 3 : GÉRER LES IA D'UNE APPLICATION (HUB APPLICATIONS IA)    -->
+  <!-- ================================================================== -->
+  <div id="modal-ai-app-manage" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm hidden" style="display: none;">
+    <div class="relative max-w-4xl w-full bg-[#0d1424] border border-slate-700 rounded-2xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+      <div class="px-4 py-3 bg-[#090f1d] border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span id="app-manage-icon" class="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono font-black text-xs flex items-center justify-center shrink-0">APP</span>
+          <div class="min-w-0">
+            <h3 id="app-manage-title" class="text-sm sm:text-base font-extrabold text-white truncate">Application</h3>
+            <p id="app-manage-desc" class="text-[11px] text-slate-400 truncate">Sélectionnez les IA actives, leur surnom et testez leur connexion.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" onclick="testAllModelsInAppModal()" id="btn-app-test-all" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/35 text-[11px] font-bold cursor-pointer">Tester actives</button>
+          <button type="button" onclick="closeManageAiAppModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer text-xs">✕</button>
+        </div>
+      </div>
+
+      <!-- Barre filtres sources -->
+      <div class="px-4 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap bg-slate-950/60 shrink-0 text-[11px]">
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="setAppModalSourceFilter('all')" id="app-mod-filter-all" class="px-2.5 py-1 rounded-md bg-sky-600 text-white font-bold cursor-pointer">Toutes</button>
+          <button type="button" onclick="setAppModalSourceFilter('robot_rouge')" id="app-mod-filter-rr" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">Robot Rouge &amp; Clés</button>
+          <button type="button" onclick="setAppModalSourceFilter('openrouter')" id="app-mod-filter-or" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">OpenRouter</button>
+        </div>
+        <span id="app-manage-count-hint" class="text-slate-400 font-mono">0 sélectionnée(s)</span>
+      </div>
+
+      <!-- Liste compacte des IA -->
+      <div id="app-manage-models-list" class="p-3 sm:p-4 overflow-y-auto custom-scrollbar space-y-2 flex-1"></div>
+
+      <div class="px-4 py-3 bg-[#090f1d] border-t border-slate-800 flex items-center justify-between gap-2 shrink-0 flex-wrap">
+        <span class="text-[10.5px] text-slate-400">Laissez « Tok/Cr » à 0 pour hériter du tarif du modèle. Le surnom remplace le nom technique côté utilisateur.</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeManageAiAppModal()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer">Annuler</button>
+          <button type="button" onclick="saveManageAiAppAssignments()" id="btn-save-app-assignments" class="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs cursor-pointer">Enregistrer pour cette application</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- MODALE 4 : AJOUTER UNE FUTURE APPLICATION IA                       -->
+  <!-- ================================================================== -->
+  <div id="modal-ai-app-create" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm hidden" style="display: none;">
+    <div class="relative max-w-md w-full bg-[#0d1424] border border-slate-700 p-5 rounded-2xl shadow-2xl space-y-3.5">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+        <h3 class="text-sm font-extrabold text-white">Ajouter une application IA</h3>
+        <button type="button" onclick="closeCreateAiAppModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer text-xs">✕</button>
+      </div>
+      <div class="space-y-2.5">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom de l'application *</label>
+          <input type="text" id="new-ai-app-name" oninput="autoSlugNewAiApp()" placeholder="Ex: StudyAudio, Traducteur, Examens..." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500" />
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div class="col-span-2">
+            <label class="block text-[11px] font-bold text-slate-300 mb-1">Identifiant (slug API)</label>
+            <input type="text" id="new-ai-app-id" placeholder="ex: study-audio" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-sky-300 font-mono outline-none" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-300 mb-1">Sigle (3-4 car.)</label>
+            <input type="text" id="new-ai-app-icon" maxlength="4" placeholder="AUD" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono uppercase outline-none" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-300 mb-1">Catégorie</label>
+          <input type="text" id="new-ai-app-category" placeholder="Ex: Outil Étudiant" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-300 mb-1">Description courte</label>
+          <input type="text" id="new-ai-app-desc" placeholder="Ex: Transcription et résumés audio." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none" />
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+        <button type="button" onclick="closeCreateAiAppModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer">Annuler</button>
+        <button type="button" onclick="submitCreateAiApp()" id="btn-submit-new-ai-app" class="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs cursor-pointer">Créer l'application</button>
+      </div>
     </div>
   </div>
 
@@ -11306,7 +11034,7 @@ function formatBytes(bytes, decimals = 2) {
         if (elG) elG.classList.remove('mobile-show-detail');
       });
       const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store', 'gestion-boutiques'];
-      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store', 'gestion-boutiques'].forEach(v => {
+      ['global', 'users', 'demandes', 'demandes-ia', 'ai-apps', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store', 'gestion-boutiques'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (!el) return;
@@ -11332,8 +11060,9 @@ function formatBytes(bytes, decimals = 2) {
           users: 'Tous les Utilisateurs',
           demandes: 'Demandes de Stockage',
           'demandes-ia': 'Demandes de Crédits IA',
-          'robot-rouge': 'Robot Rouge (Studio IA Cloudflare OS)',
-          'openrouter': 'OpenRouter & Mode Puissant (Gemini 4 Neon)',
+          'ai-apps': 'Applications IA — Hub Multi-Modèles',
+          'robot-rouge': 'Robot Rouge & Fournisseurs IA',
+          'openrouter': 'OpenRouter & Mode Puissant',
           distribution: 'Distribution de Stockage',
           messages: 'Messages des utilisateurs (Chat Direct)',
           'personal-issues': 'Problèmes personnels signalés',
@@ -11408,6 +11137,10 @@ function formatBytes(bytes, decimals = 2) {
         renderAlertLogs();
       } else if (viewName === 'facturation-ia') {
         renderFacturationIaView();
+      } else if (viewName === 'ai-apps') {
+        if (typeof loadAiAppsOverview === 'function') {
+          loadAiAppsOverview(false);
+        }
       } else if (viewName === 'robot-rouge') {
         try {
           if (typeof loadRobotRougeConfig === 'function') {
@@ -18164,30 +17897,81 @@ function formatBytes(bytes, decimals = 2) {
       el.classList.toggle('secret-masked');
     }
 
+    let robotRougeActiveTab = 'models';
+    let robotModelsFilter = 'all';
+    let robotModelTestStatusMap = {};
+
+    function switchRobotRougeTab(tab) {
+      robotRougeActiveTab = tab || 'models';
+      ['models', 'config', 'health'].forEach(function(t) {
+        const panel = document.getElementById('rr-tab-' + t);
+        const btn = document.getElementById('rr-subtab-btn-' + t);
+        if (panel) panel.classList.toggle('hidden', t !== robotRougeActiveTab);
+        if (btn) {
+          btn.className = t === robotRougeActiveTab
+            ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-red-600 text-white cursor-pointer transition'
+            : 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition';
+        }
+      });
+      const filterBar = document.getElementById('rr-models-filter-bar');
+      if (filterBar) filterBar.classList.toggle('hidden', robotRougeActiveTab !== 'models');
+      if (robotRougeActiveTab === 'health' && typeof loadAiCreationHealth === 'function') {
+        loadAiCreationHealth();
+      }
+    }
+
+    function setRobotModelsFilter(f) {
+      robotModelsFilter = f || 'all';
+      ['all', 'external', 'cloudflare'].forEach(function(k) {
+        const b = document.getElementById('rr-filter-' + k);
+        if (b) {
+          b.className = k === robotModelsFilter
+            ? 'px-2 py-1 rounded-md bg-slate-800 text-white font-bold cursor-pointer'
+            : 'px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer';
+        }
+      });
+      renderRobotRougeModelsList(robotRougeModelsList);
+    }
+
+    function populateRobotRougeRoleSelects(models, cfg) {
+      const list = Array.isArray(models) && models.length > 0 ? models : [];
+      const selectIds = [
+        { id: 'robot-default-model', val: cfg?.default_model || '@cf/google/gemma-4-26b-a4b-it' },
+        { id: 'robot-fallback-model', val: cfg?.fallback_model || '@cf/meta/llama-4-scout-17b-16e-instruct' },
+        { id: 'robot-role-tutor', val: cfg?.role_tutor_model || '@cf/google/gemma-4-26b-a4b-it' },
+        { id: 'robot-role-reasoning', val: cfg?.role_reasoning_model || '@cf/openai/gpt-oss-120b' },
+        { id: 'robot-role-structured', val: cfg?.role_structured_model || '@cf/zai-org/glm-4.7-flash' },
+        { id: 'robot-role-vision', val: cfg?.role_vision_model || '@cf/google/gemma-4-26b-a4b-it' },
+        { id: 'robot-role-fallback', val: cfg?.role_fallback_model || '@cf/meta/llama-4-scout-17b-16e-instruct' }
+      ];
+      selectIds.forEach(function(item) {
+        const el = document.getElementById(item.id);
+        if (!el) return;
+        const currentVal = item.val || el.value;
+        if (list.length > 0) {
+          const seen = {};
+          let optsHtml = '';
+          list.forEach(function(m) {
+            const mid = String(m.model_id || m.id || '').trim();
+            if (!mid || seen[mid]) return;
+            seen[mid] = true;
+            const label = (m.nickname ? m.nickname + ' — ' : '') + (m.name || mid) + ' [' + (m.provider || 'api').toUpperCase() + ']';
+            optsHtml += '<option value="' + escapeHtml(mid) + '">' + escapeHtml(label) + '</option>';
+          });
+          if (currentVal && !seen[currentVal]) {
+            optsHtml += '<option value="' + escapeHtml(currentVal) + '">' + escapeHtml(currentVal) + '</option>';
+          }
+          el.innerHTML = optsHtml;
+        }
+        if (currentVal) el.value = currentVal;
+      });
+    }
+
     function syncRobotRougeForm(cfg) {
       if (!cfg) return;
       robotRougeConfig = { ...robotRougeConfig, ...cfg };
 
-      const defModel = document.getElementById('robot-default-model');
-      if (defModel && cfg.default_model) defModel.value = cfg.default_model;
-
-      const fbModel = document.getElementById('robot-fallback-model');
-      if (fbModel && cfg.fallback_model) fbModel.value = cfg.fallback_model;
-
-      const rTutor = document.getElementById('robot-role-tutor');
-      if (rTutor && cfg.role_tutor_model) rTutor.value = cfg.role_tutor_model;
-
-      const rReas = document.getElementById('robot-role-reasoning');
-      if (rReas && cfg.role_reasoning_model) rReas.value = cfg.role_reasoning_model;
-
-      const rStruct = document.getElementById('robot-role-structured');
-      if (rStruct && cfg.role_structured_model) rStruct.value = cfg.role_structured_model;
-
-      const rVis = document.getElementById('robot-role-vision');
-      if (rVis && cfg.role_vision_model) rVis.value = cfg.role_vision_model;
-
-      const rFb = document.getElementById('robot-role-fallback');
-      if (rFb && cfg.role_fallback_model) rFb.value = cfg.role_fallback_model;
+      populateRobotRougeRoleSelects(robotRougeModelsList, robotRougeConfig);
 
       const edgeUrl = document.getElementById('robot-edge-url');
       if (edgeUrl && cfg.edge_router_url) edgeUrl.value = cfg.edge_router_url;
@@ -18204,45 +17988,46 @@ function formatBytes(bytes, decimals = 2) {
       const aKey = document.getElementById('robot-anthropic-key');
       if (aKey && cfg.anthropic_api_key !== undefined) aKey.value = cfg.anthropic_api_key || '';
 
+      const dsKey = document.getElementById('robot-deepseek-key');
+      if (dsKey && cfg.deepseek_api_key !== undefined) dsKey.value = cfg.deepseek_api_key || '';
+
       const cfToken = document.getElementById('robot-cf-token');
       if (cfToken && cfg.cf_ai_token !== undefined) cfToken.value = cfg.cf_ai_token || '';
 
       const sysInst = document.getElementById('robot-system-instructions');
       if (sysInst && cfg.system_instructions !== undefined) sysInst.value = cfg.system_instructions;
 
-      const costReq = document.getElementById('robot-cost-per-request');
-      if (costReq && cfg.cost_per_request !== undefined) costReq.value = cfg.cost_per_request;
-
-      const welCred = document.getElementById('robot-welcome-credits');
-      if (welCred && cfg.welcome_credits !== undefined) welCred.value = cfg.welcome_credits;
-
-      // Update badges & stats
       const statModel = document.getElementById('stat-robot-model');
       if (statModel) statModel.textContent = cfg.default_model || 'Non défini';
 
       const statStatus = document.getElementById('stat-robot-status');
       if (statStatus) {
-        statStatus.textContent = cfg.is_maintenance ? '🟠 En Maintenance' : '🟢 En ligne (Actif)';
-        statStatus.className = cfg.is_maintenance ? 'text-xs font-black text-amber-400 font-mono' : 'text-xs font-black text-emerald-400 font-mono';
+        statStatus.textContent = cfg.is_maintenance ? 'Maintenance' : 'En ligne';
+        statStatus.className = cfg.is_maintenance
+          ? 'text-[10px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold'
+          : 'text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold';
       }
 
       const statCost = document.getElementById('stat-robot-cost');
-      if (statCost) statCost.textContent = (cfg.cost_per_request !== undefined ? cfg.cost_per_request : 1) + ' Crédit(s)';
+      if (statCost) statCost.textContent = (cfg.cost_per_request !== undefined ? cfg.cost_per_request : 1) + ' cr';
 
       const statWel = document.getElementById('stat-robot-welcome');
-      if (statWel) statWel.textContent = (cfg.welcome_credits !== undefined ? cfg.welcome_credits : 50) + ' Crédits';
+      if (statWel) statWel.textContent = (cfg.welcome_credits !== undefined ? cfg.welcome_credits : 50) + ' cr';
 
       const bGemini = document.getElementById('badge-key-gemini');
-      if (bGemini) bGemini.textContent = cfg.gemini_api_key ? '✓ Configurée' : 'Non renseignée';
+      if (bGemini) bGemini.textContent = cfg.gemini_api_key ? '✓ Configurée' : 'Vide';
 
       const bOpenai = document.getElementById('badge-key-openai');
-      if (bOpenai) bOpenai.textContent = cfg.openai_api_key ? '✓ Configurée' : 'Non renseignée';
+      if (bOpenai) bOpenai.textContent = cfg.openai_api_key ? '✓ Configurée' : 'Vide';
 
       const bAnthropic = document.getElementById('badge-key-anthropic');
-      if (bAnthropic) bAnthropic.textContent = cfg.anthropic_api_key ? '✓ Configurée' : 'Non renseignée';
+      if (bAnthropic) bAnthropic.textContent = cfg.anthropic_api_key ? '✓ Configurée' : 'Vide';
+
+      const bDeepseek = document.getElementById('badge-key-deepseek');
+      if (bDeepseek) bDeepseek.textContent = cfg.deepseek_api_key ? '✓ Configurée' : 'Vide';
 
       const bCf = document.getElementById('badge-key-cf');
-      if (bCf) bCf.textContent = cfg.cf_ai_token ? '✓ Configuré' : 'Utilise Binding natif';
+      if (bCf) bCf.textContent = cfg.cf_ai_token ? '✓ Configuré' : 'Binding natif';
     }
 
     async function loadRobotRougeConfig() {
@@ -18366,6 +18151,7 @@ function formatBytes(bytes, decimals = 2) {
           gemini_api_key: document.getElementById('robot-gemini-key')?.value || '',
           openai_api_key: document.getElementById('robot-openai-key')?.value || '',
           anthropic_api_key: document.getElementById('robot-anthropic-key')?.value || '',
+          deepseek_api_key: document.getElementById('robot-deepseek-key')?.value || '',
           cf_ai_token: document.getElementById('robot-cf-token')?.value || '',
           system_instructions: document.getElementById('robot-system-instructions')?.value || ''
         };
@@ -18511,60 +18297,44 @@ function formatBytes(bytes, decimals = 2) {
 
       const select = document.getElementById('modal-select-ai-catalog');
       const formZone = document.getElementById('modal-model-form-zone');
+      const testBox = document.getElementById('modal-model-test-status');
+      if (testBox) { testBox.className = 'hidden'; testBox.textContent = ''; }
+      if (formZone) { formZone.classList.remove('hidden'); formZone.style.display = 'block'; }
+
+      const setV = function(id, v) { const el = document.getElementById(id); if (el) el.value = v; };
+      const setC = function(id, v) { const el = document.getElementById(id); if (el) el.checked = !!v; };
 
       if (modelData) {
-        if (select) select.value = modelData.model_id || '';
-        if (formZone) { formZone.classList.remove('hidden'); formZone.style.display = 'block'; }
-        
-        const nInput = document.getElementById('form-model-name');
-        if (nInput) nInput.value = modelData.name || '';
-
-        const nickInput = document.getElementById('form-model-nickname');
-        if (nickInput) nickInput.value = modelData.nickname || '';
-
-        const idInput = document.getElementById('form-model-id');
-        if (idInput) idInput.value = modelData.model_id || modelData.id || '';
-
-        const tokInput = document.getElementById('form-model-token');
-        if (tokInput) tokInput.value = modelData.api_token || '';
-
-        const accInput = document.getElementById('form-model-account-id');
-        if (accInput) accInput.value = modelData.account_id || '';
-
-        const ctxInput = document.getElementById('form-model-context');
-        if (ctxInput) ctxInput.value = modelData.context_window || '';
-
-        const outInput = document.getElementById('form-model-output');
-        if (outInput) outInput.value = modelData.output_limit || '';
-
-        const defInput = document.getElementById('form-model-is-default');
-        if (defInput) defInput.checked = !!modelData.is_default;
-
-        const actInput = document.getElementById('form-model-is-active');
-        if (actInput) actInput.checked = (modelData.is_active === undefined || modelData.is_active === 1 || modelData.is_active === true || modelData.is_active === '1');
-        
-        updateProviderDisplay(modelData.provider || detectProviderFromId(modelData.model_id));
+        const prov = modelData.provider || detectProviderFromId(modelData.model_id || modelData.id, modelData.api_url);
+        setV('modal-select-ai-catalog', modelData.model_id || '');
+        setV('form-model-provider', prov);
+        setV('form-model-name', modelData.name || '');
+        setV('form-model-nickname', modelData.nickname || '');
+        setV('form-model-id', modelData.model_id || modelData.id || '');
+        setV('form-model-token', modelData.api_token || '');
+        setV('form-model-api-url', modelData.api_url || getDefaultUrlForProvider(prov));
+        setV('form-model-account-id', modelData.account_id || '');
+        setV('form-model-tpc', modelData.tokens_per_credit || 1000);
+        setV('form-model-context', modelData.context_window || '');
+        setV('form-model-output', modelData.output_limit || '');
+        setC('form-model-is-default', !!modelData.is_default);
+        setC('form-model-is-active', modelData.is_active === undefined || modelData.is_active === 1 || modelData.is_active === true || modelData.is_active === '1');
+        updateProviderDisplay(prov);
       } else {
-        if (select) select.value = '';
-        if (formZone) { formZone.classList.add('hidden'); formZone.style.display = 'none'; }
-        const nInput = document.getElementById('form-model-name');
-        if (nInput) nInput.value = '';
-        const nickInput = document.getElementById('form-model-nickname');
-        if (nickInput) nickInput.value = '';
-        const idInput = document.getElementById('form-model-id');
-        if (idInput) idInput.value = '';
-        const tokInput = document.getElementById('form-model-token');
-        if (tokInput) tokInput.value = '';
-        const accInput = document.getElementById('form-model-account-id');
-        if (accInput) accInput.value = '';
-        const ctxInput = document.getElementById('form-model-context');
-        if (ctxInput) ctxInput.value = '';
-        const outInput = document.getElementById('form-model-output');
-        if (outInput) outInput.value = '';
-        const defInput = document.getElementById('form-model-is-default');
-        if (defInput) defInput.checked = false;
-        const actInput = document.getElementById('form-model-is-active');
-        if (actInput) actInput.checked = true;
+        setV('modal-select-ai-catalog', '');
+        setV('form-model-provider', 'openai');
+        setV('form-model-name', '');
+        setV('form-model-nickname', '');
+        setV('form-model-id', '');
+        setV('form-model-token', '');
+        setV('form-model-api-url', getDefaultUrlForProvider('openai'));
+        setV('form-model-account-id', '');
+        setV('form-model-tpc', 1000);
+        setV('form-model-context', 128000);
+        setV('form-model-output', 8192);
+        setC('form-model-is-default', false);
+        setC('form-model-is-active', true);
+        updateProviderDisplay('openai');
       }
     }
 
@@ -18575,11 +18345,36 @@ function formatBytes(bytes, decimals = 2) {
       modal.style.display = 'none';
     }
 
-    function detectProviderFromId(val) {
-      if (!val) return 'custom';
-      if (val.startsWith('@cf/') || val.includes('cloudflare')) return 'cloudflare';
-      if (val.includes('claude') || val.includes('anthropic')) return 'anthropic';
-      if (val.includes('gpt') || val.includes('openai')) return 'openai';
+    function getDefaultUrlForProvider(prov) {
+      const map = {
+        openai: 'https://api.openai.com/v1/chat/completions',
+        anthropic: 'https://api.anthropic.com/v1/messages',
+        google: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        deepseek: 'https://api.deepseek.com/v1/chat/completions',
+        openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+        groq: 'https://api.groq.com/openai/v1/chat/completions',
+        mistral: 'https://api.mistral.ai/v1/chat/completions',
+        xai: 'https://api.x.ai/v1/chat/completions',
+        together: 'https://api.together.xyz/v1/chat/completions',
+        cloudflare: ''
+      };
+      return map[prov] || '';
+    }
+
+    function detectProviderFromId(val, apiUrl) {
+      const s = String(val || '').toLowerCase().trim();
+      const u = String(apiUrl || '').toLowerCase().trim();
+      if (u.includes('openrouter.ai')) return 'openrouter';
+      if (u.includes('anthropic.com') || s.startsWith('claude-')) return 'anthropic';
+      if (u.includes('deepseek.com') || s.startsWith('deepseek-')) return 'deepseek';
+      if (u.includes('generativelanguage.googleapis.com') || (s.startsWith('gemini-') && !s.includes('/'))) return 'google';
+      if (u.includes('api.openai.com') || /^(gpt-|o1-|o3-|o4-)/.test(s)) return 'openai';
+      if (u.includes('api.groq.com')) return 'groq';
+      if (u.includes('api.mistral.ai') || s.startsWith('codestral') || s.startsWith('mistral-')) return 'mistral';
+      if (u.includes('api.x.ai') || s.startsWith('grok-')) return 'xai';
+      if (u.includes('api.together.xyz')) return 'together';
+      if (s.startsWith('@cf/') || s.startsWith('@hf/')) return 'cloudflare';
+      if (s.includes('/')) return 'openrouter';
       return 'custom';
     }
 
@@ -18591,57 +18386,126 @@ function formatBytes(bytes, decimals = 2) {
       const cfGroup = document.getElementById('form-cf-account-group');
       const tokLabel = document.getElementById('form-token-label');
       const tokInput = document.getElementById('form-model-token');
+      const urlInput = document.getElementById('form-model-api-url');
 
       if (cfGroup) cfGroup.classList.toggle('hidden', prov !== 'cloudflare');
 
-      if (prov === 'cloudflare') {
-        if (icon) icon.textContent = '☁️';
-        if (name) name.textContent = 'Worker Cloudflare AI';
-        if (desc) desc.textContent = 'Modèle Worker natif Cloudflare Edge';
-        if (badge) { badge.textContent = 'Worker'; badge.className = 'text-[10px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-orange-500/20 text-orange-400 border border-orange-500/30'; }
-        if (tokLabel) tokLabel.textContent = 'Token API Cloudflare (Optionnel)';
-        if (tokInput) tokInput.placeholder = 'cf_ai_... ou laisser vide';
-      } else {
-        if (icon) icon.textContent = '⚙️';
-        if (name) name.textContent = 'Modèle Personnalisé';
-        if (desc) desc.textContent = 'Point de terminaison API ou Fournisseur Custom';
-        if (badge) { badge.textContent = 'Custom'; badge.className = 'text-[10px] px-2.5 py-0.5 rounded-full font-mono font-bold bg-purple-500/20 text-purple-400 border border-purple-500/30'; }
-        if (tokLabel) tokLabel.textContent = "Clé d'authentification / Bearer Token";
-        if (tokInput) tokInput.placeholder = "Clé API ou jeton Bearer";
+      const meta = {
+        cloudflare: { ic: 'CF', n: 'Cloudflare Workers AI', d: 'Exécution native sur Cloudflare Edge (sans clé tierce)', b: 'Workers AI', ph: 'Optionnel (binding natif)', req: 'Optionnel' },
+        openai: { ic: 'OA', n: 'OpenAI API', d: 'Modèles GPT-4.1, GPT-4o, o4-mini (compatible DKD Studio)', b: 'OpenAI', ph: 'sk-proj-...', req: 'Clé requise' },
+        anthropic: { ic: 'CL', n: 'Anthropic Claude', d: 'Modèles Claude Sonnet / Haiku (API /v1/messages)', b: 'Anthropic', ph: 'sk-ant-api03-...', req: 'Clé requise' },
+        google: { ic: 'GM', n: 'Google Gemini API', d: 'Gemini 2.5 Pro / Flash via endpoint OpenAI Google', b: 'Gemini', ph: 'AIzaSy...', req: 'Clé requise' },
+        deepseek: { ic: 'DS', n: 'DeepSeek API', d: 'DeepSeek V3 / R1 — idéal code & raisonnement', b: 'DeepSeek', ph: 'sk-...', req: 'Clé requise' },
+        openrouter: { ic: 'OR', n: 'OpenRouter API', d: 'Passerelle multi-modèles unifiée (100+ modèles)', b: 'OpenRouter', ph: 'sk-or-v1-...', req: 'Clé requise' },
+        groq: { ic: 'GQ', n: 'Groq Cloud', d: 'Inférence ultra-rapide LPU', b: 'Groq', ph: 'gsk_...', req: 'Clé requise' },
+        mistral: { ic: 'MS', n: 'Mistral AI', d: 'Codestral & Mistral Large', b: 'Mistral', ph: 'Clé Mistral...', req: 'Clé requise' },
+        xai: { ic: 'XA', n: 'xAI (Grok)', d: 'Modèles Grok via api.x.ai', b: 'xAI', ph: 'xai-...', req: 'Clé requise' },
+        together: { ic: 'TG', n: 'Together AI', d: 'Modèles open-weights haute vitesse', b: 'Together', ph: 'Clé Together...', req: 'Clé requise' },
+        custom: { ic: 'API', n: 'Fournisseur HTTPS Custom', d: 'Point de terminaison OpenAI-compatible (domaine officiel)', b: 'Custom', ph: 'Bearer token / clé API', req: 'Clé requise' }
+      };
+      const m = meta[prov] || meta.custom;
+      if (icon) icon.textContent = m.ic;
+      if (name) name.textContent = m.n;
+      if (desc) desc.textContent = m.d;
+      if (badge) badge.textContent = m.b;
+      if (tokLabel) tokLabel.textContent = prov === 'cloudflare' ? 'Token Cloudflare (Optionnel)' : ('Clé API ' + m.b + ' *');
+      if (tokInput) tokInput.placeholder = m.ph;
+      const defUrl = getDefaultUrlForProvider(prov);
+      if (urlInput && (!urlInput.value || Object.values({
+        a:'https://api.openai.com/v1/chat/completions',
+        b:'https://api.anthropic.com/v1/messages',
+        c:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        d:'https://api.deepseek.com/v1/chat/completions',
+        e:'https://openrouter.ai/api/v1/chat/completions',
+        f:'https://api.groq.com/openai/v1/chat/completions',
+        g:'https://api.mistral.ai/v1/chat/completions',
+        h:'https://api.x.ai/v1/chat/completions',
+        i:'https://api.together.xyz/v1/chat/completions'
+      }).includes(urlInput.value))) {
+        urlInput.value = defUrl;
       }
     }
 
     function onCatalogModelSelected(val) {
-      const formZone = document.getElementById('modal-model-form-zone');
-      if (!val) {
-        if (formZone) { formZone.classList.add('hidden'); formZone.style.display = 'none'; }
-        return;
-      }
-      if (formZone) { formZone.classList.remove('hidden'); formZone.style.display = 'block'; }
-
-      const nameInput = document.getElementById('form-model-name');
-      const idInput = document.getElementById('form-model-id');
-      const ctxInput = document.getElementById('form-model-context');
-      const outInput = document.getElementById('form-model-output');
-
+      if (!val) return;
       const presetMap = {
-        '@cf/google/gemma-4-26b-a4b-it': { name: 'Gemma 4 26B (Vision + 256K)', id: '@cf/google/gemma-4-26b-a4b-it', prov: 'cloudflare', ctx: 262144, out: 8192 },
-        '@cf/openai/gpt-oss-120b': { name: 'GPT-OSS 120B (Maths, Code & Examens)', id: '@cf/openai/gpt-oss-120b', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/zai-org/glm-4.7-flash': { name: 'GLM 4.7 Flash (JSON Rapide & Éco)', id: '@cf/zai-org/glm-4.7-flash', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/meta/llama-4-scout-17b-16e-instruct': { name: 'Llama 4 Scout 17B (Vision)', id: '@cf/meta/llama-4-scout-17b-16e-instruct', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/meta/llama-3.3-70b-instruct-fp8-fast': { name: 'Llama 3.3 70B Fast', id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        'other-cloudflare': { name: 'Modèle Cloudflare Edge', id: '@cf/', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        'custom-model': { name: 'Modèle Personnalisé', id: '', prov: 'custom', ctx: 32768, out: 4096 }
+        'claude-sonnet-4-20250514': { name: 'Claude Sonnet 4', nick: 'Delmas Claude Pro', id: 'claude-sonnet-4-20250514', prov: 'anthropic', ctx: 200000, out: 16384, tpc: 400 },
+        'claude-3-7-sonnet-20250219': { name: 'Claude 3.7 Sonnet', nick: 'Delmas Sonnet', id: 'claude-3-7-sonnet-20250219', prov: 'anthropic', ctx: 200000, out: 16384, tpc: 450 },
+        'claude-3-5-haiku-20241022': { name: 'Claude 3.5 Haiku', nick: 'Delmas Rapide', id: 'claude-3-5-haiku-20241022', prov: 'anthropic', ctx: 200000, out: 8192, tpc: 1000 },
+        'gpt-4.1': { name: 'GPT-4.1', nick: 'Delmas GPT Pro', id: 'gpt-4.1', prov: 'openai', ctx: 1000000, out: 16384, tpc: 500 },
+        'gpt-4o': { name: 'GPT-4o Vision', nick: 'Delmas Vision Pro', id: 'gpt-4o', prov: 'openai', ctx: 128000, out: 16384, tpc: 500 },
+        'gpt-4o-mini': { name: 'GPT-4o Mini', nick: 'Delmas Éco', id: 'gpt-4o-mini', prov: 'openai', ctx: 128000, out: 16384, tpc: 1500 },
+        'o4-mini': { name: 'OpenAI o4-mini', nick: 'Delmas Raisonnement', id: 'o4-mini', prov: 'openai', ctx: 200000, out: 16384, tpc: 700 },
+        'gemini-2.5-pro': { name: 'Gemini 2.5 Pro', nick: 'Delmas Gemini Pro', id: 'gemini-2.5-pro', prov: 'google', ctx: 1000000, out: 16384, tpc: 600 },
+        'gemini-2.5-flash': { name: 'Gemini 2.5 Flash', nick: 'Delmas Flash', id: 'gemini-2.5-flash', prov: 'google', ctx: 1000000, out: 8192, tpc: 1400 },
+        'deepseek-chat': { name: 'DeepSeek V3', nick: 'Delmas Code V3', id: 'deepseek-chat', prov: 'deepseek', ctx: 128000, out: 8192, tpc: 1200 },
+        'deepseek-reasoner': { name: 'DeepSeek R1', nick: 'Delmas Maths R1', id: 'deepseek-reasoner', prov: 'deepseek', ctx: 128000, out: 8192, tpc: 900 },
+        'anthropic/claude-sonnet-4': { name: 'Claude Sonnet 4 (OpenRouter)', nick: 'Delmas Claude OR', id: 'anthropic/claude-sonnet-4', prov: 'openrouter', ctx: 200000, out: 16384, tpc: 400 },
+        'deepseek/deepseek-chat-v3-0324': { name: 'DeepSeek V3 (OpenRouter)', nick: 'Delmas DeepSeek OR', id: 'deepseek/deepseek-chat-v3-0324', prov: 'openrouter', ctx: 128000, out: 16384, tpc: 1200 },
+        'llama-3.3-70b-versatile': { name: 'Llama 3.3 70B (Groq)', nick: 'Delmas Turbo', id: 'llama-3.3-70b-versatile', prov: 'groq', ctx: 128000, out: 8192, tpc: 1500 },
+        'codestral-latest': { name: 'Codestral (Mistral)', nick: 'Delmas Codestral', id: 'codestral-latest', prov: 'mistral', ctx: 256000, out: 8192, tpc: 1000 },
+        'grok-3-mini': { name: 'Grok 3 Mini (xAI)', nick: 'Delmas Grok', id: 'grok-3-mini', prov: 'xai', ctx: 131072, out: 8192, tpc: 1000 },
+        '@cf/google/gemma-4-26b-a4b-it': { name: 'Gemma 4 26B (Vision + 256K)', nick: 'Agent Delmas', id: '@cf/google/gemma-4-26b-a4b-it', prov: 'cloudflare', ctx: 262144, out: 8192, tpc: 1500 },
+        '@cf/openai/gpt-oss-120b': { name: 'GPT-OSS 120B (Maths & Code)', nick: '', id: '@cf/openai/gpt-oss-120b', prov: 'cloudflare', ctx: 131072, out: 8192, tpc: 1000 },
+        '@cf/zai-org/glm-4.7-flash': { name: 'GLM 4.7 Flash (Éco)', nick: '', id: '@cf/zai-org/glm-4.7-flash', prov: 'cloudflare', ctx: 131072, out: 8192, tpc: 1500 },
+        '@cf/meta/llama-4-scout-17b-16e-instruct': { name: 'Llama 4 Scout 17B (Vision)', nick: '', id: '@cf/meta/llama-4-scout-17b-16e-instruct', prov: 'cloudflare', ctx: 131072, out: 8192, tpc: 1200 },
+        '@cf/meta/llama-3.3-70b-instruct-fp8-fast': { name: 'Llama 3.3 70B Fast', nick: '', id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', prov: 'cloudflare', ctx: 131072, out: 8192, tpc: 1000 },
+        'other-cloudflare': { name: 'Modèle Cloudflare Edge', nick: '', id: '@cf/', prov: 'cloudflare', ctx: 131072, out: 8192, tpc: 1000 },
+        'custom-model': { name: 'Modèle Personnalisé', nick: '', id: '', prov: 'custom', ctx: 128000, out: 8192, tpc: 1000 }
       };
 
-      const preset = presetMap[val] || { name: val, id: val, prov: detectProviderFromId(val), ctx: 131072, out: 4096 };
+      const p = presetMap[val] || { name: val, nick: '', id: val, prov: detectProviderFromId(val, ''), ctx: 128000, out: 8192, tpc: 1000 };
+      const setV = function(id, v) { const el = document.getElementById(id); if (el) el.value = v; };
+      setV('form-model-provider', p.prov);
+      setV('form-model-name', p.name);
+      if (p.nick && !document.getElementById('form-model-nickname')?.value) setV('form-model-nickname', p.nick);
+      setV('form-model-id', p.id);
+      setV('form-model-api-url', getDefaultUrlForProvider(p.prov));
+      setV('form-model-context', p.ctx);
+      setV('form-model-output', p.out);
+      setV('form-model-tpc', p.tpc);
+      updateProviderDisplay(p.prov);
+    }
 
-      if (nameInput) nameInput.value = preset.name;
-      if (idInput) idInput.value = preset.id;
-      if (ctxInput) ctxInput.value = preset.ctx;
-      if (outInput) outInput.value = preset.out;
-
-      updateProviderDisplay(preset.prov);
+    async function testModelInModal() {
+      const btn = document.getElementById('btn-test-modal-model');
+      const box = document.getElementById('modal-model-test-status');
+      const modelId = document.getElementById('form-model-id')?.value?.trim();
+      const provider = document.getElementById('form-model-provider')?.value || detectProviderFromId(modelId, '');
+      const token = document.getElementById('form-model-token')?.value?.trim() || '';
+      const apiUrl = document.getElementById('form-model-api-url')?.value?.trim() || '';
+      if (!modelId) { showToast('Saisissez un Model ID avant de tester.'); return; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Test en cours...'; }
+      if (box) {
+        box.className = 'px-3 py-2 rounded-lg border border-slate-700 bg-slate-950 text-slate-300 text-[11px] font-mono';
+        box.textContent = 'Connexion au fournisseur ' + provider.toUpperCase() + '...';
+      }
+      try {
+        const res = await fetch('/api/admin/ai-models/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: 'robot_rouge', model_id: modelId, provider: provider, api_token: token, api_url: apiUrl })
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          if (box) {
+            box.className = 'px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px] font-mono';
+            box.textContent = '✓ OK (' + data.latencyMs + ' ms) — Réponse : ' + (data.reply || 'OK');
+          }
+        } else {
+          if (box) {
+            box.className = 'px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[11px] font-mono';
+            box.textContent = '✕ Échec (' + (data?.latencyMs || 0) + ' ms) : ' + (data?.error || 'Erreur inconnue');
+          }
+        }
+      } catch (e) {
+        if (box) {
+          box.className = 'px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[11px] font-mono';
+          box.textContent = '✕ Erreur réseau : ' + e.message;
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Tester la connexion'; }
+      }
     }
 
     async function submitSaveAiModelForm() {
@@ -18649,24 +18513,22 @@ function formatBytes(bytes, decimals = 2) {
       const name = document.getElementById('form-model-name')?.value?.trim();
       const nickname = document.getElementById('form-model-nickname')?.value?.trim() || '';
       const modelId = document.getElementById('form-model-id')?.value?.trim();
-      const token = document.getElementById('form-model-token')?.value?.trim();
-      const accountId = document.getElementById('form-model-account-id')?.value?.trim();
+      const token = document.getElementById('form-model-token')?.value?.trim() || '';
+      const apiUrl = document.getElementById('form-model-api-url')?.value?.trim() || '';
+      const accountId = document.getElementById('form-model-account-id')?.value?.trim() || '';
       const contextWindow = document.getElementById('form-model-context')?.value;
       const outputLimit = document.getElementById('form-model-output')?.value;
+      const tpc = document.getElementById('form-model-tpc')?.value;
       const isDefault = document.getElementById('form-model-is-default')?.checked;
       const isActive = document.getElementById('form-model-is-active')?.checked ? 1 : 0;
+      const provider = document.getElementById('form-model-provider')?.value || detectProviderFromId(modelId, apiUrl);
 
       if (!name || !modelId) {
-        showToast("Veuillez renseigner le nom et l'identifiant du modèle");
+        showToast("Veuillez renseigner le nom et le Model ID.");
         return;
       }
 
-      const provider = detectProviderFromId(modelId);
-
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<span>⏳</span><span>Enregistrement dans D1...</span>';
-      }
+      if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
 
       try {
         const payload = {
@@ -18676,9 +18538,11 @@ function formatBytes(bytes, decimals = 2) {
           nickname: nickname,
           model_id: modelId,
           api_token: token,
+          api_url: apiUrl || getDefaultUrlForProvider(provider),
           account_id: accountId,
           context_window: contextWindow ? Number(contextWindow) : 0,
           output_limit: outputLimit ? Number(outputLimit) : 0,
+          tokens_per_credit: tpc ? Number(tpc) : 1000,
           is_default: isDefault,
           is_active: isActive
         };
@@ -18691,172 +18555,148 @@ function formatBytes(bytes, decimals = 2) {
 
         const data = await res.json();
         if (data && data.success) {
-          showToast('✓ Modèle ' + name + ' enregistré avec succès dans D1 !');
+          showToast('✓ Modèle « ' + (nickname || name) + ' » enregistré dans D1 !');
           closeAddAiModelModal();
-          renderRobotRougeModelsList(data.models || []);
+          robotRougeModelsList = data.models || [];
+          renderRobotRougeModelsList(robotRougeModelsList);
+          populateRobotRougeRoleSelects(robotRougeModelsList, robotRougeConfig);
           loadRobotRougeConfig();
         } else {
-          showToast('⚠️ Erreur D1 : ' + (data.error || 'Échec de sauvegarde'));
+          showToast('⚠️ Erreur D1 : ' + (data.error || 'Échec'));
         }
       } catch (err) {
         showToast('❌ Erreur : ' + err.message);
       } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = '<span>💾</span><span>Enregistrer dans la base D1</span>';
-        }
+        if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer dans D1'; }
       }
     }
 
     async function loadRobotRougeModels() {
       try {
-        const res = await fetch('/api/admin/robot-rouge-models');
+        const res = await fetch('/api/admin/robot-rouge-models?_t=' + Date.now());
         const data = await res.json();
         if (data && data.success && Array.isArray(data.models)) {
           robotRougeModelsList = data.models;
           renderRobotRougeModelsList(data.models);
+          populateRobotRougeRoleSelects(data.models, robotRougeConfig);
         }
       } catch (err) {
         console.error('Erreur chargement modèles D1:', err);
       }
     }
 
+    async function testRobotModelLive(id) {
+      if (!id) return;
+      robotModelTestStatusMap[id] = { state: 'loading', text: 'Test...' };
+      renderRobotRougeModelsList(robotRougeModelsList);
+      try {
+        const res = await fetch('/api/admin/ai-models/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: 'robot_rouge', model_id: id })
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          robotModelTestStatusMap[id] = { state: 'ok', text: 'OK ' + data.latencyMs + 'ms' };
+          showToast('✓ ' + id + ' opérationnel (' + data.latencyMs + ' ms)');
+        } else {
+          robotModelTestStatusMap[id] = { state: 'err', text: (data?.error || 'Échec').slice(0, 60) };
+          showToast('⚠️ ' + id + ' : ' + (data?.error || 'Échec'));
+        }
+      } catch (e) {
+        robotModelTestStatusMap[id] = { state: 'err', text: e.message.slice(0, 50) };
+      }
+      renderRobotRougeModelsList(robotRougeModelsList);
+    }
+
+    async function testAllRobotRougeModels() {
+      const btn = document.getElementById('btn-test-all-rr');
+      const actives = (robotRougeModelsList || []).filter(function(m) { return Number(m.is_active ?? 1) === 1; });
+      if (actives.length === 0) { showToast('Aucun modèle actif à tester.'); return; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Test (' + actives.length + ')...'; }
+      for (let i = 0; i < actives.length; i++) {
+        await testRobotModelLive(actives[i].id || actives[i].model_id);
+      }
+      if (btn) { btn.disabled = false; btn.textContent = 'Tester tout'; }
+    }
+
     function renderRobotRougeModelsList(rawModels) {
-      const models = (rawModels || []).filter(function(m) {
-        const mid = ((m && (m.id || m.model_id)) || '').toLowerCase();
-        return !mid.includes('gemini') && m.provider !== 'google';
+      const allModels = Array.isArray(rawModels) ? rawModels : [];
+      const models = allModels.filter(function(m) {
+        const prov = (m.provider || 'cloudflare').toLowerCase();
+        if (robotModelsFilter === 'cloudflare') return prov === 'cloudflare';
+        if (robotModelsFilter === 'external') return prov !== 'cloudflare';
+        return true;
       });
       const grid = document.getElementById('robot-models-list-grid');
       const badgeCount = document.getElementById('badge-models-count');
-      if (badgeCount) badgeCount.textContent = (models ? models.length : 0) + ' modèle(s)';
+      if (badgeCount) badgeCount.textContent = allModels.length + ' modèle(s)';
       if (!grid) return;
 
       if (!models || models.length === 0) {
-        grid.innerHTML = '<div class="col-span-full p-8 rounded-2xl bg-slate-950/60 border border-slate-800 text-center space-y-3">' +
-          '<span class="text-3xl">🤖</span>' +
-          '<p class="text-xs text-slate-400 max-w-md mx-auto">' +
-          'Cliquez sur le bouton ci-dessous pour ajouter un modèle d&#39;IA (Cloudflare, Claude, GPT). Il sera immédiatement connecté et accessible à vos élèves.' +
-          '</p>' +
-          '<button type="button" onclick="openAddAiModelModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-900 font-extrabold text-xs shadow-md shadow-orange-500/20 cursor-pointer inline-flex items-center gap-1.5">' +
-            '<span>✨</span><span>Ajouter un Modèle Maintenant</span>' +
-          '</button>' +
+        grid.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-2">' +
+          '<p class="text-xs text-slate-400">Aucun modèle dans cette catégorie.</p>' +
+          '<button type="button" onclick="openAddAiModelModal()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs cursor-pointer">+ Ajouter une IA</button>' +
         '</div>';
         return;
       }
 
+      const provColors = {
+        cloudflare: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+        anthropic: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        openai: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        google: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        deepseek: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+        openrouter: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+        groq: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
+        mistral: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30',
+        xai: 'bg-slate-700 text-slate-200 border-slate-600',
+        custom: 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+      };
+
       let html = '';
       models.forEach(function(m) {
         const isDef = !!m.is_default;
-        const provIcons = {
-          cloudflare: '☁️',
-          anthropic: '🧠',
-          openai: '⚡',
-          custom: '⚙️'
-        };
-        const provNames = {
-          cloudflare: 'Cloudflare',
-          anthropic: 'Anthropic',
-          openai: 'OpenAI',
-          custom: 'Personnalisé'
-        };
-        const provBadgeColors = {
-          cloudflare: 'bg-orange-500/20 text-orange-300 border-orange-500/30',
-          anthropic: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-          openai: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-          custom: 'bg-purple-500/20 text-purple-300 border-purple-500/30'
-        };
-
-        const icon = provIcons[m.provider] || '🤖';
-        const pName = provNames[m.provider] || m.provider;
-        const bCol = provBadgeColors[m.provider] || 'bg-slate-700 text-slate-300 border-slate-600';
-        const hasKey = m.api_token && m.api_token.length > 5;
-        const keySnippet = hasKey ? '••••••••' + m.api_token.slice(-4) : (m.provider === 'cloudflare' ? 'Binding Edge natif' : 'Non renseignée');
+        const prov = (m.provider || 'cloudflare').toLowerCase();
+        const bCol = provColors[prov] || provColors.custom;
+        const hasKey = prov === 'cloudflare' || Boolean(m.has_key) || Boolean(m.api_token && m.api_token.length > 5);
         const isActive = (m.is_active === 1 || m.is_active === true || m.is_active === '1' || m.is_active === undefined);
-        const nickname = m.nickname || '';
-        const safeModelId = escapeHtml(m.id || '');
-        const safeName = escapeHtml(m.name || m.id || '');
-        const safeRawModelId = escapeHtml(m.model_id || m.id || '');
-        const safeNick = escapeHtml(nickname);
+        const nickname = String(m.nickname || '').trim();
+        const safeId = escapeHtml(m.id || m.model_id || '');
+        const safeRawId = escapeHtml(m.model_id || m.id || '');
+        const titleText = escapeHtml(nickname || m.name || m.id || '');
+        const subName = nickname ? escapeHtml(m.name || '') : '';
+        const tpc = Number(m.tokens_per_credit || 1000);
+        const tRes = robotModelTestStatusMap[m.id || m.model_id];
 
-        html += '<div class="p-4 rounded-2xl ' + (!isActive ? 'bg-slate-950/70 border border-dashed border-red-500/40 opacity-75' : (isDef ? 'bg-slate-900/90 border border-amber-500/70 shadow-lg shadow-amber-500/10' : 'bg-slate-900/90 border border-slate-800 hover:border-slate-700')) + ' flex flex-col justify-between gap-3 transition">' +
-          '<div class="space-y-2">' +
-            '<div class="flex items-start justify-between gap-2">' +
-              '<div class="flex items-center gap-2">' +
-                '<span class="text-xl">' + icon + '</span>' +
-                '<div>' +
-                  '<div class="text-xs font-black text-white leading-tight">' + safeName + '</div>' +
-                  '<div class="text-[10px] text-slate-400 font-mono truncate max-w-[180px]">' + safeRawModelId + '</div>' +
-                '</div>' +
+        html += '<div class="p-3 rounded-xl ' + (!isActive ? 'bg-slate-950/60 border border-dashed border-slate-700 opacity-65' : (isDef ? 'bg-[#0d1424] border border-amber-500/60' : 'bg-[#0d1424] border border-slate-800 hover:border-slate-700')) + ' flex flex-col justify-between gap-2.5 transition">' +
+          '<div class="space-y-1.5">' +
+            '<div class="flex items-start justify-between gap-1.5">' +
+              '<div class="min-w-0">' +
+                '<div class="text-xs font-extrabold text-white truncate" title="' + titleText + '">' + titleText + (isDef ? ' ★' : '') + '</div>' +
+                '<div class="text-[10px] text-slate-400 font-mono truncate" title="' + safeRawId + '">' + safeRawId + '</div>' +
+                (subName ? '<div class="text-[9.5px] text-slate-500 truncate">' + subName + '</div>' : '') +
               '</div>' +
-              '<div class="flex flex-col items-end gap-1">' +
-                '<span class="text-[9px] px-2 py-0.5 rounded-full font-bold border ' + bCol + '">' +
-                  escapeHtml(pName) +
-                '</span>' +
-                (!isActive ? '<span class="text-[9px] px-1.5 py-0.2 rounded font-bold bg-red-500/20 text-red-300 border border-red-500/30">Masqué</span>' : '') +
-              '</div>' +
-            '</div>';
-
-        if (nickname) {
-          html += '<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">' +
-            '<span class="text-amber-400">🏷️ Surnom élève :</span> <span class="font-extrabold text-white underline decoration-amber-400">' + safeNick + '</span>' +
-          '</div>';
-        }
-
-        if (isDef) {
-          html += '<div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black">' +
-            '<span>⭐</span><span>MODÈLE ACTIF PAR DÉFAUT (TOUS LES ÉLÈVES)</span>' +
-          '</div>';
-        }
-
-        html += '<div class="space-y-1 pt-1 text-[11px] text-slate-400">' +
-            '<div class="flex items-center justify-between">' +
-              '<span class="text-[10px] text-slate-500">Clé d&#39;authentification :</span>' +
-              '<span class="font-mono text-[10px] ' + (hasKey ? 'text-emerald-400' : 'text-slate-400') + '">' + (hasKey ? '🔐 ' + keySnippet : keySnippet) + '</span>' +
-            '</div>';
-
-        if (m.context_window) {
-          html += '<div class="flex items-center justify-between">' +
-            '<span class="text-[10px] text-slate-500">Contexte :</span>' +
-            '<span class="font-mono text-[10px] text-slate-300">' + Number(m.context_window).toLocaleString() + ' tokens</span>' +
-          '</div>';
-        }
-
-        html += '</div>' +
-          '<div class="mt-1 p-2 rounded-xl bg-slate-950/90 border border-slate-800/90 space-y-1">' +
-            '<div class="flex items-center justify-between text-[10px]">' +
-              '<label class="font-extrabold text-amber-400 flex items-center gap-1">' +
-                '<span>🏷️</span><span>Surnom (affiché dans l&#39;application) :</span>' +
-              '</label>' +
-              '<span class="text-[9px] text-slate-500">Visible par les élèves</span>' +
+              '<span class="text-[9px] px-1.5 py-0.5 rounded font-mono font-bold uppercase border shrink-0 ' + bCol + '">' + escapeHtml(prov) + '</span>' +
             '</div>' +
-            '<div class="flex items-center gap-1.5">' +
-              '<input type="text" id="nick-' + safeModelId + '" data-model-id="' + safeModelId + '" value="' + safeNick + '" placeholder="Ex: Mon Tuteur, Flash Ultra..." class="flex-1 px-2.5 py-1.5 text-xs bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-lg text-white font-medium placeholder-slate-500 outline-none transition" onkeydown="if(event.keyCode===13){saveNickForModel(this.dataset.modelId);}" />' +
-              '<button type="button" data-model-id="' + safeModelId + '" onclick="saveNickForModel(this.dataset.modelId)" class="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-900 font-extrabold text-[10px] transition cursor-pointer shrink-0 shadow-xs flex items-center gap-1" title="Enregistrer ce surnom dans D1">' +
-                '<span>💾</span><span>Enregistrer</span>' +
-              '</button>' +
+            '<div class="flex items-center justify-between gap-1 text-[10px] pt-1 border-t border-slate-800/70">' +
+              '<span class="font-mono ' + (hasKey ? 'text-emerald-400' : 'text-rose-400') + '">' + (prov === 'cloudflare' ? '● Natif' : (hasKey ? '● Clé OK' : '○ Sans clé')) + '</span>' +
+              '<span class="font-mono text-slate-400">' + tpc + ' tok/cr</span>' +
+            '</div>' +
+            (tRes ? '<div class="text-[10px] font-mono px-2 py-0.5 rounded truncate ' + (tRes.state === 'ok' ? 'bg-emerald-500/15 text-emerald-300' : tRes.state === 'loading' ? 'bg-slate-800 text-slate-300' : 'bg-rose-500/15 text-rose-300') + '" title="' + escapeHtml(tRes.text) + '">' + escapeHtml(tRes.text) + '</div>' : '') +
+          '</div>' +
+          '<div class="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-800/70">' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-model-id="' + safeId + '" onclick="testRobotModelLive(this.dataset.modelId)" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer">Tester</button>' +
+              '<button type="button" data-model-id="' + safeId + '" data-active="' + (isActive ? '0' : '1') + '" onclick="toggleAiModelActive(this.dataset.modelId, this.dataset.active)" class="px-2 py-1 rounded text-[10px] font-bold cursor-pointer ' + (isActive ? 'bg-slate-800 text-slate-200 hover:bg-rose-500/20 hover:text-rose-300' : 'bg-rose-500/15 text-rose-300 hover:bg-emerald-500/20 hover:text-emerald-300') + '">' + (isActive ? 'ON' : 'OFF') + '</button>' +
+            '</div>' +
+            '<div class="flex items-center gap-1">' +
+              (!isDef ? '<button type="button" data-model-id="' + safeId + '" onclick="setDefaultAiModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 text-[10px] font-bold cursor-pointer" title="Définir par défaut">★</button>' : '') +
+              '<button type="button" data-model-id="' + safeId + '" onclick="editAiModelById(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer" title="Modifier">Éditer</button>' +
+              '<button type="button" data-model-id="' + safeId + '" onclick="deleteAiModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-[10px] cursor-pointer" title="Supprimer">✕</button>' +
             '</div>' +
           '</div>' +
-        '</div>' +
-        '<div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">' +
-          '<button type="button" data-model-id="' + safeModelId + '" data-active="' + (isActive ? '0' : '1') + '" onclick="toggleAiModelActive(this.dataset.modelId, this.dataset.active)" class="px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold transition flex items-center gap-1.5 cursor-pointer ' + (isActive ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-red-500/20 hover:text-red-300 hover:border-red-500/40' : 'bg-red-500/15 text-red-300 border border-red-500/40 hover:bg-emerald-500/20 hover:text-emerald-300 hover:border-emerald-500/40') + '" title="' + (isActive ? 'Désactiver ce modèle (Masqué dans StudyCloud)' : 'Activer ce modèle (Visible dans StudyCloud)') + '">' +
-            '<span>' + (isActive ? '🟢' : '🔴') + '</span>' +
-            '<span>' + (isActive ? 'Actif (Visible)' : 'Désactivé (Masqué)') + '</span>' +
-          '</button>';
-
-        if (!isDef) {
-          html += '<button type="button" data-model-id="' + safeModelId + '" onclick="setDefaultAiModel(this.dataset.modelId)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 text-slate-300 text-[10px] font-bold transition flex items-center gap-1 cursor-pointer" title="Définir comme modèle par défaut">' +
-            '<span>⭐</span><span>Par défaut</span>' +
-          '</button>';
-        } else {
-          html += '<span class="text-[10px] text-amber-400 font-bold flex items-center gap-1"><span>⭐</span> Défaut</span>';
-        }
-
-        html += '<div class="flex items-center gap-1 ml-auto">' +
-            '<button type="button" data-model-id="' + safeModelId + '" onclick="editAiModelById(this.dataset.modelId)" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs transition cursor-pointer" title="Modifier">✏️</button>' +
-            '<button type="button" data-model-id="' + safeModelId + '" onclick="deleteAiModel(this.dataset.modelId)" class="p-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 text-xs transition cursor-pointer" title="Supprimer">🗑️</button>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
+        '</div>';
       });
 
       grid.innerHTML = html;
@@ -18971,6 +18811,11 @@ function formatBytes(bytes, decimals = 2) {
     }
 
     window.toggleSecretVisibility = toggleSecretVisibility;
+    window.switchRobotRougeTab = switchRobotRougeTab;
+    window.setRobotModelsFilter = setRobotModelsFilter;
+    window.testModelInModal = testModelInModal;
+    window.testRobotModelLive = testRobotModelLive;
+    window.testAllRobotRougeModels = testAllRobotRougeModels;
     window.syncRobotRougeForm = syncRobotRougeForm;
     window.loadRobotRougeConfig = loadRobotRougeConfig;
     window.saveRobotRougeConfig = saveRobotRougeConfig;
@@ -19494,6 +19339,128 @@ function formatBytes(bytes, decimals = 2) {
     // MODULE CLIENT : OPENROUTER & MODE PUISSANT (CONTRÔLE COÛT / PUISSANCE)
     // =========================================================================
     let orOverviewCache = null;
+    let orActiveTab = 'models';
+    let orModelTestStatusMap = {};
+
+    function switchOpenRouterTab(tab) {
+      orActiveTab = tab || 'models';
+      ['models', 'config', 'logs'].forEach(function(t) {
+        const panel = document.getElementById('or-tab-' + t);
+        const btn = document.getElementById('or-subtab-btn-' + t);
+        if (panel) panel.classList.toggle('hidden', t !== orActiveTab);
+        if (btn) {
+          btn.className = t === orActiveTab
+            ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-violet-600 text-white cursor-pointer transition'
+            : 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition';
+        }
+      });
+    }
+    window.switchOpenRouterTab = switchOpenRouterTab;
+
+    function openOpenRouterModelModal(modelId) {
+      const modal = document.getElementById('modal-openrouter-model');
+      if (!modal) return;
+      if (modelId && orOverviewCache && Array.isArray(orOverviewCache.models)) {
+        const found = orOverviewCache.models.find(function(x) { return x.model_id === modelId; });
+        if (found) fillOpenRouterModelEditor(found);
+      } else {
+        resetOpenRouterModelEditor();
+      }
+      modal.classList.remove('hidden');
+      modal.style.display = 'flex';
+    }
+    window.openOpenRouterModelModal = openOpenRouterModelModal;
+
+    function closeOpenRouterModelModal() {
+      const modal = document.getElementById('modal-openrouter-model');
+      if (!modal) return;
+      modal.classList.add('hidden');
+      modal.style.display = 'none';
+    }
+    window.closeOpenRouterModelModal = closeOpenRouterModelModal;
+
+    async function testOpenRouterModelLive(modelId) {
+      if (!modelId) return;
+      orModelTestStatusMap[modelId] = { state: 'loading', text: 'Test...' };
+      if (orOverviewCache) renderOpenRouterModelsGrid(orOverviewCache);
+      try {
+        const res = await fetch('/api/admin/ai-models/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: 'openrouter', model_id: modelId })
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          orModelTestStatusMap[modelId] = { state: 'ok', text: 'OK ' + data.latencyMs + 'ms' };
+          showToast('✓ ' + modelId + ' opérationnel (' + data.latencyMs + ' ms)');
+        } else {
+          orModelTestStatusMap[modelId] = { state: 'err', text: (data?.error || 'Échec').slice(0, 60) };
+          showToast('⚠️ ' + modelId + ' : ' + (data?.error || 'Échec'));
+        }
+      } catch (e) {
+        orModelTestStatusMap[modelId] = { state: 'err', text: e.message.slice(0, 50) };
+      }
+      if (orOverviewCache) renderOpenRouterModelsGrid(orOverviewCache);
+    }
+    window.testOpenRouterModelLive = testOpenRouterModelLive;
+
+    function renderOpenRouterModelsGrid(data) {
+      const modListEl = document.getElementById('or-models-list');
+      if (!modListEl) return;
+      const cfg = data.config || {};
+      const models = Array.isArray(data.models) ? data.models : [];
+      const perModelMap = {};
+      (data.byModel || []).forEach(function(bm) { perModelMap[bm.model_id] = bm; });
+
+      if (models.length === 0) {
+        modListEl.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-2">' +
+          '<p class="text-xs text-slate-400">Aucun modèle OpenRouter configuré.</p>' +
+          '<button type="button" onclick="openOpenRouterModelModal(null)" class="px-3 py-1.5 rounded-lg bg-violet-600 text-white font-bold text-xs cursor-pointer">+ Ajouter un modèle</button>' +
+        '</div>';
+        return;
+      }
+
+      modListEl.innerHTML = models.map(function(m) {
+        const isActive = m.model_id === cfg.active_power_model_id;
+        const isInApp = Number(m.show_in_app) === 1;
+        const bm = perModelMap[m.model_id] || { calls: 0, cost_usd: 0, credits: 0 };
+        const safeModelId = escapeHtml(m.model_id || '');
+        const nick = String(m.nickname || '').trim();
+        const title = escapeHtml(nick || m.display_name || m.model_id);
+        const sub = nick ? escapeHtml(m.display_name || '') : '';
+        const tRes = orModelTestStatusMap[m.model_id];
+        const keyReady = Boolean(cfg.has_direct_api_key || m.has_api_token || m.secret_env_name);
+
+        return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-[#12122a] border-violet-500/60' : 'bg-[#0d1424] border-slate-800 hover:border-slate-700') + ' flex flex-col justify-between gap-2.5 transition">' +
+          '<div class="space-y-1.5">' +
+            '<div class="flex items-start justify-between gap-1.5">' +
+              '<div class="min-w-0">' +
+                '<div class="text-xs font-extrabold text-white truncate" title="' + title + '">' + title + (isActive ? ' ★' : '') + '</div>' +
+                '<div class="text-[10px] text-violet-300 font-mono truncate" title="' + safeModelId + '">' + safeModelId + '</div>' +
+                (sub ? '<div class="text-[9.5px] text-slate-500 truncate">' + sub + '</div>' : '') +
+              '</div>' +
+              '<span class="text-[9px] px-1.5 py-0.5 rounded font-mono font-bold border shrink-0 ' + (isInApp ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-slate-800 text-slate-400 border-slate-700') + '">' + (isInApp ? 'APP' : 'OR') + '</span>' +
+            '</div>' +
+            '<div class="flex items-center justify-between text-[10px] pt-1 border-t border-slate-800/70">' +
+              '<span class="font-mono ' + (keyReady ? 'text-emerald-400' : 'text-rose-400') + '">' + (cfg.has_direct_api_key || m.has_api_token ? '● Clé D1' : '● Secret') + '</span>' +
+              '<span class="font-mono text-amber-300">' + Number(m.tokens_per_credit || 500) + ' tok/cr • ' + bm.calls + ' app.</span>' +
+            '</div>' +
+            (tRes ? '<div class="text-[10px] font-mono px-2 py-0.5 rounded truncate ' + (tRes.state === 'ok' ? 'bg-emerald-500/15 text-emerald-300' : tRes.state === 'loading' ? 'bg-slate-800 text-slate-300' : 'bg-rose-500/15 text-rose-300') + '" title="' + escapeHtml(tRes.text) + '">' + escapeHtml(tRes.text) + '</div>' : '') +
+          '</div>' +
+          '<div class="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-800/70">' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" data-model-id="' + safeModelId + '" onclick="testOpenRouterModelLive(this.dataset.modelId)" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer">Tester</button>' +
+              '<button type="button" data-model-id="' + safeModelId + '" data-next-app="' + (isInApp ? '0' : '1') + '" onclick="toggleOpenRouterShowInApp(this.dataset.modelId, Number(this.dataset.nextApp))" class="px-2 py-1 rounded text-[10px] font-bold cursor-pointer ' + (isInApp ? 'bg-sky-500/20 text-sky-300' : 'bg-slate-800 text-slate-400') + '">' + (isInApp ? 'App ON' : 'App OFF') + '</button>' +
+            '</div>' +
+            '<div class="flex items-center gap-1">' +
+              (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="activateOpenRouterModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-violet-600/25 hover:bg-violet-600 text-violet-200 hover:text-white text-[10px] font-bold cursor-pointer" title="Définir modèle puissant actif">★</button>' : '') +
+              '<button type="button" data-model-id="' + safeModelId + '" onclick="editOpenRouterModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer">Éditer</button>' +
+              (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="deleteOpenRouterModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-[10px] cursor-pointer">✕</button>' : '') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
 
     function formatUsd(v) {
       const n = Number(v || 0);
@@ -19558,7 +19525,9 @@ function formatBytes(bytes, decimals = 2) {
       const setChk = function(id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(Number(val)); };
       setVal('or-mod-id', m.model_id || '');
       setVal('or-mod-name', m.display_name || '');
+      setVal('or-mod-nickname', m.nickname || '');
       setVal('or-mod-secret', m.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon');
+      setVal('or-mod-api-token', '');
       setVal('or-mod-in-price', m.provider_input_price_per_1m ?? 3.0);
       setVal('or-mod-out-price', m.provider_output_price_per_1m ?? 15.0);
       setVal('or-mod-cache-price', m.provider_cache_read_per_1m ?? 0.15);
@@ -19630,11 +19599,18 @@ function formatBytes(bytes, decimals = 2) {
           supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
         },
         'openai/gpt-5-mini': {
-          model_id: 'openai/gpt-5-mini', display_name: 'OpenAI GPT-5 Mini',
+          model_id: 'openai/gpt-5-mini', display_name: 'OpenAI GPT-5 Mini', nickname: 'Delmas GPT-5',
           secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
           provider_input_price_per_1m: 0.25, provider_output_price_per_1m: 2.0, provider_cache_read_per_1m: 0.025,
           billing_mode: 'cost_multiplier', tokens_per_credit: 800, input_token_weight: 1.0, output_token_weight: 6.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.25, fixed_credits_per_call: 1.0, show_in_app: 0,
           supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
+        },
+        'deepseek/deepseek-chat-v3-0324': {
+          model_id: 'deepseek/deepseek-chat-v3-0324', display_name: 'DeepSeek V3 Code', nickname: 'Delmas Code V3',
+          secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+          provider_input_price_per_1m: 0.30, provider_output_price_per_1m: 0.90, provider_cache_read_per_1m: 0.07,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 1200, input_token_weight: 1.0, output_token_weight: 3.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.2, fixed_credits_per_call: 0.5, show_in_app: 1,
+          supports_vision: 0, supports_pdf: 0, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
         }
       };
       if (presets[modelId]) {
@@ -19855,46 +19831,13 @@ function formatBytes(bytes, decimals = 2) {
         setTxt('or-kpi-tokens-io', 'In : ' + Number(stats.total_prompt_tokens || 0).toLocaleString('fr-FR') + ' • Out : ' + Number(stats.total_completion_tokens || 0).toLocaleString('fr-FR'));
         setTxt('or-kpi-cache-latency', 'Cache : ' + Number(stats.total_cached_tokens || 0).toLocaleString('fr-FR') + ' • Réfl. : ' + Number(stats.total_reasoning_tokens || 0).toLocaleString('fr-FR') + ' • Moy : ' + Math.round(Number(stats.avg_latency_ms || 0)) + ' ms');
 
-        // 6. Liste des modèles configurés + stats par modèle
-        const perModelMap = {};
-        (data.byModel || []).forEach(function(bm) { perModelMap[bm.model_id] = bm; });
-        const modListEl = document.getElementById('or-models-list');
-        if (modListEl) {
-          modListEl.innerHTML = models.map(function(m) {
-            const isActive = m.model_id === cfg.active_power_model_id;
-            const isInApp = Number(m.show_in_app) === 1;
-            const bm = perModelMap[m.model_id] || { calls: 0, cost_usd: 0, credits: 0 };
-            const bMode = m.billing_mode || 'weighted_tokens';
-            const billingBadge = bMode === 'cost_multiplier'
-              ? 'Coût réel ×' + Number(m.cost_margin_multiplier || 3).toFixed(1) + ' • min ' + Number(m.min_credits_per_call || 0.5) + ' cr'
-              : bMode === 'fixed_per_call'
-              ? 'Fixe : ' + Number(m.fixed_credits_per_call || m.min_credits_per_call || 1).toFixed(2) + ' cr / msg'
-              : bMode === 'sum_tokens'
-              ? Number(m.tokens_per_credit || 500) + ' tok = 1 cr • min ' + Number(m.min_credits_per_call || 0.5) + ' cr'
-              : 'Pondéré (In×' + Number(m.input_token_weight ?? 1) + '/Out×' + Number(m.output_token_weight ?? 5) + ') ÷ ' + Number(m.tokens_per_credit || 500) + ' • min ' + Number(m.min_credits_per_call || 0.5) + ' cr';
-            const safeModelId = String(m.model_id || '').replace(/"/g, '&quot;');
-            return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-violet-500/10 border-violet-500/45' : 'bg-slate-950/60 border-slate-800') + ' flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
-              '<div class="min-w-0">' +
-                '<div class="flex items-center gap-2 flex-wrap">' +
-                  '<span class="font-extrabold text-white">' + (m.display_name || m.model_id) + '</span>' +
-                  '<code class="text-[10px] text-violet-300 bg-slate-900 px-1.5 py-0.5 rounded">' + m.model_id + '</code>' +
-                  (isActive ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">⚡ MODE PUISSANT</span>' : '') +
-                  (isInApp ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 font-black">📱 VISIBLE APP</span>' : '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-bold">MASQUÉ CHAT APP</span>') +
-                '</div>' +
-                '<div class="text-[10px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">' +
-                  '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25 font-mono font-bold">⚖️ ' + billingBadge + '</span>' +
-                  '<span>Secret: <span class="font-mono text-slate-300">' + m.secret_env_name + '</span> • $' + m.provider_input_price_per_1m + '/$' + m.provider_output_price_per_1m + ' • Appels: ' + bm.calls + ' (' + formatUsd(bm.cost_usd) + ' / ' + Number(bm.credits || 0).toFixed(1) + ' cr)</span>' +
-                '</div>' +
-              '</div>' +
-              '<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
-                '<button type="button" data-model-id="' + safeModelId + '" data-next-app="' + (isInApp ? '0' : '1') + '" onclick="toggleOpenRouterShowInApp(this.dataset.modelId, Number(this.dataset.nextApp))" class="px-2.5 py-1 rounded-lg ' + (isInApp ? 'bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-500/30' : 'bg-slate-800 hover:bg-slate-700 text-slate-300') + ' font-bold text-[10.5px] cursor-pointer">' + (isInApp ? '📱 App: ON' : '📱 App: OFF') + '</button>' +
-                (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="activateOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
-                '<button type="button" data-model-id="' + safeModelId + '" onclick="editOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
-                (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="deleteOpenRouterModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
-              '</div>' +
-            '</div>';
-          }).join('');
+        // 6. Liste compacte des modèles OpenRouter + indicateur clé D1
+        const keyHintEl = document.getElementById('or-direct-key-hint');
+        if (keyHintEl) {
+          keyHintEl.textContent = cfg.has_direct_api_key ? ('✓ Enregistrée (' + (cfg.openrouter_api_key_hint || '••••') + ')') : 'Non renseignée (utilise secret Worker)';
+          keyHintEl.className = cfg.has_direct_api_key ? 'text-[10px] font-mono text-emerald-400 font-bold' : 'text-[10px] font-mono text-slate-400';
         }
+        renderOpenRouterModelsGrid(data);
 
         // 7. Top Consommateurs
         const topEl = document.getElementById('or-top-users-list');
@@ -19928,12 +19871,7 @@ function formatBytes(bytes, decimals = 2) {
     window.loadOpenRouterDashboard = loadOpenRouterDashboard;
 
     function editOpenRouterModel(modelId) {
-      if (!orOverviewCache || !Array.isArray(orOverviewCache.models)) return;
-      const m = orOverviewCache.models.find(function(x) { return x.model_id === modelId; });
-      if (m) {
-        fillOpenRouterModelEditor(m);
-        showToast('Édition du modèle : ' + (m.display_name || m.model_id));
-      }
+      openOpenRouterModelModal(modelId);
     }
     window.editOpenRouterModel = editOpenRouterModel;
 
@@ -19954,7 +19892,7 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await res.json();
         if (data.success) {
-          showToast('🗑️ Modèle supprimé.');
+          showToast('✓ Modèle supprimé.');
           loadOpenRouterDashboard(false);
         } else {
           showToast('⚠️ ' + (data.error || 'Suppression refusée'));
@@ -19967,12 +19905,14 @@ function formatBytes(bytes, decimals = 2) {
 
     async function saveOpenRouterGlobalConfig() {
       const btn = document.getElementById('btn-save-openrouter-cfg');
-      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Enregistrement...</span>'; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
       try {
+        const rawKeyInput = String(document.getElementById('or-cfg-api-key')?.value || '').trim();
         const payload = {
           is_power_mode_enabled: document.getElementById('or-cfg-power-enabled')?.checked ? 1 : 0,
           active_power_model_id: document.getElementById('or-cfg-active-model')?.value || 'google/gemini-4-neon',
           standard_model_id: document.getElementById('or-cfg-standard-model')?.value || '@cf/google/gemma-4-26b-a4b-it',
+          openrouter_api_key: rawKeyInput,
           reasoning_effort: document.getElementById('or-cfg-reasoning-effort')?.value || 'low',
           max_output_tokens: Number(document.getElementById('or-cfg-max-output')?.value || 4096),
           max_tool_steps: Number(document.getElementById('or-cfg-max-steps')?.value || 3),
@@ -19998,7 +19938,9 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await res.json();
         if (data.success) {
-          showToast('✅ Configuration OpenRouter & Garde-fous enregistrée en direct dans D1 !');
+          const keyEl = document.getElementById('or-cfg-api-key');
+          if (keyEl && rawKeyInput) keyEl.value = '';
+          showToast('✓ Configuration OpenRouter enregistrée dans D1 !');
           await loadOpenRouterDashboard(false);
         } else {
           showToast('⚠️ ' + (data.error || 'Échec enregistrement'));
@@ -20006,7 +19948,7 @@ function formatBytes(bytes, decimals = 2) {
       } catch (e) {
         showToast('❌ ' + e.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.innerHTML = '<span>💾</span><span>Enregistrer la Config</span>'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer'; }
       }
     }
     window.saveOpenRouterGlobalConfig = saveOpenRouterGlobalConfig;
@@ -20020,10 +19962,10 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await res.json();
         if (data && data.success) {
-          showToast(nextShowInApp ? '📱 Modèle OpenRouter publié dans le Chat IA de l’application (crédit acheté requis) !' : '🔒 Modèle OpenRouter masqué du Chat IA.');
+          showToast(nextShowInApp ? '✓ Modèle publié dans le Chat IA.' : '✓ Modèle masqué du Chat IA.');
           loadOpenRouterDashboard(false);
         } else {
-          showToast('⚠️ ' + (data?.error || 'Erreur mise à jour visibilité'));
+          showToast('⚠️ ' + (data?.error || 'Erreur'));
         }
       } catch (e) {
         showToast('❌ ' + e.message);
@@ -20033,12 +19975,14 @@ function formatBytes(bytes, decimals = 2) {
 
     async function saveOpenRouterModelForm() {
       const btn = document.getElementById('btn-save-openrouter-model');
-      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Sauvegarde...</span>'; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Sauvegarde...'; }
       try {
         const payload = {
           model_id: String(document.getElementById('or-mod-id')?.value || '').trim(),
           display_name: String(document.getElementById('or-mod-name')?.value || '').trim(),
+          nickname: String(document.getElementById('or-mod-nickname')?.value || '').trim(),
           secret_env_name: String(document.getElementById('or-mod-secret')?.value || 'Studycloud_openrouteur_gemini_4_neon').trim(),
+          api_token: String(document.getElementById('or-mod-api-token')?.value || '').trim(),
           provider_input_price_per_1m: Number(document.getElementById('or-mod-in-price')?.value || 3),
           provider_output_price_per_1m: Number(document.getElementById('or-mod-out-price')?.value || 15),
           provider_cache_read_per_1m: Number(document.getElementById('or-mod-cache-price')?.value || 0.15),
@@ -20058,7 +20002,7 @@ function formatBytes(bytes, decimals = 2) {
           supports_reasoning: document.getElementById('or-mod-reasoning')?.checked ? 1 : 0
         };
         if (!payload.model_id) {
-          showToast('⚠️ Veuillez saisir un ID de modèle OpenRouter (ex: google/gemini-4-neon).');
+          showToast('⚠️ Veuillez saisir un ID de modèle OpenRouter.');
           return;
         }
         const res = await fetch('/api/admin/openrouter/models', {
@@ -20068,7 +20012,8 @@ function formatBytes(bytes, decimals = 2) {
         });
         const data = await res.json();
         if (data.success) {
-          showToast('✅ Modèle « ' + (payload.display_name || payload.model_id) + ' » et son barème enregistrés !');
+          showToast('✓ Modèle « ' + (payload.nickname || payload.display_name || payload.model_id) + ' » enregistré !');
+          closeOpenRouterModelModal();
           await loadOpenRouterDashboard(false);
         } else {
           showToast('⚠️ ' + (data.error || 'Échec enregistrement modèle'));
@@ -20076,35 +20021,428 @@ function formatBytes(bytes, decimals = 2) {
       } catch (e) {
         showToast('❌ ' + e.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.innerHTML = '<span>✅</span><span>Enregistrer ce Modèle &amp; Barème</span>'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer ce Modèle'; }
       }
     }
     window.saveOpenRouterModelForm = saveOpenRouterModelForm;
 
     async function testOpenRouterKeyLive() {
       const btn = document.getElementById('btn-test-openrouter-key');
-      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Test Live...</span>'; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Test...'; }
       try {
+        const directKey = String(document.getElementById('or-cfg-api-key')?.value || '').trim();
         const secretName = String(document.getElementById('or-mod-secret')?.value || 'Studycloud_openrouteur_gemini_4_neon').trim();
-        const res = await fetch('https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretName) + '&_t=' + Date.now());
-        const data = await res.json();
-        const tel = data?.telemetry || {};
+        const serverRes = await fetch('/api/admin/openrouter/test-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: directKey, secret_env_name: secretName })
+        });
+        const serverData = await serverRes.json().catch(function() { return {}; });
+        let tel = serverData?.telemetry || {};
+
+        if (!tel.connected && tel.useClientWorkshopFallback) {
+          const res = await fetch('https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretName) + '&_t=' + Date.now());
+          const data = await res.json().catch(function() { return {}; });
+          tel = data?.telemetry || {};
+        }
+
         if (tel.connected) {
           const remInfo = (tel.accountRemainingCreditsUsd !== null && tel.accountRemainingCreditsUsd !== undefined)
-            ? ' • Solde compte : ' + formatUsd(tel.accountRemainingCreditsUsd)
-            : (tel.limitRemainingUsd !== null && tel.limitRemainingUsd !== undefined ? ' • Reste clé : ' + formatUsd(tel.limitRemainingUsd) : '');
-          showToast('✅ Clé OpenRouter OK (' + (tel.keyLabel || secretName) + ') ! Dépense live : ' + formatUsd(tel.usageTotalUsd) + remInfo);
+            ? ' • Solde : ' + formatUsd(tel.accountRemainingCreditsUsd)
+            : (tel.limitRemainingUsd !== null && tel.limitRemainingUsd !== undefined ? ' • Reste : ' + formatUsd(tel.limitRemainingUsd) : '');
+          showToast('✓ Clé OpenRouter OK (' + (tel.keyLabel || tel.secretNameUsed || secretName) + ')' + remInfo);
           await loadOpenRouterDashboard(false);
         } else {
-          showToast('❌ Échec test OpenRouter : ' + (tel.error || data?.error || 'Clé introuvable'));
+          showToast('❌ Échec test OpenRouter : ' + (tel.error || 'Clé introuvable'));
         }
       } catch (e) {
         showToast('❌ ' + e.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.innerHTML = '<span>🔑</span><span>Tester Clé Live</span>'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Tester Clé Live'; }
       }
     }
     window.testOpenRouterKeyLive = testOpenRouterKeyLive;
+
+    // =========================================================================
+    // MODULE CLIENT : HUB APPLICATIONS IA (CARTES CARRÉES & AFFECTATION MULTI-IA)
+    // =========================================================================
+    let aiAppsCache = { apps: [], catalog: [], assignments: [] };
+    let activeManageAppId = null;
+    let appModalSourceFilter = 'all';
+    let appModalDraftMap = {};
+    let appModalTestStatus = {};
+
+    async function loadAiAppsOverview(showFeedback) {
+      try {
+        if (showFeedback) showToast('Actualisation des Applications IA...');
+        const res = await fetch('/api/admin/ai-apps/overview?_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) {
+          showToast('⚠️ Erreur Applications IA : ' + (data?.error || 'inconnue'));
+          return;
+        }
+        aiAppsCache = {
+          apps: Array.isArray(data.apps) ? data.apps : [],
+          catalog: Array.isArray(data.catalog) ? data.catalog : [],
+          assignments: Array.isArray(data.assignments) ? data.assignments : []
+        };
+        const badge = document.getElementById('ai-apps-summary-badge');
+        if (badge) {
+          const activeCatalogCount = aiAppsCache.catalog.filter(function(c) { return c.is_active === 1 && c.has_key; }).length;
+          badge.textContent = aiAppsCache.apps.length + ' app(s) • ' + activeCatalogCount + ' IA prête(s)';
+        }
+        renderAiAppsCardsGrid();
+      } catch (e) {
+        showToast('❌ Erreur Hub IA : ' + e.message);
+      }
+    }
+    window.loadAiAppsOverview = loadAiAppsOverview;
+
+    function renderAiAppsCardsGrid() {
+      const grid = document.getElementById('ai-apps-cards-grid');
+      if (!grid) return;
+      const apps = aiAppsCache.apps || [];
+      const catalog = aiAppsCache.catalog || [];
+      const assignments = aiAppsCache.assignments || [];
+
+      const catalogByKey = {};
+      catalog.forEach(function(c) { catalogByKey[c.source + ':' + c.model_id] = c; catalogByKey[c.source + ':' + c.id] = c; });
+
+      if (apps.length === 0) {
+        grid.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">Aucune application enregistrée.</div>';
+        return;
+      }
+
+      const activeGlobalCount = catalog.filter(function(c) { return c.is_active === 1 && c.has_key; }).length;
+
+      grid.innerHTML = apps.map(function(app) {
+        const appAssigns = assignments.filter(function(a) { return a.app_id === app.id; });
+        const enabledAssigns = appAssigns.filter(function(a) { return Number(a.is_enabled) === 1; });
+        const hasExplicit = appAssigns.length > 0;
+        const countLabel = hasExplicit ? (enabledAssigns.length + ' IA') : ('Auto (' + activeGlobalCount + ')');
+        const defAssign = enabledAssigns.find(function(a) { return Number(a.is_default) === 1; }) || enabledAssigns[0];
+        let defLabel = 'Toutes actives';
+        if (defAssign) {
+          const catItem = catalogByKey[defAssign.source + ':' + defAssign.model_id];
+          defLabel = String(defAssign.custom_nickname || '').trim() || (catItem ? catItem.resolved_name : defAssign.model_id);
+        }
+        const safeAppId = escapeHtml(app.id);
+        const safeIcon = escapeHtml((app.icon || app.name.slice(0, 3)).toUpperCase());
+        const isBuiltin = Number(app.is_builtin) === 1;
+
+        return '<div class="p-3.5 rounded-xl bg-[#0d1424] border border-slate-800 hover:border-sky-500/50 transition flex flex-col justify-between min-h-[150px] gap-2.5">' +
+          '<div class="space-y-2">' +
+            '<div class="flex items-center justify-between gap-2">' +
+              '<span class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 font-mono font-black text-[10px] flex items-center justify-center shrink-0">' + safeIcon + '</span>' +
+              '<div class="flex items-center gap-1">' +
+                '<span class="text-[10px] px-1.5 py-0.5 rounded font-mono font-bold ' + (hasExplicit ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-300 border border-slate-700') + '">' + escapeHtml(countLabel) + '</span>' +
+                (!isBuiltin ? '<button type="button" data-app-id="' + safeAppId + '" onclick="deleteCustomAiApp(this.dataset.appId)" class="w-5 h-5 rounded bg-slate-900 hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 text-[10px] flex items-center justify-center cursor-pointer" title="Supprimer">✕</button>' : '') +
+              '</div>' +
+            '</div>' +
+            '<div class="min-w-0">' +
+              '<div class="text-xs font-extrabold text-white truncate" title="' + escapeHtml(app.name) + '">' + escapeHtml(app.name) + '</div>' +
+              '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(app.category || 'StudyCloud') + '</div>' +
+            '</div>' +
+            '<div class="text-[10px] text-amber-300/90 font-medium truncate" title="' + escapeHtml(defLabel) + '">★ ' + escapeHtml(defLabel) + '</div>' +
+          '</div>' +
+          '<button type="button" data-app-id="' + safeAppId + '" onclick="openManageAiAppModal(this.dataset.appId)" class="w-full py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-sky-600 text-slate-200 hover:text-white font-bold text-[11px] transition cursor-pointer text-center">Voir &amp; Gérer les IA</button>' +
+        '</div>';
+      }).join('');
+    }
+
+    function openManageAiAppModal(appId) {
+      const app = (aiAppsCache.apps || []).find(function(a) { return a.id === appId; });
+      if (!app) return;
+      activeManageAppId = appId;
+      appModalSourceFilter = 'all';
+      appModalTestStatus = {};
+
+      const existingForApp = (aiAppsCache.assignments || []).filter(function(a) { return a.app_id === appId; });
+      const hasExplicit = existingForApp.length > 0;
+      const existingMap = {};
+      existingForApp.forEach(function(a) { existingMap[a.source + ':' + a.model_id] = a; });
+
+      appModalDraftMap = {};
+      (aiAppsCache.catalog || []).forEach(function(c, idx) {
+        const key = c.source + ':' + c.model_id;
+        const ex = existingMap[key];
+        appModalDraftMap[key] = {
+          source: c.source,
+          model_id: c.model_id,
+          is_enabled: ex ? Number(ex.is_enabled) === 1 : (!hasExplicit && c.is_active === 1 && c.has_key),
+          is_default: ex ? Number(ex.is_default) === 1 : (!hasExplicit && c.is_default === 1 && c.source === 'robot_rouge'),
+          custom_nickname: ex ? String(ex.custom_nickname || '') : String(c.nickname || ''),
+          custom_tokens_per_credit: ex ? Number(ex.custom_tokens_per_credit || 0) : 0,
+          custom_min_credits: ex ? Number(ex.custom_min_credits || 0) : 0,
+          sort_order: ex ? Number(ex.sort_order ?? idx) : idx
+        };
+      });
+
+      const iconEl = document.getElementById('app-manage-icon');
+      const titleEl = document.getElementById('app-manage-title');
+      const descEl = document.getElementById('app-manage-desc');
+      if (iconEl) iconEl.textContent = String(app.icon || 'APP').toUpperCase();
+      if (titleEl) titleEl.textContent = app.name + ' (' + app.id + ')';
+      if (descEl) descEl.textContent = app.description || 'Sélectionnez les IA actives, personnalisez leur surnom et testez leur réponse.';
+
+      setAppModalSourceFilter('all');
+      const modal = document.getElementById('modal-ai-app-manage');
+      if (modal) { modal.classList.remove('hidden'); modal.style.display = 'flex'; }
+    }
+    window.openManageAiAppModal = openManageAiAppModal;
+
+    function closeManageAiAppModal() {
+      const modal = document.getElementById('modal-ai-app-manage');
+      if (modal) { modal.classList.add('hidden'); modal.style.display = 'none'; }
+      activeManageAppId = null;
+    }
+    window.closeManageAiAppModal = closeManageAiAppModal;
+
+    function setAppModalSourceFilter(f) {
+      appModalSourceFilter = f || 'all';
+      const ids = { all: 'app-mod-filter-all', robot_rouge: 'app-mod-filter-rr', openrouter: 'app-mod-filter-or' };
+      Object.keys(ids).forEach(function(k) {
+        const b = document.getElementById(ids[k]);
+        if (b) {
+          b.className = k === appModalSourceFilter
+            ? 'px-2.5 py-1 rounded-md bg-sky-600 text-white font-bold cursor-pointer'
+            : 'px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer';
+        }
+      });
+      renderManageAiAppRows();
+    }
+    window.setAppModalSourceFilter = setAppModalSourceFilter;
+
+    function renderManageAiAppRows() {
+      const container = document.getElementById('app-manage-models-list');
+      const hintEl = document.getElementById('app-manage-count-hint');
+      if (!container) return;
+
+      const catalog = (aiAppsCache.catalog || []).filter(function(c) {
+        if (appModalSourceFilter === 'all') return true;
+        return c.source === appModalSourceFilter;
+      });
+
+      const totalEnabled = Object.values(appModalDraftMap).filter(function(d) { return d.is_enabled; }).length;
+      if (hintEl) hintEl.textContent = totalEnabled + ' IA activée(s) sur ' + (aiAppsCache.catalog || []).length;
+
+      if (catalog.length === 0) {
+        container.innerHTML = '<div class="p-6 text-center text-xs text-slate-400">Aucune IA disponible dans cette source. Ajoutez d&#39;abord une IA dans Robot Rouge ou OpenRouter.</div>';
+        return;
+      }
+
+      container.innerHTML = catalog.map(function(c) {
+        const key = c.source + ':' + c.model_id;
+        const draft = appModalDraftMap[key] || { is_enabled: false, is_default: false, custom_nickname: c.nickname || '', custom_tokens_per_credit: 0 };
+        const safeKey = escapeHtml(key);
+        const safeSrc = escapeHtml(c.source);
+        const safeMid = escapeHtml(c.model_id);
+        const tRes = appModalTestStatus[key];
+        const sourceBadge = c.source === 'openrouter'
+          ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-mono font-bold">OpenRouter</span>'
+          : '<span class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono font-bold uppercase">' + escapeHtml(c.provider) + '</span>';
+
+        return '<div class="p-2.5 rounded-xl border ' + (draft.is_enabled ? 'bg-slate-900/90 border-sky-500/40' : 'bg-slate-950/60 border-slate-800 opacity-75') + ' flex flex-col lg:flex-row lg:items-center gap-2.5">' +
+          '<div class="flex items-center gap-2.5 flex-1 min-w-0">' +
+            '<input type="checkbox" ' + (draft.is_enabled ? 'checked' : '') + ' data-key="' + safeKey + '" onchange="toggleAppModelRow(this.dataset.key, this.checked)" class="w-4 h-4 accent-sky-500 cursor-pointer shrink-0" />' +
+            '<button type="button" data-key="' + safeKey + '" onclick="setAppDefaultModel(this.dataset.key)" class="text-xs px-1.5 py-0.5 rounded cursor-pointer shrink-0 ' + (draft.is_default ? 'bg-amber-500/25 text-amber-300 font-black' : 'bg-slate-800 text-slate-500 hover:text-amber-300') + '" title="Définir comme IA par défaut de cette application">★</button>' +
+            '<div class="min-w-0 flex-1">' +
+              '<div class="flex items-center gap-1.5 flex-wrap">' +
+                '<span class="text-xs font-bold text-white truncate">' + escapeHtml(c.name) + '</span>' +
+                sourceBadge +
+                '<span class="text-[9.5px] font-mono ' + (c.has_key ? 'text-emerald-400' : 'text-rose-400') + '">' + (c.has_key ? '● Clé OK' : '○ Sans clé') + '</span>' +
+              '</div>' +
+              '<div class="text-[10px] text-slate-400 font-mono truncate">' + safeMid + ' • Défaut: ' + c.tokens_per_credit + ' tok/cr</div>' +
+              (tRes ? '<div class="text-[10px] font-mono mt-0.5 ' + (tRes.state === 'ok' ? 'text-emerald-300' : tRes.state === 'loading' ? 'text-slate-400' : 'text-rose-300') + '">' + escapeHtml(tRes.text) + '</div>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">' +
+            '<input type="text" value="' + escapeHtml(draft.custom_nickname) + '" data-key="' + safeKey + '" data-field="custom_nickname" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, this.value)" placeholder="Surnom affiché..." class="w-40 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2 py-1 text-[11px] text-white outline-none" title="Surnom affiché dans cette application" />' +
+            '<input type="number" min="0" step="50" value="' + (draft.custom_tokens_per_credit || 0) + '" data-key="' + safeKey + '" data-field="custom_tokens_per_credit" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="Tok/Cr" class="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Tokens par crédit (0 = hériter du modèle)" />' +
+            '<button type="button" data-source="' + safeSrc + '" data-model-id="' + safeMid + '" data-key="' + safeKey + '" onclick="testSingleModelInAppModal(this.dataset.source, this.dataset.modelId, this.dataset.key)" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 text-[10.5px] font-bold cursor-pointer shrink-0">Tester</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    function toggleAppModelRow(key, checked) {
+      if (!appModalDraftMap[key]) return;
+      appModalDraftMap[key].is_enabled = !!checked;
+      if (!checked) appModalDraftMap[key].is_default = false;
+      renderManageAiAppRows();
+    }
+    window.toggleAppModelRow = toggleAppModelRow;
+
+    function setAppDefaultModel(key) {
+      Object.keys(appModalDraftMap).forEach(function(k) {
+        appModalDraftMap[k].is_default = (k === key);
+        if (k === key) appModalDraftMap[k].is_enabled = true;
+      });
+      renderManageAiAppRows();
+    }
+    window.setAppDefaultModel = setAppDefaultModel;
+
+    function updateAppDraftField(key, field, val) {
+      if (!appModalDraftMap[key]) return;
+      appModalDraftMap[key][field] = val;
+    }
+    window.updateAppDraftField = updateAppDraftField;
+
+    async function testSingleModelInAppModal(source, modelId, key) {
+      appModalTestStatus[key] = { state: 'loading', text: 'Test en cours...' };
+      renderManageAiAppRows();
+      try {
+        const res = await fetch('/api/admin/ai-models/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: source, model_id: modelId })
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          appModalTestStatus[key] = { state: 'ok', text: '✓ OK (' + data.latencyMs + ' ms) — ' + (data.reply || 'OK') };
+        } else {
+          appModalTestStatus[key] = { state: 'err', text: '✕ ' + (data?.error || 'Échec') };
+        }
+      } catch (e) {
+        appModalTestStatus[key] = { state: 'err', text: '✕ ' + e.message };
+      }
+      renderManageAiAppRows();
+    }
+    window.testSingleModelInAppModal = testSingleModelInAppModal;
+
+    async function testAllModelsInAppModal() {
+      const btn = document.getElementById('btn-app-test-all');
+      const enabledEntries = Object.keys(appModalDraftMap).filter(function(k) { return appModalDraftMap[k].is_enabled; });
+      if (enabledEntries.length === 0) { showToast('Activez au moins une IA à tester.'); return; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Test (' + enabledEntries.length + ')...'; }
+      for (let i = 0; i < enabledEntries.length; i++) {
+        const k = enabledEntries[i];
+        const d = appModalDraftMap[k];
+        await testSingleModelInAppModal(d.source, d.model_id, k);
+      }
+      if (btn) { btn.disabled = false; btn.textContent = 'Tester actives'; }
+    }
+    window.testAllModelsInAppModal = testAllModelsInAppModal;
+
+    async function saveManageAiAppAssignments() {
+      if (!activeManageAppId) return;
+      const btn = document.getElementById('btn-save-app-assignments');
+      if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
+      try {
+        const list = Object.values(appModalDraftMap).map(function(d, idx) {
+          return {
+            source: d.source,
+            model_id: d.model_id,
+            is_enabled: d.is_enabled ? 1 : 0,
+            is_default: d.is_default ? 1 : 0,
+            custom_nickname: String(d.custom_nickname || '').trim(),
+            custom_tokens_per_credit: Number(d.custom_tokens_per_credit || 0),
+            custom_min_credits: Number(d.custom_min_credits || 0),
+            sort_order: idx
+          };
+        });
+        const res = await fetch('/api/admin/ai-apps/assign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ app_id: activeManageAppId, assignments: list })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          aiAppsCache.assignments = data.assignments || [];
+          renderAiAppsCardsGrid();
+          closeManageAiAppModal();
+          showToast('✓ IA enregistrées et synchronisées pour cette application !');
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Échec enregistrement'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer pour cette application'; }
+      }
+    }
+    window.saveManageAiAppAssignments = saveManageAiAppAssignments;
+
+    function openCreateAiAppModal() {
+      const m = document.getElementById('modal-ai-app-create');
+      ['new-ai-app-name', 'new-ai-app-id', 'new-ai-app-icon', 'new-ai-app-category', 'new-ai-app-desc'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      if (m) { m.classList.remove('hidden'); m.style.display = 'flex'; }
+    }
+    window.openCreateAiAppModal = openCreateAiAppModal;
+
+    function closeCreateAiAppModal() {
+      const m = document.getElementById('modal-ai-app-create');
+      if (m) { m.classList.add('hidden'); m.style.display = 'none'; }
+    }
+    window.closeCreateAiAppModal = closeCreateAiAppModal;
+
+    function autoSlugNewAiApp() {
+      const name = String(document.getElementById('new-ai-app-name')?.value || '').trim();
+      const idEl = document.getElementById('new-ai-app-id');
+      const icEl = document.getElementById('new-ai-app-icon');
+      if (idEl) {
+        idEl.value = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+      }
+      if (icEl && !icEl.dataset.touched) {
+        icEl.value = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase();
+      }
+    }
+    window.autoSlugNewAiApp = autoSlugNewAiApp;
+
+    async function submitCreateAiApp() {
+      const btn = document.getElementById('btn-submit-new-ai-app');
+      const name = String(document.getElementById('new-ai-app-name')?.value || '').trim();
+      const id = String(document.getElementById('new-ai-app-id')?.value || '').trim();
+      const icon = String(document.getElementById('new-ai-app-icon')?.value || '').trim();
+      const category = String(document.getElementById('new-ai-app-category')?.value || '').trim();
+      const description = String(document.getElementById('new-ai-app-desc')?.value || '').trim();
+      if (!name) { showToast('Saisissez un nom pour la nouvelle application.'); return; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Création...'; }
+      try {
+        const res = await fetch('/api/admin/ai-apps/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id || name, name: name, icon: icon, category: category || 'Application StudyCloud', description: description })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          closeCreateAiAppModal();
+          showToast('✓ Application « ' + name + ' » ajoutée au Hub IA !');
+          await loadAiAppsOverview(false);
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Échec'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Créer l'application"; }
+      }
+    }
+    window.submitCreateAiApp = submitCreateAiApp;
+
+    async function deleteCustomAiApp(appId) {
+      if (!confirm('Supprimer cette application personnalisée du Hub IA ?')) return;
+      try {
+        const res = await fetch('/api/admin/ai-apps/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: appId })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          showToast('✓ Application supprimée.');
+          await loadAiAppsOverview(false);
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Suppression impossible'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      }
+    }
+    window.deleteCustomAiApp = deleteCustomAiApp;
 
     async function refreshFacturationIaData() {
       try {
@@ -29815,6 +30153,617 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env 
 }
 
 // ============================================================================
+// HUB CENTRAL IA : APPLICATIONS IA, AFFECTATIONS & TEST LIVE MULTI-FOURNISSEURS
+// ============================================================================
+const AI_HUB_TRUSTED_HOSTS = new Set([
+  'api.cloudflare.com',
+  'openrouter.ai',
+  'api.openai.com',
+  'api.anthropic.com',
+  'api.deepseek.com',
+  'generativelanguage.googleapis.com',
+  'api.groq.com',
+  'api.together.xyz',
+  'api.mistral.ai',
+  'api.x.ai',
+  'dashscope.aliyuncs.com',
+  'api.moonshot.cn',
+  'open.bigmodel.cn',
+]);
+
+function validateAiHubApiUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:') return '';
+    const h = u.hostname.toLowerCase();
+    if (AI_HUB_TRUSTED_HOSTS.has(h) || h.endsWith('.openai.azure.com')) {
+      return u.toString();
+    }
+  } catch (_) {}
+  return '';
+}
+
+function normalizeAiHubProvider(rawProv, modelId, apiUrl) {
+  const p = String(rawProv || '').toLowerCase().trim();
+  const mid = String(modelId || '').toLowerCase().trim();
+  const u = String(apiUrl || '').toLowerCase().trim();
+  if (p === 'openrouter' || u.includes('openrouter.ai')) return 'openrouter';
+  if (p === 'anthropic' || u.includes('anthropic.com') || mid.startsWith('claude-')) return 'anthropic';
+  if (p === 'deepseek' || u.includes('deepseek.com') || mid.startsWith('deepseek-')) return 'deepseek';
+  if (p === 'google' || p === 'gemini' || u.includes('generativelanguage.googleapis.com') || (mid.startsWith('gemini-') && !mid.includes('/'))) return 'google';
+  if (p === 'openai' || u.includes('api.openai.com') || /^(gpt-|o1-|o3-|o4-)/.test(mid)) return 'openai';
+  if (p === 'groq' || u.includes('api.groq.com')) return 'groq';
+  if (p === 'mistral' || u.includes('api.mistral.ai') || mid.startsWith('mistral-') || mid.startsWith('codestral')) return 'mistral';
+  if (p === 'xai' || u.includes('api.x.ai') || mid.startsWith('grok-')) return 'xai';
+  if (p === 'together' || u.includes('api.together.xyz')) return 'together';
+  if (mid.startsWith('@cf/') || mid.startsWith('@hf/')) return 'cloudflare';
+  if (p === 'cloudflare') return 'cloudflare';
+  if (!u && mid.includes('/')) return 'openrouter';
+  if (u && !u.includes('api.cloudflare.com')) return 'custom';
+  if (mid.includes('/')) return 'openrouter';
+  return 'custom';
+}
+
+function resolveAiHubDefaultUrl(provider) {
+  switch (provider) {
+    case 'openrouter': return 'https://openrouter.ai/api/v1/chat/completions';
+    case 'openai': return 'https://api.openai.com/v1/chat/completions';
+    case 'anthropic': return 'https://api.anthropic.com/v1/messages';
+    case 'google': return 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    case 'deepseek': return 'https://api.deepseek.com/v1/chat/completions';
+    case 'groq': return 'https://api.groq.com/openai/v1/chat/completions';
+    case 'mistral': return 'https://api.mistral.ai/v1/chat/completions';
+    case 'xai': return 'https://api.x.ai/v1/chat/completions';
+    case 'together': return 'https://api.together.xyz/v1/chat/completions';
+    default: return '';
+  }
+}
+
+function maskKeyHint(key, provider) {
+  const s = String(key || '').trim();
+  if (s.length >= 6) return '••••' + s.slice(-4);
+  if (provider === 'cloudflare') return 'Binding natif';
+  return '';
+}
+
+async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
+  const jsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...corsHeaders(origin) }
+    });
+
+  // Protection Same-Origin sur les routes admin du Hub IA
+  if (path.startsWith('/api/admin/')) {
+    const reqOrigin = request.headers.get('Origin');
+    if (reqOrigin && reqOrigin !== url.origin) {
+      return jsonRes({ success: false, error: 'Origine non autorisée pour les routes admin IA.' }, 403);
+    }
+  }
+
+  // S'assurer que les tables OpenRouter existent aussi
+  await safeRun(db, `
+    CREATE TABLE IF NOT EXISTS openrouter_global_config (
+      id TEXT PRIMARY KEY DEFAULT 'default',
+      is_power_mode_enabled INTEGER DEFAULT 1,
+      active_power_model_id TEXT DEFAULT 'google/gemini-4-neon',
+      standard_model_id TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
+      openrouter_api_key TEXT DEFAULT '',
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await safeRun(db, "ALTER TABLE openrouter_global_config ADD COLUMN openrouter_api_key TEXT DEFAULT ''");
+  await safeRun(db, `
+    CREATE TABLE IF NOT EXISTS openrouter_models_config (
+      model_id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      nickname TEXT DEFAULT '',
+      secret_env_name TEXT DEFAULT 'Studycloud_openrouteur_gemini_4_neon',
+      api_token TEXT DEFAULT '',
+      provider_input_price_per_1m REAL DEFAULT 3.0,
+      provider_output_price_per_1m REAL DEFAULT 15.0,
+      provider_cache_read_per_1m REAL DEFAULT 0.15,
+      billing_mode TEXT DEFAULT 'weighted_tokens',
+      tokens_per_credit INTEGER DEFAULT 500,
+      input_token_weight REAL DEFAULT 1.0,
+      output_token_weight REAL DEFAULT 5.0,
+      cost_margin_multiplier REAL DEFAULT 3.0,
+      min_credits_per_call REAL DEFAULT 0.5,
+      fixed_credits_per_call REAL DEFAULT 0.0,
+      show_in_app INTEGER DEFAULT 0,
+      is_enabled INTEGER DEFAULT 1,
+      supports_vision INTEGER DEFAULT 1,
+      supports_audio INTEGER DEFAULT 1,
+      supports_pdf INTEGER DEFAULT 1,
+      supports_tools INTEGER DEFAULT 1,
+      supports_reasoning INTEGER DEFAULT 1,
+      notes TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''");
+  await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN api_token TEXT DEFAULT ''");
+
+  const buildUnifiedCatalog = async () => {
+    const [rrCfg, rrModelsRes, orCfg, orModelsRes] = await Promise.all([
+      safeFirst(db, "SELECT * FROM robot_rouge_global_config WHERE id = 'default'").catch(() => null),
+      db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all().catch(() => ({ results: [] })),
+      safeFirst(db, "SELECT * FROM openrouter_global_config WHERE id = 'default'").catch(() => null),
+      db.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all().catch(() => ({ results: [] })),
+    ]);
+
+    const catalog = [];
+    const globalKeys = {
+      openai: String(rrCfg?.openai_api_key || '').trim(),
+      anthropic: String(rrCfg?.anthropic_api_key || '').trim(),
+      google: String(rrCfg?.gemini_api_key || '').trim(),
+      deepseek: String(rrCfg?.deepseek_api_key || '').trim(),
+      openrouter: String(orCfg?.openrouter_api_key || '').trim(),
+      cloudflare: String(rrCfg?.cf_ai_token || '').trim(),
+    };
+
+    for (const m of (rrModelsRes?.results || [])) {
+      const modelId = String(m.model_id || m.id || '').trim();
+      if (!modelId) continue;
+      const prov = normalizeAiHubProvider(m.provider, modelId, m.api_url);
+      const effectiveKey = String(m.api_token || '').trim() || globalKeys[prov] || '';
+      const hasKey = prov === 'cloudflare' || effectiveKey.length >= 6;
+      const nick = String(m.nickname || '').trim();
+      const baseName = String(m.name || modelId).trim();
+      catalog.push({
+        key: 'robot_rouge:' + String(m.id || modelId),
+        source: 'robot_rouge',
+        id: String(m.id || modelId),
+        model_id: modelId,
+        provider: prov,
+        name: baseName,
+        nickname: nick,
+        resolved_name: nick || baseName,
+        is_active: Number(m.is_active ?? 1) === 1 ? 1 : 0,
+        is_default: Number(m.is_default ?? 0) === 1 ? 1 : 0,
+        has_key: hasKey,
+        key_hint: maskKeyHint(effectiveKey, prov),
+        billing_mode: m.billing_mode || 'sum_tokens',
+        tokens_per_credit: Number(m.tokens_per_credit || 1000),
+        min_credits_per_call: Number(m.min_credits_per_call ?? 0.01),
+        api_url: String(m.api_url || ''),
+      });
+    }
+
+    for (const m of (orModelsRes?.results || [])) {
+      const modelId = String(m.model_id || '').trim();
+      if (!modelId) continue;
+      const directKey = String(m.api_token || '').trim() || globalKeys.openrouter;
+      const hasSecretName = Boolean(String(m.secret_env_name || '').trim());
+      const hasKey = directKey.length >= 6 || hasSecretName;
+      const nick = String(m.nickname || '').trim();
+      const baseName = String(m.display_name || modelId).trim();
+      catalog.push({
+        key: 'openrouter:' + modelId,
+        source: 'openrouter',
+        id: modelId,
+        model_id: modelId,
+        provider: 'openrouter',
+        name: baseName,
+        nickname: nick,
+        resolved_name: nick || baseName,
+        is_active: Number(m.is_enabled ?? 1) === 1 ? 1 : 0,
+        is_default: orCfg?.active_power_model_id === modelId ? 1 : 0,
+        has_key: hasKey,
+        key_hint: directKey.length >= 6 ? maskKeyHint(directKey, 'openrouter') : (hasSecretName ? ('Secret: ' + m.secret_env_name) : ''),
+        billing_mode: m.billing_mode || 'weighted_tokens',
+        tokens_per_credit: Number(m.tokens_per_credit || 500),
+        min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
+        secret_env_name: String(m.secret_env_name || ''),
+        show_in_app: Number(m.show_in_app ?? 0),
+      });
+    }
+
+    return { catalog, rrCfg: rrCfg || {}, orCfg: orCfg || {} };
+  };
+
+  // 1. GET /api/admin/ai-apps/overview
+  if (request.method === 'GET' && path === '/api/admin/ai-apps/overview') {
+    try {
+      const [appsRes, assignRes, unified] = await Promise.all([
+        db.prepare("SELECT * FROM ai_apps_registry ORDER BY sort_order ASC, created_at ASC").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT * FROM ai_app_model_assignments ORDER BY sort_order ASC, updated_at DESC").all().catch(() => ({ results: [] })),
+        buildUnifiedCatalog(),
+      ]);
+      return jsonRes({
+        success: true,
+        apps: appsRes?.results || [],
+        catalog: unified.catalog,
+        assignments: assignRes?.results || [],
+      });
+    } catch (e) {
+      return jsonRes({ success: false, error: e?.message || String(e) }, 500);
+    }
+  }
+
+  // 2. POST /api/admin/ai-apps/save (ajouter ou éditer une application IA)
+  if (request.method === 'POST' && path === '/api/admin/ai-apps/save') {
+    try {
+      const b = await request.json().catch(() => ({}));
+      const name = String(b.name || '').trim().slice(0, 64);
+      if (!name) return jsonRes({ success: false, error: "Le nom de l'application est requis." }, 400);
+      const rawId = String(b.id || name)
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      if (!rawId) return jsonRes({ success: false, error: "Identifiant d'application invalide." }, 400);
+      const category = String(b.category || 'Application StudyCloud').trim().slice(0, 48);
+      const description = String(b.description || '').trim().slice(0, 180);
+      const icon = String(b.icon || name.slice(0, 3).toUpperCase()).trim().slice(0, 6).toUpperCase();
+      const isActive = b.is_active === 0 ? 0 : 1;
+
+      await db.prepare(`
+        INSERT INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, COALESCE((SELECT MAX(sort_order) + 1 FROM ai_apps_registry), 10), CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          category = excluded.category,
+          description = excluded.description,
+          icon = excluded.icon,
+          is_active = excluded.is_active,
+          updated_at = CURRENT_TIMESTAMP
+      `).bind(rawId, name, category, description, icon, isActive).run();
+
+      const appsRes = await db.prepare("SELECT * FROM ai_apps_registry ORDER BY sort_order ASC, created_at ASC").all().catch(() => ({ results: [] }));
+      return jsonRes({ success: true, appId: rawId, apps: appsRes?.results || [] });
+    } catch (e) {
+      return jsonRes({ success: false, error: e?.message || String(e) }, 500);
+    }
+  }
+
+  // 3. POST /api/admin/ai-apps/delete (supprimer une app personnalisée)
+  if (request.method === 'POST' && path === '/api/admin/ai-apps/delete') {
+    try {
+      const b = await request.json().catch(() => ({}));
+      const id = String(b.id || '').trim();
+      if (!id) return jsonRes({ success: false, error: "ID manquant." }, 400);
+      const existing = await safeFirst(db, "SELECT is_builtin FROM ai_apps_registry WHERE id = ?", [id]);
+      if (existing && Number(existing.is_builtin) === 1) {
+        return jsonRes({ success: false, error: "Les applications intégrées StudyCloud ne peuvent pas être supprimées." }, 400);
+      }
+      await db.prepare("DELETE FROM ai_app_model_assignments WHERE app_id = ?").bind(id).run().catch(() => {});
+      await db.prepare("DELETE FROM ai_apps_registry WHERE id = ?").bind(id).run();
+      const appsRes = await db.prepare("SELECT * FROM ai_apps_registry ORDER BY sort_order ASC, created_at ASC").all().catch(() => ({ results: [] }));
+      return jsonRes({ success: true, apps: appsRes?.results || [] });
+    } catch (e) {
+      return jsonRes({ success: false, error: e?.message || String(e) }, 500);
+    }
+  }
+
+  // 4. POST /api/admin/ai-apps/assign (enregistrer les IA d'une application + surnom + conso)
+  if (request.method === 'POST' && path === '/api/admin/ai-apps/assign') {
+    try {
+      const b = await request.json().catch(() => ({}));
+      const appId = String(b.app_id || '').trim();
+      if (!appId) return jsonRes({ success: false, error: "app_id requis." }, 400);
+
+      if (Array.isArray(b.assignments)) {
+        const list = b.assignments;
+        // Vérifier qu'au plus 1 modèle est par défaut pour cette application
+        let foundDefault = false;
+        const stmts = [
+          db.prepare("DELETE FROM ai_app_model_assignments WHERE app_id = ?").bind(appId),
+        ];
+        list.forEach((item, idx) => {
+          const source = item.source === 'openrouter' ? 'openrouter' : 'robot_rouge';
+          const modelId = String(item.model_id || '').trim();
+          if (!modelId) return;
+          const isEnabled = item.is_enabled ? 1 : 0;
+          let isDef = (isEnabled && item.is_default && !foundDefault) ? 1 : 0;
+          if (isDef) foundDefault = true;
+          const nick = String(item.custom_nickname || '').trim().slice(0, 64);
+          const tpc = Math.max(0, parseInt(item.custom_tokens_per_credit || 0, 10) || 0);
+          const minCr = Math.max(0, Number(item.custom_min_credits || 0) || 0);
+          const sortOrder = Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : idx;
+          const rowId = appId + '::' + source + '::' + modelId;
+          stmts.push(
+            db.prepare(`
+              INSERT INTO ai_app_model_assignments (
+                id, app_id, source, model_id, is_enabled, is_default,
+                custom_nickname, custom_tokens_per_credit, custom_min_credits, sort_order, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            `).bind(rowId, appId, source, modelId, isEnabled, isDef, nick, tpc, minCr, sortOrder)
+          );
+        });
+        await db.batch(stmts);
+      } else {
+        const source = b.source === 'openrouter' ? 'openrouter' : 'robot_rouge';
+        const modelId = String(b.model_id || '').trim();
+        if (!modelId) return jsonRes({ success: false, error: "model_id requis." }, 400);
+        const isEnabled = b.is_enabled ? 1 : 0;
+        const isDef = (isEnabled && b.is_default) ? 1 : 0;
+        if (isDef) {
+          await db.prepare("UPDATE ai_app_model_assignments SET is_default = 0 WHERE app_id = ?").bind(appId).run().catch(() => {});
+        }
+        const rowId = appId + '::' + source + '::' + modelId;
+        await db.prepare(`
+          INSERT INTO ai_app_model_assignments (
+            id, app_id, source, model_id, is_enabled, is_default,
+            custom_nickname, custom_tokens_per_credit, custom_min_credits, sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(app_id, source, model_id) DO UPDATE SET
+            is_enabled = excluded.is_enabled,
+            is_default = excluded.is_default,
+            custom_nickname = excluded.custom_nickname,
+            custom_tokens_per_credit = excluded.custom_tokens_per_credit,
+            custom_min_credits = excluded.custom_min_credits,
+            sort_order = excluded.sort_order,
+            updated_at = CURRENT_TIMESTAMP
+        `).bind(
+          rowId, appId, source, modelId, isEnabled, isDef,
+          String(b.custom_nickname || '').trim().slice(0, 64),
+          Math.max(0, parseInt(b.custom_tokens_per_credit || 0, 10) || 0),
+          Math.max(0, Number(b.custom_min_credits || 0) || 0),
+          Number(b.sort_order || 0)
+        ).run();
+      }
+
+      const assignRes = await db.prepare("SELECT * FROM ai_app_model_assignments ORDER BY sort_order ASC, updated_at DESC").all().catch(() => ({ results: [] }));
+      return jsonRes({ success: true, app_id: appId, assignments: assignRes?.results || [] });
+    } catch (e) {
+      return jsonRes({ success: false, error: e?.message || String(e) }, 500);
+    }
+  }
+
+  // 5. POST /api/admin/ai-models/test (test réel en direct d'une IA : Workers AI, OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, xAI...)
+  if (request.method === 'POST' && path === '/api/admin/ai-models/test') {
+    const started = Date.now();
+    try {
+      const b = await request.json().catch(() => ({}));
+      const source = b.source === 'openrouter' ? 'openrouter' : 'robot_rouge';
+      let modelId = String(b.model_id || b.id || '').trim();
+      let rawProvider = String(b.provider || (source === 'openrouter' ? 'openrouter' : '')).trim();
+      let apiUrl = String(b.api_url || '').trim();
+      let apiToken = String(b.api_token || '').trim();
+      let secretEnvName = String(b.secret_env_name || '').trim();
+
+      if (source === 'openrouter' && modelId) {
+        const [orRow, orGlobal] = await Promise.all([
+          safeFirst(db, "SELECT * FROM openrouter_models_config WHERE model_id = ?", [modelId]),
+          safeFirst(db, "SELECT * FROM openrouter_global_config WHERE id = 'default'"),
+        ]);
+        rawProvider = 'openrouter';
+        if (!secretEnvName && orRow?.secret_env_name) secretEnvName = String(orRow.secret_env_name).trim();
+        if (!apiToken) {
+          apiToken = String(orRow?.api_token || orGlobal?.openrouter_api_key || env?.[secretEnvName] || env?.OPENROUTER_API_KEY || '').trim();
+        }
+      } else if (modelId) {
+        const [rrRow, rrGlobal] = await Promise.all([
+          safeFirst(db, "SELECT * FROM robot_rouge_models WHERE id = ? OR model_id = ? LIMIT 1", [modelId, modelId]),
+          safeFirst(db, "SELECT * FROM robot_rouge_global_config WHERE id = 'default'"),
+        ]);
+        if (rrRow) {
+          if (!rawProvider) rawProvider = String(rrRow.provider || '');
+          if (!apiUrl) apiUrl = String(rrRow.api_url || '');
+          if (!apiToken) apiToken = String(rrRow.api_token || '').trim();
+          modelId = String(rrRow.model_id || modelId).trim();
+        }
+        const provTmp = normalizeAiHubProvider(rawProvider, modelId, apiUrl);
+        if (!apiToken && rrGlobal) {
+          if (provTmp === 'openai') apiToken = String(rrGlobal.openai_api_key || '').trim();
+          else if (provTmp === 'anthropic') apiToken = String(rrGlobal.anthropic_api_key || '').trim();
+          else if (provTmp === 'google') apiToken = String(rrGlobal.gemini_api_key || '').trim();
+          else if (provTmp === 'deepseek') apiToken = String(rrGlobal.deepseek_api_key || '').trim();
+          else if (provTmp === 'cloudflare') apiToken = String(rrGlobal.cf_ai_token || '').trim();
+        }
+        if (!apiToken && provTmp === 'openrouter') {
+          const orGlobal = await safeFirst(db, "SELECT openrouter_api_key FROM openrouter_global_config WHERE id = 'default'");
+          apiToken = String(orGlobal?.openrouter_api_key || env?.OPENROUTER_API_KEY || '').trim();
+        }
+      }
+
+      if (!modelId) {
+        return jsonRes({ success: true, ok: false, latencyMs: Date.now() - started, error: "Identifiant de modèle manquant." });
+      }
+
+      const provider = normalizeAiHubProvider(rawProvider, modelId, apiUrl);
+
+      // A. Test natif Cloudflare Workers AI via binding env.AI
+      if (provider === 'cloudflare') {
+        if (!env || !env.AI || typeof env.AI.run !== 'function') {
+          return jsonRes({ success: true, ok: false, provider, modelId, latencyMs: Date.now() - started, error: "Binding Cloudflare AI indisponible sur ce Worker." });
+        }
+        const aiRes = await env.AI.run(modelId, {
+          messages: [
+            { role: 'system', content: 'Réponds très brièvement.' },
+            { role: 'user', content: 'Réponds uniquement par : OK' }
+          ],
+          max_tokens: 24,
+        });
+        const reply = String(
+          aiRes?.response ||
+          aiRes?.choices?.[0]?.message?.content ||
+          aiRes?.result?.response ||
+          ''
+        ).trim().slice(0, 120);
+        return jsonRes({
+          success: true,
+          ok: true,
+          provider,
+          modelId,
+          latencyMs: Date.now() - started,
+          reply: reply || 'OK (Workers AI actif)',
+        });
+      }
+
+      // B. Fournisseurs externes (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, xAI, Custom)
+      if (!apiToken) {
+        const hint = provider === 'openrouter' && secretEnvName
+          ? `Aucune clé directe en D1 (secret Worker configuré : ${secretEnvName}). Collez votre clé OpenRouter dans l'onglet OpenRouter pour l'activer aussi dans DKD Studio & le test direct.`
+          : `Aucune clé API enregistrée pour ${provider.toUpperCase()}.`;
+        return jsonRes({ success: true, ok: false, provider, modelId, latencyMs: Date.now() - started, error: hint });
+      }
+
+      const targetUrl = apiUrl ? validateAiHubApiUrl(apiUrl) : resolveAiHubDefaultUrl(provider);
+      if (!targetUrl) {
+        return jsonRes({
+          success: true,
+          ok: false,
+          provider,
+          modelId,
+          latencyMs: Date.now() - started,
+          error: "URL API non autorisée ou manquante (seuls les domaines HTTPS officiels IA sont autorisés)."
+        });
+      }
+
+      let upstreamRes;
+      if (provider === 'anthropic') {
+        upstreamRes = await fetch(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiToken,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: 24,
+            messages: [{ role: 'user', content: 'Réponds uniquement par : OK' }],
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+      } else {
+        const headers = {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + apiToken,
+        };
+        if (provider === 'openrouter') {
+          headers['HTTP-Referer'] = 'https://studycloud.dkd-technologies.com';
+          headers['X-Title'] = 'StudyCloud Admin Test';
+        }
+        upstreamRes = await fetch(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: 24,
+            messages: [{ role: 'user', content: 'Réponds uniquement par : OK' }],
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+      }
+
+      const latencyMs = Date.now() - started;
+      if (!upstreamRes.ok) {
+        const rawErr = await upstreamRes.text().catch(() => '');
+        let cleanErr = `HTTP ${upstreamRes.status}`;
+        try {
+          const parsed = JSON.parse(rawErr);
+          const msg = parsed?.error?.message || parsed?.message || parsed?.error;
+          if (msg) cleanErr = `HTTP ${upstreamRes.status} — ${String(msg).slice(0, 180)}`;
+        } catch (_) {
+          if (rawErr) cleanErr = `HTTP ${upstreamRes.status} — ${rawErr.slice(0, 180)}`;
+        }
+        return jsonRes({ success: true, ok: false, provider, modelId, latencyMs, error: cleanErr });
+      }
+
+      const data = await upstreamRes.json().catch(() => ({}));
+      let reply = '';
+      if (provider === 'anthropic') {
+        reply = Array.isArray(data?.content) ? data.content.map(c => c?.text || '').join(' ').trim() : '';
+      } else {
+        reply = String(data?.choices?.[0]?.message?.content || data?.output_text || '').trim();
+      }
+      return jsonRes({
+        success: true,
+        ok: true,
+        provider,
+        modelId,
+        latencyMs,
+        reply: (reply || 'OK').slice(0, 120),
+      });
+    } catch (e) {
+      return jsonRes({
+        success: true,
+        ok: false,
+        latencyMs: Date.now() - started,
+        error: e?.message || String(e),
+      });
+    }
+  }
+
+  // 6. GET /api/public/app-ai-config?app=<appId> (100 % public, ZERO secret exposé !)
+  if (request.method === 'GET' && path === '/api/public/app-ai-config') {
+    try {
+      const appId = String(url.searchParams.get('app') || 'dkd-studio').trim();
+      const [appRow, assignRes, unified] = await Promise.all([
+        safeFirst(db, "SELECT id, name, category, description, icon, is_active FROM ai_apps_registry WHERE id = ?", [appId]),
+        db.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = ? ORDER BY is_default DESC, sort_order ASC").bind(appId).all().catch(() => ({ results: [] })),
+        buildUnifiedCatalog(),
+      ]);
+
+      const catalogMap = new Map();
+      unified.catalog.forEach(c => catalogMap.set(c.source + ':' + c.id, c));
+      unified.catalog.forEach(c => {
+        if (!catalogMap.has(c.source + ':' + c.model_id)) catalogMap.set(c.source + ':' + c.model_id, c);
+      });
+
+      const assignments = assignRes?.results || [];
+      let models = [];
+      if (assignments.length > 0) {
+        for (const a of assignments) {
+          if (Number(a.is_enabled) !== 1) continue;
+          const cat = catalogMap.get(a.source + ':' + a.model_id);
+          if (!cat || !cat.is_active || !cat.has_key) continue;
+          const displayNick = String(a.custom_nickname || '').trim() || cat.nickname || cat.name;
+          models.push({
+            id: cat.id,
+            model_id: cat.model_id,
+            source: cat.source,
+            provider: cat.provider,
+            name: displayNick,
+            nickname: displayNick,
+            technical_name: cat.name,
+            is_default: Number(a.is_default) === 1 ? 1 : 0,
+            billing_mode: cat.billing_mode,
+            tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : cat.tokens_per_credit,
+            min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : cat.min_credits_per_call,
+          });
+        }
+      } else {
+        // Repli propre si aucune affectation spécifique n'a encore été enregistrée pour cette application
+        models = unified.catalog
+          .filter(c => c.is_active === 1 && c.has_key)
+          .map(c => ({
+            id: c.id,
+            model_id: c.model_id,
+            source: c.source,
+            provider: c.provider,
+            name: c.resolved_name,
+            nickname: c.resolved_name,
+            technical_name: c.name,
+            is_default: c.is_default,
+            billing_mode: c.billing_mode,
+            tokens_per_credit: c.tokens_per_credit,
+            min_credits_per_call: c.min_credits_per_call,
+          }));
+      }
+
+      return jsonRes({
+        success: true,
+        app: appRow || { id: appId, name: appId, is_active: 1 },
+        hasExplicitAssignments: assignments.length > 0,
+        models,
+      });
+    } catch (e) {
+      return jsonRes({ success: false, error: e?.message || String(e), models: [] }, 500);
+    }
+  }
+
+  return jsonRes({ success: false, error: 'Route Hub IA introuvable.' }, 404);
+}
+
+// ============================================================================
 // GESTIONNAIRE PRINCIPAL DU WORKER TABLEAU DE BORD
 // ============================================================================
 export default {
@@ -30021,6 +30970,13 @@ self.addEventListener('fetch', (event) => {
       }
       if (path.startsWith('/api/dkd-store') || path === '/api/public/dkd-store' || path === '/api/user-dashboard-sites') {
         return await handleDkdStoreRoutes(request, path, url, origin, db, bucket, env);
+      }
+      if (
+        path.startsWith('/api/admin/ai-apps') ||
+        path === '/api/admin/ai-models/test' ||
+        path === '/api/public/app-ai-config'
+      ) {
+        return await handleAiHubRoutes(request, path, url, origin, db, env);
       }
       // ----------------------------------------------------------------------
       // ROUTE GET : /api/storage/file/* (Téléchargement / Affichage Fichiers & Reçus R2)
@@ -32939,7 +33895,7 @@ self.addEventListener('fetch', (event) => {
           '@cf/qwen/qwen3-30b-a3b-fp8',
           '@cf/meta/llama-3.2-11b-vision-instruct'
         ]);
-        const safeOptB = (val, fb) => (!val || val.includes('gemini') || retiredSet.has(val)) ? fb : val;
+        const safeOptB = (val, fb) => (!val || retiredSet.has(val)) ? fb : val;
 
         // Auto-synchronisation des clés API depuis robot_rouge_models si vides dans la config globale
         try {
@@ -32973,14 +33929,13 @@ self.addEventListener('fetch', (event) => {
 
         let modelsList = [];
         try {
-          const mRes = await db.prepare("SELECT * FROM robot_rouge_models WHERE is_active = 1 AND (provider = 'cloudflare' OR (provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%')) ORDER BY is_default DESC, created_at ASC").all();
+          const mRes = await db.prepare("SELECT * FROM robot_rouge_models WHERE is_active = 1 ORDER BY is_default DESC, created_at ASC").all();
           modelsList = (mRes && mRes.results) ? mRes.results : [];
           const seenIds = new Map();
           for (const m of modelsList) {
             let modelId = m.model_id || m.id;
             let id = m.id || modelId;
             if (retiredSet.has(modelId) || retiredSet.has(id)) continue;
-            if ((id || '').toLowerCase().includes('gemini') && m.provider !== 'openrouter') continue;
             if (modelId === '@cf/meta/llama-3.3-70b-instruct') {
               modelId = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
               id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -32995,14 +33950,16 @@ self.addEventListener('fetch', (event) => {
               .replace(/\bworkers?\s*ai\b/gi, '')
               .replace(/\s{2,}/g, ' ')
               .trim();
+            const prov = normalizeAiHubProvider(m.provider, modelId, m.api_url);
             const normalized = {
               ...m,
               id,
               model_id: modelId,
-              provider: m.provider || 'cloudflare',
+              provider: prov,
               name,
               nickname,
-              api_token: (m.provider === 'cloudflare' || isPublic) ? '' : (m.api_token || '')
+              has_key: prov === 'cloudflare' || Boolean(String(m.api_token || '').trim()),
+              api_token: (prov === 'cloudflare' || isPublic) ? '' : (m.api_token || '')
             };
             if (!seenIds.has(id)) {
               seenIds.set(id, normalized);
@@ -33145,7 +34102,7 @@ self.addEventListener('fetch', (event) => {
           ]);
           const cleanM = (v, fb) => {
             const s = String(v || '').trim();
-            if (!s || s.includes('gemini') || retiredPost.has(s)) return fb;
+            if (!s || retiredPost.has(s)) return fb;
             if (s === '@cf/meta/llama-3.3-70b-instruct') return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
             return s;
           };
@@ -33158,21 +34115,29 @@ self.addEventListener('fetch', (event) => {
           const safeRoleVision = cleanM(b.role_vision_model || existingRc.role_vision_model, '@cf/google/gemma-4-26b-a4b-it');
           const safeRoleFallback = cleanM(b.role_fallback_model || existingRc.role_fallback_model || safeFbModel, '@cf/meta/llama-4-scout-17b-16e-instruct');
 
+          const nextGeminiKey = b.gemini_api_key !== undefined ? String(b.gemini_api_key).trim() : String(existingRc.gemini_api_key || '');
+          const nextOpenaiKey = b.openai_api_key !== undefined ? String(b.openai_api_key).trim() : String(existingRc.openai_api_key || '');
+          const nextAnthropicKey = b.anthropic_api_key !== undefined ? String(b.anthropic_api_key).trim() : String(existingRc.anthropic_api_key || '');
+          const nextDeepseekKey = b.deepseek_api_key !== undefined ? String(b.deepseek_api_key).trim() : String(existingRc.deepseek_api_key || '');
+          const nextCfToken = b.cf_ai_token !== undefined ? String(b.cf_ai_token).trim() : String(existingRc.cf_ai_token || '');
+
           await db.prepare(`
             INSERT INTO robot_rouge_global_config (
               id, default_model, fallback_model, edge_router_url, is_maintenance,
-              gemini_api_key, openai_api_key, anthropic_api_key, cf_ai_token,
+              gemini_api_key, openai_api_key, anthropic_api_key, deepseek_api_key, cf_ai_token,
               system_instructions, cost_per_request, welcome_credits,
               role_tutor_model, role_reasoning_model, role_structured_model, role_vision_model, role_fallback_model,
               updated_at
-            ) VALUES ('default', ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               default_model = excluded.default_model,
               fallback_model = excluded.fallback_model,
               edge_router_url = excluded.edge_router_url,
               is_maintenance = excluded.is_maintenance,
+              gemini_api_key = excluded.gemini_api_key,
               openai_api_key = excluded.openai_api_key,
               anthropic_api_key = excluded.anthropic_api_key,
+              deepseek_api_key = excluded.deepseek_api_key,
               cf_ai_token = excluded.cf_ai_token,
               system_instructions = excluded.system_instructions,
               cost_per_request = excluded.cost_per_request,
@@ -33186,12 +34151,14 @@ self.addEventListener('fetch', (event) => {
           `).bind(
             safeDefModel,
             safeFbModel,
-            b.edge_router_url || 'https://router.delmaskouassidibi.workers.dev',
+            b.edge_router_url || existingRc.edge_router_url || 'https://router.delmaskouassidibi.workers.dev',
             b.is_maintenance ? 1 : 0,
-            b.openai_api_key || '',
-            b.anthropic_api_key || '',
-            b.cf_ai_token || '',
-            b.system_instructions || '',
+            nextGeminiKey,
+            nextOpenaiKey,
+            nextAnthropicKey,
+            nextDeepseekKey,
+            nextCfToken,
+            b.system_instructions !== undefined ? b.system_instructions : (existingRc.system_instructions || ''),
             currentCost,
             currentWelcome,
             safeRoleTutor,
@@ -33249,16 +34216,12 @@ self.addEventListener('fetch', (event) => {
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/admin/robot-rouge-models') {
         try {
-          const res = await db.prepare("SELECT * FROM robot_rouge_models WHERE provider = 'cloudflare' OR (provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%') ORDER BY is_default DESC, created_at ASC").all();
+          const res = await db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all();
           const cleanModels = (res?.results || [])
-            .filter(m => {
-              const mid = ((m.id || m.model_id) || '').toLowerCase();
-              return m.provider === 'cloudflare' || (!mid.includes('gemini') && m.provider !== 'google');
-            })
             .map(m => {
               let id = m.id;
               let modelId = m.model_id;
-              let provider = m.provider;
+              let provider = normalizeAiHubProvider(m.provider, modelId || id, m.api_url);
               let name = (m.name || id)
                 .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
                 .replace(/\bworkers?\s*ai\b/gi, '')
@@ -33270,6 +34233,7 @@ self.addEventListener('fetch', (event) => {
                 model_id: modelId,
                 provider,
                 name,
+                has_key: provider === 'cloudflare' || Boolean(String(m.api_token || '').trim()),
                 nickname: (m.nickname || '')
                   .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
                   .replace(/\bworkers?\s*ai\b/gi, '')
@@ -33527,33 +34491,37 @@ self.addEventListener('fetch', (event) => {
           try {
             await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0");
             await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0");
+            await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''");
             const orRes = await db.prepare(`
-              SELECT model_id, display_name, billing_mode, tokens_per_credit,
+              SELECT model_id, display_name, nickname, billing_mode, tokens_per_credit,
                      input_token_weight, output_token_weight, cost_margin_multiplier,
                      min_credits_per_call, fixed_credits_per_call
               FROM openrouter_models_config
               WHERE is_enabled = 1 AND show_in_app = 1
               ORDER BY created_at ASC
             `).all().catch(() => ({ results: [] }));
-            openRouterAppModels = (orRes?.results || []).map(m => ({
-              id: m.model_id,
-              provider: 'openrouter',
-              name: m.display_name || m.model_id,
-              nickname: m.display_name || m.model_id,
-              model_id: m.model_id,
-              context_window: 1000000,
-              output_limit: 8192,
-              is_default: 0,
-              is_active: 1,
-              requires_paid_credits: true,
-              billing_mode: m.billing_mode || 'weighted_tokens',
-              tokens_per_credit: Number(m.tokens_per_credit || 500),
-              input_token_weight: Number(m.input_token_weight ?? 1.0),
-              output_token_weight: Number(m.output_token_weight ?? 5.0),
-              cost_margin_multiplier: Number(m.cost_margin_multiplier ?? 3.0),
-              min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
-              fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0.0)
-            }));
+            openRouterAppModels = (orRes?.results || []).map(m => {
+              const nick = String(m.nickname || '').trim() || String(m.display_name || m.model_id).trim();
+              return {
+                id: m.model_id,
+                provider: 'openrouter',
+                name: nick,
+                nickname: nick,
+                model_id: m.model_id,
+                context_window: 1000000,
+                output_limit: 8192,
+                is_default: 0,
+                is_active: 1,
+                requires_paid_credits: true,
+                billing_mode: m.billing_mode || 'weighted_tokens',
+                tokens_per_credit: Number(m.tokens_per_credit || 500),
+                input_token_weight: Number(m.input_token_weight ?? 1.0),
+                output_token_weight: Number(m.output_token_weight ?? 5.0),
+                cost_margin_multiplier: Number(m.cost_margin_multiplier ?? 3.0),
+                min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
+                fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0.0)
+              };
+            });
           } catch (orPubErr) {}
 
           const cfg = await db.prepare("SELECT default_model, is_maintenance, system_instructions, cost_per_request, welcome_credits, edge_router_url FROM robot_rouge_global_config WHERE id = 'default'").first();
@@ -33584,6 +34552,7 @@ self.addEventListener('fetch', (event) => {
               is_power_mode_enabled INTEGER DEFAULT 1,
               active_power_model_id TEXT DEFAULT 'google/gemini-4-neon',
               standard_model_id TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
+              openrouter_api_key TEXT DEFAULT '',
               reasoning_effort TEXT DEFAULT 'low',
               max_output_tokens INTEGER DEFAULT 4096,
               max_tool_steps INTEGER DEFAULT 3,
@@ -33604,12 +34573,15 @@ self.addEventListener('fetch', (event) => {
               updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
           `);
+          await safeRun(db, "ALTER TABLE openrouter_global_config ADD COLUMN openrouter_api_key TEXT DEFAULT ''");
           await safeRun(db, `INSERT OR IGNORE INTO openrouter_global_config (id) VALUES ('default')`);
           await safeRun(db, `
             CREATE TABLE IF NOT EXISTS openrouter_models_config (
               model_id TEXT PRIMARY KEY,
               display_name TEXT NOT NULL,
+              nickname TEXT DEFAULT '',
               secret_env_name TEXT DEFAULT 'Studycloud_openrouteur_gemini_4_neon',
+              api_token TEXT DEFAULT '',
               provider_input_price_per_1m REAL DEFAULT 3.0,
               provider_output_price_per_1m REAL DEFAULT 15.0,
               provider_cache_read_per_1m REAL DEFAULT 0.15,
@@ -33634,6 +34606,8 @@ self.addEventListener('fetch', (event) => {
           `);
           await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0");
           await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0");
+          await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN nickname TEXT DEFAULT ''");
+          await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN api_token TEXT DEFAULT ''");
           await safeRun(db, `
             INSERT OR IGNORE INTO openrouter_models_config (
               model_id, display_name, secret_env_name,
@@ -33676,15 +34650,73 @@ self.addEventListener('fetch', (event) => {
           `);
         };
 
+        const fetchDirectOpenRouterTelemetry = async (rawKey, labelHint) => {
+          const cleanKey = String(rawKey || '').trim();
+          if (cleanKey.length < 10) return null;
+          try {
+            const [keyRes, credRes] = await Promise.all([
+              fetch('https://openrouter.ai/api/v1/auth/key', {
+                method: 'GET',
+                headers: { 'Authorization': 'Bearer ' + cleanKey },
+                signal: AbortSignal.timeout(8000),
+              }),
+              fetch('https://openrouter.ai/api/v1/credits', {
+                method: 'GET',
+                headers: { 'Authorization': 'Bearer ' + cleanKey },
+                signal: AbortSignal.timeout(8000),
+              }).catch(() => null),
+            ]);
+            if (!keyRes.ok) {
+              return { connected: false, secretNameUsed: labelHint || 'Clé D1 OpenRouter', error: 'OpenRouter HTTP ' + keyRes.status };
+            }
+            const kj = await keyRes.json().catch(() => ({}));
+            const d = kj?.data || kj || {};
+            let accountTotalCreditsUsd = null;
+            let accountTotalUsageUsd = null;
+            let accountRemainingCreditsUsd = null;
+            if (credRes && credRes.ok) {
+              const cj = await credRes.json().catch(() => ({}));
+              const cd = cj?.data || cj || {};
+              if (typeof cd.total_credits === 'number') accountTotalCreditsUsd = +cd.total_credits.toFixed(6);
+              if (typeof cd.total_usage === 'number') accountTotalUsageUsd = +cd.total_usage.toFixed(6);
+              if (accountTotalCreditsUsd !== null && accountTotalUsageUsd !== null) {
+                accountRemainingCreditsUsd = +Math.max(0, accountTotalCreditsUsd - accountTotalUsageUsd).toFixed(6);
+              }
+            }
+            return {
+              connected: true,
+              secretNameUsed: labelHint || 'Clé API D1',
+              keyLabel: typeof d.label === 'string' ? d.label : 'Clé API D1',
+              usageTotalUsd: typeof d.usage === 'number' ? +d.usage.toFixed(6) : 0,
+              usageDailyUsd: typeof d.usage_daily === 'number' ? +d.usage_daily.toFixed(6) : 0,
+              usageWeeklyUsd: typeof d.usage_weekly === 'number' ? +d.usage_weekly.toFixed(6) : 0,
+              usageMonthlyUsd: typeof d.usage_monthly === 'number' ? +d.usage_monthly.toFixed(6) : 0,
+              limitUsd: typeof d.limit === 'number' ? +d.limit.toFixed(6) : null,
+              limitRemainingUsd: typeof d.limit_remaining === 'number' ? +d.limit_remaining.toFixed(6) : null,
+              accountTotalCreditsUsd,
+              accountTotalUsageUsd,
+              accountRemainingCreditsUsd,
+            };
+          } catch (eTel) {
+            return { connected: false, secretNameUsed: labelHint || 'Clé D1 OpenRouter', error: eTel?.message || 'Erreur réseau OpenRouter' };
+          }
+        };
+
         await ensureOrAdminTables();
 
         if (request.method === 'GET' && path === '/api/admin/openrouter/overview') {
           try {
             const config = await safeFirst(db, "SELECT * FROM openrouter_global_config WHERE id = 'default'") || {};
             const modelsRes = await db.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all().catch(() => ({ results: [] }));
-            const models = modelsRes?.results || [];
+            const models = (modelsRes?.results || []).map(m => ({
+              ...m,
+              has_api_token: Boolean(String(m.api_token || '').trim()),
+              api_token_hint: maskKeyHint(m.api_token, 'openrouter'),
+              api_token: '',
+            }));
             const activeModelObj = models.find(m => m.model_id === config.active_power_model_id) || models[0];
             const secretToQuery = activeModelObj?.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon';
+            const directGlobalKey = String(config.openrouter_api_key || '').trim();
 
             const stats = await safeFirst(db, `
               SELECT
@@ -33740,12 +34772,23 @@ self.addEventListener('fetch', (event) => {
               return await db.prepare("SELECT * FROM openrouter_usage_logs ORDER BY created_at DESC LIMIT 50").all().catch(() => ({ results: [] }));
             });
 
-            // La télémétrie Live OpenRouter est récupérée directement côté navigateur sur workshop-backend (évite Cloudflare 1042 same-account fetch)
-            const liveTelemetry = { connected: false, secretNameUsed: secretToQuery, pendingClientFetch: true };
+            // Si une clé directe OpenRouter est enregistrée en D1, lire la télémétrie Live directement depuis le Worker !
+            let liveTelemetry = { connected: false, secretNameUsed: secretToQuery, pendingClientFetch: true };
+            if (directGlobalKey.length >= 10) {
+              const directTel = await fetchDirectOpenRouterTelemetry(directGlobalKey, 'Clé API D1 (' + maskKeyHint(directGlobalKey, 'openrouter') + ')');
+              if (directTel) liveTelemetry = directTel;
+            }
+
+            const safeConfig = {
+              ...config,
+              has_direct_api_key: directGlobalKey.length >= 10,
+              openrouter_api_key_hint: maskKeyHint(directGlobalKey, 'openrouter'),
+              openrouter_api_key: '',
+            };
 
             return new Response(JSON.stringify({
               success: true,
-              config,
+              config: safeConfig,
               models,
               stats,
               byModel: byModelRes?.results || [],
@@ -33767,19 +34810,24 @@ self.addEventListener('fetch', (event) => {
         if (request.method === 'POST' && path === '/api/admin/openrouter/config') {
           try {
             const b = await request.json().catch(() => ({}));
+            const existingOr = await safeFirst(db, "SELECT openrouter_api_key FROM openrouter_global_config WHERE id = 'default'") || {};
+            const submittedKey = b.openrouter_api_key !== undefined ? String(b.openrouter_api_key).trim() : '';
+            const nextOrKey = b.clear_api_key ? '' : (submittedKey || String(existingOr.openrouter_api_key || ''));
+
             await db.prepare(`
               INSERT INTO openrouter_global_config (
-                id, is_power_mode_enabled, active_power_model_id, standard_model_id,
+                id, is_power_mode_enabled, active_power_model_id, standard_model_id, openrouter_api_key,
                 reasoning_effort, max_output_tokens, max_tool_steps, max_images_per_call, max_context_chars,
                 enable_prompt_caching, enable_native_multimodal, enable_fast_tool_finish,
                 daily_budget_usd, monthly_budget_usd, alert_threshold_pct,
                 max_calls_per_user_per_day, max_cost_per_user_per_day_usd, min_user_credits_required,
                 auto_fallback_to_standard, usd_to_fcfa_rate, fcfa_per_credit_value, updated_at
-              ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET
                 is_power_mode_enabled = excluded.is_power_mode_enabled,
                 active_power_model_id = excluded.active_power_model_id,
                 standard_model_id = excluded.standard_model_id,
+                openrouter_api_key = excluded.openrouter_api_key,
                 reasoning_effort = excluded.reasoning_effort,
                 max_output_tokens = excluded.max_output_tokens,
                 max_tool_steps = excluded.max_tool_steps,
@@ -33802,6 +34850,7 @@ self.addEventListener('fetch', (event) => {
               b.is_power_mode_enabled ? 1 : 0,
               String(b.active_power_model_id || 'google/gemini-4-neon').trim(),
               String(b.standard_model_id || '@cf/google/gemma-4-26b-a4b-it').trim(),
+              nextOrKey,
               ['none', 'minimal', 'low', 'medium', 'high'].includes(String(b.reasoning_effort)) ? String(b.reasoning_effort) : 'low',
               Math.max(256, Math.min(32768, parseInt(b.max_output_tokens || 4096, 10))),
               Math.max(1, Math.min(6, parseInt(b.max_tool_steps || 3, 10))),
@@ -33821,7 +34870,7 @@ self.addEventListener('fetch', (event) => {
               Math.max(0.1, Number(b.fcfa_per_credit_value || 10))
             ).run();
 
-            return new Response(JSON.stringify({ success: true }), {
+            return new Response(JSON.stringify({ success: true, has_direct_api_key: nextOrKey.length >= 10 }), {
               status: 200,
               headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
             });
@@ -33846,18 +34895,22 @@ self.addEventListener('fetch', (event) => {
             const bm = ['weighted_tokens', 'sum_tokens', 'cost_multiplier', 'fixed_per_call'].includes(String(b.billing_mode))
               ? String(b.billing_mode)
               : 'weighted_tokens';
+            const nick = String(b.nickname || '').trim();
+            const tok = String(b.api_token || '').trim();
 
             await db.prepare(`
               INSERT INTO openrouter_models_config (
-                model_id, display_name, secret_env_name,
+                model_id, display_name, nickname, secret_env_name, api_token,
                 provider_input_price_per_1m, provider_output_price_per_1m, provider_cache_read_per_1m,
                 billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
                 cost_margin_multiplier, min_credits_per_call, fixed_credits_per_call, show_in_app, is_enabled,
                 supports_vision, supports_audio, supports_pdf, supports_tools, supports_reasoning, notes, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(model_id) DO UPDATE SET
                 display_name = excluded.display_name,
+                nickname = excluded.nickname,
                 secret_env_name = excluded.secret_env_name,
+                api_token = CASE WHEN excluded.api_token != '' THEN excluded.api_token ELSE openrouter_models_config.api_token END,
                 provider_input_price_per_1m = excluded.provider_input_price_per_1m,
                 provider_output_price_per_1m = excluded.provider_output_price_per_1m,
                 provider_cache_read_per_1m = excluded.provider_cache_read_per_1m,
@@ -33880,7 +34933,9 @@ self.addEventListener('fetch', (event) => {
             `).bind(
               modelId,
               String(b.display_name || modelId).trim(),
+              nick,
               String(b.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon').trim(),
+              tok,
               Math.max(0, Number(b.provider_input_price_per_1m ?? 3.0)),
               Math.max(0, Number(b.provider_output_price_per_1m ?? 15.0)),
               Math.max(0, Number(b.provider_cache_read_per_1m ?? 0.15)),
@@ -33965,12 +35020,26 @@ self.addEventListener('fetch', (event) => {
         if (request.method === 'POST' && path === '/api/admin/openrouter/test-key') {
           try {
             const b = await request.json().catch(() => ({}));
+            const directInputKey = String(b.api_key || b.openrouter_api_key || '').trim();
+            const existingOr = await safeFirst(db, "SELECT openrouter_api_key FROM openrouter_global_config WHERE id = 'default'").catch(() => null);
+            const keyToTest = directInputKey || String(existingOr?.openrouter_api_key || '').trim();
+            if (keyToTest.length >= 10) {
+              const directTel = await fetchDirectOpenRouterTelemetry(keyToTest, 'Clé API OpenRouter (' + maskKeyHint(keyToTest, 'openrouter') + ')');
+              return new Response(JSON.stringify({ success: Boolean(directTel?.connected), telemetry: directTel }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
             const secretName = String(b.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon').trim();
-            const telRes = await fetch(
-              'https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretName)
-            );
-            const telJson = await telRes.json().catch(() => ({ success: false, telemetry: { connected: false, error: 'Réponse invalide' } }));
-            return new Response(JSON.stringify(telJson), {
+            return new Response(JSON.stringify({
+              success: false,
+              telemetry: {
+                connected: false,
+                secretNameUsed: secretName,
+                useClientWorkshopFallback: true,
+                error: 'Aucune clé directe enregistrée en D1 (vérification du secret Cloudflare côté navigateur...)'
+              }
+            }), {
               status: 200,
               headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
             });

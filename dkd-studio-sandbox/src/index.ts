@@ -444,6 +444,8 @@ export default {
           id: m.id,
           name: m.name,
           badge: m.badge,
+          provider: m.provider,
+          isDefault: Boolean(m.isDefault),
           description: m.description,
         })),
       ];

@@ -29,13 +29,16 @@ export interface StudioModelConfig {
   id: string;
   modelId: string;
   name: string;
-  provider: "cloudflare" | "openrouter" | "openai" | "deepseek" | "anthropic" | "google" | "custom";
+  nickname?: string;
+  provider: "cloudflare" | "openrouter" | "openai" | "deepseek" | "anthropic" | "google" | "groq" | "mistral" | "xai" | "together" | "custom";
+  source?: "robot_rouge" | "openrouter" | "env";
   apiUrl: string;
   apiToken: string;
   accountId: string;
   contextWindow: number;
   outputLimit: number;
   tokensPerCredit: number;
+  isDefault?: boolean;
   badge?: string;
   description?: string;
   supportsVision?: boolean;

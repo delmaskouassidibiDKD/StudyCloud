@@ -2069,7 +2069,10 @@ export default {
               );
             }
           } else {
-            const resolvedKey = resolveOpenRouterApiKey(env as any, orModelCfg.secret_env_name);
+            const resolvedKey = resolveOpenRouterApiKey(env as any, orModelCfg.secret_env_name, [
+              orModelCfg.api_token,
+              orGlobalCfg.openrouter_api_key,
+            ]);
             resolvedOpenRouterKey = resolvedKey.apiKey;
             resolvedOpenRouterSecretName = resolvedKey.secretNameUsed;
             useOpenRouterPowerPath = Boolean(resolvedOpenRouterKey);
@@ -4951,7 +4954,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       const db = getD1Database();
       const globalCfg = await getOpenRouterGlobalConfig(db);
       const modelCfg = await getOpenRouterModelConfig(db, globalCfg.active_power_model_id);
-      const { apiKey } = resolveOpenRouterApiKey(env as any, modelCfg.secret_env_name);
+      const { apiKey } = resolveOpenRouterApiKey(env as any, modelCfg.secret_env_name, [
+        modelCfg.api_token,
+        globalCfg.openrouter_api_key,
+      ]);
       let isBudgetAvailable = true;
       if (db && (globalCfg.daily_budget_usd > 0 || globalCfg.monthly_budget_usd > 0)) {
         try {
@@ -4979,7 +4985,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           powerModeEnabled: globalCfg.is_power_mode_enabled === 1 && modelCfg.is_enabled === 1 && Boolean(apiKey),
           isBudgetAvailable,
           activeModelId: modelCfg.model_id,
-          activeModelName: modelCfg.display_name,
+          activeModelName: modelCfg.nickname || modelCfg.display_name,
           standardModelId: globalCfg.standard_model_id,
           maxImagesPerCall: globalCfg.max_images_per_call,
           minUserCreditsRequired: globalCfg.min_user_credits_required,

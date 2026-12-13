@@ -67,22 +67,95 @@ export async function handleStudioModelsRequest(params: {
   const seen = new Set<string>(["agent-delmas"]);
 
   const pushModel = (id: string, name: string, badge?: string, description?: string) => {
-    const cleanId = sanitizeRetiredModelId(id, OPTION_B_MODELS.REASONING_CODE);
+    const cleanId = id.startsWith("@cf/") ? sanitizeRetiredModelId(id, OPTION_B_MODELS.REASONING_CODE) : id.trim();
     if (!cleanId || seen.has(cleanId)) return;
     seen.add(cleanId);
     models.push({ id: cleanId, name: name || cleanId, badge, description });
   };
 
-  const remote = await fetchDashboardRobotConfig();
-  if (remote && Array.isArray(remote.models)) {
-    for (const m of remote.models) {
-      if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
-      const rawId = String(m.id || m.model_id || "").trim();
-      const rawName = String(m.name || m.display_name || rawId).trim();
-      if (!rawId) continue;
-      // Exclure les anciens modèles Google directs sans clé configurée
-      if (rawId.toLowerCase().startsWith("gemini-") && !rawId.includes("/")) continue;
-      pushModel(rawId, rawName, m.badge || "Tableau de bord");
+  let maintenanceFlag = false;
+  let loadedFromD1 = false;
+  if (db) {
+    try {
+      const [rrCfg, rrModelsRes, orCfg, orModelsRes, assignRes]: any[] = await Promise.all([
+        db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
+        db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT * FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
+        db.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = 'dkd-studio' ORDER BY is_default DESC, sort_order ASC").all().catch(() => ({ results: [] })),
+      ]);
+      maintenanceFlag = Boolean(rrCfg?.is_maintenance === 1 || rrCfg?.is_maintenance === true);
+      const rrRows = Array.isArray(rrModelsRes?.results) ? rrModelsRes.results : [];
+      const orRows = Array.isArray(orModelsRes?.results) ? orModelsRes.results : [];
+      const assignRows = Array.isArray(assignRes?.results) ? assignRes.results : [];
+
+      if (rrRows.length > 0 || orRows.length > 0) {
+        loadedFromD1 = true;
+        const pool = new Map<string, { id: string; name: string; badge: string; active: boolean }>();
+        for (const m of rrRows) {
+          const rawId = String(m.id || m.model_id || "").trim();
+          if (!rawId) continue;
+          const prov = String(m.provider || "cloudflare").toLowerCase();
+          const hasKey = prov === "cloudflare" || Boolean(String(m.api_token || "").trim()) ||
+            Boolean(
+              (prov === "openai" && rrCfg?.openai_api_key) ||
+              (prov === "anthropic" && rrCfg?.anthropic_api_key) ||
+              (prov === "google" && rrCfg?.gemini_api_key) ||
+              (prov === "deepseek" && rrCfg?.deepseek_api_key) ||
+              (prov === "openrouter" && orCfg?.openrouter_api_key)
+            );
+          if (!hasKey) continue;
+          const nick = String(m.nickname || "").trim();
+          const entry = {
+            id: rawId,
+            name: nick || String(m.name || rawId).trim(),
+            badge: prov === "cloudflare" ? "Workers AI" : prov.toUpperCase(),
+            active: Number(m.is_active ?? 1) === 1,
+          };
+          pool.set(`robot_rouge:${rawId}`, entry);
+          if (m.model_id) pool.set(`robot_rouge:${String(m.model_id).trim()}`, entry);
+        }
+        for (const m of orRows) {
+          const rawId = String(m.model_id || "").trim();
+          if (!rawId) continue;
+          const hasKey = Boolean(String(m.api_token || orCfg?.openrouter_api_key || "").trim());
+          if (!hasKey) continue;
+          const nick = String(m.nickname || "").trim();
+          pool.set(`openrouter:${rawId}`, {
+            id: rawId,
+            name: nick || String(m.display_name || rawId).trim(),
+            badge: "OpenRouter",
+            active: Number(m.is_enabled ?? 1) === 1,
+          });
+        }
+        if (assignRows.length > 0) {
+          for (const a of assignRows) {
+            if (Number(a.is_enabled) !== 1) continue;
+            const found = pool.get(`${a.source === "openrouter" ? "openrouter" : "robot_rouge"}:${String(a.model_id || "").trim()}`);
+            if (!found || !found.active) continue;
+            const customNick = String(a.custom_nickname || "").trim();
+            pushModel(found.id, customNick || found.name, found.badge);
+          }
+        } else {
+          for (const item of pool.values()) {
+            if (item.active) pushModel(item.id, item.name, item.badge);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (!loadedFromD1) {
+    const remote = await fetchDashboardRobotConfig();
+    if (remote && Array.isArray(remote.models)) {
+      maintenanceFlag = Boolean(remote?.config?.is_maintenance === 1 || remote?.config?.is_maintenance === true);
+      for (const m of remote.models) {
+        if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
+        const rawId = String(m.id || m.model_id || "").trim();
+        const rawName = String(m.nickname || m.name || m.display_name || rawId).trim();
+        if (!rawId) continue;
+        pushModel(rawId, rawName, m.badge || "Tableau de bord");
+      }
     }
   }
 
@@ -142,7 +215,7 @@ export async function handleStudioModelsRequest(params: {
       models,
       defaultModel: "agent-delmas",
       credits,
-      maintenance: Boolean(remote?.config?.is_maintenance === 1 || remote?.config?.is_maintenance === true),
+      maintenance: maintenanceFlag,
     }),
     {
       status: 200,

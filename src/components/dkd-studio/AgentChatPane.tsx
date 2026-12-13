@@ -468,7 +468,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
           </button>
 
           {modelMenuOpen && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[85vw] rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1 space-y-0.5">
+            <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[85vw] max-h-72 overflow-y-auto rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-1 space-y-0.5">
               {models.map((m) => (
                 <button
                   key={m.id}
