@@ -858,6 +858,191 @@ export interface DeliverableBillingCheck {
   reason?: string;
   leakCount: number;
   itemCount: number;
+  grounding?: GroundingAuditResult;
+}
+
+export interface GroundingAuditResult {
+  checked: boolean;
+  grounded: boolean;
+  overlapRatio: number;
+  matchedCount: number;
+  sourceKeywordCount: number;
+  matchedKeywords: string[];
+  missingTopKeywords: string[];
+}
+
+const GROUNDING_STOPWORDS = new Set([
+  "les", "des", "une", "dans", "pour", "avec", "sur", "par", "plus", "tout", "tous", "toute",
+  "toutes", "cette", "cet", "ces", "son", "ses", "leur", "leurs", "nous", "vous", "ils", "elles",
+  "mais", "donc", "car", "comme", "ainsi", "alors", "entre", "sous", "chez", "vers", "sans",
+  "etre", "avoir", "faire", "peut", "peuvent", "sont", "etait", "sera", "qui", "que", "quoi",
+  "dont", "quand", "comment", "pourquoi", "est", "aux", "parce", "selon", "apres", "avant",
+  "page", "pages", "cours", "document", "fichier", "partie", "chapitre", "section", "exemple",
+  "exemples", "exercice", "exercices", "question", "questions", "reponse", "reponses", "vrai",
+  "faux", "affirmation", "resume", "synthese", "fiche", "revision", "examen", "devoir", "point",
+  "points", "bareme", "corrige", "explication", "definition", "definitions", "notion", "notions",
+  "concept", "concepts", "principe", "principes", "methode", "methodes", "analyse", "etude",
+  "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has", "not",
+  "but", "you", "your", "into", "about", "which", "when", "where", "will", "would", "can", "true",
+  "false", "pdf", "docx", "pptx", "xlsx", "png", "jpg", "jpeg", "txt", "mp3", "wav",
+]);
+
+const GROUNDING_SHORT_ACRONYMS = new Set([
+  "adn", "arn", "atp", "pib", "tva", "sql", "aop", "ohm", "rc", "rl", "rlc", "ph", "cpu", "ram",
+  "gpu", "api", "dom", "tcp", "udp", "dns", "ssh", "ssl", "tls", "jwt", "usb", "led", "irm",
+  "ecg", "vih", "oms", "onu", "ue", "bce", "fmi", "ipc", "van", "tri", "caf", "bfr", "ebe",
+]);
+
+function normalizeGroundingToken(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function extractGroundingDomainKeywords(text: string, docName = "", limit = 25): string[] {
+  const scores = new Map<string, number>();
+  const feed = (src: string, weight: number) => {
+    if (!src) return;
+    const tokens = src.match(/[A-Za-zÀ-ÖØ-öø-ÿ0-9_-]{2,}/g) || [];
+    for (const tok of tokens) {
+      const norm = normalizeGroundingToken(tok);
+      if (!norm || /^\d+$/.test(norm)) continue;
+      if (norm.length < 4 && !GROUNDING_SHORT_ACRONYMS.has(norm)) continue;
+      if (GROUNDING_STOPWORDS.has(norm)) continue;
+      scores.set(norm, (scores.get(norm) || 0) + weight);
+    }
+  };
+  feed(docName.replace(/\.[a-z0-9]{2,5}$/i, " "), 4);
+  feed(text.slice(0, 3000), 2);
+  feed(text.slice(3000, 60000), 1);
+
+  return Array.from(scores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([k]) => k);
+}
+
+function flattenCreationText(node: any, out: string[] = []): string[] {
+  if (typeof node === "string") {
+    if (node.trim()) out.push(node.trim());
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) flattenCreationText(item, out);
+    return out;
+  }
+  if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) {
+      if (k === "id" || k === "type" || k === "status" || k === "color" || k === "icon") continue;
+      flattenCreationText(v, out);
+    }
+  }
+  return out;
+}
+
+/**
+ * Découpage stratifié Début (40 %) + Milieu (30 %) + Fin (30 %) :
+ * garantit qu'un document long de 40 à 80 pages conserve son introduction,
+ * ses chapitres centraux ET ses exercices / TD de fin de cours sans troncature brutale.
+ */
+export function buildStratifiedDocumentExcerpt(text: string, maxChars: number): string {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || maxChars <= 0) return "";
+  if (trimmed.length <= maxChars) return trimmed;
+  if (maxChars < 1200) return trimmed.slice(0, maxChars);
+
+  const headSize = Math.floor(maxChars * 0.42);
+  const midSize = Math.floor(maxChars * 0.28);
+  const tailSize = Math.max(200, maxChars - headSize - midSize - 120);
+  const midStart = Math.max(
+    headSize,
+    Math.min(trimmed.length - tailSize - midSize, Math.floor((trimmed.length - midSize) / 2))
+  );
+
+  return [
+    trimmed.slice(0, headSize),
+    "\n\n[... SUITE DU COURS (SECTION CENTRALE) ...]\n\n",
+    trimmed.slice(midStart, midStart + midSize),
+    "\n\n[... FIN DU DOCUMENT, SYNTHÈSE ET EXERCICES / TD ...]\n\n",
+    trimmed.slice(-tailSize),
+  ].join("");
+}
+
+/**
+ * Audit déterministe d'ancrage documentaire (0 jeton IA, <3ms) :
+ * Vérifie que la création générée exploite réellement les concepts clés du document source
+ * au lieu de produire un quiz ou une carte mentale hors-sujet.
+ */
+export function computeCreationGroundingAudit(params: {
+  creationData: any;
+  sourceText?: string;
+  docName?: string;
+}): GroundingAuditResult {
+  const source = String(params.sourceText || "").trim();
+  const docName = String(params.docName || "").trim();
+  if (source.length < 250 || !params.creationData || typeof params.creationData !== "object") {
+    return {
+      checked: false,
+      grounded: true,
+      overlapRatio: 1,
+      matchedCount: 0,
+      sourceKeywordCount: 0,
+      matchedKeywords: [],
+      missingTopKeywords: [],
+    };
+  }
+
+  const sourceKeywords = extractGroundingDomainKeywords(source, docName, 25);
+  if (sourceKeywords.length < 4) {
+    return {
+      checked: false,
+      grounded: true,
+      overlapRatio: 1,
+      matchedCount: 0,
+      sourceKeywordCount: sourceKeywords.length,
+      matchedKeywords: [],
+      missingTopKeywords: [],
+    };
+  }
+
+  const creationRaw = flattenCreationText(params.creationData).join(" ");
+  const creationNorm = normalizeGroundingToken(creationRaw.replace(/\s+/g, " "));
+  const creationWords = new Set(
+    (creationRaw.match(/[A-Za-zÀ-ÖØ-öø-ÿ0-9_-]{2,}/g) || []).map((w) => normalizeGroundingToken(w))
+  );
+
+  const matchedKeywords: string[] = [];
+  const missingTopKeywords: string[] = [];
+
+  for (const kw of sourceKeywords) {
+    // Correspondance exacte ou par préfixe de racine (>= 5 chars, ex: mitochondrie / mitochondries)
+    const stem = kw.length >= 6 ? kw.slice(0, kw.length - 1) : kw;
+    const isMatch =
+      creationWords.has(kw) ||
+      (stem.length >= 5 && creationNorm.includes(stem));
+    if (isMatch) {
+      matchedKeywords.push(kw);
+    } else {
+      missingTopKeywords.push(kw);
+    }
+  }
+
+  const denominator = Math.min(sourceKeywords.length, 20);
+  const overlapRatio = +(matchedKeywords.length / Math.max(1, denominator)).toFixed(3);
+  const minRequiredMatches = Math.min(3, Math.max(2, Math.ceil(denominator * 0.16)));
+  const grounded = matchedKeywords.length >= minRequiredMatches && overlapRatio >= 0.14;
+
+  return {
+    checked: true,
+    grounded,
+    overlapRatio,
+    matchedCount: matchedKeywords.length,
+    sourceKeywordCount: sourceKeywords.length,
+    matchedKeywords,
+    missingTopKeywords: missingTopKeywords.slice(0, 15),
+  };
 }
 
 /**
@@ -865,14 +1050,17 @@ export interface DeliverableBillingCheck {
  * Garanti à 100 % qu'un utilisateur n'est JAMAIS débité pour une création :
  *  - vide ou squelette sans éléments exploitables,
  *  - contenant la moindre fuite d'instruction interne / gabarit technique,
- *  - contaminée par une hallucination disciplinaire (ex: AOP/Bode/Sallen-Key sur du Droit).
+ *  - contaminée par une hallucination disciplinaire (ex: AOP/Bode/Sallen-Key sur du Droit),
+ *  - ou manifestement hors-sujet par rapport au document source (Grounding QA).
  */
 export function validateCreationDeliverableForBilling(params: {
   creationType: CreationType | string;
   data: any;
   isScientificOrMath?: boolean;
+  sourceText?: string;
+  docName?: string;
 }): DeliverableBillingCheck {
-  const { data, isScientificOrMath } = params;
+  const { data, isScientificOrMath, sourceText, docName } = params;
   const cType = String(params.creationType || "").toLowerCase().replace(/_/g, "-").trim();
 
   if (!data || typeof data !== "object") {
@@ -899,6 +1087,24 @@ export function validateCreationDeliverableForBilling(params: {
         reason: "discipline_leak_rejected",
         leakCount: 1,
         itemCount: 0,
+      };
+    }
+  }
+
+  // 2b. Contrôle déterministe d'ancrage documentaire (anti hors-sujet)
+  if (sourceText && sourceText.trim().length >= 300) {
+    const grounding = computeCreationGroundingAudit({
+      creationData: data,
+      sourceText,
+      docName,
+    });
+    if (grounding.checked && !grounding.grounded) {
+      return {
+        valid: false,
+        reason: `off_topic_ungrounded:${grounding.matchedCount}/${grounding.sourceKeywordCount}`,
+        leakCount: 0,
+        itemCount: 0,
+        grounding,
       };
     }
   }

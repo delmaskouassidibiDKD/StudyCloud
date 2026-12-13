@@ -2241,7 +2241,7 @@ RÈGLES CRUCIALES POUR LE QUESTIONNAIRE QCM :
 /**
  * Regex exhaustive des outils et supports d'apprentissage avec frontières Unicode
  */
-const CREATION_TOOLS_REGEX = /(?<![\p{L}\p{N}])(?:cartes?\s*mentales?|cartes?\s*conceptuelles?|mind\s*-?maps?|mind\s*maps?|qcms?|q\.?c\.?m\.?s?|quizz?|quizzes|questionnaires?|questions?|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|flash\s*-?cards?|cartes?\s*m[eé]moires?|r[eé]sum[eé]s?|synth[eè]ses?|fiches?\s+de\s+r[eé]visions?|fiches?\s+de\s+synth[eè]ses?|fiches?\s+synth[eè]ses?|fiches?\s+r[eé]visions?|exercices?\s+[eé]crits?|s[eé]ries?\s+d['’]exercices?|devoirs?\s+complets?|sujets?\s+d['’]examens?|examens?\s+blancs?|infographies?|fiches?\s+visuelles?|vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|documents?\s+pdf|polycopi[eé]s?)(?![\p{L}\p{N}])/iu;
+const CREATION_TOOLS_REGEX = /(?<![\p{L}\p{N}])(?:cartes?\s*mentales?|cartes?\s*conceptuelles?|mind\s*-?maps?|mind\s*maps?|qcms?|q\.?c\.?m\.?s?|quizz?|quizzes|questionnaires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test)|flash\s*-?cards?|cartes?\s*m[eé]moires?|r[eé]sum[eé]s?|synth[eè]ses?|fiches?\s+de\s+r[eé]visions?|fiches?\s+de\s+synth[eè]ses?|fiches?\s+synth[eè]ses?|fiches?\s+r[eé]visions?|exercices?\s+[eé]crits?|s[eé]ries?\s+d['’]exercices?|devoirs?\s+complets?|sujets?\s+d['’]examens?|examens?\s+blancs?|infographies?|fiches?\s+visuelles?|vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|documents?\s+pdf|polycopi[eé]s?)(?![\p{L}\p{N}])/iu;
 
 /**
  * Détermine si le message de l'étudiant exprime une véritable INTENTION de créer un support,
@@ -2258,9 +2258,10 @@ export function hasExplicitCreationIntent(userText: string): boolean {
     /\b(?:peux-tu|pourrais-tu|merci\s+de)\s+(?:me\s+)?(?:faire|cr[eé]er|g[eé]n[eé]rer|pr[eé]parer|concevoir|construire|fabriquer|produire|sortir|pondre|donner)\b/i.test(t) ||
     /\b(?:je\s+(?:veux|voudrais|souhaite|aimerais)|besoin\s+de)\s+(?:(?:cr[eé]er|g[eé]n[eé]rer|faire|avoir)\s+)?(?:un|une|des|\d+)?\b/i.test(t);
 
-  // 2. Détection de questions explicatives / discussions / métas / salutations (JAMAIS une création sauf commande forte)
-  const isDiscussionOrMetaQuery = /^(?:pourquoi|comment|qu['’]est-ce|quand|qui|o[uù]|est-ce\s+que|peux-tu\s+m['’]expliquer|peux-tu\s+m['’]aider|aide-moi\s+[àa]\s+(?:comprendre|r[eé]soudre)|c['’]est\s+quoi|dis-moi|je\s+ne\s+comprends\s+pas|r[eé]sous|d[eé]taille|salut|bonjour|coucou|hello|que\s+penses-tu|donne\s+ton\s+avis|analyse|v[eé]rifie|corrige)\b/i.test(t) ||
+  // 2. Détection de questions explicatives / discussions / métas / salutations (JAMAIS une création sauf commande forte sur un outil précis)
+  const isDiscussionOrMetaQuery = /^(?:pourquoi|comment|qu['’]est-ce|quand|qui|o[uù]|est-ce\s+que|peux-tu\s+m['’]expliquer|peux-tu\s+m['’]aider|aide-moi\s+[àa]\s+(?:comprendre|r[eé]soudre)|c['’]est\s+quoi|dis-moi|je\s+ne\s+comprends\s+pas|r[eé]sous|d[eé]taille|salut|bonjour|coucou|hello|que\s+penses-tu|donne\s+ton\s+avis|analyse|v[eé]rifie|corrige|j['’]ai\s+une\s+question)\b/i.test(t) ||
     /\b(?:parle(?:-moi)?\s+de|lis\s+(?:la|le)|corrige\s+(?:la|le|mon|ton)|avis\s+sur|que\s+veut\s+dire|signifie|o[uù]\s+est|retrouver|afficher|voir\s+(?:la|le|mon|ton))\b/i.test(t) ||
+    /\b(?:j['’]ai\s+une\s+question|ma\s+question|cette\s+question|la\s+question\s+\d+|r[eé]ponds?\s+[àa]\s+(?:la|ma|cette|aux)\s+questions?)\b/i.test(t) ||
     /\b(?:dans\s+le|dans\s+la)\s+(?:qcm|carte|question|exercice|r[eé]sum[eé])\b/i.test(t) ||
     /\b(?:pourquoi\s+la\s+r[eé]ponse|quelle\s+est\s+la\s+r[eé]ponse|est-ce\s+(?:vrai|faux|juste|correct))\b/i.test(t) ||
     /^(?:explique|expliquer)\s+(?:la|le|les|ce|cette|ces|mon|ton|notre)\b/i.test(t) ||
@@ -2370,11 +2371,11 @@ export function detectAllCreationFormats(
     addFormat('vrai-ou-faux', /(?<![\p{L}\p{N}])(?:vrai(?:e?s)?\s*(?:ou|\/|-)\s*faux|v\/f|affirmations?\s+vrai(?:e?s)?\s*(?:ou|\/)\s*faux)(?![\p{L}\p{N}])/iu);
   }
 
-  // 2. Questionnaire Test vs Questionnaire QCM (Détection exhaustive : QCM, QCMs, Quiz, Quizzes, Questionnaires, Choix Multiples)
+  // 2. Questionnaire Test vs Questionnaire QCM (Détection précise : QCM, Quiz, Questionnaires — JAMAIS le mot isolé "question")
   if (/(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu.test(t)) {
     addFormat('questionnaire-test', /(?<![\p{L}\p{N}])(?:q[u]?estion+aires?\s+teste?s?|q\.?c\.?m\.?s?\s+teste?s?|quizz?\s+teste?s?|teste?s?\s+not[eé]s?|teste?s?\s+chronos?|[eé]preuves?\s+(?:not[eé]es?|qcm|quizz?))(?![\p{L}\p{N}])/iu);
-  } else if (/(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|questions?|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('questionnaire', /(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|questions?|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?)(?![\p{L}\p{N}])/iu);
+  } else if (/(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu.test(t)) {
+    addFormat('questionnaire', /(?<![\p{L}\p{N}])(?:q\.?c\.?m\.?s?|quizz?|quizzes|q[u]?estion+aires?|questions?\s+[àa]\s+choix\s+multiples?|questions?\s+qcm|qcu|s[eé]ries?\s+de\s+questions?|questions?\s+d['’]entra[îi]nements?|questions?\s+de\s+(?:r[eé]visions?|quizz?|test))(?![\p{L}\p{N}])/iu);
   }
 
   // 3. Carte Conceptuelle (carte-mentale-2) vs Carte Mentale arborescente (carte-mentale)
@@ -5229,8 +5230,12 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     currentModelDisplay: string;
     activeDocumentInfo?: any;
     activeImageInfo?: any;
+    activeAudioInfo?: { audioBase64: string; mimeType: string } | null;
+    activeVideoInfo?: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null;
   }): Promise<{ response?: string; creation?: any }> => {
     let activeImageInfo: { base64: string; mimeType: string } | null = params.activeImageInfo || null;
+    let activeAudioInfo: { audioBase64: string; mimeType: string } | null = params.activeAudioInfo || null;
+    let activeVideoInfo: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null = params.activeVideoInfo || null;
     let activeDocumentInfo: {
       textContent: string;
       documentBase64?: string;
@@ -5239,22 +5244,30 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
       fileName?: string;
     } | null = params.activeDocumentInfo || null;
 
-    if (!activeDocumentInfo && !activeImageInfo) {
+    if (!activeDocumentInfo && !activeImageInfo && !activeAudioInfo && !activeVideoInfo) {
       if (params.resolvedActiveItem && (params.resolvedActiveItem.name || params.resolvedActiveItem.title || params.resolvedActiveItem.fileName)) {
-        if (isDocumentItem(params.resolvedActiveItem)) {
+        if (isVideoItem(params.resolvedActiveItem)) {
+          activeVideoInfo = await extractVideoContentFromItem(params.resolvedActiveItem);
+        } else if (isAudioItem(params.resolvedActiveItem)) {
+          activeAudioInfo = await extractAudioContentFromItem(params.resolvedActiveItem);
+        } else if (isDocumentItem(params.resolvedActiveItem)) {
           (params.resolvedActiveItem as any)._needsCanvas = true;
           activeDocumentInfo = await extractDocumentDetails(params.resolvedActiveItem);
-        } else if (!isVideoItem(params.resolvedActiveItem) && !isAudioItem(params.resolvedActiveItem)) {
+        } else {
           activeImageInfo = await extractImageBase64FromItem(params.resolvedActiveItem);
         }
       }
 
       if (Array.isArray(params.attachedResources)) {
         for (const res of params.attachedResources) {
-          if (!activeDocumentInfo && isDocumentItem(res)) {
+          if (!activeVideoInfo && isVideoItem(res)) {
+            activeVideoInfo = await extractVideoContentFromItem(res);
+          } else if (!activeAudioInfo && isAudioItem(res)) {
+            activeAudioInfo = await extractAudioContentFromItem(res);
+          } else if (!activeDocumentInfo && isDocumentItem(res)) {
             (res as any)._needsCanvas = true;
             activeDocumentInfo = await extractDocumentDetails(res);
-          } else if (!activeImageInfo && !isVideoItem(res) && !isAudioItem(res)) {
+          } else if (!activeImageInfo && !isVideoItem(res) && !isAudioItem(res) && !isDocumentItem(res)) {
             activeImageInfo = await extractImageBase64FromItem(res);
           }
         }
@@ -5433,9 +5446,30 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       .filter(Boolean)
       .join('\n');
 
+    // Conserver jusqu'à 4 tours récents du chat quand la création s'appuie sur le contexte de discussion (sans texte documentaire joint)
+    const recentChatContext = !combinedCleanAttachedText && Array.isArray(params.messages)
+      ? params.messages
+          .filter((m) => m && !m.isError && String(m.text || '').trim().length > 0)
+          .slice(-5, -1)
+          .map((m) => ({
+            role: m.sender === 'ai' ? 'assistant' : 'user',
+            content: String(m.text || '').trim().slice(0, 800),
+          }))
+      : [];
     const chatHistory = [
+      ...recentChatContext,
       { role: 'user', content: agentExplicitPrompt }
     ];
+
+    const detectedCreationMediaType = activeVideoInfo
+      ? 'video'
+      : activeAudioInfo
+      ? 'audio'
+      : activeDocumentInfo
+      ? 'document'
+      : activeImageInfo
+      ? 'image'
+      : undefined;
 
     const aiResult = await sendChatMessageToAi({
       messages: chatHistory,
@@ -5466,10 +5500,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       perceptionReport: undefined,
       imageBase64: activeImageInfo?.base64,
       mimeType: activeImageInfo?.mimeType,
+      audioBase64: activeAudioInfo?.audioBase64,
+      audioMimeType: activeAudioInfo?.mimeType,
+      videoBase64: activeVideoInfo?.videoBase64,
+      videoFrames: activeVideoInfo?.videoFrames,
+      videoMimeType: activeVideoInfo?.mimeType,
       documentBase64: activeDocumentInfo?.documentBase64,
       documentMimeType: activeDocumentInfo?.documentMimeType,
       documentImages: collectedCreationImages.length > 0 ? collectedCreationImages : activeDocumentInfo?.documentImages,
-      mediaType: activeDocumentInfo ? 'document' : (activeImageInfo ? 'image' : undefined),
+      mediaType: detectedCreationMediaType,
     });
 
     if ((aiResult as any)?.code === 'INSUFFICIENT_CREDITS' || (aiResult as any)?.status === 402 || (aiResult as any)?.isInsufficientCredits) {
@@ -5478,6 +5517,21 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       (creditErr as any).code = 'INSUFFICIENT_CREDITS';
       (creditErr as any).status = 402;
       throw creditErr;
+    }
+
+    if (
+      (aiResult as any)?.code === 'EMPTY_SOURCE_DOCUMENT' ||
+      ((aiResult as any)?.refunded === true && !aiResult.creation_data)
+    ) {
+      const rejectMsg =
+        (aiResult as any)?.error ||
+        aiResult.chat_response ||
+        aiResult.response ||
+        "Impossible de générer un support fiable à partir de ce document (aucun crédit prélevé).";
+      const rejectErr = new Error(rejectMsg);
+      (rejectErr as any).code = (aiResult as any)?.code || 'CREATION_REJECTED_REFUNDED';
+      (rejectErr as any).refunded = true;
+      throw rejectErr;
     }
 
     const rawResponseText = (aiResult as any).raw_response || (aiResult as any).rawResponse || aiResult.response || "";
@@ -6261,12 +6315,24 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
 
         const dispatchedTasks: Array<{ id: string; title: string; toolType: string; formatLabel: string; isQueued: boolean }> = [];
 
+        // Respect strict du document ciblé par l'étudiant (ex: "Fais un quiz sur le 2e fichier")
+        const chosenTargetDoc = docChoice?.targetedDoc || null;
+        const effectiveTargetDocs = chosenTargetDoc ? [chosenTargetDoc] : allDocs;
+        const effectiveTargetDocName = chosenTargetDoc
+          ? (chosenTargetDoc.name || chosenTargetDoc.title || chosenTargetDoc.fileName || mainDocName || '')
+          : (mainDocName || '');
+        const isSameTargetAsPrimary = !chosenTargetDoc || (
+          primaryDoc &&
+          ((chosenTargetDoc.id && primaryDoc.id && chosenTargetDoc.id === primaryDoc.id) ||
+            (chosenTargetDoc.name && primaryDoc.name && chosenTargetDoc.name === primaryDoc.name))
+        );
+
         for (let idx = 0; idx < uniqueFormats.length; idx++) {
           const fmt = uniqueFormats[idx];
           const formatTitle = CREATION_NAME_MAP[fmt] || CREATION_FORMAT_LABELS[fmt] || "Support d'apprentissage";
           const currentCreationId = 'crea-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).slice(2, 6);
           const currentTaskId = 'task-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).slice(2, 6);
-          const cTitle = mainDocName ? `${formatTitle} : ${mainDocName}` : `${formatTitle} : ${userText.slice(0, 35).trim() || "Thème d'étude"}`;
+          const cTitle = effectiveTargetDocName ? `${formatTitle} : ${effectiveTargetDocName}` : `${formatTitle} : ${userText.slice(0, 35).trim() || "Thème d'étude"}`;
           const willQueuePreview = aiBackgroundManager.getRunningCount() >= 3;
 
           // Notifier immédiatement le menu de droite AVANT d'enfiler pour que la carte apparaisse sans course critique
@@ -6276,7 +6342,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
               conversationId: targetConvId,
               title: cTitle,
               toolType: fmt,
-              sourceFileName: mainDocName || undefined,
+              sourceFileName: effectiveTargetDocName || undefined,
               createdAt: new Date(Date.now() + idx).toISOString(),
               status: willQueuePreview ? 'queued' : 'generating',
               progressText: willQueuePreview ? 'En attente...' : 'Création en cours...',
@@ -6292,28 +6358,30 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             title: cTitle,
             toolType: fmt,
             prompt: userText,
-            mainDocName: mainDocName || undefined,
+            mainDocName: effectiveTargetDocName || undefined,
           }, async () => {
             return await executeCreationApiCall({
               userText,
               targetConvId,
               targetUserId,
               explicitToolType: fmt,
-              mainDocName: mainDocName || '',
+              mainDocName: effectiveTargetDocName,
               creationId: currentCreationId,
               creationTitle: cTitle,
-              allDocs,
+              allDocs: effectiveTargetDocs,
               messages: updatedMessages,
               selectedModel,
               availableModels,
               currentConversationId: targetConvId,
               sessionCreations,
-              resolvedActiveItem,
-              attachedResources,
-              activePreviewItem,
+              resolvedActiveItem: chosenTargetDoc || resolvedActiveItem,
+              attachedResources: chosenTargetDoc ? [] : attachedResources,
+              activePreviewItem: chosenTargetDoc || activePreviewItem,
               currentModelDisplay,
-              activeDocumentInfo,
-              activeImageInfo,
+              activeDocumentInfo: isSameTargetAsPrimary ? activeDocumentInfo : undefined,
+              activeImageInfo: isSameTargetAsPrimary ? activeImageInfo : undefined,
+              activeAudioInfo: isSameTargetAsPrimary ? activeAudioInfo : undefined,
+              activeVideoInfo: isSameTargetAsPrimary ? activeVideoInfo : undefined,
             });
           });
 

@@ -19,6 +19,7 @@
 
 import { OPTION_B_MODELS, type AgentDelmasRoleConfig } from "../ai-team/delmasRouter.js";
 import { safeJsonParse } from "./validator.js";
+import { buildStratifiedDocumentExcerpt } from "./deterministicQa.js";
 import {
   getCachedDocumentIngestion,
   saveDocumentBlueprintCache,
@@ -180,17 +181,8 @@ export async function getOrCreateDocumentBlueprint(params: {
     )
   );
 
-  // Couverture intelligente : pour un document très long (> 100k chars), conserver début + milieu + fin (TD/exercices)
-  let sourceForBlueprint = trimmed;
-  if (trimmed.length > 105000) {
-    sourceForBlueprint = [
-      trimmed.slice(0, 48000),
-      "\n\n[... SUITE DU COURS ...]\n\n",
-      trimmed.slice(Math.floor(trimmed.length * 0.45), Math.floor(trimmed.length * 0.45) + 28000),
-      "\n\n[... FIN DU DOCUMENT, EXEMPLES ET TD ...]\n\n",
-      trimmed.slice(-28000),
-    ].join("");
-  }
+  // Couverture stratifiée : pour un document très long (> 105k chars), conserver début (42%) + milieu (28%) + fin/TD (30%)
+  const sourceForBlueprint = buildStratifiedDocumentExcerpt(trimmed, 105000);
 
   const systemPrompt = `Tu es l'Agent Analyste Documentaire d'Agent Delmas (StudyCloud).
 Ta mission est d'analyser l'INTÉGRALITÉ du document de l'étudiant (du début à la toute fin) et de produire sa CARTE MAÎTRESSE STRUCTURÉE en JSON strict, fidèle à 100 % au contenu réel.

@@ -46,6 +46,8 @@ import {
   saveDocumentVisionOcrCache,
 } from "./creations/documentIngestionCache";
 import {
+  buildStratifiedDocumentExcerpt,
+  computeCreationGroundingAudit,
   normalizeAndRebalanceCreation,
   runDeterministicQaAudit,
   validateCreationDeliverableForBilling,
@@ -79,6 +81,7 @@ import { callWhisperExpert } from "./ai-team/experts";
 import {
   deleteAllSessionDocumentsForConversation,
   ingestSessionDocument,
+  isInvalidOcrRefusal,
   isPlaceholderDocumentText,
   listSessionDocuments,
   loadSessionDocumentsContext,
@@ -1095,98 +1098,45 @@ Donne une observation fidèle et exhaustive sans inventer.`;
     // Gemma 4 26B Vision ($0.10/$0.30) puis Llama 4 Scout 17B Vision ($0.27/$0.85)
     for (const visionModel of [OPTION_B_MODELS.TUTOR_VISION, OPTION_B_MODELS.FALLBACK_MULTIMODAL]) {
       try {
-        const visionRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${cfToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: visionModel,
-            messages: [
-              {
-                role: "user",
-                content: [
-                  { type: "text", text: cfVisionPrompt },
-                  { type: "image_url", image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-            max_tokens: 4096,
-          }),
-        });
-        if (visionRes.ok) {
-          const visionData: any = await visionRes.json();
-          const visionText = visionData?.choices?.[0]?.message?.content || "";
-          if (visionText && visionText.trim().length > 15) {
-            return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(visionText.trim()));
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 25_000);
+        try {
+          const visionRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${cfToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: visionModel,
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: cfVisionPrompt },
+                    { type: "image_url", image_url: { url: dataUrl } },
+                  ],
+                },
+              ],
+              max_tokens: 4096,
+            }),
+            signal: controller.signal,
+          });
+          if (visionRes.ok) {
+            const visionData: any = await visionRes.json();
+            const visionText = String(visionData?.choices?.[0]?.message?.content || "").trim();
+            if (visionText.length > 15 && !isInvalidOcrRefusal(visionText)) {
+              return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(visionText));
+            }
           }
+        } finally {
+          clearTimeout(timeoutId);
         }
       } catch {}
     }
 
-    // Tentative 2 (Secours éprouvé) : Llama 3.2 11B Vision avec base64 direct (compact et rapide)
-    const runUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`;
-    let runRes = await fetch(runUrl, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${cfToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        prompt: cfVisionPrompt,
-        image: cleanB64,
-        max_tokens: 4096,
-      }),
-    });
+    // Vision 100 % Option B active (Gemma 4 26B -> Llama 4 Scout 17B), modèle retiré supprimé.
 
-    if (runRes.status === 403) {
-      const errText = await runRes.text().catch(() => "");
-      if (errText.includes("agree")) {
-        await fetch(runUrl, {
-          method: "POST",
-          headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: "agree" }),
-        }).catch(() => { });
-
-        runRes = await fetch(runUrl, {
-          method: "POST",
-          headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: cfVisionPrompt,
-            image: cleanB64,
-            max_tokens: 4096,
-          }),
-        });
-      }
-    }
-
-    // Tentative 3 : format binaire Array<number> si la taille est raisonnable (< 1,2 Mo)
-    if (!runRes.ok && cleanB64.length < 1_600_000) {
-      try {
-        const binary = Uint8Array.from(atob(cleanB64), c => c.charCodeAt(0));
-        runRes = await fetch(runUrl, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${cfToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            prompt: cfVisionPrompt,
-            image: Array.from(binary),
-            max_tokens: 4096,
-          }),
-        });
-      } catch {}
-    }
-
-    if (runRes.ok) {
-      const runData: any = await runRes.json();
-      const vContent = runData?.result?.response || runData?.response || "";
-      if (vContent && vContent.trim().length > 15) {
-        return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(vContent.trim()));
-      }
-    }
   } catch (cfvErr) {
     logger.warn("Cloudflare Vision execution failed", { event: "cloudflare_vision_error", error: cfvErr });
   }
@@ -2321,6 +2271,66 @@ export default {
           }
         }
 
+        // Garde-fou pré-LLM strict (Lot 2 — 0 crédit facturé) :
+        // Si une création documentaire est demandée alors que le document attendu n'a fourni AUCUN texte exploitable
+        // ni aucun média à transcrire/OCR, on bloque avant même la réservation de crédit (HTTP 422).
+        const expectedDocInRequest = Boolean(
+          docName ||
+          primaryFileId ||
+          body.attachedFileId ||
+          (Array.isArray(body.sessionDocumentIds) && body.sessionDocumentIds.length > 0)
+        );
+        const hasSubstantialInlineCoursePrompt =
+          userPrompt.length >= 160 &&
+          !/^Con[çc]ois\s+le\s+support\s+interactif/i.test(userPrompt);
+        if (
+          isAgentCreationTask &&
+          !isTeacherGradebookTop &&
+          !isSellerCenterTop &&
+          expectedDocInRequest &&
+          !hasMedia &&
+          docContent.trim().length < 40 &&
+          !hasSubstantialInlineCoursePrompt
+        ) {
+          const emptyDocMsg =
+            "Le contenu de ce document n'a pas pu être lu (fichier vide, protégé ou non encore indexé). Aucun crédit n'a été prélevé. Réessayez l'analyse ou sélectionnez un fichier lisible.";
+          if (isAsync && db && creationId && userId && userId !== "default-user") {
+            await upsertAiGeneratedContent({
+              db,
+              id: creationId,
+              userId,
+              conversationId: convId || null,
+              toolType: requestedType,
+              title: creationTitle,
+              contentObj: {
+                status: "failed",
+                refunded: true,
+                credits: 0,
+                code: "EMPTY_SOURCE_DOCUMENT",
+                error: emptyDocMsg,
+                title: creationTitle,
+                toolType: requestedType,
+              },
+              sourceFileName: docName || null,
+            }).catch(() => {});
+          }
+          return new Response(
+            JSON.stringify({
+              success: false,
+              code: "EMPTY_SOURCE_DOCUMENT",
+              error: emptyDocMsg,
+              response: emptyDocMsg,
+              chat_response: emptyDocMsg,
+              credits_deducted: 0,
+              refunded: true,
+            }),
+            {
+              status: 422,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            }
+          );
+        }
+
         // Réservation atomique de crédits AVANT toute exécution IA (zéro solde négatif / zéro course sur 3 créations parallèles)
         if (db && userId && userId !== "default-user") {
           const reserveRes = await reserveCreditsAtomically({
@@ -2525,10 +2535,31 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                 }
               }
             }
+            // Support Création & Chat sur Vidéos : lecture visuelle des captures clés extraites (jusqu'à 4 images clés)
+            if (videoFrames.length > 0) {
+              const maxVideoFrames = Math.min(4, videoFrames.length);
+              for (let fIdx = 0; fIdx < maxVideoFrames; fIdx++) {
+                const frame = videoFrames[fIdx];
+                if (frame?.base64 && frame.base64.length > 50) {
+                  const ts = typeof frame.timestamp === "number" ? `${Math.round(frame.timestamp)}s` : `#${fIdx + 1}`;
+                  const frameLabel = `${docName || "Vidéo de cours"} (Image clé ${ts})`;
+                  visionTasks.push(
+                    runCloudflareVisionAnalysis({
+                      targetImage: frame.base64,
+                      docName: frameLabel,
+                      mimeType: frame.mimeType || "image/jpeg",
+                      assistantContext,
+                      cfToken,
+                      accountId,
+                    }).then((rep) => (rep ? `[${frameLabel}]\n${rep}` : ""))
+                  );
+                }
+              }
+            }
             if (visionTasks.length > 0) {
               const settled = await Promise.all(visionTasks);
               extractedVisionReport = settled.filter(Boolean).join("\n\n");
-              if (extractedVisionReport && db && docFingerprint) {
+              if (extractedVisionReport && !isInvalidOcrRefusal(extractedVisionReport) && db && docFingerprint) {
                 await saveDocumentVisionOcrCache({
                   db,
                   fingerprint: docFingerprint,
@@ -2536,6 +2567,8 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
                   docCharLen: docContent.length,
                   visionOcrText: extractedVisionReport,
                 });
+              } else if (extractedVisionReport && isInvalidOcrRefusal(extractedVisionReport)) {
+                extractedVisionReport = "";
               }
             }
           };
@@ -2645,6 +2678,79 @@ ${combinedTeacherFileContent}
           const combinedSourceForRouting = [extractedVisionReport, docContent, audioTranscript]
             .filter(Boolean)
             .join("\n\n");
+
+          // Garde-fou post-Vision/Whisper (0 crédit facturé) : si le média/document attendu n'a rien extrait de lisible,
+          // on arrête avant d'appeler un LLM génératif et on rembourse intégralement la réservation.
+          if (
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            expectedDocInRequest &&
+            combinedSourceForRouting.trim().length < 40 &&
+            !(useOpenRouterPowerPath && hasMedia)
+          ) {
+            const emptyMediaMsg =
+              "Impossible d'extraire du contenu exploitable depuis ce fichier (image illisible, audio muet ou PDF scanné protégé). Aucun crédit n'a été prélevé (remboursement automatique à 100 %).";
+            if (db && activeCreditReservation) {
+              await refundCreditReservation(db, activeCreditReservation, "empty_source_document").catch(() => {});
+            }
+            if (isAsync && db && creationId && userId && userId !== "default-user") {
+              await upsertAiGeneratedContent({
+                db,
+                id: creationId,
+                userId,
+                conversationId: convId || null,
+                toolType: body.requested_type || requestedType || "creation",
+                title: creationTitle || "Création Studio",
+                contentObj: {
+                  status: "failed",
+                  refunded: true,
+                  credits: 0,
+                  code: "EMPTY_SOURCE_DOCUMENT",
+                  error: emptyMediaMsg,
+                  title: creationTitle,
+                  toolType: requestedType,
+                },
+                sourceFileName: docName || null,
+              }).catch(() => {});
+            }
+            const giftBal = Math.max(0, Number(userBilling?.gift_remaining ?? userBilling?.credits_balance ?? 0));
+            const paidBal = Math.max(0, Number(userBilling?.purchased_remaining ?? 0));
+            return {
+              creationRes: {
+                mode: "chat" as const,
+                decision: "chat" as const,
+                creation_type: null,
+                creation_title: null,
+                creation_data: null,
+                chat_response: emptyMediaMsg,
+              },
+              answerText: emptyMediaMsg,
+              effectiveModelUsed: AGENT_DELMAS_PUBLIC_NAME,
+              audioTranscript,
+              perceptionReport: undefined,
+              structuredDelmasActions: [],
+              agentLoopMeta: undefined,
+              calculatedTokens: 0,
+              loggedPromptTokens: 0,
+              loggedCompletionTokens: 0,
+              creditsDeducted: 0,
+              remainingCredits: +(giftBal + paidBal).toFixed(2),
+              giftRemaining: giftBal,
+              purchasedRemaining: paidBal,
+              geminiErrorDetail: "",
+              usedOpenRouterPower: false,
+              powerModeFallbackReason: "",
+              openRouterModelId: undefined,
+              openRouterUsage: undefined,
+              ingestionCache: { fingerprint: docFingerprint || undefined, visionCacheHit, blueprintCacheHit },
+              creationPipeline: undefined,
+              refunded: true,
+              rejectionReason: "empty_source_document",
+              httpStatus: 422,
+            };
+          }
+
           let routedCandidateModels: string[] | null = null;
           let routedMaxCtxChars = 75000;
           let actualBackendModel = sanitizeRetiredModelId(targetModel, delmasRoleConfig.role_tutor_model);
@@ -2657,7 +2763,7 @@ ${combinedTeacherFileContent}
               userPrompt: effectivePrompt,
               docName,
               docContent: combinedSourceForRouting,
-              hasImageOrVisual: Boolean((imageBase64 && imageBase64.length > 50) || documentImages.length > 0),
+              hasImageOrVisual: Boolean((imageBase64 && imageBase64.length > 50) || documentImages.length > 0 || videoFrames.length > 0),
               isAgentCreationTask: true,
               requestedType: body.requested_type || requestedType,
             });
@@ -2686,10 +2792,9 @@ ${combinedTeacherFileContent}
                     await emitAsyncStage(2, "Étape 2/4 • Carte Maîtresse récupérée du cache (instantané)");
                   }
                   systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
-                  // Lorsque le Blueprint couvre déjà l'intégralité du cours (>28K chars), on réduit le texte brut à 30K
-                  // pour diviser les jetons d'entrée par 2 sans perdre aucun détail (ni les TD de fin de cours !)
-                  if (combinedSourceForRouting.length > 28000) {
-                    routedMaxCtxChars = Math.min(routedMaxCtxChars, 32000);
+                  // Avec Blueprint + découpage stratifié Début/Milieu/Fin, 42K chars offrent une couverture quasi totale sans saturer les tokens
+                  if (combinedSourceForRouting.length > 38000) {
+                    routedMaxCtxChars = Math.min(routedMaxCtxChars, 42000);
                   }
                 }
               } catch (bpErr) {
@@ -2811,17 +2916,41 @@ CONSIGNES STRICTES DE CONTINUATION :
               });
 
               const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
+              const safeSystemPrompt =
+                systemPrompt.length > maxCtxChars + 18000
+                  ? systemPrompt.slice(0, maxCtxChars + 18000)
+                  : systemPrompt;
+
+              // Lot 2 — CRITIQUE : en Mode Puissant OpenRouter (notamment sur créations DOCX/PPTX/TXT/PDF texte/Audio),
+              // toujours injecter le contenu réel du document (découpé de façon stratifiée) s'il n'est pas déjà dans safeSystemPrompt !
+              const orDocSource = combinedSourceForRouting.trim()
+                ? buildStratifiedDocumentExcerpt(combinedSourceForRouting, Math.min(maxCtxChars, 60000))
+                : "";
+              const orDocAlreadyInSystem =
+                orDocSource.length >= 60 && safeSystemPrompt.includes(orDocSource.slice(0, 80));
+
               const orConversationMessages: Array<{ role: "user" | "assistant"; content: string | any[] }> = [];
               for (let i = 0; i < simpleMessages.length; i++) {
                 const m = simpleMessages[i];
                 const isLastUser = i === simpleMessages.length - 1 && m.role === "user";
+                const userTextWithDoc =
+                  isLastUser && orDocSource && !orDocAlreadyInSystem
+                    ? `[CONTENU DU DOCUMENT SOURCE : « ${docName || "Document d'étude"} »]\n${orDocSource}\n\n[DEMANDE DE L'ÉTUDIANT]\n${m.content}`
+                    : m.content;
                 if (isLastUser && orGlobalCfg.enable_native_multimodal === 1) {
                   const mmContent = buildOpenRouterMultimodalUserContent({
-                    textContent: m.content,
+                    textContent: userTextWithDoc,
                     docName,
                     imageBase64,
                     mimeType,
-                    documentImages,
+                    documentImages:
+                      documentImages.length > 0
+                        ? documentImages
+                        : videoFrames.slice(0, 4).map((f: any, idx: number) => ({
+                            base64: f.base64,
+                            mimeType: f.mimeType || "image/jpeg",
+                            name: `Frame ${idx + 1}`,
+                          })),
                     documentBase64,
                     documentMimeType,
                     audioBase64,
@@ -2831,14 +2960,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                   });
                   orConversationMessages.push({ role: "user", content: mmContent });
                 } else {
-                  orConversationMessages.push({ role: m.role, content: m.content });
+                  orConversationMessages.push({ role: m.role, content: userTextWithDoc });
                 }
               }
-
-              const safeSystemPrompt =
-                systemPrompt.length > maxCtxChars + 18000
-                  ? systemPrompt.slice(0, maxCtxChars + 18000)
-                  : systemPrompt;
 
               if (isTeacherGradebook && body.useAgentToolLoop !== false && orModelCfg.supports_tools === 1) {
                 const teacherFilesInput =
@@ -3162,11 +3286,14 @@ CONSIGNES STRICTES DE CONTINUATION :
                       ]
                         .filter(Boolean)
                         .join("\n\n");
+                      const stratifiedActiveInfo = activeInfo
+                        ? buildStratifiedDocumentExcerpt(activeInfo, routedMaxCtxChars)
+                        : "Fichier joint par l'étudiant.";
                       cfMessages.push({
                         role: "user",
                         content: isAgentCreationTask
-                          ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu ce fichier plus haut dans la discussion. Interdiction absolue de redire « J'ai bien sous les yeux... » ou de résumer à nouveau le fichier. Réponds DIRECTEMENT à la nouvelle question.]" : "[CONSIGNE : Appuie-toi directement sur le contenu réel du fichier pour répondre de façon naturelle, sans dire « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
+                          ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${stratifiedActiveInfo}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
+                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${stratifiedActiveInfo}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu ce fichier plus haut dans la discussion. Interdiction absolue de redire « J'ai bien sous les yeux... » ou de résumer à nouveau le fichier. Réponds DIRECTEMENT à la nouvelle question.]" : "[CONSIGNE : Appuie-toi directement sur le contenu réel du fichier pour répondre de façon naturelle, sans dire « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
                       });
                     } else {
                       cfMessages.push({ role: m.role, content: m.content });
@@ -3423,28 +3550,37 @@ CONSIGNES STRICTES DE CONTINUATION :
               }
             }
 
+            const rawApiKey = String(body.apiKey || body.apiToken || "").trim();
+
             // 2.c Modèles Anthropic Claude individuels
             if (!answerText && (targetModel.includes("claude") || targetModel.includes("anthropic")) && rawApiKey.startsWith("sk-ant-")) {
               try {
                 const antMessages = simpleMessages.map(m => ({ role: m.role, content: m.content }));
-                const antRes = await fetch("https://api.anthropic.com/v1/messages", {
-                  method: "POST",
-                  headers: {
-                    "x-api-key": rawApiKey,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    model: targetModel.includes("3-5") ? "claude-3-5-sonnet-20241022" : "claude-3-5-haiku-20241022",
-                    max_tokens: 8192,
-                    system: systemPrompt,
-                    messages: antMessages,
-                  }),
-                });
-                if (antRes.ok) {
-                  const antData: any = await antRes.json();
-                  answerText = antData?.content?.[0]?.text || "";
-                  effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+                const antCtrl = new AbortController();
+                const antTimeout = setTimeout(() => antCtrl.abort(), 35_000);
+                try {
+                  const antRes = await fetch("https://api.anthropic.com/v1/messages", {
+                    method: "POST",
+                    headers: {
+                      "x-api-key": rawApiKey,
+                      "anthropic-version": "2023-06-01",
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      model: targetModel.includes("3-5") ? "claude-3-5-sonnet-20241022" : "claude-3-5-haiku-20241022",
+                      max_tokens: 8192,
+                      system: systemPrompt,
+                      messages: antMessages,
+                    }),
+                    signal: antCtrl.signal,
+                  });
+                  if (antRes.ok) {
+                    const antData: any = await antRes.json();
+                    answerText = antData?.content?.[0]?.text || "";
+                    effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+                  }
+                } finally {
+                  clearTimeout(antTimeout);
                 }
               } catch (antErr) {
                 logger.warn("Anthropic call exception", { event: "anthropic_error", error: antErr });
@@ -3458,22 +3594,29 @@ CONSIGNES STRICTES DE CONTINUATION :
                 if (systemPrompt) oaiMessages.push({ role: "system", content: systemPrompt });
                 for (const m of simpleMessages) oaiMessages.push({ role: m.role, content: m.content });
 
-                const oaiRes = await fetch("https://api.openai.com/v1/chat/completions", {
-                  method: "POST",
-                  headers: {
-                    "Authorization": `Bearer ${rawApiKey}`,
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    model: targetModel.includes("4o") ? targetModel : "gpt-4o-mini",
-                    messages: oaiMessages,
-                    max_tokens: 8192,
-                  }),
-                });
-                if (oaiRes.ok) {
-                  const oaiData: any = await oaiRes.json();
-                  answerText = oaiData?.choices?.[0]?.message?.content || "";
-                  effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+                const oaiCtrl = new AbortController();
+                const oaiTimeout = setTimeout(() => oaiCtrl.abort(), 35_000);
+                try {
+                  const oaiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+                    method: "POST",
+                    headers: {
+                      "Authorization": `Bearer ${rawApiKey}`,
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      model: targetModel.includes("4o") ? targetModel : "gpt-4o-mini",
+                      messages: oaiMessages,
+                      max_tokens: 8192,
+                    }),
+                    signal: oaiCtrl.signal,
+                  });
+                  if (oaiRes.ok) {
+                    const oaiData: any = await oaiRes.json();
+                    answerText = oaiData?.choices?.[0]?.message?.content || "";
+                    effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+                  }
+                } finally {
+                  clearTimeout(oaiTimeout);
                 }
               } catch (oaiErr) {
                 logger.warn("OpenAI call exception", { event: "openai_error", error: oaiErr });
@@ -3674,23 +3817,113 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           }
 
           // ══════════════════════════════════════════════════════════════════════════════
-          // PORTE DE SÉCURITÉ FINALE AVANT FACTURATION (ZÉRO CRÉDIT GASPILLÉ) :
-          // Refuse toute création vide, inexploitable ou contenant une fuite d'instruction/gabarit
-          // et déclenche un remboursement atomique 100 % automatique (0.00 crédit prélevé).
+          // PORTE DE SÉCURITÉ FINALE AVANT FACTURATION (ZÉRO CRÉDIT GASPILLÉ, ZÉRO HORS-SUJET) :
+          // 1. Audit déterministe d'ancrage documentaire (Grounding QA) -> si hors-sujet, 1 passe d'auto-réparation ciblée
+          // 2. Refuse toute création vide, inexploitable, contenant une fuite d'instruction ou toujours hors-sujet
+          //    et déclenche un remboursement atomique 100 % automatique (0.00 crédit prélevé).
           // ══════════════════════════════════════════════════════════════════════════════
           let deliverableRejectionReason: string | null = null;
           if (isAgentCreationTask && creationRes.creation_data) {
+            const targetCreationTypeForGate = (creationRes.creation_type || normalizedReqCreationType || "questionnaire") as CreationType;
             const isSciFinal = inferIsScientificDocument(resolvedBlueprint, docName || "", combinedSourceForRouting);
+
+            // Auto-réparation d'ancrage (1 essai ciblé) si la création ne couvre pas les vrais concepts du document source
+            if (combinedSourceForRouting.trim().length >= 300 && cfToken && accountId) {
+              const preGrounding = computeCreationGroundingAudit({
+                creationData: creationRes.creation_data,
+                sourceText: combinedSourceForRouting,
+                docName,
+              });
+              if (preGrounding.checked && !preGrounding.grounded) {
+                logger.warn("Off-topic creation detected by Grounding QA — running 1-shot grounded repair", {
+                  event: "ai.creation.grounding_repair_start",
+                  creationType: targetCreationTypeForGate,
+                  matched: preGrounding.matchedCount,
+                  total: preGrounding.sourceKeywordCount,
+                });
+                try {
+                  const repairCtrl = new AbortController();
+                  const repairTimeout = setTimeout(() => repairCtrl.abort(), 30_000);
+                  try {
+                    const stratifiedSource = buildStratifiedDocumentExcerpt(combinedSourceForRouting, 28000);
+                    const mustUseTerms = preGrounding.missingTopKeywords.slice(0, 15).join(", ");
+                    const repairSys = `${getCommonDeepCreationDirective(docName)}\n\n${getCreationSpecificRule(targetCreationTypeForGate)}\n\n[CORRECTION ANTI HORS-SUJET OBLIGATOIRE] :\nTa génération précédente ne couvrait pas les notions réelles du document « ${docName || "Cours"} ». Reconstruis 100 % du livrable JSON STRICTEMENT à partir du texte source ci-dessous en intégrant naturellement ses vrais concepts clés (${mustUseTerms}). Zéro invention externe, zéro texte hors JSON.`;
+                    const repairRes = await fetch(
+                      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                      {
+                        method: "POST",
+                        headers: {
+                          Authorization: `Bearer ${cfToken}`,
+                          "Content-Type": "application/json",
+                        },
+                        body: JSON.stringify({
+                          model: OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+                          messages: [
+                            { role: "system", content: repairSys },
+                            {
+                              role: "user",
+                              content: `[DOCUMENT SOURCE INTÉGRAL : « ${docName || "Cours"} »]\n${stratifiedSource}\n\n[MISSION] :\nReconstruis un support « ${targetCreationTypeForGate} » 100 % fidèle à ce document.`,
+                            },
+                          ],
+                          max_tokens: 4096,
+                          temperature: 0.25,
+                        }),
+                        signal: repairCtrl.signal,
+                      }
+                    );
+                    if (repairRes.ok) {
+                      const repairData: any = await repairRes.json();
+                      const repairText = stripAiReasoningScratchpad(String(repairData?.choices?.[0]?.message?.content || "").trim());
+                      if (repairText.length > 80) {
+                        const reparsed = validateAndFormatCreation(repairText, targetCreationTypeForGate, creationTitle);
+                        if (reparsed.creation_data) {
+                          const renorm = normalizeAndRebalanceCreation(
+                            targetCreationTypeForGate,
+                            reparsed.creation_data,
+                            reparsed.creation_title || creationTitle
+                          );
+                          const postGrounding = computeCreationGroundingAudit({
+                            creationData: renorm.data,
+                            sourceText: combinedSourceForRouting,
+                            docName,
+                          });
+                          if (postGrounding.matchedCount > preGrounding.matchedCount) {
+                            creationRes = {
+                              ...reparsed,
+                              creation_data: renorm.data,
+                            };
+                            if (creationPipelineMeta) {
+                              creationPipelineMeta.surgicalRepairs = [
+                                ...(creationPipelineMeta.surgicalRepairs || []),
+                                "grounding_repair",
+                              ];
+                            }
+                          }
+                        }
+                      }
+                    }
+                  } finally {
+                    clearTimeout(repairTimeout);
+                  }
+                } catch (gRepairErr) {
+                  logger.warn("Grounding repair exception", { event: "ai.creation.grounding_repair_error", error: gRepairErr });
+                }
+              }
+            }
+
             const finalGate = validateCreationDeliverableForBilling({
-              creationType: creationRes.creation_type || normalizedReqCreationType || "questionnaire",
+              creationType: targetCreationTypeForGate,
               data: creationRes.creation_data,
               isScientificOrMath: isSciFinal,
+              sourceText: combinedSourceForRouting,
+              docName,
             });
             if (!finalGate.valid) {
               deliverableRejectionReason = finalGate.reason || "invalid_deliverable";
+              const isOffTopic = String(deliverableRejectionReason).startsWith("off_topic_ungrounded");
               logger.warn("Creation rejected by final billing QA gate — 100% credit refund triggered", {
                 event: "ai.creation.billing_gate_rejected",
-                creationType: creationRes.creation_type || normalizedReqCreationType,
+                creationType: targetCreationTypeForGate,
                 reason: deliverableRejectionReason,
                 leakCount: finalGate.leakCount,
                 itemCount: finalGate.itemCount,
@@ -3701,8 +3934,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                 creation_type: null,
                 creation_title: null,
                 creation_data: null,
-                chat_response:
-                  "La génération n'a pas pu produire un support fiable et exploitable à partir de ce document. Aucun crédit n'a été prélevé (remboursement automatique à 100 %). Vous pouvez réessayer ou joindre un document plus lisible.",
+                chat_response: isOffTopic
+                  ? `La génération produite ne correspondait pas suffisamment au contenu réel de « ${docName || "votre document"} » et a été bloquée automatiquement. Aucun crédit n'a été prélevé (remboursement à 100 %). Réessayez ou vérifiez que le fichier est bien lisible.`
+                  : "La génération n'a pas pu produire un support fiable et exploitable à partir de ce document. Aucun crédit n'a été prélevé (remboursement automatique à 100 %). Vous pouvez réessayer ou joindre un document plus lisible.",
               };
             }
           }
@@ -4104,6 +4338,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             creationPipeline: creationPipelineMeta,
             refunded: failedWithoutDeliverable,
             rejectionReason: deliverableRejectionReason || undefined,
+            httpStatus: 200,
           };
         };
 
@@ -4191,10 +4426,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           creationPipeline: returnedCreationPipeline,
           refunded: returnedRefunded,
           rejectionReason: returnedRejectionReason,
+          httpStatus: returnedHttpStatus,
         } = await executeGenerationAndPersist();
 
+        const finalHttpStatus = Number(returnedHttpStatus || 200);
         return new Response(JSON.stringify({
-          success: true,
+          success: finalHttpStatus < 400,
+          code: finalHttpStatus === 422 ? "EMPTY_SOURCE_DOCUMENT" : undefined,
           mode: creationRes.mode,
           decision: creationRes.decision,
           creation_type: creationRes.creation_type,
@@ -4236,7 +4474,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             remainingCredits,
           },
         }), {
-          status: 200,
+          status: finalHttpStatus,
           headers: {
             "Content-Type": "application/json",
             ...corsHeaders,

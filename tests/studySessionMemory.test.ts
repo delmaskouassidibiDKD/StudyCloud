@@ -18,6 +18,11 @@ import {
   decodeXmlEntities,
   isPlaceholderExtractedText,
 } from '../src/services/documentTextExtractor';
+import {
+  buildStratifiedDocumentExcerpt,
+  computeCreationGroundingAudit,
+  validateCreationDeliverableForBilling,
+} from '../cloudflare-os/packages/workshop-backend/src/creations/deterministicQa';
 
 interface MockDocRow {
   id: string;
@@ -481,4 +486,155 @@ test('Lot 1 Gardes statiques: persistance F5, suppression DOM img fallback, auth
   assert.ok(serverSrc.includes('/api/ai/session-documents/selection'));
   assert.ok(serverSrc.includes('loadSessionDocumentsContext'));
   assert.ok(serverSrc.includes('deleteAllSessionDocumentsForConversation'));
+});
+
+test('Lot 2 Backend: Grounding QA bloque un quiz hors-sujet (0 crédit) et valide un quiz ancré au document', () => {
+  const lawDoc = `
+    Cours de Droit Constitutionnel — Ve République.
+    La séparation des pouvoirs selon Montesquieu distingue le pouvoir législatif (Parlement : Assemblée nationale et Sénat),
+    le pouvoir exécutif (Président de la République et Premier ministre, Gouvernement) et l autorité judiciaire.
+    Le Conseil constitutionnel exerce le contrôle de constitutionnalité des lois (a priori via l article 61 et a posteriori via la QPC).
+    La hiérarchie des normes de Kelsen place la Constitution au sommet, suivie des traités internationaux (article 55),
+    des lois organiques, des lois ordinaires et des règlements administratifs.
+  `;
+
+  // Quiz totalement hors-sujet (Biologie sur un document de Droit Constitutionnel)
+  const offTopicBiologyQuiz = {
+    title: 'Quiz de Biologie Cellulaire',
+    questions: [
+      {
+        question: 'Quel organite assure la production d ATP par respiration cellulaire ?',
+        options: ['La mitochondrie', 'Le ribosome', 'Le lysosome', 'Le centrosome'],
+        correctIndex: 0,
+        explanation: 'La mitochondrie produit l ATP grâce au cycle de Krebs et à la phosphorylation oxydative.',
+      },
+      {
+        question: 'Où se déroule la photosynthèse chez les végétaux chlorophylliens ?',
+        options: ['Dans le chloroplaste', 'Dans le noyau', 'Dans la vacuole', 'Dans le cytoplasme'],
+        correctIndex: 0,
+        explanation: 'Les thylakoïdes du chloroplaste captent l énergie lumineuse.',
+      },
+      {
+        question: 'Quelle enzyme synthétise l ARN messager lors de la transcription ?',
+        options: ['L ARN polymérase', 'L ADN ligase', 'L hélicase', 'La catalase'],
+        correctIndex: 0,
+        explanation: 'L ARN polymérase lit le brin matrice d ADN.',
+      },
+    ],
+  };
+
+  const badAudit = computeCreationGroundingAudit({
+    creationData: offTopicBiologyQuiz,
+    sourceText: lawDoc,
+    docName: 'Droit_Constitutionnel_Ve_Republique.pdf',
+  });
+  assert.equal(badAudit.checked, true);
+  assert.equal(badAudit.grounded, false);
+
+  const badBilling = validateCreationDeliverableForBilling({
+    creationType: 'questionnaire',
+    data: offTopicBiologyQuiz,
+    isScientificOrMath: false,
+    sourceText: lawDoc,
+    docName: 'Droit_Constitutionnel_Ve_Republique.pdf',
+  });
+  assert.equal(badBilling.valid, false);
+  assert.ok(String(badBilling.reason || '').startsWith('off_topic_ungrounded'));
+
+  // Quiz fidèle au cours de Droit Constitutionnel
+  const groundedLawQuiz = {
+    title: 'Droit Constitutionnel — Ve République',
+    questions: [
+      {
+        question: 'Quelle institution assure le contrôle de constitutionnalité des lois via l article 61 et la QPC ?',
+        options: ['Le Conseil constitutionnel', 'La Cour des comptes', 'Le Conseil économique', 'Le Sénat'],
+        correctIndex: 0,
+        explanation: 'Le Conseil constitutionnel vérifie la conformité des lois à la Constitution.',
+      },
+      {
+        question: 'Selon la séparation des pouvoirs, quelles assemblées forment le Parlement (pouvoir législatif) ?',
+        options: ['Assemblée nationale et Sénat', 'Gouvernement et Premier ministre', 'Président et ministres', 'Tribunaux et cours'],
+        correctIndex: 0,
+        explanation: 'Le Parlement bicaméral exerce le pouvoir législatif.',
+      },
+      {
+        question: 'Dans la hiérarchie des normes de Kelsen, quel texte se situe au sommet ?',
+        options: ['La Constitution', 'Les règlements administratifs', 'Les lois ordinaires', 'Les arrêtés municipaux'],
+        correctIndex: 0,
+        explanation: 'La Constitution domine les traités internationaux (article 55), les lois organiques et les règlements.',
+      },
+    ],
+  };
+
+  const goodAudit = computeCreationGroundingAudit({
+    creationData: groundedLawQuiz,
+    sourceText: lawDoc,
+    docName: 'Droit_Constitutionnel_Ve_Republique.pdf',
+  });
+  assert.equal(goodAudit.checked, true);
+  assert.equal(goodAudit.grounded, true);
+
+  const goodBilling = validateCreationDeliverableForBilling({
+    creationType: 'questionnaire',
+    data: groundedLawQuiz,
+    isScientificOrMath: false,
+    sourceText: lawDoc,
+    docName: 'Droit_Constitutionnel_Ve_Republique.pdf',
+  });
+  assert.equal(goodBilling.valid, true);
+});
+
+test('Lot 2 Backend: buildStratifiedDocumentExcerpt couvre Début + Milieu + Fin sur un long PDF de 90K chars', () => {
+  const head = 'CHAPITRE_1_INTRO_THERMODYNAMIQUE ' + 'A'.repeat(44000);
+  const mid = 'CHAPITRE_5_ENTROPIE_CENTRALE ' + 'B'.repeat(36000);
+  const tail = 'C'.repeat(8000) + ' EXERCICE_TD_FINAL_CARNOT';
+  const fullDoc = `${head}\n${mid}\n${tail}`;
+
+  const excerpt = buildStratifiedDocumentExcerpt(fullDoc, 12000);
+  assert.ok(excerpt.length <= 12500, `Extrait trop long : ${excerpt.length}`);
+  assert.ok(excerpt.includes('CHAPITRE_1_INTRO_THERMODYNAMIQUE'), 'Doit conserver le début du cours');
+  assert.ok(excerpt.includes('CHAPITRE_5_ENTROPIE_CENTRALE'), 'Doit conserver le milieu du cours');
+  assert.ok(excerpt.includes('EXERCICE_TD_FINAL_CARNOT'), 'Doit conserver la fin / TD du cours');
+});
+
+test('Lot 2 Gardes statiques & Regex Chat: zéro faux positif "question", Power Mode docContent, rawApiKey, Vision active et Audio/Vidéo', () => {
+  const root = process.cwd();
+  const serverSrc = fs.readFileSync(
+    path.join(root, 'cloudflare-os', 'packages', 'workshop-backend', 'src', 'server.ts'),
+    'utf8'
+  );
+  const chatSrc = fs.readFileSync(path.join(root, 'src', 'components', 'AssistantChat.tsx'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(root, 'src', 'services', 'api.ts'), 'utf8');
+
+  // 1. Zéro appel actif au modèle vision retiré llama-3.2-11b-vision-instruct dans server.ts
+  assert.ok(!serverSrc.includes('@cf/meta/llama-3.2-11b-vision-instruct'));
+
+  // 2. rawApiKey déclaré avant les branches Claude / OpenAI (zéro ReferenceError)
+  const rawKeyIdx = serverSrc.indexOf('const rawApiKey = String(body.apiKey || body.apiToken || "").trim();');
+  const claudeIdx = serverSrc.indexOf('rawApiKey.startsWith("sk-ant-")');
+  assert.ok(rawKeyIdx > 0 && claudeIdx > rawKeyIdx, 'rawApiKey doit être défini avant son utilisation');
+
+  // 3. OpenRouter Mode Puissant injecte le document réel (orDocSource + buildStratifiedDocumentExcerpt)
+  assert.ok(serverSrc.includes('const orDocSource = combinedSourceForRouting.trim()'));
+  assert.ok(serverSrc.includes('textContent: userTextWithDoc'));
+
+  // 4. Garde-fous document vide HTTP 422 (0 crédit) + Grounding QA auto-repair + Video frames Vision OCR
+  assert.ok(serverSrc.includes('code: "EMPTY_SOURCE_DOCUMENT"'));
+  assert.ok(serverSrc.includes('computeCreationGroundingAudit'));
+  assert.ok(serverSrc.includes('maxVideoFrames'));
+
+  // 5. AssistantChat : plus de mot isolé `|questions?|` dans CREATION_TOOLS_REGEX ni detectAllCreationFormats
+  const regexBlock = chatSrc.slice(
+    chatSrc.indexOf('const CREATION_TOOLS_REGEX ='),
+    chatSrc.indexOf('// 3. Carte Conceptuelle')
+  );
+  assert.ok(!regexBlock.includes('|questions?|'), 'Le mot isolé |questions?| ne doit plus déclencher un QCM');
+
+  // 6. AssistantChat : Audio/Vidéo supportés en création + docChoice.targetedDoc réellement respecté
+  assert.ok(chatSrc.includes('audioBase64: activeAudioInfo?.audioBase64'));
+  assert.ok(chatSrc.includes('videoFrames: activeVideoInfo?.videoFrames'));
+  assert.ok(chatSrc.includes('const chosenTargetDoc = docChoice?.targetedDoc || null;'));
+
+  // 7. api.ts gère HTTP 422 / EMPTY_SOURCE_DOCUMENT proprement
+  assert.ok(apiSrc.includes("response.status === 422 || err.code === 'EMPTY_SOURCE_DOCUMENT'"));
 });

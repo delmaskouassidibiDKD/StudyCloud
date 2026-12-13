@@ -43,6 +43,7 @@ import {
   type DocumentBlueprint,
 } from "./documentBlueprint.js";
 import {
+  buildStratifiedDocumentExcerpt,
   normalizeAndRebalanceCreation,
   runDeterministicQaAudit,
   validateCreationDeliverableForBilling,
@@ -159,7 +160,7 @@ function buildFocusedSourceContext(params: {
     blueprint,
     compactSessionMemory,
     userPrompt,
-    maxRawChars = 22000,
+    maxRawChars = 36000,
   } = params;
 
   const parts: string[] = [];
@@ -169,12 +170,7 @@ function buildFocusedSourceContext(params: {
 
   const trimmed = String(docContent || "").trim();
   if (trimmed.length > 0) {
-    let excerpt = trimmed;
-    if (trimmed.length > maxRawChars) {
-      const headSize = Math.floor(maxRawChars * 0.72);
-      const tailSize = Math.floor(maxRawChars * 0.25);
-      excerpt = `${trimmed.slice(0, headSize)}\n\n[... EXTRAIT MÉDIAN OMIS POUR CONCISION — COUVERT PAR LA CARTE MAÎTRESSE ...]\n\n${trimmed.slice(-tailSize)}`;
-    }
+    const excerpt = buildStratifiedDocumentExcerpt(trimmed, maxRawChars);
     parts.push(`[DOCUMENT SOURCE : « ${docName || "Cours de l'étudiant"} »]\n${excerpt}`);
   } else if (docName) {
     parts.push(`[DOCUMENT SOURCE] : « ${docName} »`);

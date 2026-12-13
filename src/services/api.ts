@@ -621,6 +621,24 @@ export async function sendChatMessageToAi(params: {
     }
     const errorText = String(err.error || response.statusText || '');
 
+    // 0.0. Document source vide / illisible (HTTP 422 — 0 crédit facturé)
+    if (response.status === 422 || err.code === 'EMPTY_SOURCE_DOCUMENT') {
+      const msg =
+        errorText ||
+        "Le contenu de ce document n'a pas pu être lu (fichier vide, protégé ou illisible). Aucun crédit n'a été prélevé.";
+      return {
+        success: false,
+        code: 'EMPTY_SOURCE_DOCUMENT',
+        status: 422,
+        refunded: true,
+        credits_deducted: 0,
+        error: msg,
+        response: msg,
+        chat_response: msg,
+        mode: 'chat',
+      } as any;
+    }
+
     // 0.a. Détection stricte : Mode Puissant / OpenRouter requiert un crédit IA ACHETÉ (crédits gratuits non valables)
     if (err.code === 'PURCHASED_CREDITS_REQUIRED') {
       try {
