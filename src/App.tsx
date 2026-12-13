@@ -1407,7 +1407,20 @@ export default function App() {
     refetchStagingFiles();
   }, [refetchStagingFiles]);
   const docSpeech = useDocumentSpeech();
-  const [activePreviewItemState, setActivePreviewItemState] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean; folderName?: string; lockFullscreen?: boolean } | null>(null);
+  const [activePreviewItemState, setActivePreviewItemState] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean; folderName?: string; lockFullscreen?: boolean } | null>(() => {
+    try {
+      if (localStorage.getItem('studycloud_is_study_space_open') === 'true') {
+        const raw = localStorage.getItem('studycloud_active_preview_item');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && (parsed.id || parsed.name)) {
+            return { ...parsed, isUploading: false };
+          }
+        }
+      }
+    } catch { }
+    return null;
+  });
   const [previewOwnerTab, setPreviewOwnerTab] = useState<NavigationTab | null>(() => {
     try {
       const saved = localStorage.getItem('studycloud_preview_owner_tab');
@@ -1473,7 +1486,6 @@ export default function App() {
       try {
         localStorage.removeItem('studycloud_active_preview_item');
         localStorage.removeItem('studycloud_preview_owner_tab');
-        safeLocalStorageRemove('studycloud_current_conversation_id');
       } catch (e) { }
       return;
     }

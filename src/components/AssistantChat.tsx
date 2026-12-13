@@ -6,8 +6,20 @@ import { FileIconBadge } from './FileIconBadge';
 import { MathText, stripAiReasoningScratchpad } from './MathText';
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
-import { getFileBlob } from '../services/localFileStorage';
+import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
 import { extractDocumentDetails, isPlaceholderExtractedText } from '../services/documentTextExtractor';
+import {
+  subscribeSessionDocuments,
+  getSessionDocumentsSnapshot,
+  ingestFileIntoSession,
+  syncSessionDocumentsFromServer,
+  syncSelectionToServer,
+  removeSessionDocumentFromMemory,
+  setActiveSessionConversationId,
+  isDocumentReadyInSession,
+  resolveItemStableFileId,
+  type ClientSessionDocument,
+} from '../services/sessionDocumentService';
 import { useStudyLanguage, tStudy } from '../utils/studyTranslations';
 
 // Helpers robustes et infaillibles de stockage local pour l'AssistantChat (garantis sans ReferenceError)
@@ -397,58 +409,28 @@ async function extractImageBase64FromItem(item: any): Promise<{ base64: string; 
     }
   }
 
-  // 4. URL accessible (blob:, http:, /api/cloud/...)
-  let targetUrl = item.url || item.fileUrl || item.previewUrl;
-  if (!targetUrl && (item.r2Key || item.r2_key)) {
-    targetUrl = `/api/cloud/file/${encodeURIComponent(item.r2Key || item.r2_key)}`;
-  }
-  if (typeof targetUrl === 'string' && targetUrl.trim()) {
-    if (targetUrl.startsWith('/')) {
-      const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      targetUrl = `${baseUrl}${targetUrl}`;
-    }
+  // 4. Téléchargement authentifié, décompressé GZIP et vérifié (zéro capture DOM aléatoire)
+  const candidateUrl = [item.url, item.fileUrl, item.file_url, item.previewUrl, item.downloadUrl].find(
+    (u): u is string => typeof u === 'string' && Boolean(u.trim()) && !u.startsWith('data:') && !u.startsWith('blob:')
+  );
+  const r2Key = item.r2Key || item.r2_key;
+  if (candidateUrl || r2Key || item.id) {
     try {
-      const resp = await fetch(targetUrl);
-      if (resp.ok) {
-        const blob = await resp.blob();
-        const res = await prepareImageBlob(blob);
+      const cleanBlob = await resolveCleanDocumentBlob({
+        fileId: item.id,
+        url: candidateUrl,
+        r2Key,
+        baseUrl: getWorkerApiUrl(),
+        mimeType,
+      });
+      if (cleanBlob && cleanBlob.size > 50) {
+        const res = await prepareImageBlob(cleanBlob);
         item._preparedImage = res;
         return res;
       }
     } catch (e) {
-      console.warn('[AssistantChat] Erreur lecture image URL:', e);
+      console.warn('[AssistantChat] Erreur lecture propre image:', e);
     }
-  }
-
-  // 5. Capture d'écran instantanée via l'élément <img> actif dans le DOM
-  try {
-    const candidateImgs = Array.from(document.querySelectorAll('img')) as HTMLImageElement[];
-    const imgEl = candidateImgs.find(img =>
-      img.naturalWidth > 0 && (
-        img.src.startsWith('blob:') ||
-        img.src.includes('/api/cloud/') ||
-        img.src.includes('storage') ||
-        img.closest('.document-preview') !== null ||
-        img.closest('[data-testid="file-preview"]') !== null ||
-        (item.name && img.alt && img.alt.toLowerCase().includes(item.name.toLowerCase().slice(0, 15)))
-      )
-    ) || (document.querySelector('img[src^="blob:"], img[src*="/api/cloud/"], img[alt*="' + (item.name || item.title || 'Image') + '"]') as HTMLImageElement | null);
-
-    if (imgEl && imgEl.naturalWidth > 0) {
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.min(imgEl.naturalWidth, 1600);
-      canvas.height = Math.round((canvas.width / imgEl.naturalWidth) * imgEl.naturalHeight);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL(mimeType, 0.88);
-        if (dataUrl && dataUrl.length > 100) {
-          return { base64: dataUrl, mimeType };
-        }
-      }
-    }
-  } catch (e) {
-    console.warn('[AssistantChat] Erreur capture canvas:', e);
   }
 
   return null;
@@ -4196,7 +4178,38 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     cachedDocumentTextRef.current = {};
   }, [activeMediaSigCacheReset]);
 
-  // Traitement automatique et pré-optimisation Canvas des images (Méthode Robot Rouge)
+  // Mémoire de session documentaire (NotebookLM-style, persistée D1 + R2)
+  const [sessionDocs, setSessionDocs] = useState<ClientSessionDocument[]>(() =>
+    getSessionDocumentsSnapshot(currentConversationId).documents
+  );
+
+  useEffect(() => {
+    const unsubscribe = subscribeSessionDocuments((snap) => {
+      if (snap.conversationId === currentConversationIdRef.current) {
+        setSessionDocs(snap.documents);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Synchronisation serveur au montage / F5 / changement de conversation
+  useEffect(() => {
+    if (!currentConversationId) return;
+    setActiveSessionConversationId(currentConversationId);
+    setSessionDocs(getSessionDocumentsSnapshot(currentConversationId).documents);
+    if (currentUserId && currentUserId !== 'default-user') {
+      syncSessionDocumentsFromServer(currentConversationId, currentUserId);
+    }
+  }, [currentConversationId, currentUserId]);
+
+  // Ingestion automatique et immédiate de TOUT fichier sélectionné ou joint (PDF, DOCX, PPTX, XLSX, TXT, Image, Audio)
+  const attachedSelectionSignature = (attachedResources || [])
+    .map((r: any) => `${r?.id || r?.name || ''}:${r?.isUploading ? 'up' : 'ok'}:${r?.url || r?.r2Key || ''}`)
+    .join('|');
+  const activeSelectionSignature = resolvedActiveItem
+    ? `${resolvedActiveItem?.id || resolvedActiveName || ''}:${resolvedActiveItem?.isUploading ? 'up' : 'ok'}:${resolvedActiveItem?.url || resolvedActiveItem?.r2Key || ''}`
+    : '';
+
   useEffect(() => {
     let active = true;
     const isImgItem = (item: any) => {
@@ -4207,36 +4220,71 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
       return Boolean(item.isImage || type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(ext));
     };
 
-    const hasImg = isImgItem(resolvedActiveItem) || (Array.isArray(attachedResources) && attachedResources.some(isImgItem));
-    if (!hasImg) {
+    const itemsToProcess: any[] = [];
+    if (resolvedActiveItem && resolvedActiveName && !resolvedActiveItem.isUploading) {
+      itemsToProcess.push(resolvedActiveItem);
+    }
+    if (Array.isArray(attachedResources)) {
+      for (const r of attachedResources) {
+        if (!r || r.isUploading) continue;
+        const rId = resolveItemStableFileId(r);
+        if (!itemsToProcess.some((x) => resolveItemStableFileId(x) === rId)) {
+          itemsToProcess.push(r);
+        }
+      }
+    }
+
+    // Mettre à jour les drapeaux de sélection côté serveur SANS jamais effacer la mémoire de session des fichiers précédents
+    if (currentConversationId) {
+      const selectedIds = itemsToProcess.map(resolveItemStableFileId).filter(Boolean);
+      syncSelectionToServer(currentConversationId, currentUserId, selectedIds).catch(() => {});
+    }
+
+    if (itemsToProcess.length === 0) {
+      setIsPreparingAttachment(false);
+      return;
+    }
+
+    // Détermine si au moins un document sélectionné a besoin d'être extrait/indexé
+    const needsWork = itemsToProcess.some(
+      (it) =>
+        (isImgItem(it) && !(it as any)._preparedImage) ||
+        !isDocumentReadyInSession(currentConversationId, it)
+    );
+    if (!needsWork) {
       setIsPreparingAttachment(false);
       return;
     }
 
     setIsPreparingAttachment(true);
-    const prepareAll = async () => {
+    const prepareAndIngestAll = async () => {
       try {
-        if (resolvedActiveItem && isImgItem(resolvedActiveItem) && !(resolvedActiveItem as any)._preparedImage) {
-          await extractImageBase64FromItem(resolvedActiveItem);
-        }
-        if (Array.isArray(attachedResources)) {
-          for (const r of attachedResources) {
-            if (isImgItem(r) && !(r as any)._preparedImage) {
-              await extractImageBase64FromItem(r);
-            }
+        for (const it of itemsToProcess) {
+          if (!active) break;
+          if (isImgItem(it) && !(it as any)._preparedImage) {
+            await extractImageBase64FromItem(it);
+          }
+          if (!active) break;
+          if (currentConversationId && !isDocumentReadyInSession(currentConversationId, it)) {
+            await ingestFileIntoSession({
+              conversationId: currentConversationId,
+              userId: currentUserId,
+              item: it,
+              isSelected: true,
+            });
           }
         }
       } catch (err) {
-        console.warn("[AssistantChat] Image prep error:", err);
+        console.warn("[AssistantChat] Document ingestion/prep error:", err);
       } finally {
         if (active) {
           setIsPreparingAttachment(false);
         }
       }
     };
-    prepareAll();
+    prepareAndIngestAll();
     return () => { active = false; };
-  }, [resolvedActiveName, attachedResources?.map((r: any) => r.id || r.name).join(',')]);
+  }, [activeSelectionSignature, attachedSelectionSignature, currentConversationId, currentUserId]);
   // Barre de propositions collée au clavier
   const [showProposalBar, setShowProposalBar] = useState(true);
 
@@ -5026,17 +5074,16 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     }
     setShowProposalBar(true);
 
-    // DÉTACHEMENT STRICT : aucun document de la session précédente ne doit persister
+    // DÉTACHEMENT STRICT : aucun document de la session précédente ne doit persister dans la nouvelle conversation
     setAttachedResources?.([]);
+    setActiveSessionConversationId(newId);
+    setSessionDocs([]);
     window.dispatchEvent(new CustomEvent('studycloud_new_conversation'));
 
-    // RÉINITIALISATION COMPLÈTE DE LA MÉMOIRE DE PERCEPTION EN BASE D1
+    // Réinitialisation des caches locaux uniquement (sans purger les perceptions des autres conversations de l'utilisateur)
     cachedPerceptionReportsRef.current = {};
     analyzedMediaPerConvRef.current = {};
     cachedDocumentTextRef.current = {};
-    if (currentUserId && currentUserId !== 'default-user') {
-      StudyCloudAPI.clearAiFilePerceptions(currentUserId).catch(() => { });
-    }
 
     safeSetItem('studycloud_current_conversation_id', newId);
     safeLocalStorageRemove(`studycloud_conv_msgs_${newId}`);
@@ -5139,10 +5186,6 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
 
   const handleRemoveAttachment = async (res: any) => {
     setAttachedResources?.((prev: any[]) => prev.filter((r: any) => r.id !== res.id));
-    cachedPerceptionReportsRef.current = {};
-    if (currentUserId && currentUserId !== 'default-user') {
-      StudyCloudAPI.clearAiFilePerceptions(currentUserId).catch(() => { });
-    }
     if (currentUserId && res.id) {
       await removeAiAttachment({
         userId: currentUserId,
@@ -5150,6 +5193,16 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
         r2Key: res.r2_key || res.r2Key,
       });
     }
+  };
+
+  const handleRemoveSessionDoc = async (doc: ClientSessionDocument) => {
+    if (!currentConversationId) return;
+    const targetId = doc.fileId || doc.id;
+    await removeSessionDocumentFromMemory(currentConversationId, targetId, currentUserId);
+    // Si ce document était aussi dans attachedResources, le détacher proprement
+    setAttachedResources?.((prev: any[]) =>
+      prev.filter((r: any) => resolveItemStableFileId(r) !== targetId && r?.id !== doc.fileId)
+    );
   };
 
   /**
@@ -5403,8 +5456,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       requested_type: normTypeEarly,
       isAgentCreationTask: true,
       mode: 'agent_creation',
+      attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
       attachedFileName: params.mainDocName,
       attachedFileContent: combinedCleanAttachedText,
+      primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
+      primaryFileName: params.mainDocName || undefined,
+      preferPrimaryOnly: Boolean(params.resolvedActiveItem || (params.allDocs && params.allDocs.length === 1)),
+      sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
       perceptionReport: undefined,
       imageBase64: activeImageInfo?.base64,
       mimeType: activeImageInfo?.mimeType,
@@ -5909,28 +5967,29 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
     }
 
     try {
-      // 1. Rassemblement et vérification préalable de tous les documents (Pièces jointes dans le chat en priorité + Actif à l'écran)
+      // 1. Rassemblement et vérification préalable de tous les documents
+      // PRIORITÉ : Document ouvert à l'écran (orange) EN PREMIER, puis pièces jointes additionnelles (bleu)
       const allDocs: any[] = [];
-      if (Array.isArray(attachedResources)) {
-        for (const res of attachedResources) {
-          if (res && (res.name || res.title || res.fileName)) {
-            allDocs.push({ ...res, isOrangeActive: false, isAttachedChat: true });
-          }
-        }
-      }
       const hasValidActiveItem = Boolean(
         resolvedActiveItem &&
         resolvedActiveName &&
         resolvedActiveName.trim().length > 0
       );
       if (hasValidActiveItem && resolvedActiveItem) {
-        const alreadyIn = allDocs.some(d =>
-          (d.id && resolvedActiveItem.id && d.id === resolvedActiveItem.id) ||
-          (d.name && resolvedActiveItem.name && d.name === resolvedActiveItem.name) ||
-          (d.title && resolvedActiveItem.title && d.title === resolvedActiveItem.title)
-        );
-        if (!alreadyIn) {
-          allDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
+        allDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
+      }
+      if (Array.isArray(attachedResources)) {
+        for (const res of attachedResources) {
+          if (res && (res.name || res.title || res.fileName)) {
+            const alreadyIn = allDocs.some(d =>
+              (d.id && res.id && d.id === res.id) ||
+              (d.name && res.name && d.name === res.name) ||
+              (d.title && res.title && d.title === res.title)
+            );
+            if (!alreadyIn) {
+              allDocs.push({ ...res, isOrangeActive: false, isAttachedChat: true });
+            }
+          }
         }
       }
 
@@ -6032,6 +6091,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         fileName?: string;
       } | null = null;
 
+      const extractedMultiDocParts: Array<{ name: string; text: string }> = [];
       if (hasAttachedDoc) {
         // Extraction prioritaire depuis le document principal
         if (primaryDoc) {
@@ -6043,6 +6103,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             // Détection visuelle automatique sur tous les PDF (pages scannées, images intégrées, schémas, tableaux)
             (primaryDoc as any)._needsCanvas = true;
             activeDocumentInfo = await extractDocumentDetails(primaryDoc);
+            if (activeDocumentInfo?.textContent && !isPlaceholderExtractedText(activeDocumentInfo.textContent)) {
+              extractedMultiDocParts.push({
+                name: primaryDoc.name || primaryDoc.title || primaryDoc.fileName || 'Document principal',
+                text: activeDocumentInfo.textContent.trim(),
+              });
+            }
           } else if (isImageItem(primaryDoc) || (!isVideoItem(primaryDoc) && !isAudioItem(primaryDoc) && !isDocumentItem(primaryDoc))) {
             activeImageInfo = await extractImageBase64FromItem(primaryDoc);
           }
@@ -6057,6 +6123,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
           } else if (isDocumentItem(doc)) {
             (doc as any)._needsCanvas = true;
             const foundDoc = await extractDocumentDetails(doc);
+            if (foundDoc?.textContent && !isPlaceholderExtractedText(foundDoc.textContent)) {
+              const docLabel = doc.name || doc.title || doc.fileName || 'Document joint';
+              if (!extractedMultiDocParts.some((p) => p.text.slice(0, 180) === foundDoc.textContent.trim().slice(0, 180))) {
+                extractedMultiDocParts.push({ name: docLabel, text: foundDoc.textContent.trim() });
+              }
+            }
             if (!activeDocumentInfo && foundDoc) {
               activeDocumentInfo = foundDoc;
             } else if (activeDocumentInfo && foundDoc?.documentImages?.length) {
@@ -6072,6 +6144,16 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             const foundImg = await extractImageBase64FromItem(doc);
             if (foundImg) activeImageInfo = foundImg;
           }
+        }
+
+        if (extractedMultiDocParts.length > 1 && activeDocumentInfo) {
+          const mergedText = extractedMultiDocParts
+            .map((part, idx) => `═══ [DOCUMENT ${idx + 1}/${extractedMultiDocParts.length} : « ${part.name} »] ═══\n${part.text}`)
+            .join('\n\n');
+          activeDocumentInfo = {
+            ...activeDocumentInfo,
+            textContent: mergedText,
+          };
         }
         if (activeDocumentInfo?.textContent && currentMediaSignature) {
           cachedDocumentTextRef.current[currentMediaSignature] = activeDocumentInfo.textContent;
@@ -6102,11 +6184,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       // On demande poliment à l'utilisateur, on l'oriente pédagogiquement pour l'aider à choisir, et on applique fidèlement son choix
       const needsMultiDocClarification = hasMultipleDocs && !docChoice.targetedDoc && !docChoice.isAllDocs;
 
-      // Détection d'un document actif ou joint dans l'espace de travail
-      const hasRealAttachedDoc = allDocs.length > 0;
+      // Détection d'un document actif, joint ou mémorisé dans cette session de conversation
+      const readySessionMemoryDocs = sessionDocs.filter((d) => d.status === 'ready');
+      const hasSessionMemoryDoc = readySessionMemoryDocs.length > 0;
+      const hasRealAttachedDoc = allDocs.length > 0 || hasSessionMemoryDoc;
 
       const hasRealDocContent = Boolean(
-        hasRealAttachedDoc && (
+        hasSessionMemoryDoc ||
+        (allDocs.length > 0 && (
           (resolvedAttachedText && resolvedAttachedText.trim().length > 0) ||
           Boolean(activeDocumentInfo?.documentBase64) ||
           Boolean(activeDocumentInfo?.textContent && activeDocumentInfo.textContent.trim().length > 0) ||
@@ -6118,14 +6203,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
           Boolean((resolvedActiveItem as any)?.rawText) ||
           Boolean(resolvedActiveName && resolvedActiveName.trim().length > 0) ||
           allDocs.length > 0
-        )
+        ))
       );
 
       // 2. Le prompt contient-il un sujet précis ou un texte de cours collé ?
       const hasPastedCourseContent = userText.trim().length >= 100 && !/^(?:bonjour|salut|peux-tu|fais-moi|crée|conçois)/i.test(userText.trim().slice(0, 15));
       const hasSpecificTopic = hasPromptSubject || hasPastedCourseContent;
 
-      // Contexte éducatif suffisant : document actif/joint OU sujet précis dans le prompt OU contexte de discussion / réponse à clarification
+      // Contexte éducatif suffisant : document actif/joint/mémorisé OU sujet précis dans le prompt OU contexte de discussion / réponse à clarification
       const isMeaningfulClarificationAnswer = isInheritedFromClarification && userText.trim().length >= 3 && !/^(?:oui|ok|d'accord|vas-y|lance|fais-le)$/i.test(userText.trim());
       const hasEducationalContext = hasRealDocContent || hasSpecificTopic || hasConversationContext || isMeaningfulClarificationAnswer;
 
@@ -6134,11 +6219,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
 
       if (activityTimerRef.current) clearInterval(activityTimerRef.current);
       const startTimestamp = Date.now();
-      const activeDocName = primaryDoc ? (primaryDoc.name || primaryDoc.title || primaryDoc.fileName || '') : (resolvedActiveItem?.name || resolvedActiveItem?.title || '');
-      const initialDocNames: string[] = allDocs.map((d: any) => d?.name || d?.title || d?.fileName).filter(Boolean);
+      const activeDocName = primaryDoc ? (primaryDoc.name || primaryDoc.title || primaryDoc.fileName || '') : (resolvedActiveItem?.name || resolvedActiveItem?.title || readySessionMemoryDocs[0]?.fileName || '');
+      const initialDocNames: string[] = allDocs.length > 0
+        ? allDocs.map((d: any) => d?.name || d?.title || d?.fileName).filter(Boolean)
+        : readySessionMemoryDocs.map((d) => d.fileName).filter(Boolean);
       const docNames = initialDocNames;
-      const attachedFileName = allDocs.map((d: any) => d?.name || d?.title || d?.fileName).filter(Boolean).join(', ');
-      const mainDocName = hasAttachedDoc ? (primaryDoc?.name || primaryDoc?.title || primaryDoc?.fileName || resolvedActiveName || undefined) : undefined;
+      const attachedFileName = initialDocNames.join(', ');
+      const mainDocName = hasAttachedDoc
+        ? (primaryDoc?.name || primaryDoc?.title || primaryDoc?.fileName || resolvedActiveName || undefined)
+        : (readySessionMemoryDocs[0]?.fileName || undefined);
 
       // ══════════════════════════════════════════════════════════════════════════
       // ORCHESTRATION PAR L'IA SÉLECTIONNÉE & POOL DES 3 AGENTS EN PARALLÈLE
@@ -6496,33 +6585,43 @@ Type exact : ${primaryDocDesc.label} (${primaryDocDesc.article}).
 
 CONSIGNES STRICTES :
 1. DÉTECTION DU TYPE EXACT :
-   - Désigne TOUJOURS ce fichier par son type réel : ${primaryDocDesc.article} (ou "${primaryDocDesc.label}").
-   - Ne qualifie JAMAIS tout de simple "document" lorsqu'il s'agit d'une image, d'une vidéo ou d'un fichier audio !
-2. ACCUSÉ DE RÉCEPTION BREF ET RECONNAISSANCE IMMÉDIATE (1 À 2 PHRASES OBLIGATOIRES EN DÉBUT DE RÉPONSE) :
-   - Dès ton tout premier retour ou lorsque l'étudiant te pose une question sur ce fichier, commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou des éléments réels que tu observes dans ${primaryDocDesc.article} (ex: "J'ai bien sous les yeux ${primaryDocDesc.article} « ${mainDocName} » qui présente [résumé fidèle en quelques mots du sujet réel]").
-   - Cela prouve formellement et immédiatement à l'étudiant que tu as bel et bien vu et analysé le contenu réel de son fichier !
+   - Désigne ce fichier par son type réel (${primaryDocDesc.article} ou "${primaryDocDesc.label}") uniquement lorsque c'est utile.
+   - Ne qualifie JAMAIS tout de simple "document" lorsqu'il s'agit d'une image, d'une vidéo ou d'un fichier audio.
+2. RÉPONSE DIRECTE ET NATURELLE (ZÉRO FORMULE RÉPÉTITIVE) :
+   - Réponds directement à la question de l'étudiant en t'appuyant sur le contenu réel de ${primaryDocDesc.article}.
+   - Ne répète JAMAIS des formules mécaniques du type « J'ai bien sous les yeux... » ou « Je vois votre document... ».
 3. FIDÉLITÉ ABSOLUE AU CONTENU RÉEL :
-   - Réponds rigoureusement aux questions de l'élève en te basant UNIQUEMENT sur ce qui figure dans ${primaryDocDesc.article}.
-   - INTERDICTION STRICTE D'INVENTER : N'invente AUCUNE formule, AUCUN circuit, AUCUN filtre analogique, AUCUN AOP ($Q_0$, $R_1, R_2$, Millman, etc.) s'ils ne sont pas réellement présents dans ce fichier !
+   - Réponds rigoureusement aux questions de l'élève en te basant UNIQUEMENT sur ce qui figure dans ${primaryDocDesc.article} (et les documents mémorisés dans la session si pertinents).
+   - INTERDICTION STRICTE D'INVENTER : N'invente AUCUNE formule, AUCUN exercice et AUCUN concept absent du cours fourni.
 ${isFileChangedInConversation ? `4. CHANGEMENT DE FICHIER DANS LA CONVERSATION :
-   - RUPTURE IMMÉDIATE ET TOTALE : L'étudiant vient de changer de fichier dans la discussion. Ignore complètement le fichier précédent (« ${lastAnalyzedDocNameRef.current} »), ses exercices, schémas ou formules. Concentre-toi à 100% sur le NOUVEAU fichier actuel (${primaryDocDesc.article} « ${mainDocName} »).` : `4. CONCENTRATION TOTALE :
-   - Concentre-toi EXCLUSIVEMENT sur ${primaryDocDesc.article} « ${mainDocName} » et ne mentionne plus d'anciens sujets passés.`}
+   - L'étudiant vient de sélectionner un nouveau fichier actif (${primaryDocDesc.article} « ${mainDocName} »). Donne-lui la priorité immédiate.` : `4. CONCENTRATION SUR LE COURS :
+   - Appuie-toi en priorité sur ${primaryDocDesc.article} « ${mainDocName} ».`}
 5. RÉPONSE DIRECTE ET IMMÉDIATE :
    - Ne dis JAMAIS que tu ne vois pas d'image ou de document et ne demande JAMAIS de renvoyer le document.
 ══════════════════════════════════════════════════════════════════════════════`;
       } else if (!hasAttachedDoc) {
-        effectiveSystemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
+        const readyMemDocs = sessionDocs.filter((d) => d.status === 'ready');
+        if (readyMemDocs.length > 0) {
+          effectiveSystemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
+[MÉMOIRE DOCUMENTAIRE DE SESSION ACTIVE (${readyMemDocs.length} document(s))] :
+Documents déjà indexés et disponibles dans cette conversation : ${readyMemDocs.map((d) => `« ${d.fileName} »`).join(', ')}.
+- Même si l'étudiant a désélectionné un fichier ou rechargé la page, tu disposes toujours de leur contenu intégral transmis par le serveur.
+- Réponds directement et précisément à partir de ces documents mémorisés sans jamais prétendre qu'aucun document n'est joint.
+══════════════════════════════════════════════════════════════════════════════`;
+        } else {
+          effectiveSystemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
 [AUCUN FICHIER NI IMAGE JOINT DANS CETTE DISCUSSION] :
-L'étudiant n'a joint AUCUN document, AUCUN fichier, AUCUNE image, AUCUNE vidéo, AUCUN audio à son message.
+L'étudiant n'a sélectionné ni mémorisé aucun document dans cette session de conversation.
 CONSIGNES STRICTES :
 1. SI L'ÉTUDIANT FAIT RÉFÉRENCE À UN FICHIER JOINT (ex: "Tu as vu mon image ?", "Résous l'exercice sur la photo", "Qu'est-ce que tu penses de mon document ?") :
-   - Réponds-lui poliment, clairement et avec bienveillance :
-     "Vous n'avez actuellement joint aucun fichier ni aucune image à votre message. Pour que je puisse l'analyser et vous aider, veuillez cliquer sur le trombone 📎 ou glisser votre image/document dans la zone de texte !"
+   - Réponds-lui poliment et clairement :
+     "Aucun document n'est encore indexé dans cette conversation. Sélectionnez ou importez votre fichier depuis le panneau Fichiers à gauche pour que je puisse l'analyser !"
    - Ne prétends JAMAIS que tu as un fichier sous les yeux et ne tente pas de deviner un document absent.
 2. INTERDICTION FORMELLE DE SIMULER OU D'INVENTER :
-   - N'évoque JAMAIS de formules de filtres analogiques, de montages à Amplificateur Opérationnel (AOP), de théorèmes de Millman, de $Q_0 = \\frac{\\sqrt{R_1 R_2 C_1 C_2}}{C_2(R_1 + R_2)}$ ou d'autres documents sortis de nulle part !
+   - N'évoque JAMAIS de formules ni de documents sortis de nulle part.
 3. Si la question de l'élève est générale, théorique ou conversationnelle (sans prétendre avoir joint un fichier), réponds-y directement avec clarté et pédagogie.
 ══════════════════════════════════════════════════════════════════════════════`;
+        }
       }
 
       if (isContinuation) {
@@ -6625,9 +6724,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
       const detectedMediaType = activeVideoInfo ? 'video' : (activeAudioInfo ? 'audio' : (activeImageInfo ? 'image' : 'document'));
 
+      const primaryDocStableId = primaryDoc ? resolveItemStableFileId(primaryDoc) : '';
+      const primaryAlreadyIndexed = Boolean(
+        primaryDoc && isDocumentReadyInSession(targetConvId, primaryDoc)
+      );
       const shouldSendRawDocBase64 = Boolean(
         hasAttachedDoc &&
-        activeDocumentInfo?.documentBase64
+        activeDocumentInfo?.documentBase64 &&
+        (!primaryAlreadyIndexed || isOpenRouterModelId(effectiveModelToSend) || requiresFreshAnalysis)
       );
 
       const aiResult = await sendChatMessageToAi({
@@ -6652,8 +6756,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         isOrchestratorChat: Boolean(orchestratorMode),
         orchestratorMode: orchestratorMode || undefined,
         orchestratorInstruction: orchestratorInstruction || undefined,
+        attachedFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
         attachedFileName: hasAttachedDoc ? mainDocName : undefined,
         attachedFileContent: hasAttachedDoc ? resolvedAttachedText : undefined,
+        primaryFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
+        primaryFileName: hasAttachedDoc ? (mainDocName || undefined) : undefined,
+        preferPrimaryOnly: Boolean(isFromRightMenuCard),
+        sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
         perceptionReport: (hasAttachedDoc && !isImageFile) ? (existingPerception || undefined) : undefined,
         imageBase64: hasAttachedDoc ? activeImageInfo?.base64 : undefined,
         mimeType: hasAttachedDoc ? activeImageInfo?.mimeType : undefined,
@@ -8352,73 +8461,221 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
             <div className="flex items-center justify-between pt-0.5">
               <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
-                {!resolvedActiveName && attachedResources.length === 0 && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800/60 border border-zinc-700/60 rounded-lg text-zinc-400 text-[10px] sm:text-[11px] font-medium shrink-0 select-none" title="Aucun fichier d'étude n'est actuellement sélectionné">
-                    <FileText className="w-3 h-3 text-zinc-500 shrink-0" />
-                    <span>{tStudy("no_file_selected", "Aucun fichier sélectionné")}</span>
-                  </div>
-                )}
+                {(() => {
+                  const activeStableId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '';
+                  const attachedStableIds = new Set(
+                    (attachedResources || []).map((r: any) => resolveItemStableFileId(r)).filter(Boolean)
+                  );
+                  const activeDocState = resolvedActiveItem
+                    ? sessionDocs.find(
+                        (d) =>
+                          (activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
+                          (resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase())
+                      )
+                    : undefined;
+                  const memorizedOnlyDocs = sessionDocs.filter((d) => {
+                    const isSameAsActive =
+                      Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
+                      Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
+                    const isSameAsAttached =
+                      attachedStableIds.has(d.fileId) ||
+                      attachedStableIds.has(d.id) ||
+                      (attachedResources || []).some(
+                        (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
+                      );
+                    return !isSameAsActive && !isSameAsAttached;
+                  });
+                  const hasAnyContextChip = Boolean(
+                    resolvedActiveName || attachedResources.length > 0 || memorizedOnlyDocs.length > 0
+                  );
 
-                {resolvedActiveName && (() => {
-                  const desc = getFileDescriptor(resolvedActiveItem || { name: resolvedActiveName });
                   return (
-                    <div
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[160px] sm:max-w-[210px] shrink-0 border bg-orange-500/10 border-orange-500/40"
-                      title={`${desc.labelCap} actif à l'écran`}
-                    >
-                      <div className="shrink-0 flex items-center justify-center">
-                        {isPreparingAttachment ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
-                        ) : (
-                          <FileIconBadge fileName={resolvedActiveName} size={16} />
-                        )}
-                      </div>
-                      <span className="text-[10px] sm:text-[11px] font-bold text-orange-300 truncate">
-                        {resolvedActiveName}
-                      </span>
-                      <span className="text-[8px] font-black uppercase px-1 py-0.2 rounded bg-orange-500/25 text-orange-400 shrink-0">
-                        {isPreparingAttachment ? "Traitement..." : `${desc.labelCap} Actif`}
-                      </span>
-                    </div>
+                    <>
+                      {!hasAnyContextChip && (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800/60 border border-zinc-700/60 rounded-lg text-zinc-400 text-[10px] sm:text-[11px] font-medium shrink-0 select-none" title="Aucun fichier d'étude n'est actuellement sélectionné">
+                          <FileText className="w-3 h-3 text-zinc-500 shrink-0" />
+                          <span>{tStudy("no_file_selected", "Aucun fichier sélectionné")}</span>
+                        </div>
+                      )}
+
+                      {resolvedActiveName && (() => {
+                        const desc = getFileDescriptor(resolvedActiveItem || { name: resolvedActiveName });
+                        const isDocProcessing =
+                          isPreparingAttachment ||
+                          activeDocState?.status === 'extracting' ||
+                          activeDocState?.status === 'indexing';
+                        const isDocReady = activeDocState?.status === 'ready';
+                        const isDocError = activeDocState?.status === 'error';
+                        return (
+                          <div
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[200px] sm:max-w-[250px] shrink-0 border ${
+                              isDocError
+                                ? 'bg-rose-500/10 border-rose-500/40'
+                                : 'bg-orange-500/10 border-orange-500/40'
+                            }`}
+                            title={
+                              isDocError
+                                ? (activeDocState?.errorMessage || "Erreur d'analyse du document")
+                                : isDocProcessing
+                                ? "Analyse et indexation du document en cours pour l'IA..."
+                                : isDocReady
+                                ? `${desc.labelCap} analysé et mémorisé (${activeDocState?.charCount || 0} car.)`
+                                : `${desc.labelCap} actif à l'écran`
+                            }
+                          >
+                            <div className="shrink-0 flex items-center justify-center">
+                              {isDocProcessing ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                              ) : (
+                                <FileIconBadge fileName={resolvedActiveName} size={16} />
+                              )}
+                            </div>
+                            <span className="text-[10px] sm:text-[11px] font-bold text-orange-300 truncate">
+                              {resolvedActiveName}
+                            </span>
+                            <span
+                              className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                isDocError
+                                  ? 'bg-rose-500/25 text-rose-300'
+                                  : isDocReady && !isDocProcessing
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-orange-500/25 text-orange-300'
+                              }`}
+                            >
+                              {isDocProcessing
+                                ? activeDocState?.status === 'indexing'
+                                  ? 'Indexation...'
+                                  : 'Analyse...'
+                                : isDocError
+                                ? 'Illisible'
+                                : isDocReady
+                                ? 'Prêt ✓'
+                                : `${desc.labelCap} Actif`}
+                            </span>
+                            {isDocError && resolvedActiveItem && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  ingestFileIntoSession({
+                                    conversationId: currentConversationId,
+                                    userId: currentUserId,
+                                    item: resolvedActiveItem,
+                                    isSelected: true,
+                                    force: true,
+                                  });
+                                }}
+                                className="ml-0.5 text-rose-300 hover:text-white p-0.5 rounded-full hover:bg-rose-700/50 transition-colors cursor-pointer"
+                                title="Réessayer l'analyse du fichier"
+                              >
+                                <RotateCw className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {attachedResources.map(res => {
+                        const desc = getFileDescriptor(res);
+                        const resId = resolveItemStableFileId(res);
+                        const resState = sessionDocs.find(
+                          (d) =>
+                            (resId && (d.fileId === resId || d.id === resId)) ||
+                            d.fileName.toLowerCase() === String(res.name || '').toLowerCase()
+                        );
+                        const isResProcessing =
+                          isPreparingAttachment ||
+                          resState?.status === 'extracting' ||
+                          resState?.status === 'indexing';
+                        const isResReady = resState?.status === 'ready';
+                        return (
+                          <div
+                            key={res.id || res.name}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[190px] sm:max-w-[235px] shrink-0 border bg-blue-500/10 border-blue-500/40"
+                            title={isResReady ? `${desc.labelCap} mémorisé dans la session` : `${desc.labelCap} joint`}
+                          >
+                            <div className="shrink-0 flex items-center justify-center">
+                              {isResProcessing ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                              ) : (
+                                <FileIconBadge fileName={res.name} size={16} />
+                              )}
+                            </div>
+                            <span className="text-[10px] sm:text-[11px] font-bold text-blue-300 truncate">
+                              {res.name}
+                            </span>
+                            <span
+                              className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                isResReady && !isResProcessing
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-blue-500/25 text-blue-300'
+                              }`}
+                            >
+                              {isResProcessing ? 'Analyse...' : isResReady ? 'Prêt ✓' : desc.labelCap}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleRemoveAttachment(res);
+                              }}
+                              className="ml-0.5 text-blue-400 hover:text-white p-0.5 rounded-full hover:bg-blue-700/50 transition-colors cursor-pointer"
+                              title={`Détacher ${desc.article} (reste mémorisé sauf suppression)`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      {memorizedOnlyDocs.map((memDoc) => {
+                        const isMemProcessing = memDoc.status === 'extracting' || memDoc.status === 'indexing';
+                        const isMemError = memDoc.status === 'error';
+                        return (
+                          <div
+                            key={memDoc.id || memDoc.fileId}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg max-w-[180px] sm:max-w-[220px] shrink-0 border ${
+                              isMemError
+                                ? 'bg-rose-950/30 border-rose-500/30 text-rose-300'
+                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                            }`}
+                            title={
+                              isMemError
+                                ? (memDoc.errorMessage || "Document non indexé")
+                                : `En mémoire dans cette conversation (${memDoc.charCount} car.) — l'IA peut toujours y répondre`
+                            }
+                          >
+                            {isMemProcessing ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
+                            ) : (
+                              <Brain className="w-3 h-3 text-emerald-400 shrink-0" />
+                            )}
+                            <span className="text-[10px] font-semibold truncate">
+                              {memDoc.fileName}
+                            </span>
+                            <span className="text-[8px] font-bold uppercase px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                              {isMemProcessing ? 'Index...' : isMemError ? 'Erreur' : 'Mémoire'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleRemoveSessionDoc(memDoc);
+                              }}
+                              className="ml-0.5 text-emerald-300/80 hover:text-white p-0.5 rounded-full hover:bg-emerald-700/40 transition-colors cursor-pointer"
+                              title="Oublier ce document de la mémoire de session"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </>
                   );
                 })()}
-
-                {attachedResources.map(res => {
-                  const desc = getFileDescriptor(res);
-                  return (
-                    <div
-                      key={res.id || res.name}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[160px] sm:max-w-[210px] shrink-0 border bg-blue-500/10 border-blue-500/40"
-                      title={`${desc.labelCap} joint`}
-                    >
-                      <div className="shrink-0 flex items-center justify-center">
-                        {isPreparingAttachment ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                        ) : (
-                          <FileIconBadge fileName={res.name} size={16} />
-                        )}
-                      </div>
-                      <span className="text-[10px] sm:text-[11px] font-bold text-blue-300 truncate">
-                        {res.name}
-                      </span>
-                      <span className="text-[8px] font-black uppercase px-1 py-0.2 rounded bg-blue-500/25 text-blue-400 shrink-0">
-                        {isPreparingAttachment ? "Traitement..." : desc.labelCap}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          handleRemoveAttachment(res);
-                        }}
-                        className="ml-1 text-blue-400 hover:text-white p-0.5 rounded-full hover:bg-blue-700/50 transition-colors cursor-pointer"
-                        title={`Retirer ${desc.article}`}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  );
-                })}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0 self-end">

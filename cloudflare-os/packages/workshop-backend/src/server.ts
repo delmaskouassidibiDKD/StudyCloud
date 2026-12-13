@@ -75,6 +75,16 @@ import {
   orchestrateMultiAgentTeam,
   sanitizePedagogicalOutput,
 } from "./ai-team/orchestrator";
+import { callWhisperExpert } from "./ai-team/experts";
+import {
+  deleteAllSessionDocumentsForConversation,
+  ingestSessionDocument,
+  isPlaceholderDocumentText,
+  listSessionDocuments,
+  loadSessionDocumentsContext,
+  removeSessionDocument,
+  updateSessionDocumentSelection,
+} from "./sessionDocuments";
 import {
   AGENT_DELMAS_PUBLIC_NAME,
   OPTION_B_MODELS,
@@ -1735,6 +1745,174 @@ export default {
       });
     }
 
+    // 1d. Mémoire de session documentaire (NotebookLM-style, D1 + R2)
+    if (url.pathname === "/api/ai/session-documents/ingest" && req.method === "POST") {
+      try {
+        const body: any = await req.json();
+        const db = getD1Database();
+        const bucket = getR2Bucket();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
+        const conversationId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
+        const fileId = String(body.fileId || body.id || body.fileName || "").trim();
+        const fileName = String(body.fileName || body.name || "Document d'étude").trim();
+        if (!conversationId || !fileId) {
+          return new Response(
+            JSON.stringify({ success: false, error: "conversationId et fileId sont requis." }),
+            { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+        const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
+        const cfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
+        const result = await ingestSessionDocument({
+          db,
+          bucket,
+          cfAccountId: accountId,
+          cfToken,
+          userId,
+          conversationId,
+          fileId,
+          fileName,
+          mimeType: String(body.mimeType || "").trim(),
+          r2Key: String(body.r2Key || body.r2_key || "").trim(),
+          extractedText: String(body.extractedText || body.text || body.attachedFileContent || ""),
+          imageBase64: String(body.imageBase64 || ""),
+          documentImages: Array.isArray(body.documentImages) ? body.documentImages : [],
+          audioBase64: String(body.audioBase64 || ""),
+          audioMimeType: String(body.audioMimeType || ""),
+          pageCount: Number(body.pageCount || 0),
+          isSelected: body.isSelected !== false,
+        });
+        const allDocs = await listSessionDocuments(db, conversationId, userId);
+        return new Response(
+          JSON.stringify({
+            success: result.success,
+            status: result.status,
+            reusedFromCache: result.reusedFromCache,
+            document: result.document,
+            documents: allDocs,
+            error: result.error,
+          }),
+          {
+            status: result.success ? 200 : 422,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          }
+        );
+      } catch (err: any) {
+        logger.error("Erreur POST /api/ai/session-documents/ingest", {
+          event: "session_doc_ingest_error",
+          error: err,
+        });
+        return new Response(
+          JSON.stringify({ success: false, error: err?.message || "Erreur d'indexation du document." }),
+          { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
+    }
+
+    if (url.pathname === "/api/ai/session-documents" && req.method === "GET") {
+      try {
+        const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const conversationId = String(
+          url.searchParams.get("conversationId") || url.searchParams.get("sessionId") || ""
+        ).trim();
+        if (!conversationId) {
+          return new Response(JSON.stringify({ success: true, data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const docs = await listSessionDocuments(db, conversationId, authRes.userId);
+        return new Response(JSON.stringify({ success: true, data: docs }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ success: false, error: err?.message || String(err), data: [] }),
+          { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
+    }
+
+    if (url.pathname === "/api/ai/session-documents" && req.method === "DELETE") {
+      try {
+        const db = getD1Database();
+        const bucket = getR2Bucket();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const conversationId = String(url.searchParams.get("conversationId") || "").trim();
+        const docId = String(url.searchParams.get("docId") || url.searchParams.get("fileId") || url.searchParams.get("id") || "").trim();
+        if (!conversationId || !docId) {
+          return new Response(
+            JSON.stringify({ success: false, error: "conversationId et docId sont requis." }),
+            { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+        const delRes = await removeSessionDocument(db, bucket, conversationId, docId, authRes.userId);
+        const remaining = await listSessionDocuments(db, conversationId, authRes.userId);
+        return new Response(
+          JSON.stringify({ success: true, deleted: delRes.deleted, data: remaining }),
+          { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ success: false, error: err?.message || String(err) }),
+          { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
+    }
+
+    if (url.pathname === "/api/ai/session-documents/selection" && req.method === "POST") {
+      try {
+        const body: any = await req.json();
+        const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const conversationId = String(body.conversationId || body.conversation_id || "").trim();
+        const selectedFileIds = Array.isArray(body.selectedFileIds) ? body.selectedFileIds : [];
+        if (!conversationId) {
+          return new Response(
+            JSON.stringify({ success: false, error: "conversationId est requis." }),
+            { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+        const docs = await updateSessionDocumentSelection(db, conversationId, authRes.userId, selectedFileIds);
+        return new Response(JSON.stringify({ success: true, data: docs }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ success: false, error: err?.message || String(err) }),
+          { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+        );
+      }
+    }
+
     // 2. Lecture en direct du solde Crédits IA StudyCloud + stockage DKD Studio pour les Paramètres
     if (url.pathname === "/api/dkd-studio/credits" && req.method === "GET") {
       try {
@@ -1853,9 +2031,12 @@ export default {
         let targetModel = String(body.model || body.requested_model || "agent-delmas").trim();
         const history = Array.isArray(body.history) ? body.history : (Array.isArray(body.messages) ? body.messages : []);
         const rawDocContent = String(body.attachedFileContent || body.file_content || body.documentContent || body.docContent || "").trim();
-        const isPlaceholderDocContent = /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel)\b[^\]]*\]$/i.test(rawDocContent);
-        const docContent = isPlaceholderDocContent ? "" : rawDocContent;
-        const docName = String(body.attachedFileName || body.file_name || body.fileName || body.docName || "").trim();
+        const isPlaceholderDocContent = isPlaceholderDocumentText(rawDocContent);
+        let docContent = isPlaceholderDocContent ? "" : rawDocContent;
+        let docName = String(body.attachedFileName || body.file_name || body.fileName || body.docName || "").trim();
+        const primaryFileId = String(body.primaryFileId || body.attachedFileId || "").trim();
+        const primaryFileName = String(body.primaryFileName || docName || "").trim();
+        const preferPrimaryOnly = Boolean(body.preferPrimaryOnly || isAgentCreationTask);
         let imageBase64 = String(body.imageBase64 || "").trim();
         const mimeType = String(body.mimeType || "").trim();
         const audioBase64 = String(body.audioBase64 || "").trim();
@@ -1869,6 +2050,69 @@ export default {
         const documentImages = Array.isArray(body.documentImages) ? body.documentImages : [];
         const mediaType = String(body.mediaType || "").trim();
 
+        const assistantContextTop = String(body.assistantContext || "").trim();
+        const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
+        const isSellerCenterTop = assistantContextTop === "seller_center";
+
+        // Hydratation automatique de la mémoire de session (D1 + R2) :
+        // Même après rechargement (F5) ou désélection du fichier, l'IA retrouve tous les documents indexés de la conversation.
+        const sessionDbEarly = getD1Database();
+        const sessionBucketEarly = getR2Bucket();
+        let hydratedSessionDocs: Awaited<ReturnType<typeof loadSessionDocumentsContext>> | null = null;
+        if (sessionDbEarly && convId && userId && userId !== "default-user" && !isTeacherGradebookTop && !isSellerCenterTop) {
+          try {
+            hydratedSessionDocs = await loadSessionDocumentsContext({
+              db: sessionDbEarly,
+              bucket: sessionBucketEarly,
+              conversationId: convId,
+              userId,
+              primaryFileId: primaryFileId || undefined,
+              primaryFileName: primaryFileName || undefined,
+              preferPrimaryOnly,
+              maxTotalChars: 90_000,
+            });
+
+            if (hydratedSessionDocs.hasDocuments) {
+              if (!docContent || docContent.length < 40) {
+                // Rechargement F5 ou fichier désélectionné : restauration intégrale depuis la mémoire de session
+                docContent = hydratedSessionDocs.combinedText;
+                if (!docName) docName = hydratedSessionDocs.primaryDocName;
+              } else if (!preferPrimaryOnly && hydratedSessionDocs.docsMeta.length > 1) {
+                // Mode chat multi-documents : compléter avec les autres documents en mémoire s'ils ne sont pas déjà présents
+                const extraDocs = hydratedSessionDocs.docsMeta.filter(
+                  (d) =>
+                    d.fileId !== primaryFileId &&
+                    d.fileName.trim().toLowerCase() !== docName.trim().toLowerCase() &&
+                    !docContent.includes(d.fileName)
+                );
+                if (extraDocs.length > 0 && hydratedSessionDocs.combinedText.length > docContent.length) {
+                  docContent = hydratedSessionDocs.combinedText;
+                }
+              }
+            } else if (docContent.length >= 40 && docName) {
+              // Persistance opportuniste en arrière-plan si le client envoie un document pas encore ingéré
+              ctx.waitUntil(
+                ingestSessionDocument({
+                  db: sessionDbEarly,
+                  bucket: sessionBucketEarly,
+                  userId,
+                  conversationId: convId,
+                  fileId: primaryFileId || docName,
+                  fileName: docName,
+                  mimeType,
+                  extractedText: docContent,
+                  isSelected: true,
+                }).catch(() => {})
+              );
+            }
+          } catch (hydrateErr) {
+            logger.warn("Session documents hydration warning", {
+              event: "session_docs_hydrate_warn",
+              error: hydrateErr,
+            });
+          }
+        }
+
         const hasMedia = Boolean(
           (imageBase64 && imageBase64.length > 50) ||
           (videoBase64 && videoBase64.length > 50) ||
@@ -1878,9 +2122,6 @@ export default {
           videoFrames.length > 0
         );
 
-        const assistantContextTop = String(body.assistantContext || "").trim();
-        const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
-        const isSellerCenterTop = assistantContextTop === "seller_center";
         const delmasModeRequested = String(body.delmasMode || body.assistantMode || "").trim().toLowerCase();
         const isExplicitOpenRouterModel =
           targetModel.includes("/") &&
@@ -2334,8 +2575,18 @@ ${combinedSellerFileContent}
 ══════════════════════════════════════════════════════════════════════════════`;
             }
           } else if (hasActiveFile && !isTeacherGradebook && !isAgentCreationTask) {
+            // Si le client n'avait aucun fichier coché mais que la mémoire de session D1/R2 a hydraté les documents,
+            // on retire tout ancien bloc client "[AUCUN FICHIER...]" contradictoire.
+            systemPrompt = systemPrompt.replace(
+              /\n*═{10,}\n\[AUCUN FICHIER NI IMAGE JOINT[\s\S]*?═{10,}/g,
+              ""
+            );
+            const sessionDocNamesBanner =
+              hydratedSessionDocs && hydratedSessionDocs.allDocNames.length > 1
+                ? `\nDocuments mémorisés dans cette session (${hydratedSessionDocs.allDocNames.length}) : ${hydratedSessionDocs.allDocNames.map((n) => `« ${n} »`).join(", ")}.`
+                : "";
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
-[FICHIER D'ÉTUDE ACTIF : ${mediaDesc.label.toUpperCase()} « ${docName || "Fichier joint"} »]
+[FICHIER D'ÉTUDE ACTIF : ${mediaDesc.label.toUpperCase()} « ${docName || "Fichier joint"} »]${sessionDocNamesBanner}
 Type exact de ce fichier : ${mediaDesc.label} (${mediaDesc.article}).
 ${extractedVisionReport ? `Contenu visuel détaillé observé (images / pages scannées / schémas du fichier) :\n${extractedVisionReport.slice(0, 45000)}\n` : ''}
 ${docContent ? `Extrait de contenu textuel :\n${docContent.slice(0, 65000)}\n` : ''}
@@ -2376,11 +2627,11 @@ ${combinedTeacherFileContent}
           } else if (!isTeacherGradebook && !isSellerCenter && !isAgentCreationTask) {
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
 [AUCUN FICHIER NI IMAGE JOINT DANS CETTE DEMANDE] :
-- L'étudiant N'A JOINT AUCUN FICHIER (aucune image, aucune photo, aucun document PDF, aucune vidéo, aucun audio).
+- L'étudiant n'a actuellement aucun document sélectionné ni mémorisé dans cette session de conversation.
 - RÈGLE ABSOLUE EN CAS D'ABSENCE DE FICHIER :
   1. Si l'étudiant fait référence à un fichier, une image ou un exercice prétendument joint (ex: "Tu as vu mon image ?", "Résous l'exercice sur l'image", "Qu'est-ce que tu penses de mon document ?"), réponds-lui poliment et clairement :
-     "Vous n'avez actuellement joint aucun fichier ni aucune image à votre message. Pour que je puisse l'analyser et vous aider, veuillez cliquer sur le trombone 📎 ou glisser votre image/document dans la zone de texte !"
-  2. INTERDICTION FORMELLE DE SIMULER OU D'INVENTER : Ne fais AUCUNE supposition de fichier imaginaire. N'évoque JAMAIS de formules de filtres analogiques, de circuits avec AOP ($Q_0$, $R_1, R_2$, Millman, Bode) ou d'autres documents sortis de nulle part !
+     "Aucun document n'est encore indexé dans cette conversation. Sélectionnez ou importez votre fichier depuis le panneau Fichiers à gauche pour que je puisse l'analyser !"
+  2. INTERDICTION FORMELLE DE SIMULER OU D'INVENTER : Ne fais AUCUNE supposition de fichier imaginaire. N'évoque JAMAIS de formules ou d'exercices sortis de nulle part !
   3. Si la question de l'élève est générale, théorique ou conversationnelle, réponds-y directement avec clarté et bienveillance.
 ══════════════════════════════════════════════════════════════════════════════`;
           }
@@ -4238,6 +4489,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             db.prepare("DELETE FROM messages WHERE conversation_id = ?").bind(id).run().catch(() => { }),
             db.prepare("DELETE FROM ai_creations WHERE conversation_id = ?").bind(id).run().catch(() => { }),
             db.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").bind(id, userId).run().catch(() => { }),
+            deleteAllSessionDocumentsForConversation(db, getR2Bucket(), id, userId).catch(() => { }),
           ]);
           if (freedBytes > 0) await bumpUserD1StorageDelta(db, userId, -freedBytes);
         }

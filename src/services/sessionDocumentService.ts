@@ -1,0 +1,500 @@
+/**
+ * ============================================================================
+ * STUDYCLOUD - SERVICE CLIENT DE MÉMOIRE DE SESSION DOCUMENTAIRE (NOTEBOOKLM)
+ * ============================================================================
+ * - Indexe automatiquement tout fichier sélectionné ou importé dans la session
+ *   de conversation active (extraction locale + envoi au backend D1/R2).
+ * - Diffuse l'état temps réel (`extracting` -> `indexing` -> `ready` | `error`)
+ *   à AssistantChat et RightMenu.
+ * - Restaure la mémoire de session au rechargement (F5) ou changement de
+ *   conversation afin que l'IA n'oublie jamais les fichiers déjà étudiés.
+ * ============================================================================
+ */
+
+import { StudyCloudAPI } from './api';
+import {
+  extractDocumentDetails,
+  isPlaceholderExtractedText,
+  resolveImageBase64,
+} from './documentTextExtractor';
+
+export type ClientSessionDocStatus = 'extracting' | 'indexing' | 'ready' | 'error';
+
+export interface ClientSessionDocument {
+  id: string;
+  conversationId: string;
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  status: ClientSessionDocStatus;
+  charCount: number;
+  pageCount: number;
+  keywords: string[];
+  isSelected: boolean;
+  errorMessage?: string;
+  updatedAt: string;
+}
+
+export interface SessionDocumentsSnapshot {
+  conversationId: string;
+  documents: ClientSessionDocument[];
+  readyDocuments: ClientSessionDocument[];
+  processingDocuments: ClientSessionDocument[];
+  isAnyProcessing: boolean;
+}
+
+type Listener = (snapshot: SessionDocumentsSnapshot) => void;
+
+const storeByConv = new Map<string, ClientSessionDocument[]>();
+const listeners = new Set<Listener>();
+const inFlightIngest = new Map<string, Promise<ClientSessionDocument | null>>();
+let activeConvId = '';
+
+function normalizeServerDoc(raw: any, fallbackConvId: string): ClientSessionDocument {
+  const statusRaw = String(raw?.status || 'ready');
+  const status: ClientSessionDocStatus =
+    statusRaw === 'indexing' || statusRaw === 'extracting' || statusRaw === 'error'
+      ? statusRaw
+      : 'ready';
+  return {
+    id: String(raw?.id || raw?.fileId || raw?.file_id || ''),
+    conversationId: String(raw?.conversationId || raw?.conversation_id || fallbackConvId),
+    fileId: String(raw?.fileId || raw?.file_id || raw?.id || ''),
+    fileName: String(raw?.fileName || raw?.file_name || 'Document'),
+    mimeType: String(raw?.mimeType || raw?.mime_type || ''),
+    status,
+    charCount: Number(raw?.charCount ?? raw?.char_count ?? 0),
+    pageCount: Number(raw?.pageCount ?? raw?.page_count ?? 0),
+    keywords: Array.isArray(raw?.keywords) ? raw.keywords.map((k: any) => String(k)) : [],
+    isSelected: raw?.isSelected !== undefined ? Boolean(raw.isSelected) : Number(raw?.is_currently_selected ?? 1) === 1,
+    errorMessage: String(raw?.errorMessage || raw?.error_message || ''),
+    updatedAt: String(raw?.updatedAt || raw?.updated_at || new Date().toISOString()),
+  };
+}
+
+function buildSnapshot(conversationId: string): SessionDocumentsSnapshot {
+  const docs = storeByConv.get(conversationId) || [];
+  const readyDocuments = docs.filter((d) => d.status === 'ready');
+  const processingDocuments = docs.filter((d) => d.status === 'extracting' || d.status === 'indexing');
+  return {
+    conversationId,
+    documents: docs,
+    readyDocuments,
+    processingDocuments,
+    isAnyProcessing: processingDocuments.length > 0,
+  };
+}
+
+function notify(conversationId: string): void {
+  const snap = buildSnapshot(conversationId);
+  listeners.forEach((fn) => {
+    try {
+      fn(snap);
+    } catch {}
+  });
+}
+
+function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument): void {
+  const current = storeByConv.get(conversationId) || [];
+  const idx = current.findIndex(
+    (d) =>
+      (doc.fileId && d.fileId === doc.fileId) ||
+      (doc.id && d.id === doc.id) ||
+      d.fileName.toLowerCase() === doc.fileName.toLowerCase()
+  );
+  let next: ClientSessionDocument[];
+  if (idx >= 0) {
+    next = [...current];
+    next[idx] = { ...next[idx], ...doc };
+  } else {
+    next = [doc, ...current];
+  }
+  storeByConv.set(conversationId, next);
+  notify(conversationId);
+}
+
+export function setActiveSessionConversationId(conversationId: string): void {
+  const clean = String(conversationId || '').trim();
+  if (clean && clean !== activeConvId) {
+    activeConvId = clean;
+    notify(clean);
+  }
+}
+
+export function getActiveSessionConversationId(): string {
+  return activeConvId;
+}
+
+export function getSessionDocumentsSnapshot(conversationId?: string): SessionDocumentsSnapshot {
+  const cid = String(conversationId || activeConvId || '').trim();
+  return buildSnapshot(cid);
+}
+
+export function subscribeSessionDocuments(listener: Listener): () => void {
+  listeners.add(listener);
+  if (activeConvId) {
+    try {
+      listener(buildSnapshot(activeConvId));
+    } catch {}
+  }
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function resolveItemStableFileId(item: any): string {
+  if (!item) return '';
+  return String(
+    item.id ||
+      item.fileId ||
+      item.serverFileId ||
+      item.r2Key ||
+      item.r2_key ||
+      item.name ||
+      item.title ||
+      item.fileName ||
+      ''
+  ).trim();
+}
+
+export function isDocumentReadyInSession(conversationId: string, itemOrFileId: any): boolean {
+  if (!conversationId || !itemOrFileId) return false;
+  const docs = storeByConv.get(conversationId) || [];
+  const targetId = typeof itemOrFileId === 'string' ? itemOrFileId : resolveItemStableFileId(itemOrFileId);
+  const targetName =
+    typeof itemOrFileId === 'string'
+      ? itemOrFileId.toLowerCase()
+      : String(itemOrFileId?.name || itemOrFileId?.title || itemOrFileId?.fileName || '').trim().toLowerCase();
+
+  return docs.some(
+    (d) =>
+      d.status === 'ready' &&
+      ((targetId && (d.fileId === targetId || d.id === targetId)) ||
+        (targetName && d.fileName.trim().toLowerCase() === targetName))
+  );
+}
+
+export function getDocumentStatusInSession(
+  conversationId: string,
+  itemOrFileId: any
+): ClientSessionDocument | null {
+  if (!conversationId || !itemOrFileId) return null;
+  const docs = storeByConv.get(conversationId) || [];
+  const targetId = typeof itemOrFileId === 'string' ? itemOrFileId : resolveItemStableFileId(itemOrFileId);
+  const targetName =
+    typeof itemOrFileId === 'string'
+      ? itemOrFileId.toLowerCase()
+      : String(itemOrFileId?.name || itemOrFileId?.title || itemOrFileId?.fileName || '').trim().toLowerCase();
+
+  return (
+    docs.find(
+      (d) =>
+        (targetId && (d.fileId === targetId || d.id === targetId)) ||
+        (targetName && d.fileName.trim().toLowerCase() === targetName)
+    ) || null
+  );
+}
+
+export async function syncSessionDocumentsFromServer(
+  conversationId: string,
+  userId: string
+): Promise<ClientSessionDocument[]> {
+  const cleanConv = String(conversationId || '').trim();
+  const cleanUser = String(userId || '').trim();
+  if (!cleanConv) return [];
+  activeConvId = cleanConv;
+  if (!cleanUser || cleanUser === 'default-user') {
+    notify(cleanConv);
+    return storeByConv.get(cleanConv) || [];
+  }
+
+  try {
+    const res = await StudyCloudAPI.listSessionDocuments(cleanConv, cleanUser);
+    if (res && res.success && Array.isArray(res.data)) {
+      const serverDocs = res.data.map((row) => normalizeServerDoc(row, cleanConv));
+      const localCurrent = storeByConv.get(cleanConv) || [];
+      // Préserver les éléments actuellement en cours d'extraction/indexation locale
+      const inProgressLocals = localCurrent.filter(
+        (d) =>
+          (d.status === 'extracting' || d.status === 'indexing') &&
+          !serverDocs.some((s) => s.fileId === d.fileId && s.status === 'ready')
+      );
+      const merged = [...inProgressLocals, ...serverDocs];
+      storeByConv.set(cleanConv, merged);
+      notify(cleanConv);
+      return merged;
+    }
+  } catch (err) {
+    console.warn('[SessionDocService] Erreur syncSessionDocumentsFromServer:', err);
+  }
+  return storeByConv.get(cleanConv) || [];
+}
+
+export async function ingestFileIntoSession(params: {
+  conversationId: string;
+  userId: string;
+  item: any;
+  isSelected?: boolean;
+  force?: boolean;
+}): Promise<ClientSessionDocument | null> {
+  const { conversationId, userId, item, isSelected = true, force = false } = params;
+  const cleanConv = String(conversationId || '').trim();
+  const cleanUser = String(userId || '').trim();
+  if (!cleanConv || !item) return null;
+
+  activeConvId = cleanConv;
+  const fileId = resolveItemStableFileId(item);
+  const fileName = String(item.name || item.title || item.fileName || 'Document').trim();
+  if (!fileId || !fileName) return null;
+
+  // Ne pas ingérer un fichier encore en train de s'uploader (on attend studycloud_file_uploaded)
+  if (item.isUploading) return null;
+
+  const existing = getDocumentStatusInSession(cleanConv, item);
+  if (!force && existing && existing.status === 'ready') {
+    if (existing.isSelected !== isSelected) {
+      upsertLocalDoc(cleanConv, { ...existing, isSelected });
+    }
+    return existing;
+  }
+
+  const flightKey = `${cleanConv}::${fileId}`;
+  const pending = inFlightIngest.get(flightKey);
+  if (pending) return pending;
+
+  const task = (async (): Promise<ClientSessionDocument | null> => {
+    const mimeType = String(item.type || item.mimeType || '').trim();
+    const r2Key = String(item.r2Key || item.r2_key || '').trim();
+
+    upsertLocalDoc(cleanConv, {
+      id: existing?.id || fileId,
+      conversationId: cleanConv,
+      fileId,
+      fileName,
+      mimeType,
+      status: 'extracting',
+      charCount: existing?.charCount || 0,
+      pageCount: existing?.pageCount || 0,
+      keywords: existing?.keywords || [],
+      isSelected,
+      errorMessage: '',
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      const details = await extractDocumentDetails(item);
+      let imageBase64 = details.imageBase64 || item.imageBase64 || '';
+      if (details.fileType === 'image' && !imageBase64) {
+        imageBase64 = await resolveImageBase64(item);
+      }
+
+      const rawText = isPlaceholderExtractedText(details.textContent)
+        ? ''
+        : String(details.textContent || '').trim();
+      const documentImages = Array.isArray(details.documentImages)
+        ? details.documentImages.slice(0, 6)
+        : [];
+      const audioBase64 = details.audioBase64 || item.audioBase64 || '';
+
+      const hasExtractableSignal = Boolean(
+        rawText.length >= 20 ||
+          (imageBase64 && imageBase64.length > 50) ||
+          documentImages.length > 0 ||
+          (audioBase64 && audioBase64.length > 50)
+      );
+
+      if (!hasExtractableSignal) {
+        const errDoc: ClientSessionDocument = {
+          id: existing?.id || fileId,
+          conversationId: cleanConv,
+          fileId,
+          fileName,
+          mimeType,
+          status: 'error',
+          charCount: 0,
+          pageCount: details.totalPages || 0,
+          keywords: [],
+          isSelected,
+          errorMessage:
+            "Impossible de lire le contenu de ce fichier. Vérifiez qu'il est bien synchronisé et non protégé.",
+          updatedAt: new Date().toISOString(),
+        };
+        upsertLocalDoc(cleanConv, errDoc);
+        return errDoc;
+      }
+
+      // Si utilisateur non authentifié ou mode hors-ligne, mémorisation locale prête
+      if (!cleanUser || cleanUser === 'default-user' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const localReady: ClientSessionDocument = {
+          id: existing?.id || fileId,
+          conversationId: cleanConv,
+          fileId,
+          fileName,
+          mimeType,
+          status: 'ready',
+          charCount: rawText.length,
+          pageCount: details.totalPages || 0,
+          keywords: [],
+          isSelected,
+          errorMessage: '',
+          updatedAt: new Date().toISOString(),
+        };
+        upsertLocalDoc(cleanConv, localReady);
+        return localReady;
+      }
+
+      upsertLocalDoc(cleanConv, {
+        id: existing?.id || fileId,
+        conversationId: cleanConv,
+        fileId,
+        fileName,
+        mimeType,
+        status: 'indexing',
+        charCount: rawText.length,
+        pageCount: details.totalPages || 0,
+        keywords: existing?.keywords || [],
+        isSelected,
+        errorMessage: '',
+        updatedAt: new Date().toISOString(),
+      });
+
+      const res = await StudyCloudAPI.ingestSessionDocument({
+        userId: cleanUser,
+        conversationId: cleanConv,
+        fileId,
+        fileName,
+        mimeType,
+        r2Key,
+        extractedText: rawText.slice(0, 450_000),
+        imageBase64: rawText.length < 180 ? imageBase64 : undefined,
+        documentImages: documentImages.length > 0 ? documentImages : undefined,
+        audioBase64: rawText.length < 40 ? audioBase64 : undefined,
+        pageCount: details.totalPages || 0,
+        isSelected,
+      });
+
+      if (res && Array.isArray(res.documents)) {
+        const normalized = res.documents.map((d) => normalizeServerDoc(d, cleanConv));
+        storeByConv.set(cleanConv, normalized);
+        notify(cleanConv);
+        return normalized.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
+      }
+
+      if (res && res.document) {
+        const normDoc = normalizeServerDoc(res.document, cleanConv);
+        upsertLocalDoc(cleanConv, normDoc);
+        return normDoc;
+      }
+
+      const fallbackError: ClientSessionDocument = {
+        id: existing?.id || fileId,
+        conversationId: cleanConv,
+        fileId,
+        fileName,
+        mimeType,
+        status: 'error',
+        charCount: 0,
+        pageCount: details.totalPages || 0,
+        keywords: [],
+        isSelected,
+        errorMessage: res?.error || "Échec de l'indexation du document.",
+        updatedAt: new Date().toISOString(),
+      };
+      upsertLocalDoc(cleanConv, fallbackError);
+      return fallbackError;
+    } catch (err: any) {
+      const errDoc: ClientSessionDocument = {
+        id: existing?.id || fileId,
+        conversationId: cleanConv,
+        fileId,
+        fileName,
+        mimeType,
+        status: 'error',
+        charCount: 0,
+        pageCount: 0,
+        keywords: [],
+        isSelected,
+        errorMessage: err?.message || "Erreur lors de l'analyse du fichier.",
+        updatedAt: new Date().toISOString(),
+      };
+      upsertLocalDoc(cleanConv, errDoc);
+      return errDoc;
+    } finally {
+      inFlightIngest.delete(flightKey);
+    }
+  })();
+
+  inFlightIngest.set(flightKey, task);
+  return task;
+}
+
+export async function syncSelectionToServer(
+  conversationId: string,
+  userId: string,
+  selectedFileIds: string[]
+): Promise<void> {
+  const cleanConv = String(conversationId || '').trim();
+  const cleanUser = String(userId || '').trim();
+  if (!cleanConv) return;
+
+  const selectedSet = new Set(selectedFileIds.map((s) => String(s || '').trim()).filter(Boolean));
+  const current = storeByConv.get(cleanConv) || [];
+  if (current.length > 0) {
+    const updated = current.map((d) => ({
+      ...d,
+      isSelected: selectedSet.has(d.fileId) || selectedSet.has(d.id),
+    }));
+    storeByConv.set(cleanConv, updated);
+    notify(cleanConv);
+  }
+
+  if (!cleanUser || cleanUser === 'default-user') return;
+  try {
+    const res = await StudyCloudAPI.updateSessionDocumentSelection({
+      userId: cleanUser,
+      conversationId: cleanConv,
+      selectedFileIds: Array.from(selectedSet),
+    });
+    if (res && res.success && Array.isArray(res.data)) {
+      const localCurrent = storeByConv.get(cleanConv) || [];
+      const inProgress = localCurrent.filter((d) => d.status === 'extracting' || d.status === 'indexing');
+      const serverDocs = res.data.map((r) => normalizeServerDoc(r, cleanConv));
+      const merged = [
+        ...inProgress.filter((d) => !serverDocs.some((s) => s.fileId === d.fileId)),
+        ...serverDocs,
+      ];
+      storeByConv.set(cleanConv, merged);
+      notify(cleanConv);
+    }
+  } catch {}
+}
+
+export async function removeSessionDocumentFromMemory(
+  conversationId: string,
+  docIdOrFileId: string,
+  userId: string
+): Promise<boolean> {
+  const cleanConv = String(conversationId || '').trim();
+  const cleanDoc = String(docIdOrFileId || '').trim();
+  if (!cleanConv || !cleanDoc) return false;
+
+  const current = storeByConv.get(cleanConv) || [];
+  const filtered = current.filter((d) => d.id !== cleanDoc && d.fileId !== cleanDoc);
+  storeByConv.set(cleanConv, filtered);
+  notify(cleanConv);
+
+  if (!userId || userId === 'default-user') return true;
+  try {
+    const res = await StudyCloudAPI.deleteSessionDocument(cleanConv, cleanDoc, userId);
+    if (res && Array.isArray(res.data)) {
+      storeByConv.set(
+        cleanConv,
+        res.data.map((r) => normalizeServerDoc(r, cleanConv))
+      );
+      notify(cleanConv);
+    }
+    return Boolean(res?.success);
+  } catch {
+    return false;
+  }
+}

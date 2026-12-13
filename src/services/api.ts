@@ -310,6 +310,10 @@ export async function sendChatMessageToAi(params: {
   attachedFileName?: string;
   attachedFileContent?: string;
   attachedFileR2Key?: string;
+  primaryFileId?: string;
+  primaryFileName?: string;
+  preferPrimaryOnly?: boolean;
+  sessionDocumentIds?: string[];
   file_content?: string;
   fileContent?: string;
   documentContent?: string;
@@ -436,6 +440,10 @@ export async function sendChatMessageToAi(params: {
     documentMimeType: params.documentMimeType || (params.pdfBase64 ? 'application/pdf' : undefined),
     documentImages: params.documentImages || undefined,
     mediaType: params.mediaType || undefined,
+    primaryFileId: params.primaryFileId || params.attachedFileId || undefined,
+    primaryFileName: params.primaryFileName || params.attachedFileName || undefined,
+    preferPrimaryOnly: params.preferPrimaryOnly !== undefined ? Boolean(params.preferPrimaryOnly) : undefined,
+    sessionDocumentIds: Array.isArray(params.sessionDocumentIds) ? params.sessionDocumentIds : undefined,
   };
 
   // Appel serveur Gemini (@google/genai côté serveur) si le moteur Gemini est explicitement demandé
@@ -3221,6 +3229,70 @@ export const StudyCloudAPI = {
 
   async saveAiCreationRecord(data: { id?: string; conversationId: string; messageId?: string; type: string; title?: string; content: any }) {
     return aiRequest<{ success: boolean }>('/api/ai/creations', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  // --------------------------------------------------------------------------
+  // Mémoire de Session Documentaire (NotebookLM-style, D1 + R2)
+  // --------------------------------------------------------------------------
+  async ingestSessionDocument(data: {
+    userId: string;
+    conversationId: string;
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+    r2Key?: string;
+    extractedText?: string;
+    imageBase64?: string;
+    documentImages?: Array<{ base64: string; mimeType?: string; name?: string }>;
+    audioBase64?: string;
+    audioMimeType?: string;
+    pageCount?: number;
+    isSelected?: boolean;
+  }) {
+    return aiRequest<{
+      success: boolean;
+      status: 'indexing' | 'ready' | 'error';
+      reusedFromCache?: boolean;
+      document?: any;
+      documents?: any[];
+      error?: string;
+    }>('/api/ai/session-documents/ingest', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async listSessionDocuments(conversationId: string, userId: string) {
+    if (!conversationId || !userId || userId === 'default-user') {
+      return { success: true, data: [] as any[] };
+    }
+    return aiRequest<{ success: boolean; data: any[] }>(
+      `/api/ai/session-documents?conversationId=${encodeURIComponent(conversationId)}&userId=${encodeURIComponent(userId)}`
+    );
+  },
+
+  async deleteSessionDocument(conversationId: string, docId: string, userId: string) {
+    if (!conversationId || !docId || !userId || userId === 'default-user') {
+      return { success: false, deleted: false, data: [] as any[] };
+    }
+    return aiRequest<{ success: boolean; deleted?: boolean; data?: any[] }>(
+      `/api/ai/session-documents?conversationId=${encodeURIComponent(conversationId)}&docId=${encodeURIComponent(docId)}&userId=${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async updateSessionDocumentSelection(data: {
+    userId: string;
+    conversationId: string;
+    selectedFileIds: string[];
+  }) {
+    if (!data.conversationId || !data.userId || data.userId === 'default-user') {
+      return { success: true, data: [] as any[] };
+    }
+    return aiRequest<{ success: boolean; data: any[] }>('/api/ai/session-documents/selection', {
       method: 'POST',
       body: JSON.stringify(data),
     });

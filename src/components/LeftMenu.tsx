@@ -67,6 +67,25 @@ export function LeftMenu({
   const [incompatibleAlertInfo, setIncompatibleAlertInfo] = useState<IncompatibleAlertInfo | null>(null);
   const { getLockInfo } = useUploadLocks();
 
+  // Au démarrage d'un nouvel onglet / après F5, aucun upload réseau antérieur n'est actif :
+  // purger les drapeaux `isUploading: true` obsolètes stockés dans localStorage pour éviter les cartes verrouillées à vie.
+  useEffect(() => {
+    try {
+      const keysToScrub = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports'];
+      for (const key of keysToScrub) {
+        const raw = localStorage.getItem(key);
+        if (!raw || !raw.includes('"isUploading":true')) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const scrubbed = parsed.map((f: any) =>
+            f && f.isUploading ? { ...f, isUploading: false } : f
+          );
+          localStorage.setItem(key, JSON.stringify(scrubbed));
+        }
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     const handleCancelled = (e: any) => {
       const fid = e?.detail?.fileId;
@@ -80,14 +99,15 @@ export function LeftMenu({
       }
     };
     const handleUploaded = (e: any) => {
-      const { fileId, serverFileId, url, r2Key } = e?.detail || {};
+      const { fileId, serverFileId, url, uploadUrl, r2Key } = e?.detail || {};
       if (!fileId) return;
+      const resolvedUrl = uploadUrl || url;
       setMenuFiles(prev => prev.map(f => {
         if (f.id === fileId || (serverFileId && f.id === serverFileId)) {
           return {
             ...f,
             id: serverFileId || f.id,
-            url: url || f.url,
+            url: resolvedUrl || f.url,
             r2Key: r2Key || f.r2Key,
             isUploading: false,
             isSyncError: false,
@@ -95,6 +115,33 @@ export function LeftMenu({
         }
         return f;
       }));
+      setAttachedResources(prev => prev.map(res => {
+        if (res && (res.id === fileId || (serverFileId && res.id === serverFileId))) {
+          return {
+            ...res,
+            id: serverFileId || res.id,
+            url: resolvedUrl || res.url,
+            r2Key: r2Key || res.r2Key,
+            isUploading: false,
+            isSyncError: false,
+          };
+        }
+        return res;
+      }));
+      if (
+        activePreviewItem &&
+        (activePreviewItem.id === fileId || (serverFileId && activePreviewItem.id === serverFileId)) &&
+        setActivePreviewItem
+      ) {
+        setActivePreviewItem({
+          ...activePreviewItem,
+          id: serverFileId || activePreviewItem.id,
+          url: resolvedUrl || activePreviewItem.url,
+          r2Key: r2Key || activePreviewItem.r2Key,
+          isUploading: false,
+          isSyncError: false,
+        });
+      }
     };
     window.addEventListener('studycloud_upload_cancelled', handleCancelled);
     window.addEventListener('studycloud_file_uploaded', handleUploaded);
@@ -102,7 +149,7 @@ export function LeftMenu({
       window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       window.removeEventListener('studycloud_file_uploaded', handleUploaded);
     };
-  }, [activePreviewItem?.id, setActivePreviewItem]);
+  }, [activePreviewItem, setActivePreviewItem]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const importedScrollRef = React.useRef<HTMLDivElement>(null);

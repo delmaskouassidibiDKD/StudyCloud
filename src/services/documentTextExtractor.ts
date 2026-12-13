@@ -2,8 +2,9 @@ import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
-import { getFileBlob, getFileBlobUrl } from './localFileStorage';
-import { getWorkerApiUrl, getAiWorkerUrl } from './api';
+import { getFileBlob, getFileBlobUrl, resolveCleanDocumentBlob } from './localFileStorage';
+import { getWorkerApiUrl } from './api';
+import { getCurrentUserId } from './userSync';
 
 // Configuration sécurisée du worker pdfjs
 if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
@@ -27,11 +28,47 @@ export interface ExtractedDocumentDetails {
   documentBase64?: string;
   documentMimeType?: string;
   documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;
+  imageBase64?: string;
+  audioBase64?: string;
   fileName: string;
   fileType: 'pdf' | 'docx' | 'text' | 'image' | 'video' | 'audio' | 'excel' | 'pptx' | 'document';
   isVisualPdf?: boolean;
   visualPagesCount?: number;
   totalPages?: number;
+}
+
+/**
+ * Décode les entités XML courantes (utilisé pour l'extraction PowerPoint .pptx).
+ */
+export function decodeXmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      try { return String.fromCodePoint(parseInt(hex, 16)); } catch { return ''; }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try { return String.fromCodePoint(parseInt(dec, 10)); } catch { return ''; }
+    })
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+/**
+ * Extrait tout le texte d'une diapositive PowerPoint XML, y compris les balises
+ * `<a:t xml:space="preserve">...</a:t>` et les entités XML encodées.
+ */
+export function extractPptxSlideTextFromXml(rawXml: string): string[] {
+  if (!rawXml) return [];
+  const results: string[] = [];
+  const rx = /<a:t(?:\s+[^>]*)?>([\s\S]*?)<\/a:t>/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(rawXml)) !== null) {
+    const decoded = decodeXmlEntities(m[1]).trim();
+    if (decoded) results.push(decoded);
+  }
+  return results;
 }
 
 /**
@@ -42,9 +79,33 @@ export function isPlaceholderExtractedText(text?: string): boolean {
   if (!text) return true;
   const t = text.trim();
   if (!t) return true;
-  return /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel)\b[^\]]*\]$/i.test(
+  return /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel|Fichier)\b[^\]]*\]$/i.test(
     t
   );
+}
+
+const MAX_EXTRACTOR_CACHE_ENTRIES = 25;
+function setBoundedCache<V>(map: Map<string, V>, key: string, value: V, max = MAX_EXTRACTOR_CACHE_ENTRIES): void {
+  if (!key) return;
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
+  }
+}
+
+function buildScopedCacheKey(item: any, explicitKey?: string): string {
+  const base = explicitKey || item?.id || item?.name || item?.url || item?.fileUrl || item?.file_url || item?.r2_key || item?.r2Key || '';
+  if (!base) return '';
+  let uid = 'anon';
+  try {
+    uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || 'anon') : 'anon');
+  } catch {
+    uid = 'anon';
+  }
+  return `${uid}::${base}`;
 }
 
 const textCache = new Map<string, string>();
@@ -70,7 +131,7 @@ const pdfMetaCache = new Map<string, { isVisualPdf: boolean; visualPagesCount: n
  */
 export async function resolveImageBase64(item: any, cacheKey?: string): Promise<string> {
   if (!item) return '';
-  const key = cacheKey || item.id || item.name || item.url || item.file_url || item.r2_key || item.r2Key || '';
+  const key = buildScopedCacheKey(item, cacheKey);
 
   // 1. Déjà en mémoire ou cache
   if (item.imageBase64 && typeof item.imageBase64 === 'string' && item.imageBase64.length > 50) {
@@ -92,7 +153,7 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
 
   if (directDataUrl) {
     if (typeof item === 'object') item.imageBase64 = directDataUrl;
-    if (key) imageBase64Cache.set(key, directDataUrl);
+    if (key) setBoundedCache(imageBase64Cache, key, directDataUrl);
     return directDataUrl;
   }
 
@@ -134,97 +195,31 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
     } catch (e) {}
   }
 
-  // 6. Toutes les URLs distantes potentielles
+  // 6. Téléchargement authentifié, décompressé GZIP et vérifié (zéro page HTML/JSON, zéro capture DOM aléatoire)
   if (!arrayBuffer) {
-    const urlsToTry = [
+    const candidateUrl = [
       item.url,
       item.fileUrl,
       item.file_url,
       item.previewUrl,
-      item.thumbnailUrl,
       item.downloadUrl,
-      item.src
-    ].filter((u): u is string => typeof u === 'string' && Boolean(u.trim()) && !u.startsWith('data:') && !u.startsWith('blob:'));
+      item.src,
+    ].find((u): u is string => typeof u === 'string' && Boolean(u.trim()) && !u.startsWith('data:') && !u.startsWith('blob:'));
 
-    for (const u of urlsToTry) {
-      try {
-        const res = await fetch(u);
-        if (res.ok) {
-          arrayBuffer = await res.arrayBuffer();
-          if (arrayBuffer && arrayBuffer.byteLength > 100) break;
-        }
-      } catch (e) {}
-    }
-  }
-
-  // 7. Route R2 Cloudflare Worker
-  const r2Key = item.r2_key || item.r2Key;
-  if (!arrayBuffer && r2Key) {
-    const candidateR2Urls = [
-      `${getWorkerApiUrl().replace(/\/+$/, '')}/api/storage/file/${encodeURIComponent(r2Key)}`,
-      `${getAiWorkerUrl().replace(/\/+$/, '')}/api/storage/file/${encodeURIComponent(r2Key)}`,
-    ];
-    for (const r2Url of candidateR2Urls) {
-      try {
-        const res = await fetch(r2Url);
-        if (res.ok) {
-          arrayBuffer = await res.arrayBuffer();
-          if (arrayBuffer && arrayBuffer.byteLength > 100) break;
-        }
-      } catch (e) {}
-    }
-  }
-
-  // 8. Route Streaming Cloudflare Worker si fileId
-  if (!arrayBuffer && item.id) {
-    const candidateStreamUrls = [
-      `${getWorkerApiUrl().replace(/\/+$/, '')}/api/cloud/stream/${encodeURIComponent(item.id)}`,
-      `${getAiWorkerUrl().replace(/\/+$/, '')}/api/cloud/stream/${encodeURIComponent(item.id)}`,
-    ];
-    for (const sUrl of candidateStreamUrls) {
-      try {
-        const res = await fetch(sUrl);
-        if (res.ok) {
-          arrayBuffer = await res.arrayBuffer();
-          if (arrayBuffer && arrayBuffer.byteLength > 100) break;
-        }
-      } catch (e) {}
-    }
-  }
-
-  // 9. Secours DOM Canvas si l'image est actuellement affichée dans le DOM de la page
-  if (!arrayBuffer && typeof document !== 'undefined') {
+    const r2Key = item.r2_key || item.r2Key;
     try {
-      const imgEls = Array.from(document.querySelectorAll('img')) as HTMLImageElement[];
-      const matchedImg = imgEls.find(img => 
-        img.naturalWidth > 50 && 
-        !img.src.includes('avatar') && 
-        !img.src.includes('icon') &&
-        (
-          (item.id && img.src.includes(item.id)) ||
-          (item.name && (img.alt?.includes(item.name) || img.src.includes(encodeURIComponent(item.name)))) ||
-          img.className.includes('modern-image') ||
-          img.closest('.modern-image-viewer') !== null
-        )
-      ) || imgEls.find(img => img.naturalWidth > 150 && !img.src.includes('avatar') && !img.src.includes('icon'));
-
-      if (matchedImg) {
-        const canvas = document.createElement('canvas');
-        canvas.width = matchedImg.naturalWidth;
-        canvas.height = matchedImg.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(matchedImg, 0, 0);
-          const domDataUrl = canvas.toDataURL('image/jpeg', 0.95);
-          if (domDataUrl && domDataUrl.length > 100) {
-            if (typeof item === 'object') item.imageBase64 = domDataUrl;
-            if (key) imageBase64Cache.set(key, domDataUrl);
-            return domDataUrl;
-          }
-        }
+      const cleanBlob = await resolveCleanDocumentBlob({
+        fileId: item.id,
+        url: candidateUrl,
+        r2Key,
+        baseUrl: getWorkerApiUrl(),
+        mimeType: item.type || item.mimeType || 'image/jpeg',
+      });
+      if (cleanBlob && cleanBlob.size > 50) {
+        arrayBuffer = await cleanBlob.arrayBuffer();
       }
-    } catch (domErr) {
-      console.warn('[Extractor] Capture DOM image échouée:', domErr);
+    } catch (e) {
+      console.warn('[Extractor] Erreur téléchargement propre image:', e);
     }
   }
 
@@ -266,7 +261,7 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
         : 'image/jpeg';
       const dataUrl = `data:${mime};base64,${b64}`;
       if (typeof item === 'object') item.imageBase64 = dataUrl;
-      if (key) imageBase64Cache.set(key, dataUrl);
+      if (key) setBoundedCache(imageBase64Cache, key, dataUrl);
       return dataUrl;
     }
   }
@@ -282,7 +277,7 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
 export async function extractDocumentText(item: any): Promise<string> {
   if (!item) return '';
 
-  const cacheKey = item.id || item.name || item.url || item.file_url || item.r2_key || item.r2Key || '';
+  const cacheKey = buildScopedCacheKey(item);
   const fileName = (item.name || item.title || '').toLowerCase();
   const isPdfFile =
     fileName.endsWith('.pdf') ||
@@ -301,13 +296,13 @@ export async function extractDocumentText(item: any): Promise<string> {
   // Synchronisation des pièces multimédias déjà en mémoire si fournies
   if (cacheKey && typeof item === 'object') {
     if (item.imageBase64 && !imageBase64Cache.has(cacheKey)) {
-      imageBase64Cache.set(cacheKey, item.imageBase64);
+      setBoundedCache(imageBase64Cache, cacheKey, item.imageBase64);
     }
     if (item.audioBase64 && !audioBase64Cache.has(cacheKey)) {
-      audioBase64Cache.set(cacheKey, item.audioBase64);
+      setBoundedCache(audioBase64Cache, cacheKey, item.audioBase64);
     }
     if (item.videoBase64 && !videoBase64Cache.has(cacheKey)) {
-      videoBase64Cache.set(cacheKey, item.videoBase64);
+      setBoundedCache(videoBase64Cache, cacheKey, item.videoBase64);
     }
   }
 
@@ -316,7 +311,7 @@ export async function extractDocumentText(item: any): Promise<string> {
     const resolvedB64 = await resolveImageBase64(item, cacheKey);
     if (resolvedB64) {
       const imgDesc = `[Image haute résolution : "${item.name || 'Image'}" (transmise avec perception visuelle complète pour Gemini 2.0 Flash)]`;
-      if (cacheKey) textCache.set(cacheKey, imgDesc);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, imgDesc);
       if (typeof item === 'object') item.textContent = imgDesc;
       return imgDesc;
     }
@@ -366,7 +361,7 @@ export async function extractDocumentText(item: any): Promise<string> {
     !isPlaceholderExtractedText(item.textContent) &&
     item.textContent.trim().length > 30
   ) {
-    textCache.set(cacheKey, item.textContent.trim());
+    setBoundedCache(textCache, cacheKey, item.textContent.trim());
     return item.textContent.trim();
   }
 
@@ -416,30 +411,23 @@ export async function extractDocumentText(item: any): Promise<string> {
     }
   }
 
-  // 4. Téléchargement via URL directe (R2 / Cloudflare)
-  const targetUrl = item.url || item.file_url;
-  if (!arrayBuffer && targetUrl) {
+  // 4. Téléchargement authentifié, décompressé GZIP et vérifié (URL, fileUrl, r2Key, /api/cloud/stream/:id)
+  const targetUrl = item.url || item.fileUrl || item.file_url || item.downloadUrl || '';
+  const r2Key = item.r2_key || item.r2Key || '';
+  if (!arrayBuffer && (targetUrl || r2Key || item.id)) {
     try {
-      const res = await fetch(targetUrl);
-      if (res.ok) {
-        arrayBuffer = await res.arrayBuffer();
+      const cleanBlob = await resolveCleanDocumentBlob({
+        fileId: item.id,
+        url: targetUrl && !targetUrl.startsWith('data:') && !targetUrl.startsWith('blob:') ? targetUrl : undefined,
+        r2Key: r2Key || undefined,
+        baseUrl: getWorkerApiUrl(),
+        mimeType: item.type || item.mimeType || undefined,
+      });
+      if (cleanBlob && cleanBlob.size > 0) {
+        arrayBuffer = await cleanBlob.arrayBuffer();
       }
     } catch (e) {
-      console.warn('[Extractor] Erreur téléchargement distant du document:', e);
-    }
-  }
-
-  // 5. Téléchargement de secours depuis l'API R2 via la clé de stockage (r2_key)
-  const r2Key = item.r2_key || item.r2Key;
-  if (!arrayBuffer && r2Key) {
-    try {
-      const r2Url = `${getWorkerApiUrl().replace(/\/+$/, '')}/api/storage/file/${encodeURIComponent(r2Key)}`;
-      const res = await fetch(r2Url);
-      if (res.ok) {
-        arrayBuffer = await res.arrayBuffer();
-      }
-    } catch (e) {
-      console.warn('[Extractor] Erreur téléchargement R2 direct:', e);
+      console.warn('[Extractor] Erreur téléchargement propre du document:', e);
     }
   }
 
@@ -470,8 +458,8 @@ export async function extractDocumentText(item: any): Promise<string> {
         ].filter((v) => typeof v === 'number')
       );
 
-      // Extraction parallèle jusqu'à 20 pages + inspection réelle des images intégrées sur les 12 premières pages
-      const pagesToExtract = Math.min(pdf.numPages, 20);
+      // Extraction parallèle jusqu'à 80 pages + inspection des images intégrées sur les 20 premières pages
+      const pagesToExtract = Math.min(pdf.numPages, 80);
       const pageResults = await Promise.all(
         Array.from({ length: pagesToExtract }, async (_, idx) => {
           const i = idx + 1;
@@ -486,7 +474,7 @@ export async function extractDocumentText(item: any): Promise<string> {
               .trim();
 
             let hasEmbeddedImage = false;
-            if (i <= 12 && IMAGE_OPS.size > 0 && typeof page.getOperatorList === 'function') {
+            if (i <= 20 && IMAGE_OPS.size > 0 && typeof page.getOperatorList === 'function') {
               try {
                 const opList = await page.getOperatorList();
                 const fnArr = opList?.fnArray || [];
@@ -540,7 +528,7 @@ export async function extractDocumentText(item: any): Promise<string> {
         }
       }
 
-      const maxVisualPages = Math.min(8, priorityVisualPages.length);
+      const maxVisualPages = Math.min(10, priorityVisualPages.length);
       const selectedVisualPages = priorityVisualPages.slice(0, maxVisualPages).sort((a, b) => a - b);
       const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
 
@@ -583,20 +571,23 @@ export async function extractDocumentText(item: any): Promise<string> {
           item.documentImages = docImages;
         }
         if (cacheKey) {
-          documentImagesCache.set(cacheKey, docImages);
+          setBoundedCache(documentImagesCache, cacheKey, docImages);
         }
       }
       if (cacheKey) {
         pdfVisualCheckedCache.add(cacheKey);
-        pdfMetaCache.set(cacheKey, {
+        setBoundedCache(pdfMetaCache, cacheKey, {
           isVisualPdf,
           visualPagesCount: docImages.length,
           totalPages: pdf.numPages,
         });
       }
 
-      // 2. Si le PDF fait moins de 28 Mo, encodage Base64 direct (utilisé par OpenRouter natif quand applicable)
-      if (arrayBuffer.byteLength <= 28 * 1024 * 1024) {
+      const cleanResult = fullText.trim();
+
+      // 2. Encodage Base64 direct du PDF UNIQUEMENT si le PDF est visuel/scanné ou pauvre en texte (et <= 10 Mo)
+      // Évite de surcharger la RAM et les payloads réseau de 28 Mo sur les PDF purement textuels déjà extraits proprement !
+      if ((cleanResult.length < 250 || docImages.length > 0) && arrayBuffer.byteLength <= 10 * 1024 * 1024) {
         try {
           const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
           const b64 = await blobToBase64(blob);
@@ -607,7 +598,7 @@ export async function extractDocumentText(item: any): Promise<string> {
               item.documentMimeType = 'application/pdf';
             }
             if (cacheKey) {
-              documentBase64Cache.set(cacheKey, b64);
+              setBoundedCache(documentBase64Cache, cacheKey, b64);
             }
           }
         } catch (pdfB64Err) {
@@ -615,10 +606,8 @@ export async function extractDocumentText(item: any): Promise<string> {
         }
       }
 
-      // IMPORTANT : Ne JAMAIS injecter un faux texte placeholder de 95 caractères sur un PDF scanné !
-      // Laisser vide permet à la Vision IA de toujours lire directement les images de pages (docImages).
-      const cleanResult = fullText.trim();
-      if (cacheKey) textCache.set(cacheKey, cleanResult);
+      // IMPORTANT : Ne JAMAIS injecter un faux texte placeholder sur un PDF scanné !
+      if (cacheKey) setBoundedCache(textCache, cacheKey, cleanResult);
       if (typeof item === 'object') item.textContent = cleanResult;
       return cleanResult;
     }
@@ -654,13 +643,16 @@ export async function extractDocumentText(item: any): Promise<string> {
           if (typeof item === 'object') {
             item.documentImages = docImages;
           }
+          if (cacheKey) {
+            setBoundedCache(documentImagesCache, cacheKey, docImages);
+          }
           cleanResult += `\n\n[Schémas et illustrations du document Word : ${docImages.length} image(s)/schéma(s) extrait(s) et transmis à l'IA pour analyse visuelle complète]\n`;
         }
       } catch (zipErr) {
         console.warn('[Extractor] Erreur extraction images Word .docx:', zipErr);
       }
 
-      if (cacheKey) textCache.set(cacheKey, cleanResult);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, cleanResult);
       if (typeof item === 'object') item.textContent = cleanResult;
       return cleanResult;
     }
@@ -680,12 +672,9 @@ export async function extractDocumentText(item: any): Promise<string> {
 
         for (let i = 0; i < slideFiles.length; i++) {
           const rawXml = await zip.files[slideFiles[i]].async('string');
-          const matches = rawXml.match(/<a:t>([^<]*)<\/a:t>/g);
-          if (matches) {
-            const textItems = matches.map(m => m.replace(/<[^>]+>/g, '').trim()).filter(Boolean);
-            if (textItems.length > 0) {
-              pptText += `\n[--- Diapositive ${i + 1} ---]\n` + textItems.join('\n') + '\n';
-            }
+          const textItems = extractPptxSlideTextFromXml(rawXml);
+          if (textItems.length > 0) {
+            pptText += `\n[--- Diapositive ${i + 1} ---]\n` + textItems.join('\n') + '\n';
           }
         }
 
@@ -700,15 +689,20 @@ export async function extractDocumentText(item: any): Promise<string> {
             }
           } catch {}
         }
-        if (docImages.length > 0 && typeof item === 'object') {
-          item.documentImages = docImages;
+        if (docImages.length > 0) {
+          if (typeof item === 'object') {
+            item.documentImages = docImages;
+          }
+          if (cacheKey) {
+            setBoundedCache(documentImagesCache, cacheKey, docImages);
+          }
         }
       } catch (pptErr) {
         console.warn('[Extractor] Erreur lecture PowerPoint .pptx:', pptErr);
       }
 
       const cleanResult = pptText.trim() || `[Présentation PowerPoint : ${item.name || 'Cours'}]`;
-      if (cacheKey) textCache.set(cacheKey, cleanResult);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, cleanResult);
       if (typeof item === 'object') item.textContent = cleanResult;
       return cleanResult;
     }
@@ -726,7 +720,7 @@ export async function extractDocumentText(item: any): Promise<string> {
           }
         }
         const cleanResult = excelText.trim() || `[Tableau Excel : ${item.name || 'Données'}]`;
-        if (cacheKey) textCache.set(cacheKey, cleanResult);
+        if (cacheKey) setBoundedCache(textCache, cacheKey, cleanResult);
         if (typeof item === 'object') item.textContent = cleanResult;
         return cleanResult;
       } catch (xlErr) {
@@ -747,7 +741,7 @@ export async function extractDocumentText(item: any): Promise<string> {
       fileName.endsWith('.sql')
     ) {
       const decoded = new TextDecoder('utf-8').decode(arrayBuffer).trim();
-      if (cacheKey) textCache.set(cacheKey, decoded);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, decoded);
       if (typeof item === 'object') item.textContent = decoded;
       return decoded;
     }
@@ -803,10 +797,10 @@ export async function extractDocumentText(item: any): Promise<string> {
           item.imageBase64 = dataUrl;
         }
         if (cacheKey) {
-          imageBase64Cache.set(cacheKey, dataUrl);
+          setBoundedCache(imageBase64Cache, cacheKey, dataUrl);
         }
         const imgDesc = `[Image haute résolution : "${item.name || 'Image'}" (transmise avec perception visuelle complète pour Gemini 2.0 Flash)]`;
-        if (cacheKey) textCache.set(cacheKey, imgDesc);
+        if (cacheKey) setBoundedCache(textCache, cacheKey, imgDesc);
         if (typeof item === 'object') item.textContent = imgDesc;
         return imgDesc;
       }
@@ -854,11 +848,11 @@ export async function extractDocumentText(item: any): Promise<string> {
         item.blob = new Blob([arrayBuffer]);
       }
       if (b64 && cacheKey) {
-        audioBase64Cache.set(cacheKey, b64);
+        setBoundedCache(audioBase64Cache, cacheKey, b64);
       }
 
       const audioDesc = `[Fichier Audio / Cours oral joint : "${item.name || 'Audio'}" (indexé pour écoute et analyse Gemini 2.0 Flash)]`;
-      if (cacheKey) textCache.set(cacheKey, audioDesc);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, audioDesc);
       if (typeof item === 'object') item.textContent = audioDesc;
       return audioDesc;
     }
@@ -905,11 +899,11 @@ export async function extractDocumentText(item: any): Promise<string> {
         if (targetUrl) item.videoUrl = targetUrl;
       }
       if (b64 && cacheKey) {
-        videoBase64Cache.set(cacheKey, b64);
+        setBoundedCache(videoBase64Cache, cacheKey, b64);
       }
 
       const vidDesc = `[Fichier Vidéo d'apprentissage joint : "${item.name || 'Vidéo'}" (transmis à Gemini 2.0 Flash pour analyse vidéo multimodale)]`;
-      if (cacheKey) textCache.set(cacheKey, vidDesc);
+      if (cacheKey) setBoundedCache(textCache, cacheKey, vidDesc);
       if (typeof item === 'object') item.textContent = vidDesc;
       return vidDesc;
     }
@@ -927,12 +921,14 @@ export async function extractDocumentText(item: any): Promise<string> {
 export async function extractDocumentDetails(item: any): Promise<ExtractedDocumentDetails> {
   const fileName = String(item?.name || item?.title || item?.fileName || '').toLowerCase();
   const textContent = await extractDocumentText(item);
-  const cacheKey = item?.id || item?.name || item?.url || item?.file_url || item?.r2_key || item?.r2Key || '';
+  const cacheKey = buildScopedCacheKey(item);
   const docBase64 = item?.documentBase64 || item?.pdfBase64 || (cacheKey ? documentBase64Cache.get(cacheKey) : undefined);
   const docMime = item?.documentMimeType || (docBase64 ? 'application/pdf' : undefined);
   const docImages = (Array.isArray(item?.documentImages) && item.documentImages.length > 0)
     ? item.documentImages
     : (cacheKey ? documentImagesCache.get(cacheKey) : undefined);
+  const imageBase64 = item?.imageBase64 || (cacheKey ? imageBase64Cache.get(cacheKey) : undefined);
+  const audioBase64 = item?.audioBase64 || (cacheKey ? audioBase64Cache.get(cacheKey) : undefined);
 
   let fileType: ExtractedDocumentDetails['fileType'] = 'document';
   if (fileName.endsWith('.pdf')) fileType = 'pdf';
@@ -950,6 +946,8 @@ export async function extractDocumentDetails(item: any): Promise<ExtractedDocume
     documentBase64: docBase64,
     documentMimeType: docMime,
     documentImages: docImages,
+    imageBase64,
+    audioBase64,
     fileName: item?.name || item?.title || item?.fileName || 'Document',
     fileType,
     isVisualPdf: pdfMeta?.isVisualPdf ?? Boolean(fileType === 'pdf' && docImages && docImages.length > 0),

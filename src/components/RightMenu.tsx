@@ -10,6 +10,12 @@ import MagicRings from './MagicRings';
 import { getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
+import {
+  subscribeSessionDocuments,
+  getSessionDocumentsSnapshot,
+  resolveItemStableFileId,
+  type SessionDocumentsSnapshot,
+} from '../services/sessionDocumentService';
 import { useStudyLanguage, getLocalizedCreationCardTitle } from '../utils/studyTranslations';
 
 export type CreationPhase = 'idle' | 'thinking' | 'creating';
@@ -530,9 +536,42 @@ export function RightMenu({
     return () => window.removeEventListener('unifolder_data_restored', handleRestored);
   }, []);
 
+  const [sessionDocSnap, setSessionDocSnap] = useState<SessionDocumentsSnapshot>(() =>
+    getSessionDocumentsSnapshot()
+  );
+
+  useEffect(() => {
+    return subscribeSessionDocuments((snap) => {
+      setSessionDocSnap(snap);
+    });
+  }, []);
+
   const resolvedDocName = useMemo(() => {
     return activePreviewItem?.name || activePreviewItem?.title || activePreviewItem?.fileName || '';
   }, [activePreviewItem]);
+
+  const activeDocSessionState = useMemo(() => {
+    if (!activePreviewItem) return null;
+    const stableId = resolveItemStableFileId(activePreviewItem);
+    const normName = resolvedDocName.trim().toLowerCase();
+    return (
+      sessionDocSnap.documents.find(
+        (d) =>
+          (stableId && (d.fileId === stableId || d.id === stableId)) ||
+          (normName && d.fileName.trim().toLowerCase() === normName)
+      ) || null
+    );
+  }, [activePreviewItem, resolvedDocName, sessionDocSnap.documents]);
+
+  const isActiveDocIndexing = Boolean(
+    activeDocSessionState?.status === 'extracting' ||
+    activeDocSessionState?.status === 'indexing' ||
+    (!activePreviewItem && sessionDocSnap.isAnyProcessing)
+  );
+
+  const effectiveDocName = useMemo(() => {
+    return resolvedDocName || sessionDocSnap.readyDocuments[0]?.fileName || '';
+  }, [resolvedDocName, sessionDocSnap.readyDocuments]);
 
   // Effet machine à écrire pour le titre de proposition IA (comme quand l'IA écrit à l'arrivée dans le chat)
   const [displayedSubtitle, setDisplayedSubtitle] = useState<string>('');
@@ -543,8 +582,8 @@ export function RightMenu({
     typewriterTimeoutRef.current.forEach(clearTimeout);
     typewriterTimeoutRef.current = [];
 
-    const fullSubtitle = resolvedDocName
-      ? `${tStudy('interactive_for_doc_prefix', 'Créations interactives pour')} « ${resolvedDocName} » :`
+    const fullSubtitle = effectiveDocName
+      ? `${tStudy('interactive_for_doc_prefix', 'Créations interactives pour')} « ${effectiveDocName} » :`
       : tStudy('custom_interactive_creations', "Créations interactives sur mesure :");
 
     setDisplayedSubtitle('');
@@ -564,7 +603,7 @@ export function RightMenu({
       typewriterTimeoutRef.current.forEach(clearTimeout);
       typewriterTimeoutRef.current = [];
     };
-  }, [resolvedDocName, studyLang]);
+  }, [effectiveDocName, studyLang]);
 
   // Définition des cartes de créations réelles StudyCloud (exactement comme sur le schéma d'architecture)
   const proposalCards: CreationProposalCard[] = useMemo(() => [
@@ -763,8 +802,13 @@ export function RightMenu({
       return;
     }
 
-    const promptToSend = card.getPrompt(resolvedDocName);
-    const hasDoc = Boolean(resolvedDocName && resolvedDocName.trim().length > 0);
+    // 0b. Empêcher le lancement prématuré tant que l'analyse / indexation du fichier sélectionné est en cours
+    if (isActiveDocIndexing) {
+      return;
+    }
+
+    const promptToSend = card.getPrompt(effectiveDocName);
+    const hasDoc = Boolean(effectiveDocName && effectiveDocName.trim().length > 0);
 
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
@@ -778,7 +822,7 @@ export function RightMenu({
           prompt: promptToSend,
           toolType: undefined,
           cardTitle: card.title,
-          docName: resolvedDocName,
+          docName: effectiveDocName,
           isCreation: false,
           hasDocument: hasDoc,
           source: 'right-menu-cards'
@@ -787,7 +831,7 @@ export function RightMenu({
       return;
     }
 
-    // Si aucun document n'est ouvert : mode conversation (on ouvre le chat pour demander le sujet/cours)
+    // Si aucun document n'est ouvert ni en mémoire de session : mode conversation (on ouvre le chat pour demander le sujet/cours)
     if (!hasDoc) {
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
@@ -807,7 +851,7 @@ export function RightMenu({
       return;
     }
 
-    // Document actif détecté : déclenchement DIRECT et INSTANTANÉ de l'agent de création
+    // Document actif (ou mémorisé dans la session) détecté : déclenchement DIRECT et INSTANTANÉ de l'agent de création
     // Sans basculer l'onglet mobile vers le chat, afin que l'utilisateur voie immédiatement la progression 4 étapes !
     setActiveCreation(null);
     setCreationPhase('creating');
@@ -821,7 +865,7 @@ export function RightMenu({
         prompt: promptToSend,
         toolType: card.toolType,
         cardTitle: card.title,
-        docName: resolvedDocName,
+        docName: effectiveDocName,
         isCreation: true,
         hasDocument: true,
         directLaunch: true,
@@ -1595,24 +1639,67 @@ export function RightMenu({
         {/* Grille des cartes carrées proposées par l'IA */}
         {!activeCreation && creationPhase === 'idle' && (
           <div className="absolute inset-0 z-10 overflow-y-auto px-4 py-6 flex flex-col items-center justify-center custom-scrollbar animate-fadeIn select-none">
-            {/* Titre spontané écrit par l'IA */}
-            <div className="w-full max-w-[420px] mb-4 text-left">
+            {/* Titre spontané écrit par l'IA + Indicateur live d'indexation / mémoire de session */}
+            <div className="w-full max-w-[420px] mb-4 text-left space-y-2">
               <p className="text-xs sm:text-[13px] font-medium text-zinc-300 min-h-[22px] flex items-center">
                 <span>{displayedSubtitle}</span>
                 {isTypingSubtitle && (
                   <span className="inline-block w-0.5 h-3.5 bg-orange-400 ml-1 animate-pulse" />
                 )}
               </p>
+
+              {isActiveDocIndexing && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                  <span>
+                    {activeDocSessionState?.status === 'indexing'
+                      ? "Indexation du document en mémoire IA..."
+                      : "Extraction et lecture du document en cours..."}
+                  </span>
+                </div>
+              )}
+
+              {!isActiveDocIndexing && activeDocSessionState?.status === 'error' && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px] font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>Document illisible — utilisez le bouton réessayer dans le chat.</span>
+                </div>
+              )}
+
+              {!isActiveDocIndexing && activeDocSessionState?.status === 'ready' && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>
+                    Document analysé et prêt
+                    {sessionDocSnap.readyDocuments.length > 1
+                      ? ` · ${sessionDocSnap.readyDocuments.length} docs en mémoire`
+                      : ''}
+                  </span>
+                </div>
+              )}
+
+              {!isActiveDocIndexing && !resolvedDocName && sessionDocSnap.readyDocuments.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
+                  <Brain className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span className="truncate max-w-[340px]">
+                    Mémoire active : {sessionDocSnap.readyDocuments[0].fileName}
+                    {sessionDocSnap.readyDocuments.length > 1
+                      ? ` (+${sessionDocSnap.readyDocuments.length - 1})`
+                      : ''}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Cartes : 2 par ligne, compactes, simples et élégantes */}
-            <div className="grid grid-cols-2 gap-2.5 w-full max-w-[420px]">
+            <div className={`grid grid-cols-2 gap-2.5 w-full max-w-[420px] transition-opacity ${isActiveDocIndexing ? 'opacity-55 pointer-events-none' : ''}`}>
               {proposalCards.map((card) => (
                 <button
                   key={card.id}
                   type="button"
+                  disabled={isActiveDocIndexing}
                   onClick={() => handleSelectCard(card)}
-                  className="group relative flex items-center gap-2.5 px-3.5 py-3 rounded-[20px] bg-[#18181b]/90 hover:bg-[#232328] border border-zinc-800/80 hover:border-zinc-700/90 shadow-sm transition-all duration-200 cursor-pointer active:scale-[0.98] text-left"
+                  className="group relative flex items-center gap-2.5 px-3.5 py-3 rounded-[20px] bg-[#18181b]/90 hover:bg-[#232328] border border-zinc-800/80 hover:border-zinc-700/90 shadow-sm transition-all duration-200 cursor-pointer disabled:cursor-wait active:scale-[0.98] text-left"
                 >
                   <div className="shrink-0 transition-transform duration-200 group-hover:scale-110">
                     {card.icon}
