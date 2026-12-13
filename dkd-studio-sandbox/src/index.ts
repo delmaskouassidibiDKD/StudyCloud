@@ -30,8 +30,11 @@ import {
   checkUserStudyCloudStorageQuota,
   ensureEnterpriseStudioSchema,
   loadProjectFilesFromR2OrD1,
+  loadProjectSecretsFromR2,
   persistSingleFileDeltaToR2AndD1,
+  saveProjectSecretsToR2,
   syncUnifiedStudioStorageSummary,
+  validateAndNormalizeSecrets,
 } from "./storageStore";
 import {
   getPendingProjectInteraction,
@@ -296,12 +299,13 @@ export default {
       // Compatibilité descendante avec d'anciens sites publiés avant le cloisonnement par user_id
       prefixes.push(`dkd-studio-sites/${slug}/`);
 
+      const isApiSubpath = rawAsset === "api" || rawAsset.startsWith("api/");
       let obj: R2ObjectBody | null = null;
       let servedPath = rawAsset;
       for (const prefix of prefixes) {
         obj = await env.BUCKET.get(`${prefix}${rawAsset}`);
         if (obj) break;
-        if (!rawAsset.includes(".")) {
+        if (!rawAsset.includes(".") && !isApiSubpath) {
           obj = await env.BUCKET.get(`${prefix}index.html`);
           if (obj) {
             servedPath = "index.html";
@@ -311,6 +315,24 @@ export default {
       }
 
       if (!obj) {
+        if (isApiSubpath) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              code: "STATIC_SITE_NO_BACKEND",
+              error:
+                "Cette URL StudyCloud R2 héberge le frontend statique compilé. Les routes /api/* SQLite tournent dans l'Aperçu Conteneur Linux ou via un hébergeur backend externe.",
+            }),
+            {
+              status: 404,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+              },
+            }
+          );
+        }
         return new Response("Site ou ressource introuvable.", {
           status: 404,
           headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
@@ -576,6 +598,10 @@ export default {
       if (action === "preview/start" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
         await hydrateFromDbIfNeeded(body?.files);
+        const projectSecrets = await loadProjectSecretsFromR2(env.BUCKET, auth.userId, projectId);
+        if (projectSecrets.length > 0) {
+          await stub.syncProjectSecrets(projectSecrets, projectId).catch(() => {});
+        }
         const srv = await stub.startDevServer(
           projectId,
           body?.command ? String(body.command) : undefined,
@@ -771,6 +797,59 @@ export default {
         );
       }
 
+      // GET / PUT /api/sandbox/:projectId/secrets (Lot 4 : Gestionnaire .env / Secrets isolé du code source & R2 public)
+      if (action === "secrets" && request.method === "GET") {
+        const entries = await loadProjectSecretsFromR2(env.BUCKET, auth.userId, projectId);
+        if (entries.length > 0) {
+          await stub.syncProjectSecrets(entries, projectId).catch(() => {});
+        }
+        return json(
+          {
+            success: true,
+            secrets: entries.map((e) => ({
+              key: e.key,
+              value: e.value,
+              isPublicVite: e.key.startsWith("VITE_"),
+              updatedAt: e.updatedAt,
+            })),
+          },
+          200,
+          cors
+        );
+      }
+
+      if (action === "secrets" && request.method === "PUT") {
+        const rl = checkRateLimit(`secrets:${auth.userId}`, 30, 60_000);
+        if (!rl.allowed) {
+          return json(
+            { success: false, error: `Trop de modifications de secrets. Réessayez dans ${rl.retryAfterSec}s.` },
+            429,
+            cors
+          );
+        }
+        const body: any = await request.json().catch(() => null);
+        const validated = validateAndNormalizeSecrets(body?.secrets);
+        if (!validated.ok) {
+          return json({ success: false, error: validated.error }, 400, cors);
+        }
+        await saveProjectSecretsToR2(env.BUCKET, auth.userId, projectId, validated.entries);
+        await stub.syncProjectSecrets(validated.entries, projectId);
+        return json(
+          {
+            success: true,
+            count: validated.entries.length,
+            secrets: validated.entries.map((e) => ({
+              key: e.key,
+              value: e.value,
+              isPublicVite: e.key.startsWith("VITE_"),
+              updatedAt: e.updatedAt,
+            })),
+          },
+          200,
+          cors
+        );
+      }
+
       // GET / PUT /api/sandbox/:projectId/hooks (Phase 7B : règles déterministes .dkd/hooks.json)
       if (action === "hooks" && request.method === "GET") {
         await hydrateFromDbIfNeeded();
@@ -867,6 +946,10 @@ export default {
         }
         const body: any = await request.json().catch(() => ({}));
         await hydrateFromDbIfNeeded(body?.files);
+        const projectSecrets = await loadProjectSecretsFromR2(env.BUCKET, auth.userId, projectId);
+        if (projectSecrets.length > 0) {
+          await stub.syncProjectSecrets(projectSecrets, projectId).catch(() => {});
+        }
 
         const slug = sanitizeSlug(body?.slug || ownership.row?.name || projectId) || `app-${projectId.slice(-6)}`;
         if (slug.length < 3) {

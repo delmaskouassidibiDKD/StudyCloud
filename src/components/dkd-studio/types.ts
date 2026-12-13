@@ -242,3 +242,10 @@ export interface SecurityFinding {
   title: string;
   detail: string;
 }
+
+export interface StudioEnvSecret {
+  key: string;
+  value: string;
+  isPublicVite: boolean;
+  updatedAt?: string;
+}

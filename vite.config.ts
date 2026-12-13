@@ -187,6 +187,12 @@ export default defineConfig(({ command }) => {
             if (id.includes('node_modules/katex') || id.includes('node_modules/mathjs')) {
               return 'vendor-math';
             }
+            if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@uiw/react-codemirror') || id.includes('node_modules/@replit/codemirror-indentation-markers') || id.includes('node_modules/@lezer')) {
+              return 'vendor-codemirror';
+            }
+            if (id.includes('node_modules/@xterm')) {
+              return 'vendor-xterm';
+            }
             if (id.includes('node_modules/lucide-react')) {
               return 'vendor-icons';
             }

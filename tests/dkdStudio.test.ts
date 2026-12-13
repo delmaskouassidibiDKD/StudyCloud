@@ -2520,6 +2520,125 @@ test('Lot 3 — UX IDE, Mobile & Zéro Friction (Planner, 1 seul Chat, Mobile �
   assert.ok(editorSrc.includes("e.key.toLowerCase() === 's'"), 'CodeEditor doit supporter Ctrl+S / Cmd+S');
 });
 
+test('Lot 4 — Recherche globale, Secrets .env isolés, Export GitHub, Code-Splitting & Hygiène Publication', async () => {
+  const fs = await import('node:fs');
+  const { searchProjectFiles, replaceInProjectFiles, parseDotEnvBlock } = await import(
+    '../src/components/dkd-studio/projectSearch'
+  );
+  const { filterFilesForGitHubExport, sanitizeGitHubRepoName } = await import(
+    '../src/components/dkd-studio/githubExport'
+  );
+  const { validateAndNormalizeSecrets, formatDotEnvContent } = await import(
+    '../dkd-studio-sandbox/src/storageStore'
+  );
+  const { runPreToolUseHooks } = await import('../dkd-studio-sandbox/src/phase7HooksPermissions');
+
+  // 1. Recherche globale + Remplacement immuable (casse, mot entier, filtre chemin, regex)
+  const sampleFiles = {
+    'src/App.tsx': 'const BrandTitle = "StudyCloud";\nconst brandTitleLower = "studycloud";\nexport default BrandTitle;',
+    'src/components/Header.tsx': 'export const Header = () => <h1>StudyCloud Studio</h1>;',
+    'server/index.mjs': 'console.log("StudyCloud API");',
+  };
+  const sAll = searchProjectFiles(sampleFiles, 'StudyCloud');
+  assert.equal(sAll.totalMatches, 4);
+  assert.equal(sAll.filesMatched, 3);
+
+  const sCase = searchProjectFiles(sampleFiles, 'StudyCloud', { caseSensitive: true, pathFilter: 'src/' });
+  assert.equal(sCase.totalMatches, 2);
+  assert.equal(sCase.filesMatched, 2);
+
+  const sBadRegex = searchProjectFiles(sampleFiles, '[unclosed', { regex: true });
+  assert.ok(sBadRegex.error, 'Une regex invalide doit renvoyer une erreur propre sans planter');
+
+  const rep = replaceInProjectFiles(sampleFiles, 'StudyCloud', 'DKDCloud', { caseSensitive: true, pathFilter: 'src/' });
+  assert.equal(rep.ok, true);
+  assert.equal(rep.replacementsCount, 2);
+  assert.deepEqual(rep.changedPaths.sort(), ['src/App.tsx', 'src/components/Header.tsx']);
+  assert.ok(rep.files['src/App.tsx'].includes('DKDCloud'));
+  assert.ok(rep.files['server/index.mjs'].includes('StudyCloud'), 'Le filtre chemin doit préserver server/index.mjs');
+
+  // 2. Parsing bloc .env + Validation & formatage backend sécurisé
+  const parsedEnv = parseDotEnvBlock(`
+    # Commentaire ignoré
+    export VITE_API_URL="https://api.example.com"
+    STRIPE_SECRET_KEY='sk_test_12345'
+    invalid-key=ignored
+    PLAIN_VAL=hello # inline comment
+  `);
+  assert.deepEqual(parsedEnv, [
+    { key: 'VITE_API_URL', value: 'https://api.example.com' },
+    { key: 'STRIPE_SECRET_KEY', value: 'sk_test_12345' },
+    { key: 'PLAIN_VAL', value: 'hello' },
+  ]);
+
+  const reservedCheck = validateAndNormalizeSecrets([{ key: 'PATH', value: '/evil' }]);
+  assert.equal(reservedCheck.ok, false, 'Les variables système réservées (PATH, PORT...) doivent être refusées');
+
+  const validSecrets = validateAndNormalizeSecrets([
+    { key: 'vite_app_url', value: 'https://dkd.app' },
+    { key: 'API_SECRET', value: 's3cr$t"val' },
+  ]);
+  assert.equal(validSecrets.ok, true);
+  if (validSecrets.ok) {
+    const dotenvStr = formatDotEnvContent(validSecrets.entries);
+    assert.ok(dotenvStr.includes('VITE_APP_URL="https://dkd.app"'));
+    assert.ok(dotenvStr.includes('API_SECRET="s3cr\\$t\\"val"'));
+  }
+
+  // 3. Hook PreToolUse : lecture et écriture de .env bloquées, mais .env.example autorisé
+  const readEnvHook = runPreToolUseHooks({ toolName: 'read_file', args: { path: '.env' } });
+  assert.equal(readEnvHook.allowed, false, 'read_file(.env) doit être bloqué pour empêcher l’exfiltration par prompt injection');
+  const readEnvExample = runPreToolUseHooks({ toolName: 'read_file', args: { path: '.env.example' } });
+  assert.equal(readEnvExample.allowed, true, '.env.example doit rester lisible');
+
+  // 4. Export GitHub : filtrage strict (.env, node_modules, dist, sqlite exclus + .gitignore & README auto)
+  assert.equal(sanitizeGitHubRepoName('Mon Super App Écolé !!'), 'mon-super-app-ecole');
+  const ghPrep = filterFilesForGitHubExport(
+    {
+      'src/App.tsx': 'export default function App() { return null; }',
+      '.env': 'SECRET=123',
+      '.env.local': 'SECRET2=456',
+      '.env.example': 'VITE_API_URL=',
+      'node_modules/react/index.js': 'module.exports = {};',
+      'dist/index.html': '<html></html>',
+      'data/app.sqlite': 'binary',
+      'server/index.mjs': 'console.log("api");',
+    },
+    'Mon App'
+  );
+  assert.equal(ghPrep.files['.env'], undefined);
+  assert.equal(ghPrep.files['.env.local'], undefined);
+  assert.equal(ghPrep.files['node_modules/react/index.js'], undefined);
+  assert.equal(ghPrep.files['dist/index.html'], undefined);
+  assert.equal(ghPrep.files['data/app.sqlite'], undefined);
+  assert.ok(ghPrep.files['.env.example'] !== undefined, '.env.example doit être conservé');
+  assert.ok(ghPrep.files['.gitignore']?.includes('.env'), '.gitignore auto-généré doit ignorer .env');
+  assert.ok(ghPrep.files['README.md']?.includes('server/index.mjs'), 'README.md auto-généré doit documenter le backend');
+
+  // 5. Code-splitting, Chunks dédiés, Publication Full-Stack & Hygiène R2
+  const studioSrc = fs.readFileSync('src/components/dkd-studio/DkdReplitStudio.tsx', 'utf8');
+  assert.ok(!studioSrc.includes("import JSZip from 'jszip'"), 'JSZip doit être importé dynamiquement à la demande');
+  assert.ok(studioSrc.includes("React.lazy(() => import('./CodeEditor')"), 'CodeEditor doit être lazy-loadé');
+  assert.ok(studioSrc.includes("React.lazy(() => import('./TerminalConsole')"), 'TerminalConsole doit être lazy-loadé');
+  assert.ok(/React\.lazy\(\(\)\s*=>\s*import\('\.\/ProjectSearchModal'\)/.test(studioSrc), 'ProjectSearchModal doit être lazy-loadé');
+  assert.ok(/React\.lazy\(\(\)\s*=>\s*import\('\.\/EnvSecretsModal'\)/.test(studioSrc), 'EnvSecretsModal doit être lazy-loadé');
+  assert.ok(/React\.lazy\(\(\)\s*=>\s*import\('\.\/GitHubExportModal'\)/.test(studioSrc), 'GitHubExportModal doit être lazy-loadé');
+
+  const viteCfg = fs.readFileSync('vite.config.ts', 'utf8');
+  assert.ok(viteCfg.includes("'vendor-codemirror'"), 'vite.config.ts doit isoler vendor-codemirror');
+  assert.ok(viteCfg.includes("'vendor-xterm'"), 'vite.config.ts doit isoler vendor-xterm');
+
+  const sandboxDoSrc = fs.readFileSync('dkd-studio-sandbox/src/sandboxDo.ts', 'utf8');
+  assert.ok(sandboxDoSrc.includes('FORBIDDEN_PUBLISH_DIRS'), 'buildForPublish doit exclure server/, data/, .dkd/ et .env*');
+  const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(indexSrc.includes('STATIC_SITE_NO_BACKEND'), 'Les routes /sites/:slug/api/* doivent répondre JSON 404 propre');
+  assert.ok(indexSrc.includes('action === "secrets"'), 'Les routes GET/PUT /secrets doivent être exposées');
+
+  const publishSrc = fs.readFileSync('src/components/dkd-studio/PublishModal.tsx', 'utf8');
+  assert.ok(publishSrc.includes('hasBackendServer'), 'PublishModal doit informer clairement les projets Full-Stack');
+  assert.ok(publishSrc.includes('handleCopyEmbed'), 'PublishModal doit proposer la copie iframe Embed');
+});
+
 
 
 

@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import JSZip from 'jszip';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -13,16 +12,19 @@ import {
   Folder,
   GitBranch,
   Home,
+  KeyRound,
   Loader2,
   Menu,
   Play,
   Plug,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   Square,
   Terminal as TerminalIcon,
   Trash2,
+  UploadCloud,
   Wrench,
   X,
 } from 'lucide-react';
@@ -66,6 +68,7 @@ import {
   execSandboxCommand,
   fetchActiveSandboxJobs,
   fetchProjectMcpServers,
+  fetchProjectSecrets,
   fetchSandboxAgentStatus,
   fetchSandboxFiles,
   fetchSandboxModelsAndCredits,
@@ -94,14 +97,33 @@ import {
 import { stopPythonExecution } from './pythonRunner';
 import { executeStudioTerminalCommand } from './terminalExecutor';
 import { StudioHomeScreen } from './StudioHomeScreen';
-import { CodeEditor } from './CodeEditor';
 import { FileExplorer } from './FileExplorer';
-import { TerminalConsole } from './TerminalConsole';
 import { PreviewPane, VisualDesignElementInfo, VisualThemeTokens } from './PreviewPane';
 import { AgentChatPane } from './AgentChatPane';
-import { PlannerModal } from './PlannerModal';
-import { PublishModal } from './PublishModal';
-import { ToolsModal } from './ToolsModal';
+import { scanProjectSecurity } from './securityScanner';
+
+// Lot 4 : Code-splitting réel des modules lourds (CodeMirror, xterm.js, QRCode, modales entreprise)
+const CodeEditor = React.lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })));
+const TerminalConsole = React.lazy(() => import('./TerminalConsole').then((m) => ({ default: m.TerminalConsole })));
+const PlannerModal = React.lazy(() => import('./PlannerModal').then((m) => ({ default: m.PlannerModal })));
+const PublishModal = React.lazy(() => import('./PublishModal').then((m) => ({ default: m.PublishModal })));
+const ToolsModal = React.lazy(() => import('./ToolsModal').then((m) => ({ default: m.ToolsModal })));
+const ProjectSearchModal = React.lazy(() =>
+  import('./ProjectSearchModal').then((m) => ({ default: m.ProjectSearchModal }))
+);
+const EnvSecretsModal = React.lazy(() =>
+  import('./EnvSecretsModal').then((m) => ({ default: m.EnvSecretsModal }))
+);
+const GitHubExportModal = React.lazy(() =>
+  import('./GitHubExportModal').then((m) => ({ default: m.GitHubExportModal }))
+);
+
+const StudioPanelFallback: React.FC<{ label: string }> = ({ label }) => (
+  <div className="h-full w-full flex flex-col items-center justify-center bg-[#0b0b0f] text-neutral-400 gap-2 p-6">
+    <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
+    <span className="text-xs font-medium">{label}</span>
+  </div>
+);
 
 interface DkdReplitStudioProps {
   onBack: () => void;
@@ -233,6 +255,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsInitialSubView, setToolsInitialSubView] = useState<'menu' | 'security' | 'guide'>('menu');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [secretsOpen, setSecretsOpen] = useState(false);
+  const [githubExportOpen, setGithubExportOpen] = useState(false);
+  const [secretsCount, setSecretsCount] = useState(0);
+  const [editorJumpToLine, setEditorJumpToLine] = useState<{ path: string; line: number; nonce: number } | null>(null);
   const [pendingDeleteProjectId, setPendingDeleteProjectId] = useState<string | null>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
 
@@ -351,10 +379,29 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     };
   }, []);
 
-  // Charger les checkpoints Git indépendants du chat pour le projet actif
+  // Raccourci global Ctrl+Shift+F (Cmd+Shift+F) uniquement quand un projet est ouvert dans le workspace
+  useEffect(() => {
+    if (screen !== 'workspace' || !project?.id) {
+      setSearchOpen(false);
+      setSecretsOpen(false);
+      setGithubExportOpen(false);
+      return;
+    }
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    document.addEventListener('keydown', onShortcut);
+    return () => document.removeEventListener('keydown', onShortcut);
+  }, [screen, project?.id]);
+
+  // Charger les checkpoints Git indépendants du chat + compter les secrets .env actifs du projet
   useEffect(() => {
     if (!project?.id) {
       setSavedCheckpoints([]);
+      setSecretsCount(0);
       return;
     }
     try {
@@ -364,6 +411,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     } catch {
       setSavedCheckpoints([]);
     }
+    let cancelled = false;
+    fetchProjectSecrets(project.id)
+      .then((list) => {
+        if (!cancelled) setSecretsCount(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [project?.id]);
 
   // Persister en continu l'écran & projet ouverts pour revenir EXACTEMENT au même endroit après rechargement ou mise à jour
@@ -1918,8 +1974,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const handleExportZip = async () => {
     if (!project) return;
+    const { default: JSZip } = await import('jszip');
     const zip = new JSZip();
-    for (const [p, c] of Object.entries(project.files)) zip.file(p, c);
+    for (const [p, c] of Object.entries(project.files)) {
+      const base = p.split('/').pop() || '';
+      if (base === '.env' || (base.startsWith('.env.') && !base.endsWith('.example'))) continue;
+      zip.file(p, c);
+    }
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1930,6 +1991,57 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     a.remove();
     URL.revokeObjectURL(url);
   };
+
+  const handleJumpToSearchMatch = useCallback(
+    (path: string, line: number) => {
+      handleSelectFile(path);
+      setEditorJumpToLine({ path, line, nonce: Date.now() });
+      const splitBreakpoint = viewerExpandLevel >= 2 ? 768 : 1024;
+      if (window.innerWidth >= splitBreakpoint) {
+        setDesktopRightPanel('code');
+      } else {
+        setMobileOverlayPanel('code');
+      }
+    },
+    [handleSelectFile, viewerExpandLevel]
+  );
+
+  const handleBulkReplaceFiles = useCallback(
+    (nextFiles: Record<string, string>, changedPaths: string[], replacementsCount: number) => {
+      if (!project || changedPaths.length === 0) return;
+      // Créer un point de restauration automatique avant un remplacement global
+      if (isSnapshotSafeForRollback(project.files)) {
+        const cpEntry = {
+          id: `cp_replace_${Date.now().toString(36)}`,
+          label: `Avant remplacement global (${replacementsCount} occ. · ${changedPaths.length} fichier(s))`,
+          timestamp: new Date().toISOString(),
+          filesCount: Object.keys(project.files).length,
+          snapshot: { ...project.files },
+        };
+        setSavedCheckpoints((prev) => {
+          const next = [...prev, cpEntry].slice(-20);
+          try {
+            localStorage.setItem(`dkd_studio_git_cp_${project.id}`, JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+      setProject((prev) => (prev ? { ...prev, files: nextFiles } : prev));
+      saveLocalProjectBackup(project.id, nextFiles);
+      for (const p of changedPaths) {
+        if (nextFiles[p] !== undefined) {
+          writeSandboxFile(project.id, p, nextFiles[p]).catch(() => {});
+        }
+      }
+      notify('success', `${replacementsCount} occurrence(s) remplacée(s) dans ${changedPaths.length} fichier(s).`);
+    },
+    [project, notify]
+  );
+
+  const projectSecurityFindingsCount = useMemo(
+    () => (project ? scanProjectSecurity(project.files).length : 0),
+    [project?.files]
+  );
 
   // Publication en 1 clic : vrai `vite build` Linux -> R2 (avec fallback bundle HTML si projet simple)
   const handlePublish = async (opts: {
@@ -2322,24 +2434,29 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               onCreateFile={handleCreateFile}
               onRenameFile={handleRenameFile}
               onDeleteFile={handleDeleteFile}
+              onOpenGlobalSearch={() => setSearchOpen(true)}
               onNotify={(kind, msg) => notify(kind === 'error' ? 'error' : 'success', msg)}
             />
           </div>
           <div className="flex-1 min-w-0 min-h-0">
-            <CodeEditor
-              files={project.files}
-              openTabs={openTabs}
-              activeFile={activeFile}
-              typingFile={typingFile}
-              onSelectTab={handleSelectFile}
-              onCloseTab={handleCloseTab}
-              onChangeFile={handleChangeFile}
-              onSaveFile={handleSaveFileImmediate}
-              onRunPython={async (p) => {
-                openPanel('terminal');
-                await runTerminalCommand(`python3 ${p}`);
-              }}
-            />
+            <Suspense fallback={<StudioPanelFallback label="Chargement de l'éditeur de code…" />}>
+              <CodeEditor
+                files={project.files}
+                openTabs={openTabs}
+                activeFile={activeFile}
+                typingFile={typingFile}
+                jumpToLine={editorJumpToLine}
+                onSelectTab={handleSelectFile}
+                onCloseTab={handleCloseTab}
+                onChangeFile={handleChangeFile}
+                onSaveFile={handleSaveFileImmediate}
+                onOpenGlobalSearch={() => setSearchOpen(true)}
+                onRunPython={async (p) => {
+                  openPanel('terminal');
+                  await runTerminalCommand(`python3 ${p}`);
+                }}
+              />
+            </Suspense>
           </div>
         </div>
       );
@@ -2347,29 +2464,31 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
     if (panel === 'terminal') {
       return (
-        <TerminalConsole
-          entries={consoleEntries}
-          onClear={() => setConsoleEntries([])}
-          onExecuteCommand={(cmd) => {
-            void runTerminalCommand(cmd);
-          }}
-          onFixErrorWithAi={(errText) => {
-            setMobileOverlayPanel(null);
-            invokeAgentOnProject(project, {
-              prompt: `Corrige cette erreur du Terminal Linux :\n${errText}`,
-              mode: 'fix',
-              displayPrompt: 'Corriger l’erreur du Terminal',
-            });
-          }}
-          isCommandRunning={isTerminalCmdRunning}
-          isPythonRunning={isPythonRunning}
-          onStopPython={() => {
-            stopPythonExecution();
-            setIsPythonRunning(false);
-          }}
-          onRunActive={handleRunActiveProject}
-          sandboxOnline={sandboxOnline}
-        />
+        <Suspense fallback={<StudioPanelFallback label="Initialisation du Terminal Linux…" />}>
+          <TerminalConsole
+            entries={consoleEntries}
+            onClear={() => setConsoleEntries([])}
+            onExecuteCommand={(cmd) => {
+              void runTerminalCommand(cmd);
+            }}
+            onFixErrorWithAi={(errText) => {
+              setMobileOverlayPanel(null);
+              invokeAgentOnProject(project, {
+                prompt: `Corrige cette erreur du Terminal Linux :\n${errText}`,
+                mode: 'fix',
+                displayPrompt: 'Corriger l’erreur du Terminal',
+              });
+            }}
+            isCommandRunning={isTerminalCmdRunning}
+            isPythonRunning={isPythonRunning}
+            onStopPython={() => {
+              stopPythonExecution();
+              setIsPythonRunning(false);
+            }}
+            onRunActive={handleRunActiveProject}
+            sandboxOnline={sandboxOnline}
+          />
+        </Suspense>
       );
     }
 
@@ -2390,12 +2509,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     ];
     return (
       <div className="flex flex-col h-full w-full min-h-0 bg-[#141416] text-neutral-100">
-        <div className="px-4 py-3 border-b border-neutral-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-orange-500" />
-            <span className="text-sm font-bold text-white">Git &amp; Versions</span>
+        <div className="px-4 py-3 border-b border-neutral-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <GitBranch className="w-4 h-4 text-orange-500 shrink-0" />
+            <span className="text-sm font-bold text-white truncate">Git &amp; Versions</span>
+            <span className="text-[11px] text-neutral-400 shrink-0">({Object.keys(project.files).length})</span>
           </div>
-          <span className="text-xs text-neutral-400">{Object.keys(project.files).length} fichiers suivis</span>
+          <button
+            type="button"
+            onClick={() => setGithubExportOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+          >
+            <UploadCloud className="w-3.5 h-3.5 text-orange-400" />
+            Pousser sur GitHub
+          </button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
           {allCheckpoints.length === 0 ? (
@@ -2524,6 +2651,50 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
+                    setSearchOpen(true);
+                  }}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
+                >
+                  <span className="flex items-center gap-3">
+                    <Search className="w-4 h-4 text-sky-400" />
+                    Recherche globale
+                  </span>
+                  <span className="text-[10px] font-mono text-neutral-500">Ctrl+Shift+F</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setSecretsOpen(true);
+                  }}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
+                >
+                  <span className="flex items-center gap-3">
+                    <KeyRound className="w-4 h-4 text-amber-400" />
+                    Secrets &amp; .env
+                  </span>
+                  {secretsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-300">
+                      {secretsCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setGithubExportOpen(true);
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
+                >
+                  <UploadCloud className="w-4 h-4 text-orange-400" />
+                  Exporter sur GitHub
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setToolsInitialSubView('menu');
                     setToolsOpen(true);
                   }}
                   className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
@@ -2875,12 +3046,36 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                         </button>
                       </div>
 
-                      {typingFile && (
-                        <span className="text-[11px] font-mono text-sky-400 flex items-center gap-1.5 truncate">
-                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                          <span className="truncate">{typingFile}</span>
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {typingFile && (
+                          <span className="text-[11px] font-mono text-sky-400 flex items-center gap-1.5 truncate max-w-[180px]">
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span className="truncate">{typingFile}</span>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSearchOpen(true)}
+                          className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+                          title="Recherche globale (Ctrl+Shift+F)"
+                        >
+                          <Search className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSecretsOpen(true)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-neutral-400 hover:text-amber-300 hover:bg-neutral-800 text-[11px] font-medium cursor-pointer"
+                          title="Secrets & Variables .env"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span className="hidden xl:inline">.env</span>
+                          {secretsCount > 0 && (
+                            <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                              {secretsCount}
+                            </span>
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="flex-1 min-h-0 overflow-hidden">
@@ -2921,80 +3116,138 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         </div>
       )}
 
-      {/* Modales partagées (Accueil + Workspace) */}
-      {plannerOpen && (
-        <PlannerModal
-          initialHtml={project?.plannerHtml || ''}
-          onSaveHtml={(html) => setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev))}
-          onSubmitPlanToAgent={(plainText, html) => {
-            if (project) {
-              setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev));
+      {/* Modales partagées (lazy-loaded pour un démarrage ultra-rapide) */}
+      <Suspense fallback={null}>
+        {plannerOpen && (
+          <PlannerModal
+            initialHtml={project?.plannerHtml || ''}
+            onSaveHtml={(html) => setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev))}
+            onSubmitPlanToAgent={(plainText, html) => {
+              if (project) {
+                setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev));
+                invokeAgentOnProject(project, {
+                  prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
+                  mode: 'agent',
+                  displayPrompt: `Cahier soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
+                });
+              } else {
+                handleStartFromHomePrompt({
+                  prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
+                  templateHint: 'web-react',
+                  mode: 'agent',
+                });
+              }
+            }}
+            onClose={() => setPlannerOpen(false)}
+          />
+        )}
+
+        {publishOpen && project && (
+          <PublishModal
+            projectId={project.id}
+            projectName={project.name}
+            publishedSlug={project.publishedSlug}
+            publishedUrl={project.publishedUrl}
+            isPublished={project.isPublished}
+            accessType={project.accessType}
+            accessKey={project.accessKey}
+            publishHistory={project.publishHistory}
+            hasBackendServer={Boolean(project.files['server/index.mjs'])}
+            securityFindingsCount={projectSecurityFindingsCount}
+            onPublish={handlePublish}
+            onUnpublish={handleUnpublish}
+            onOpenGitHubExport={() => setGithubExportOpen(true)}
+            onOpenSecurityCenter={() => {
+              setToolsInitialSubView('security');
+              setToolsOpen(true);
+            }}
+            onFixBuildError={(errText) => {
+              setMobileOverlayPanel(null);
               invokeAgentOnProject(project, {
-                prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
-                mode: 'agent',
-                displayPrompt: `Cahier soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
+                prompt: `La compilation de production (vite build) a échoué avant publication. Corrige proprement cette erreur puis vérifie avec npm run build :\n\n${errText}`,
+                mode: 'fix',
+                displayPrompt: 'Corriger l’erreur de compilation avant publication',
               });
-            } else {
-              handleStartFromHomePrompt({
-                prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
-                templateHint: 'web-react',
-                mode: 'agent',
-              });
+            }}
+            onClose={() => setPublishOpen(false)}
+          />
+        )}
+
+        {toolsOpen && (
+          <ToolsModal
+            files={project?.files || {}}
+            projectSizeBytes={project?.sizeBytes || 0}
+            credits={credits}
+            secretsCount={secretsCount}
+            initialSubView={toolsInitialSubView}
+            onOpenCredits={() => openStudyCloudPricing('ai')}
+            onOpenStorage={() => openStudyCloudPricing('storage')}
+            onOpenPlanner={() => setPlannerOpen(true)}
+            onOpenPublish={() => {
+              if (project) setPublishOpen(true);
+              else notify('error', 'Créez ou ouvrez une application avant de publier.');
+            }}
+            onOpenSecrets={
+              project
+                ? () => setSecretsOpen(true)
+                : undefined
             }
-          }}
-          onClose={() => setPlannerOpen(false)}
-        />
-      )}
+            onOpenGitHubExport={
+              project
+                ? () => setGithubExportOpen(true)
+                : undefined
+            }
+            onOpenGlobalSearch={
+              project
+                ? () => setSearchOpen(true)
+                : undefined
+            }
+            onExportZip={handleExportZip}
+            onFixSecurityWithAi={(summary) => {
+              if (!project) return;
+              setMobileOverlayPanel(null);
+              invokeAgentOnProject(project, {
+                prompt: summary,
+                mode: 'fix',
+                displayPrompt: 'Corriger les alertes de sécurité',
+              });
+            }}
+            onClose={() => {
+              setToolsOpen(false);
+              setToolsInitialSubView('menu');
+            }}
+          />
+        )}
 
-      {publishOpen && project && (
-        <PublishModal
-          projectId={project.id}
-          projectName={project.name}
-          publishedSlug={project.publishedSlug}
-          publishedUrl={project.publishedUrl}
-          isPublished={project.isPublished}
-          accessType={project.accessType}
-          accessKey={project.accessKey}
-          publishHistory={project.publishHistory}
-          onPublish={handlePublish}
-          onUnpublish={handleUnpublish}
-          onFixBuildError={(errText) => {
-            setMobileOverlayPanel(null);
-            invokeAgentOnProject(project, {
-              prompt: `La compilation de production (vite build) a échoué avant publication. Corrige proprement cette erreur puis vérifie avec npm run build :\n\n${errText}`,
-              mode: 'fix',
-              displayPrompt: 'Corriger l’erreur de compilation avant publication',
-            });
-          }}
-          onClose={() => setPublishOpen(false)}
-        />
-      )}
+        {searchOpen && project && (
+          <ProjectSearchModal
+            files={project.files}
+            onJumpToMatch={handleJumpToSearchMatch}
+            onReplaceAll={handleBulkReplaceFiles}
+            onClose={() => setSearchOpen(false)}
+          />
+        )}
 
-      {toolsOpen && (
-        <ToolsModal
-          files={project?.files || {}}
-          projectSizeBytes={project?.sizeBytes || 0}
-          credits={credits}
-          onOpenCredits={() => openStudyCloudPricing('ai')}
-          onOpenStorage={() => openStudyCloudPricing('storage')}
-          onOpenPlanner={() => setPlannerOpen(true)}
-          onOpenPublish={() => {
-            if (project) setPublishOpen(true);
-            else notify('error', 'Créez ou ouvrez une application avant de publier.');
-          }}
-          onExportZip={handleExportZip}
-          onFixSecurityWithAi={(summary) => {
-            if (!project) return;
-            setMobileOverlayPanel(null);
-            invokeAgentOnProject(project, {
-              prompt: summary,
-              mode: 'fix',
-              displayPrompt: 'Corriger les alertes de sécurité',
-            });
-          }}
-          onClose={() => setToolsOpen(false)}
-        />
-      )}
+        {secretsOpen && project && (
+          <EnvSecretsModal
+            projectId={project.id}
+            isPreviewRunning={Boolean(livePreviewUrl)}
+            onRestartPreview={handleRunActiveProject}
+            onSecretsCountChange={setSecretsCount}
+            onNotify={notify}
+            onClose={() => setSecretsOpen(false)}
+          />
+        )}
+
+        {githubExportOpen && project && (
+          <GitHubExportModal
+            projectName={project.name}
+            files={project.files}
+            onNotify={notify}
+            onClose={() => setGithubExportOpen(false)}
+          />
+        )}
+      </Suspense>
       {pendingDeleteProjectId && (
         <div className="fixed inset-0 z-[100020] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl p-5 text-neutral-100 space-y-4">

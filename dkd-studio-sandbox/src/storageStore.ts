@@ -17,6 +17,7 @@ export interface WorkspaceR2Keys {
   workspaceKey: string;
   chatKey: string;
   plannerKey: string;
+  secretsKey: string;
   binariesPrefix: string;
 }
 
@@ -28,6 +29,7 @@ export function buildUserWorkspaceR2Keys(userId: string, projectId: string): Wor
     workspaceKey: `${root}/files.json`,
     chatKey: `${root}/chat.json`,
     plannerKey: `${root}/planner.html`,
+    secretsKey: `${root}/secrets.json`,
     binariesPrefix: `${root}/binaries/`,
   };
 }
@@ -340,4 +342,126 @@ export async function persistSingleFileDeltaToR2AndD1(params: {
   } catch {
     return { ok: false, filesCount: 0, sizeBytes: 0 };
   }
+}
+
+export interface ProjectSecretEntry {
+  key: string;
+  value: string;
+  updatedAt: string;
+}
+
+const RESERVED_SYSTEM_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "SHELL",
+  "USER",
+  "PWD",
+  "TMPDIR",
+  "TERM",
+  "CI",
+  "PORT",
+  "HOST",
+  "API_PORT",
+  "DB_PATH",
+  "NODE_ENV",
+  "NODE_OPTIONS",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "NPM_CONFIG_AUDIT",
+  "NPM_CONFIG_FUND",
+]);
+
+export function validateAndNormalizeSecrets(
+  rawEntries: unknown
+): { ok: true; entries: ProjectSecretEntry[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawEntries)) {
+    return { ok: false, error: "Format de variables d'environnement invalide (tableau attendu)." };
+  }
+  if (rawEntries.length > 50) {
+    return { ok: false, error: "Maximum 50 variables d'environnement par projet." };
+  }
+  const now = new Date().toISOString();
+  const byKey = new Map<string, ProjectSecretEntry>();
+  for (const item of rawEntries) {
+    if (!item || typeof item !== "object") continue;
+    const rawKey = String((item as any).key || "").trim().toUpperCase();
+    if (!rawKey) continue;
+    if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(rawKey)) {
+      return {
+        ok: false,
+        error: `Nom de variable invalide « ${rawKey} » (lettres majuscules, chiffres et _ uniquement).`,
+      };
+    }
+    if (RESERVED_SYSTEM_ENV_KEYS.has(rawKey)) {
+      return {
+        ok: false,
+        error: `La variable système « ${rawKey} » est réservée et ne peut pas être écrasée.`,
+      };
+    }
+    const rawVal = String((item as any).value ?? "");
+    if (rawVal.includes("\0")) {
+      return { ok: false, error: `Caractère nul interdit dans la valeur de ${rawKey}.` };
+    }
+    if (rawVal.length > 4096) {
+      return { ok: false, error: `La valeur de ${rawKey} dépasse la limite de 4 Ko.` };
+    }
+    byKey.set(rawKey, {
+      key: rawKey,
+      value: rawVal.replace(/\r?\n/g, " "),
+      updatedAt: typeof (item as any).updatedAt === "string" && (item as any).updatedAt ? (item as any).updatedAt : now,
+    });
+  }
+  return { ok: true, entries: Array.from(byKey.values()).sort((a, b) => a.key.localeCompare(b.key)) };
+}
+
+export function formatDotEnvContent(entries: ProjectSecretEntry[]): string {
+  if (!entries || entries.length === 0) return "";
+  const lines = [
+    "# Variables d'environnement gérées par DKD Studio (ne jamais commiter sur Git)",
+  ];
+  for (const e of entries) {
+    const escaped = String(e.value ?? "")
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\$/g, "\\$");
+    lines.push(`${e.key}="${escaped}"`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+export async function loadProjectSecretsFromR2(
+  bucket: R2Bucket | undefined,
+  userId: string,
+  projectId: string
+): Promise<ProjectSecretEntry[]> {
+  if (!bucket || !userId || !projectId) return [];
+  try {
+    const { secretsKey } = buildUserWorkspaceR2Keys(userId, projectId);
+    const obj = await bucket.get(secretsKey);
+    if (!obj) return [];
+    const parsed = JSON.parse(await obj.text());
+    const validated = validateAndNormalizeSecrets(parsed?.entries || parsed);
+    return validated.ok ? validated.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveProjectSecretsToR2(
+  bucket: R2Bucket | undefined,
+  userId: string,
+  projectId: string,
+  entries: ProjectSecretEntry[]
+): Promise<void> {
+  if (!bucket || !userId || !projectId) return;
+  const { secretsKey } = buildUserWorkspaceR2Keys(userId, projectId);
+  if (entries.length === 0) {
+    await bucket.delete(secretsKey).catch(() => {});
+    return;
+  }
+  await bucket.put(
+    secretsKey,
+    JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), entries }),
+    { httpMetadata: { contentType: "application/json; charset=utf-8" } }
+  );
 }

@@ -8,17 +8,19 @@ import { json } from '@codemirror/lang-json';
 import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { indentationMarkers } from '@replit/codemirror-indentation-markers';
-import { Copy, Check, X, FileCode2, Play, Loader2, Save } from 'lucide-react';
+import { Copy, Check, X, FileCode2, Play, Loader2, Save, Search } from 'lucide-react';
 
 interface CodeEditorProps {
   files: Record<string, string>;
   openTabs: string[];
   activeFile: string;
   typingFile?: string | null;
+  jumpToLine?: { path: string; line: number; nonce: number } | null;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeFile: (path: string, nextContent: string) => void;
   onSaveFile?: (path: string, content: string) => void;
+  onOpenGlobalSearch?: () => void;
   onRunPython?: (path: string) => void;
 }
 
@@ -27,10 +29,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   openTabs,
   activeFile,
   typingFile = null,
+  jumpToLine = null,
   onSelectTab,
   onCloseTab,
   onChangeFile,
   onSaveFile,
+  onOpenGlobalSearch,
   onRunPython,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -38,6 +42,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [animatedContent, setAnimatedContent] = useState<string | null>(null);
   const liveScrollRef = useRef<HTMLPreElement>(null);
   const editorWrapRef = useRef<HTMLDivElement>(null);
+  const editorViewRef = useRef<any>(null);
   const scrollByFileRef = useRef<Map<string, number>>(new Map());
 
   const extensions = useMemo(() => {
@@ -118,6 +123,29 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return () => scroller.removeEventListener('scroll', onScroll);
   }, [activeFile]);
 
+  // Saut direct vers une ligne précise (ex: depuis Recherche globale Ctrl+Shift+F)
+  useEffect(() => {
+    if (!jumpToLine || jumpToLine.path !== activeFile) return;
+    const tryJump = () => {
+      const view = editorViewRef.current;
+      if (!view || !view.state?.doc) return false;
+      const lineNum = Math.max(1, Math.min(jumpToLine.line, view.state.doc.lines));
+      const lineInfo = view.state.doc.line(lineNum);
+      view.dispatch({
+        selection: { anchor: lineInfo.from, head: lineInfo.to },
+        scrollIntoView: true,
+      });
+      view.focus();
+      return true;
+    };
+    if (!tryJump()) {
+      const timer = window.setTimeout(() => {
+        tryJump();
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+  }, [jumpToLine, activeFile]);
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(content);
@@ -190,6 +218,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               <span className="hidden sm:inline">{justSaved ? 'Enregistré' : 'Ctrl+S'}</span>
             </button>
           )}
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={onOpenGlobalSearch}
+              className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+              title="Recherche globale dans le projet (Ctrl+Shift+F)"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}
@@ -231,6 +269,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             height="100%"
             theme={oneDark}
             extensions={extensions}
+            onCreateEditor={(view) => {
+              editorViewRef.current = view;
+            }}
             onChange={(val) => onChangeFile(activeFile, val)}
             className="h-full text-[13.5px]"
             basicSetup={{

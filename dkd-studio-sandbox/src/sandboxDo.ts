@@ -1,7 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { Env } from "./types";
 import { getGoldenReactTemplateFiles } from "./goldenTemplate";
-import { buildUserWorkspaceR2Keys } from "./storageStore";
+import {
+  buildUserWorkspaceR2Keys,
+  formatDotEnvContent,
+  loadProjectSecretsFromR2,
+  ProjectSecretEntry,
+} from "./storageStore";
 import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Enterprise";
 import { runAutonomousAgentSse } from "./agentLoop";
 import { reconcileExpiredCreditReservations } from "./credits";
@@ -244,6 +249,13 @@ export class ProjectSandbox extends DurableObject<Env> {
           value TEXT NOT NULL
         )
       `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS workspace_secrets (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `);
       this.fileStoreReady = true;
     } catch {
       // Fallback non-bloquant si SQLite DO indisponible
@@ -295,10 +307,96 @@ export class ProjectSandbox extends DurableObject<Env> {
     this.ownerUserId = cleanUid;
   }
 
+  private isDotEnvSecretPath(relPath: string): boolean {
+    const clean = relPath.replace(/^\/+/, "");
+    const base = clean.split("/").pop() || "";
+    return (
+      base === ".env" ||
+      (base.startsWith(".env.") && !base.endsWith(".example") && !base.endsWith(".sample"))
+    );
+  }
+
+  private getStoredProjectSecretsEntries(): ProjectSecretEntry[] {
+    try {
+      this.ensureFileStoreTable();
+      const rows = this.ctx.storage.sql
+        .exec(`SELECT key, value, updated_at FROM workspace_secrets ORDER BY key ASC`)
+        .toArray();
+      return rows
+        .map((r: any) => ({
+          key: String(r.key || "").trim(),
+          value: String(r.value ?? ""),
+          updatedAt: String(r.updated_at || ""),
+        }))
+        .filter((e) => Boolean(e.key));
+    } catch {
+      return [];
+    }
+  }
+
+  private getStoredProjectSecretsMap(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const e of this.getStoredProjectSecretsEntries()) {
+      out[e.key] = e.value;
+    }
+    return out;
+  }
+
+  async listProjectSecretKeys(): Promise<string[]> {
+    return this.getStoredProjectSecretsEntries().map((e) => e.key);
+  }
+
+  private async writeDotEnvToRunningContainer(
+    container: Container,
+    entries: ProjectSecretEntry[]
+  ): Promise<void> {
+    const content = formatDotEnvContent(entries);
+    const script = content
+      ? `const fs=require('fs');const data=fs.readFileSync(0,'utf8');fs.writeFileSync('/workspace/.env',data,{encoding:'utf8',mode:0o600});`
+      : `const fs=require('fs');try{fs.unlinkSync('/workspace/.env');}catch{}`;
+    const proc = await container.exec(["node", "-e", script], {
+      cwd: WORKSPACE_ROOT,
+      stdin: content ? "pipe" : undefined,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (content && proc.stdin) {
+      const w = proc.stdin.getWriter();
+      await w.write(new TextEncoder().encode(content));
+      await w.close();
+    }
+    await proc.output().catch(() => {});
+  }
+
+  async syncProjectSecrets(
+    entries: ProjectSecretEntry[],
+    projectId?: string
+  ): Promise<{ ok: boolean; count: number }> {
+    if (projectId) this.currentProjectId = projectId;
+    const now = new Date().toISOString();
+    try {
+      this.ensureFileStoreTable();
+      this.ctx.storage.sql.exec(`DELETE FROM workspace_secrets`);
+      for (const e of entries) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO workspace_secrets (key, value, updated_at) VALUES (?, ?, ?)`,
+          e.key,
+          e.value,
+          e.updatedAt || now
+        );
+      }
+    } catch {}
+    if (this.ctx.container?.running) {
+      await this.writeDotEnvToRunningContainer(this.ctx.container, entries).catch(() => {});
+    }
+    return { ok: true, count: entries.length };
+  }
+
   private isIgnoredMirrorPath(relPath: string): boolean {
     const clean = relPath.replace(/^\/+/, "");
     return (
       !clean ||
+      this.isDotEnvSecretPath(clean) ||
       clean === "package-lock.json" ||
       clean === "yarn.lock" ||
       clean === "pnpm-lock.yaml" ||
@@ -481,6 +579,17 @@ export class ProjectSandbox extends DurableObject<Env> {
             await this.writeStoredFilesToContainer(container, r2Entries).catch(() => {});
           }
         } catch {}
+      }
+
+      // Restaurer également les secrets .env du projet dans le conteneur Linux (hors miroir files.json)
+      let secretEntries = this.getStoredProjectSecretsEntries();
+      if (secretEntries.length === 0 && uid && pid && this.env.BUCKET) {
+        secretEntries = await loadProjectSecretsFromR2(this.env.BUCKET, uid, pid).catch(() => []);
+        if (secretEntries.length > 0) {
+          await this.syncProjectSecrets(secretEntries, pid).catch(() => {});
+        }
+      } else if (secretEntries.length > 0) {
+        await this.writeDotEnvToRunningContainer(container, secretEntries).catch(() => {});
       }
     }
 
@@ -867,6 +976,7 @@ export class ProjectSandbox extends DurableObject<Env> {
         if (!fs.existsSync(dir)) return;
         for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
           if (IGNORED.has(it.name)) continue;
+          if (it.name === '.env' || (it.name.startsWith('.env.') && !it.name.endsWith('.example') && !it.name.endsWith('.sample'))) continue;
           const full = path.join(dir, it.name);
           if (it.isDirectory()) walk(full);
           else if (it.isFile()) {
@@ -1118,6 +1228,7 @@ export class ProjectSandbox extends DurableObject<Env> {
         if (!fs.existsSync(dir)) return;
         for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
           if (IGNORED.has(it.name)) continue;
+          if (it.name === '.env' || (it.name.startsWith('.env.') && !it.name.endsWith('.example') && !it.name.endsWith('.sample'))) continue;
           const full = path.join(dir, it.name);
           if (it.isDirectory()) {
             walk(full);
@@ -1204,6 +1315,7 @@ export class ProjectSandbox extends DurableObject<Env> {
         stdout: "pipe",
         stderr: "pipe",
         env: {
+          ...this.getStoredProjectSecretsMap(),
           HOME: "/root",
           TERM: "xterm-256color",
           CI: "true",
@@ -1309,7 +1421,12 @@ export class ProjectSandbox extends DurableObject<Env> {
       const apiLaunch = `API_PORT=3001 DB_PATH=/workspace/data/app.sqlite nohup node /workspace/server/index.mjs > /tmp/dkd-api.log 2>&1 < /dev/null & echo $! > /tmp/dkd-api.pid`;
       const apiProc = await container.exec(["bash", "-lc", apiLaunch], {
         cwd: WORKSPACE_ROOT,
-        env: { HOME: "/root", API_PORT: "3001", DB_PATH: "/workspace/data/app.sqlite" },
+        env: {
+          ...this.getStoredProjectSecretsMap(),
+          HOME: "/root",
+          API_PORT: "3001",
+          DB_PATH: "/workspace/data/app.sqlite",
+        },
       });
       await apiProc.output();
 
@@ -1351,6 +1468,7 @@ export class ProjectSandbox extends DurableObject<Env> {
     const launchProc = await container.exec(["bash", "-lc", launchCmd], {
       cwd: WORKSPACE_ROOT,
       env: {
+        ...this.getStoredProjectSecretsMap(),
         HOME: "/root",
         PORT: String(port),
         HOST: "0.0.0.0",
@@ -1499,10 +1617,13 @@ export class ProjectSandbox extends DurableObject<Env> {
       const assets = [];
       let total = 0;
       const MAX_TOTAL = 40 * 1024 * 1024;
+      const FORBIDDEN_PUBLISH_DIRS = new Set(['node_modules', '.git', '.dkd', 'server', 'data', '.vite']);
       function walk(dir) {
         if (!fs.existsSync(dir)) return;
         for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (it.name === 'node_modules' || it.name === '.git') continue;
+          if (FORBIDDEN_PUBLISH_DIRS.has(it.name)) continue;
+          if (it.name === '.env' || it.name.startsWith('.env.')) continue;
+          if (/\.(?:sqlite|sqlite3|db|db-wal|db-shm)$/i.test(it.name)) continue;
           const full = path.join(dir, it.name);
           if (it.isDirectory()) walk(full);
           else if (it.isFile()) {

@@ -3,15 +3,19 @@ import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
   Check,
+  Code2,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
+  GitBranch,
   Globe,
   History,
   Key,
   Loader2,
   QrCode,
+  Server,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Wrench,
@@ -28,6 +32,8 @@ interface PublishModalProps {
   accessType: 'public' | 'private';
   accessKey: string;
   publishHistory: StudioPublishHistoryEntry[];
+  hasBackendServer?: boolean;
+  securityFindingsCount?: number;
   onPublish: (opts: {
     slug: string;
     title: string;
@@ -37,6 +43,8 @@ interface PublishModalProps {
   }) => Promise<void>;
   onUnpublish: () => Promise<void>;
   onFixBuildError?: (errText: string) => void;
+  onOpenGitHubExport?: () => void;
+  onOpenSecurityCenter?: () => void;
   onClose: () => void;
 }
 
@@ -60,9 +68,13 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   accessType: initialAccessType,
   accessKey: initialAccessKey,
   publishHistory,
+  hasBackendServer = false,
+  securityFindingsCount = 0,
   onPublish,
   onUnpublish,
   onFixBuildError,
+  onOpenGitHubExport,
+  onOpenSecurityCenter,
   onClose,
 }) => {
   const [title, setTitle] = useState(projectName || 'Mon Application');
@@ -78,6 +90,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorBuildLog, setErrorBuildLog] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [copiedEmbed, setCopiedEmbed] = useState(false);
 
   const canKeepExistingPrivateKey = Boolean(
     isPublished && initialAccessType === 'private' && publishedSlug && slugify(slug) === publishedSlug
@@ -152,6 +165,17 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     } catch {}
   };
 
+  const handleCopyEmbed = async () => {
+    if (!publishedUrl) return;
+    const safeTitle = (title || projectName || 'Application DKD Studio').replace(/"/g, '&quot;');
+    const iframeSnippet = `<iframe src="${publishedUrl}" title="${safeTitle}" style="width:100%;height:680px;border:0;border-radius:12px;" loading="lazy"></iframe>`;
+    try {
+      await navigator.clipboard.writeText(iframeSnippet);
+      setCopiedEmbed(true);
+      setTimeout(() => setCopiedEmbed(false), 1800);
+    } catch {}
+  };
+
   const modalNode = (
     <div
       className="fixed inset-0 z-[100010] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
@@ -221,6 +245,15 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 >
                   <QrCode className="w-3 h-3" />
                   QR
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyEmbed}
+                  className="px-2 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                  title="Copier le code HTML iframe d'intégration"
+                >
+                  {copiedEmbed ? <Check className="w-3 h-3 text-emerald-400" /> : <Code2 className="w-3 h-3" />}
+                  {copiedEmbed ? 'Copié' : 'Embed'}
                 </button>
                 <button
                   type="button"
@@ -363,9 +396,58 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 )}
               </div>
 
+              {hasBackendServer && (
+                <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 p-3 space-y-2 text-[11px] text-sky-100">
+                  <div className="flex items-start gap-2">
+                    <Server className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold text-white">Application Full-Stack détectée (server/index.mjs + SQLite)</p>
+                      <p className="text-sky-100/80 leading-relaxed">
+                        La publication StudyCloud R2 déploie le <strong>frontend compilé</strong> (ultra-rapide, mondial). Les routes{' '}
+                        <code className="px-1 bg-sky-950/80 rounded">/api/*</code> SQLite fonctionnent dans l&apos;Aperçu Conteneur Linux ; pour héberger aussi le serveur Node en continu, poussez le dépôt sur GitHub.
+                      </p>
+                    </div>
+                  </div>
+                  {onOpenGitHubExport && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenGitHubExport();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-sky-500/40 text-[11px] font-semibold text-sky-200 cursor-pointer"
+                    >
+                      <GitBranch className="w-3.5 h-3.5 text-orange-400" />
+                      Exporter le Full-Stack sur GitHub
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {securityFindingsCount > 0 && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+                  <span className="flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                    {securityFindingsCount} alerte(s) sécurité détectée(s) dans le code.
+                  </span>
+                  {onOpenSecurityCenter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenSecurityCenter();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-semibold shrink-0 cursor-pointer"
+                    >
+                      Vérifier
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="rounded-xl bg-[#121214] border border-neutral-800 p-3 flex items-start gap-2 text-[11px] text-neutral-400">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <span>Site hébergé en sandbox sécurisée et lié à votre compte StudyCloud.</span>
+                <span>Site hébergé en sandbox sécurisée (.env et serveur exclus) et lié à votre compte StudyCloud.</span>
               </div>
 
               {errorMsg && (

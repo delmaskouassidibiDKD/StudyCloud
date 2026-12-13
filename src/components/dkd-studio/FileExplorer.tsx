@@ -1,5 +1,4 @@
 import React, { useMemo, useRef, useState } from 'react';
-import JSZip from 'jszip';
 import {
   FilePlus,
   Folder,
@@ -26,6 +25,7 @@ interface FileExplorerProps {
   onCreateFile: (path: string, initialContent?: string) => void;
   onRenameFile: (oldPath: string, newPath: string) => void;
   onDeleteFile: (path: string) => void;
+  onOpenGlobalSearch?: () => void;
   onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }
 
@@ -83,6 +83,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onCreateFile,
   onRenameFile,
   onDeleteFile,
+  onOpenGlobalSearch,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -120,8 +121,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   };
 
   const handleExportZip = async () => {
+    const { default: JSZip } = await import('jszip');
     const zip = new JSZip();
-    for (const [path, content] of Object.entries(files)) zip.file(path, content);
+    for (const [path, content] of Object.entries(files)) {
+      const base = path.split('/').pop() || '';
+      if (base === '.env' || (base.startsWith('.env.') && !base.endsWith('.example'))) continue;
+      zip.file(path, content);
+    }
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -320,6 +326,16 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           Fichiers ({Object.keys(files).length})
         </span>
         <div className="flex items-center gap-1">
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={onOpenGlobalSearch}
+              className="p-1.5 rounded text-neutral-400 hover:text-sky-300 hover:bg-neutral-800 cursor-pointer"
+              title="Recherche globale (Ctrl+Shift+F)"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCreatingFile((v) => !v)}

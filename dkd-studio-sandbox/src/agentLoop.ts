@@ -1237,6 +1237,17 @@ export async function runAutonomousAgentSse(params: {
             `Fichiers verrouillés en écriture (@lock) : ${dkdIgnoreRules.lockedPatterns.map((p) => p.pattern).join(", ")}`
           );
         }
+        const configuredSecretKeys = await stub.listProjectSecretKeys().catch(() => [] as string[]);
+        if (configuredSecretKeys.length > 0) {
+          const viteKeys = configuredSecretKeys.filter((k) => k.startsWith("VITE_"));
+          const serverKeys = configuredSecretKeys.filter((k) => !k.startsWith("VITE_"));
+          const envNotes: string[] = [];
+          if (viteKeys.length > 0) envNotes.push(`Client Vite (import.meta.env): ${viteKeys.join(", ")}`);
+          if (serverKeys.length > 0) envNotes.push(`Serveur/Python (process.env / os.environ): ${serverKeys.join(", ")}`);
+          ignoredSummaryParts.push(
+            `Variables .env configurées (noms uniquement, ne jamais demander ni lire .env) — ${envNotes.join(" | ")}.`
+          );
+        }
 
         // PROMPT COMPOSER HIÉRARCHISÉ (UN SEUL CONTEXTE PROPRE, ZÉRO DOUBLON)
         const composed = composeAgentPrompts({

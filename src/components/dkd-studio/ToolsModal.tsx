@@ -2,6 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Download,
+  GitBranch,
+  KeyRound,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Wrench,
@@ -22,10 +25,15 @@ interface ToolsModalProps {
   files: Record<string, string>;
   projectSizeBytes: number;
   credits: StudioCreditsState | null;
+  secretsCount?: number;
+  initialSubView?: 'menu' | 'security' | 'guide';
   onOpenCredits: () => void;
   onOpenStorage: () => void;
   onOpenPlanner: () => void;
   onOpenPublish: () => void;
+  onOpenSecrets?: () => void;
+  onOpenGitHubExport?: () => void;
+  onOpenGlobalSearch?: () => void;
   onExportZip: () => void;
   onFixSecurityWithAi: (summary: string) => void;
   onClose: () => void;
@@ -41,15 +49,20 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
   files,
   projectSizeBytes,
   credits,
+  secretsCount = 0,
+  initialSubView = 'menu',
   onOpenCredits,
   onOpenStorage,
   onOpenPlanner,
   onOpenPublish,
+  onOpenSecrets,
+  onOpenGitHubExport,
+  onOpenGlobalSearch,
   onExportZip,
   onFixSecurityWithAi,
   onClose,
 }) => {
-  const [subView, setSubView] = useState<'menu' | 'security' | 'guide'>('menu');
+  const [subView, setSubView] = useState<'menu' | 'security' | 'guide'>(initialSubView);
   const findings = useMemo(() => scanProjectSecurity(files), [files]);
 
   const modalNode = (
@@ -199,7 +212,72 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
                 </div>
               </button>
 
-              {/* 7. Exporter le projet (.ZIP) */}
+              {/* 7. Secrets & Variables .env */}
+              {onOpenSecrets && (
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onOpenSecrets(); }}
+                  className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-white">Secrets &amp; Variables (.env)</p>
+                      <span className="text-[11px] font-semibold text-amber-300">
+                        {secretsCount > 0 ? `${secretsCount} active(s)` : 'Isolé'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Gérer vos clés API et variables Vite/Serveur en toute sécurité (hors code &amp; Git).
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {/* 8. Recherche globale (Ctrl+Shift+F) */}
+              {onOpenGlobalSearch && (
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onOpenGlobalSearch(); }}
+                  className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+                    <Search className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-white">Recherche &amp; Remplacement global</p>
+                      <span className="text-[10px] font-mono text-neutral-400">Ctrl+Shift+F</span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Chercher et remplacer instantanément dans tous les fichiers du projet.
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {/* 9. Exporter & Pousser sur GitHub */}
+              {onOpenGitHubExport && (
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onOpenGitHubExport(); }}
+                  className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
+                    <GitBranch className="w-4 h-4 text-orange-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-white">Exporter &amp; Pousser sur GitHub</p>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Créer un dépôt ou pousser en 1 commit atomique (avec .gitignore auto et .env exclu).
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {/* 10. Exporter le projet (.ZIP) */}
               <button
                 type="button"
                 onClick={() => { onExportZip(); onClose(); }}

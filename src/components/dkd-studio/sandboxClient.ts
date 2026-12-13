@@ -4,6 +4,7 @@ import {
   StudioCompactInfo,
   StudioCreditsState,
   StudioCrewAgentState,
+  StudioEnvSecret,
   StudioFileDiff,
   StudioHookEvent,
   StudioMcpServerConfig,
@@ -698,6 +699,55 @@ export async function cancelSandboxAgentJob(projectId: string): Promise<boolean>
   } catch {
     return false;
   }
+}
+
+/**
+ * Charge les variables d'environnement / secrets (.env) privés du projet depuis le sandbox.
+ */
+export async function fetchProjectSecrets(projectId: string): Promise<StudioEnvSecret[]> {
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/secrets`,
+      {
+        method: 'GET',
+        headers: buildHeaders(false),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !Array.isArray(data.secrets)) return [];
+    return data.secrets;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Enregistre les variables d'environnement / secrets (.env) dans R2 privé + Durable Object + conteneur Linux.
+ */
+export async function saveProjectSecrets(
+  projectId: string,
+  secrets: Array<{ key: string; value: string }>
+): Promise<{ ok: boolean; secrets: StudioEnvSecret[]; error?: string }> {
+  const res = await fetch(
+    `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/secrets`,
+    {
+      method: 'PUT',
+      headers: buildHeaders(true),
+      body: JSON.stringify({ secrets }),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return {
+      ok: false,
+      secrets: [],
+      error: data?.error || `Impossible d'enregistrer les secrets (HTTP ${res.status})`,
+    };
+  }
+  return {
+    ok: true,
+    secrets: Array.isArray(data.secrets) ? data.secrets : [],
+  };
 }
 
 /**

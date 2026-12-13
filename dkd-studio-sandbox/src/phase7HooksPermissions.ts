@@ -348,11 +348,20 @@ export function runPreToolUseHooks(params: {
   const command = String(args?.command || "").trim();
 
   // 1. Built-in PreToolUse: protection chemins critiques (.git/, ../.env, .dkd/mcp.json, .dkd/hooks.json)
+  if (
+    toolName === "read_file" &&
+    filePath &&
+    /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath)
+  ) {
+    const msg = `Lecture directe de ${filePath} bloquée par le hook PreToolUse (utilisez process.env ou import.meta.env sans lire les valeurs secrètes).`;
+    events.push({ phase: "PreToolUse", hookId: "builtin-protected-secret-read", tool: toolName, outcome: "deny", message: msg });
+    return { allowed: false, events, denyReason: msg };
+  }
   if ((toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit" || toolName === "delete_file") && filePath) {
     if (
       filePath.includes("..") ||
       /(?:^|\/)\.git(?:\/|$)/.test(filePath) ||
-      /(?:^|\/)\.env(?:\.local)?$/i.test(filePath) ||
+      /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath) ||
       /(?:^|\/)\.dkd\/(?:mcp|hooks)\.json$/i.test(filePath)
     ) {
       const msg = `Chemin protégé bloqué par le hook PreToolUse : ${filePath}`;
