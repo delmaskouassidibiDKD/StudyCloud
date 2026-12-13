@@ -54,14 +54,18 @@ function getEphemeralSecret(): string {
 
 export function buildCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get("Origin") || "";
+  const isUntrustedSandboxSubdomain =
+    origin.includes(".preview.dkd-technologies.com") ||
+    origin.includes(".sites.dkd-technologies.com");
   const allowed =
     Boolean(origin) &&
+    !isUntrustedSandboxSubdomain &&
     (ALLOWED_ORIGINS.has(origin) ||
       (origin.startsWith("https://") && origin.endsWith(".dkd-technologies.com")));
   return {
     "Access-Control-Allow-Origin": allowed ? origin : DEFAULT_CORS_ORIGIN,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-StudyCloud-Token",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-StudyCloud-Token, X-Secure-Token",
     "Access-Control-Allow-Credentials": "true",
     Vary: "Origin",
   };

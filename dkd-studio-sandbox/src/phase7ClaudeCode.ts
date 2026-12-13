@@ -366,17 +366,33 @@ export async function runSemanticAutoCompact(params: {
     return emptyResult(afterMechanical);
   }
 
+  // Identifier l'index du prompt utilisateur actif (situé après un éventuel history de chat)
+  // afin de ne JAMAIS compacter ni perdre le cahier des charges / DESIGN.md du tour en cours !
+  let headEnd = 2;
+  for (let i = 1; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      headEnd = Math.max(2, i);
+      break;
+    }
+    if (msg.role === "tool") {
+      headEnd = Math.max(2, i - 1);
+      break;
+    }
+  }
+  headEnd = Math.min(headEnd, Math.max(2, messages.length - keepRecent));
+
   // Garantir une frontière de coupe propre : ne jamais couper entre un assistant(tool_calls) et ses tool_results
-  let cutIndex = Math.max(2, messages.length - keepRecent);
-  while (cutIndex > 2 && messages[cutIndex]?.role === "tool") {
+  let cutIndex = Math.max(headEnd, messages.length - keepRecent);
+  while (cutIndex > headEnd && messages[cutIndex]?.role === "tool") {
     cutIndex--;
   }
-  const compressibleCount = cutIndex - 2;
-  if (cutIndex <= 3 || compressibleCount < minCompressibleMessages) {
+  const compressibleCount = cutIndex - headEnd;
+  if (cutIndex <= headEnd + 1 || compressibleCount < minCompressibleMessages) {
     return emptyResult(afterMechanical);
   }
 
-  const middleSlice = messages.slice(2, cutIndex);
+  const middleSlice = messages.slice(headEnd, cutIndex);
   // Éviter de re-compacter en boucle un bloc déjà compacté sans suffisamment de nouveaux messages
   const nonCompactedCount = middleSlice.filter(
     (m) => !(m.role === "user" && typeof m.content === "string" && m.content.includes("<compacted_session_state>"))
@@ -434,7 +450,12 @@ export async function runSemanticAutoCompact(params: {
       compactPromptTokens = fastTurn.promptTokens || Math.ceil(transcript.length / 4);
       compactCompletionTokens = fastTurn.completionTokens || Math.ceil((fastTurn.text?.length || 120) / 4);
       compactTpc = fastTurn.tokensPerCredit || 1000;
-      compactCreditsSpent = computeTurnCredits(compactPromptTokens, compactCompletionTokens, compactTpc);
+      compactCreditsSpent = computeTurnCredits(
+        compactPromptTokens,
+        compactCompletionTokens,
+        compactTpc,
+        resolveOutputTokenMultiplier(fastTurn.providerUsed)
+      );
       if (fastTurn.text && fastTurn.text.trim().length > 40) {
         summary = fastTurn.text.trim().slice(0, 1800);
         usedLlm = true;
@@ -457,7 +478,7 @@ export async function runSemanticAutoCompact(params: {
     content: `<compacted_session_state>\n${summary}\n</compacted_session_state>\nContinue exactement là où tu en étais sans refaire le travail déjà terminé.`,
   };
 
-  const head = messages.slice(0, 2);
+  const head = messages.slice(0, headEnd);
   const tail = messages.slice(cutIndex);
   messages.splice(0, messages.length, ...head, compactedBlock, ...tail);
 

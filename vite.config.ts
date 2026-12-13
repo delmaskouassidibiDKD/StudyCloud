@@ -40,8 +40,9 @@ function swVersionPlugin(currentBuildId: string) {
             } else if (/\.(js|css)$/.test(file)) {
               const fullPath = path.join(assetsDir, file);
               const sizeBytes = fs.statSync(fullPath).size;
-              // Pré-cacher en arrière-plan tous les modules UI (< 1 Mo) pour ouverture instantanée & 100 % hors-ligne
-              if (sizeBytes < 1050 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
+              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, PDF, Office, Math, Charts)
+              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|pdf|office|math|charts)-/.test(file);
+              if (!isHeavyOnDemandVendor && sizeBytes < 650 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
                 secondaryBundleAssets.add(`/assets/${file}`);
               }
             }
@@ -196,7 +197,11 @@ export default defineConfig(({ command }) => {
             if (id.includes('node_modules/lucide-react')) {
               return 'vendor-icons';
             }
-            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
               return 'vendor-react';
             }
           },

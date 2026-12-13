@@ -11,6 +11,13 @@ import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Ent
 import { runAutonomousAgentSse } from "./agentLoop";
 import { reconcileExpiredCreditReservations } from "./credits";
 import { updateAgentJobCheckpoint } from "./agentJobs";
+import {
+  assertSafeShellCommand,
+  escapeHtmlBasic,
+  sanitizeDevPort,
+  validateSafeDevCommand,
+} from "./phase1Guards";
+export { assertSafeShellCommand, escapeHtmlBasic, sanitizeDevPort, validateSafeDevCommand } from "./phase1Guards";
 
 const WORKSPACE_ROOT = "/workspace";
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min d'inactivité avant mise en veille (ré-hydratation R2 automatique)
@@ -52,41 +59,6 @@ function sanitizeRelPath(raw: string): string {
   return parts.join("/");
 }
 
-export function assertSafeShellCommand(
-  command: string,
-  options?: { userTerminal?: boolean }
-): void {
-  const cmd = String(command || "");
-  if (cmd.length > 8000) {
-    throw new Error("Commande shell trop longue (max 8 000 caractères).");
-  }
-  const blockedPatterns: Array<{ re: RegExp; reason: string }> = [
-    {
-      re: /169\.254\.169\.254|169\.254\.170\.2|2852039166|0xa9fea9fe|metadata\.google\.internal|metadata\.azure\.com/i,
-      reason: "Accès aux métadonnées cloud bloqué par sécurité.",
-    },
-    { re: /:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, reason: "Commande de déni de service (fork bomb) bloquée." },
-    {
-      re: /\b(xmrig|cpuminer|minerd|ethminer|lolminer|stratum\+tcp|stratum\+ssl)\b/i,
-      reason: "Logiciel de minage crypto strictement interdit dans le conteneur.",
-    },
-    {
-      re: /\/dev\/(?:tcp|udp)\/|\bnc\s+[^|\n]*-e\b|\bmkfifo\b[^|\n]*\b(?:nc|bash|sh)\b/i,
-      reason: "Reverse shell bloqué par sécurité.",
-    },
-  ];
-  for (const rule of blockedPatterns) {
-    if (rule.re.test(cmd)) {
-      throw new Error(rule.reason);
-    }
-  }
-  if (options?.userTerminal) {
-    if (/\b(?:nohup|setsid|disown|screen|tmux)\b/i.test(cmd)) {
-      throw new Error("Les démons persistants en arrière-plan (nohup/setsid/screen) ne sont pas autorisés dans le terminal utilisateur.");
-    }
-  }
-}
-
 const PREVIEW_FRAME_ANCESTORS_CSP =
   "frame-ancestors 'self' https://studycloud.delmaskouassidibi.workers.dev https://studycloud.dkd-technologies.com https://dkd-technologies.com https://www.dkd-technologies.com http://localhost:5173 http://localhost:3000; object-src 'none'; base-uri 'self'";
 
@@ -111,7 +83,8 @@ export function sanitizePreviewUpstreamHeaders(
     outHeaders.delete(forbidden);
   }
   outHeaders.set("X-Content-Type-Options", "nosniff");
-  outHeaders.set("Referrer-Policy", "no-referrer");
+  // same-origin permet au fallback extractPreviewTokenFromReferer (Safari/Brave/Incognito) de fonctionner sans jamais fuiter à l'extérieur
+  outHeaders.set("Referrer-Policy", "same-origin");
   outHeaders.set("Cross-Origin-Opener-Policy", "same-origin");
   outHeaders.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   const ct = (outHeaders.get("Content-Type") || "").toLowerCase();
@@ -152,6 +125,7 @@ export class ProjectSandbox extends DurableObject<Env> {
   private activeAgentJobId: string | null = null;
   private activeAgentPromise: Promise<void> | null = null;
   private cancelledAgentJobs = new Set<string>();
+  private containerBootPromise: Promise<Container> | null = null;
 
   private deleteMetaValue(key: string): void {
     try {
@@ -209,9 +183,11 @@ export class ProjectSandbox extends DurableObject<Env> {
     }
     const orphanJobId = this.getMetaValue("active_agent_job_id");
     const orphanUserId = this.getMetaValue("active_agent_user_id");
+    const orphanProjectId = this.getMetaValue("active_agent_project_id") || this.currentProjectId || this.getMetaValue("project_id") || undefined;
     if (orphanJobId) {
       this.deleteMetaValue("active_agent_job_id");
       this.deleteMetaValue("active_agent_user_id");
+      this.deleteMetaValue("active_agent_project_id");
       this.deleteMetaValue("active_agent_started_at");
       if (this.env.DB) {
         await updateAgentJobCheckpoint(this.env.DB, orphanJobId, {
@@ -225,6 +201,7 @@ export class ProjectSandbox extends DurableObject<Env> {
             maxAgeMs: 1_000,
             activeJobWindowMs: 1_000,
             force: true,
+            projectId: orphanProjectId,
           }).catch(() => {});
         }
       }
@@ -338,6 +315,24 @@ export class ProjectSandbox extends DurableObject<Env> {
     const out: Record<string, string> = {};
     for (const e of this.getStoredProjectSecretsEntries()) {
       out[e.key] = e.value;
+    }
+    return out;
+  }
+
+  /**
+   * Masque systématiquement toute valeur de secret projet (>= 4 car.) des sorties terminal/logs
+   * avant retour vers le LLM, le SSE ou la persistance D1.
+   */
+  private redactProjectSecrets(text: string): string {
+    if (!text) return text;
+    const entries = this.getStoredProjectSecretsEntries();
+    if (entries.length === 0) return text;
+    let out = text;
+    for (const e of entries) {
+      const val = String(e.value || "");
+      if (val.length >= 4 && out.includes(val)) {
+        out = out.split(val).join("[REDACTED_SECRET]");
+      }
     }
     return out;
   }
@@ -513,11 +508,24 @@ export class ProjectSandbox extends DurableObject<Env> {
 
   private async ensureContainerReady(projectId?: string): Promise<Container> {
     if (projectId) this.currentProjectId = projectId;
+    if (this.containerBootPromise) {
+      return this.containerBootPromise;
+    }
     const container = this.ctx.container;
     if (!container) {
       throw new Error("Binding Cloudflare Container non configuré sur ce Durable Object.");
     }
+    if (container.running && this.workspaceInitialized) {
+      await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
+      return container;
+    }
+    this.containerBootPromise = this.bootContainerInternal(container, projectId).finally(() => {
+      this.containerBootPromise = null;
+    });
+    return this.containerBootPromise;
+  }
 
+  private async bootContainerInternal(container: Container, _projectId?: string): Promise<Container> {
     let coldStarted = false;
     if (!container.running) {
       // Démarre l'image officielle Cloudflare-managed Linux (Debian Trixie + Node 24 + npm + bash) sans Docker local
@@ -536,7 +544,12 @@ export class ProjectSandbox extends DurableObject<Env> {
       });
       this.workspaceInitialized = false;
       this.devServerPort = null;
+      this.devServerCommand = null;
       this.apiServerPort = null;
+      // Purge SQLite workspace_meta pour éviter de restaurer un port mort (boucle 503) après un redémarrage à froid
+      this.deleteMetaValue("dev_server_port");
+      this.deleteMetaValue("dev_server_command");
+      this.deleteMetaValue("api_server_port");
       coldStarted = true;
     }
 
@@ -650,7 +663,25 @@ export class ProjectSandbox extends DurableObject<Env> {
       }
     }
 
-    if (Object.keys(safeMap).length === 0) {
+    // En mode `force === true` (Rollback Git ou Remplacement global), supprimer aussi les fichiers présents
+    // dans /workspace qui ne figurent plus dans le snapshot cible (sans toucher à .env, node_modules, .git, data/).
+    const keepPaths = new Set<string>(Object.keys(safeMap));
+    const pathsToDelete: string[] = [];
+    if (force) {
+      for (const ex of existing) {
+        if (!keepPaths.has(ex.path) && !this.isIgnoredMirrorPath(ex.path) && !ex.path.startsWith("data/")) {
+          pathsToDelete.push(ex.path);
+          this.deleteFileFromMirror(ex.path);
+        }
+      }
+      for (const mf of this.readAllMirrorFiles()) {
+        if (!mf.isBinary && !keepPaths.has(mf.path) && !mf.path.startsWith("data/")) {
+          this.deleteFileFromMirror(mf.path);
+        }
+      }
+    }
+
+    if (Object.keys(safeMap).length === 0 && pathsToDelete.length === 0) {
       return { hydrated: 0 };
     }
 
@@ -658,8 +689,15 @@ export class ProjectSandbox extends DurableObject<Env> {
       const fs = require('fs');
       const path = require('path');
       const raw = fs.readFileSync(0, 'utf8');
-      const data = JSON.parse(raw);
+      const payload = JSON.parse(raw);
+      const data = payload.files || {};
+      const deletes = payload.deletes || [];
       let count = 0;
+      for (const rel of deletes) {
+        const full = path.resolve('/workspace', rel);
+        if (!full.startsWith('/workspace/')) continue;
+        try { fs.rmSync(full, { force: true }); } catch {}
+      }
       for (const [rel, content] of Object.entries(data)) {
         const full = path.resolve('/workspace', rel);
         if (!full.startsWith('/workspace/')) continue;
@@ -669,7 +707,11 @@ export class ProjectSandbox extends DurableObject<Env> {
       }
       process.stdout.write(JSON.stringify({ hydrated: count }));
     `;
-    const res = await this.runNodeHelper(script, JSON.stringify(safeMap), projectId);
+    const res = await this.runNodeHelper(
+      script,
+      JSON.stringify({ files: safeMap, deletes: pathsToDelete }),
+      projectId
+    );
     try {
       return JSON.parse(res.stdout || '{"hydrated":0}');
     } catch {
@@ -690,6 +732,7 @@ export class ProjectSandbox extends DurableObject<Env> {
         const items = fs.readdirSync(dir, { withFileTypes: true });
         for (const it of items) {
           if (IGNORED.has(it.name)) continue;
+          if (it.name === '.env' || (it.name.startsWith('.env.') && !it.name.endsWith('.example') && !it.name.endsWith('.sample'))) continue;
           const full = path.join(dir, it.name);
           if (it.isDirectory()) {
             walk(full);
@@ -712,8 +755,15 @@ export class ProjectSandbox extends DurableObject<Env> {
     }
   }
 
-  async readFile(relPath: string, projectId?: string): Promise<{ exists: boolean; content: string; size: number }> {
+  async readFile(
+    relPath: string,
+    projectId?: string,
+    options?: { allowProtected?: boolean }
+  ): Promise<{ exists: boolean; content: string; size: number }> {
     const clean = sanitizeRelPath(relPath);
+    if (!options?.allowProtected && (this.isDotEnvSecretPath(clean) || clean === ".dkd/mcp.json")) {
+      return { exists: false, content: "", size: 0 };
+    }
     const script = `
       const fs = require('fs');
       const path = require('path');
@@ -1338,8 +1388,8 @@ export class ProjectSandbox extends DurableObject<Env> {
       if (out.exitCode === 124 || out.exitCode === 137) {
         timedOut = true;
       }
-      const stdout = new TextDecoder().decode(out.stdout);
-      const stderr = new TextDecoder().decode(out.stderr);
+      const stdout = this.redactProjectSecrets(new TextDecoder().decode(out.stdout));
+      const stderr = this.redactProjectSecrets(new TextDecoder().decode(out.stderr));
       return {
         ok: !timedOut && out.exitCode === 0,
         exitCode: timedOut ? 124 : out.exitCode,
@@ -1369,8 +1419,13 @@ export class ProjectSandbox extends DurableObject<Env> {
     const hasIndexHtml = (await this.readFile("index.html", projectId)).exists;
     const hasMainPy = (await this.readFile("main.py", projectId)).exists;
 
-    let port = preferredPort || 5173;
-    let cmd = customCommand?.trim() || "";
+    const safePreferredPort = sanitizeDevPort(preferredPort);
+    const cmdCheck = validateSafeDevCommand(customCommand);
+    if (!cmdCheck.ok) {
+      return { ok: false, port: safePreferredPort || 5173, command: String(customCommand || ""), logs: cmdCheck.error };
+    }
+    let port = safePreferredPort || 5173;
+    let cmd = cmdCheck.command || "";
 
     if (!cmd) {
       if (pkgRes.exists) {
@@ -1456,9 +1511,9 @@ export class ProjectSandbox extends DurableObject<Env> {
       this.deleteMetaValue("api_server_port");
     }
 
-    // Arrêter proprement un éventuel serveur précédent sur ce port
+    // Arrêter proprement un éventuel serveur précédent sur ce port (y compris serveurs non-Vite via /tmp/dkd-dev.pid)
     await this.execCommand(
-      `pkill -f "vite --host" 2>/dev/null || true; pkill -f "dkd-dev-server" 2>/dev/null || true; rm -f /tmp/dkd-dev.log`,
+      `if [ -f /tmp/dkd-dev.pid ]; then kill -9 $(cat /tmp/dkd-dev.pid) 2>/dev/null || true; rm -f /tmp/dkd-dev.pid; fi; pkill -f "vite --host" 2>/dev/null || true; pkill -f "dkd-dev-server" 2>/dev/null || true; rm -f /tmp/dkd-dev.log`,
       projectId,
       10_000
     ).catch(() => {});
@@ -1584,11 +1639,19 @@ export class ProjectSandbox extends DurableObject<Env> {
       if (!fastNm.ok) {
         return { ok: false, error: "L'installation des dépendances npm a échoué.", buildLog, assets: [] };
       }
-      const buildCmd = pkg.content.includes("vite")
+      let isVitePkg = false;
+      try {
+        const parsedPkg = JSON.parse(pkg.content);
+        const allDeps = { ...(parsedPkg?.dependencies || {}), ...(parsedPkg?.devDependencies || {}) };
+        isVitePkg = Boolean(allDeps.vite || String(parsedPkg?.scripts?.build || "").includes("vite"));
+      } catch {
+        isVitePkg = false;
+      }
+      const buildCmd = isVitePkg
         ? "npx vite build --base=./"
         : "npm run build";
       const res = await this.execCommand(buildCmd, projectId, 110_000);
-      buildLog += "\n" + res.stdout + "\n" + res.stderr;
+      buildLog += "\n" + this.redactProjectSecrets(res.stdout + "\n" + res.stderr);
       if (!res.ok) {
         return { ok: false, error: "La compilation de production a échoué.", buildLog, assets: [] };
       }
@@ -1674,11 +1737,11 @@ export class ProjectSandbox extends DurableObject<Env> {
         });
       }
 
-      // VERROU EXCLUSIF PAR PROJET : si un job tourne déjà sur ce projet, l'annuler proprement et attendre sa libération
+      // VERROU EXCLUSIF SYNCHRONE PAR PROJET (ferme la fenêtre TOCTOU sur double-clic)
       if (this.activeAgentJobId) {
         const prevId = this.activeAgentJobId;
         this.cancelledAgentJobs.add(prevId);
-        if (this.env.DB) {
+        if (this.env.DB && !prevId.startsWith("pending_")) {
           await this.env.DB
             .prepare(
               `UPDATE dkd_studio_agent_jobs SET status = 'cancelled', cancel_requested = 1, updated_at = ?
@@ -1695,49 +1758,65 @@ export class ProjectSandbox extends DurableObject<Env> {
           ]);
         }
       }
+      const pendingLockId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      this.activeAgentJobId = pendingLockId;
 
-      return runAutonomousAgentSse({
-        request,
-        env: this.env,
-        ctx: undefined,
-        selfStub: this,
-        workerOrigin: String(payload.workerOrigin || url.origin),
-        userId: String(payload.userId),
-        projectId: String(payload.projectId),
-        projectName: String(payload.projectName || "Nouvelle application"),
-        template: String(payload.template || "web-react"),
-        prompt: String(payload.prompt || ""),
-        mode: String(payload.mode || "agent"),
-        permissionMode: payload.permissionMode,
-        designPresetId: typeof payload.designPresetId === "string" ? payload.designPresetId : null,
-        modelId: String(payload.modelId || "agent-delmas"),
-        history: Array.isArray(payload.history) ? payload.history : [],
-        imageDataUrl: typeof payload.imageDataUrl === "string" ? payload.imageDataUrl : null,
-        initialFiles: payload.initialFiles && typeof payload.initialFiles === "object" ? payload.initialFiles : undefined,
-        corsHeaders: payload.corsHeaders && typeof payload.corsHeaders === "object" ? payload.corsHeaders : {},
-        isCancelledLocal: (jobId: string) => this.cancelledAgentJobs.has(jobId),
-        onBackgroundJobCreated: (jobId: string, bgPromise: Promise<void>) => {
-          this.activeAgentJobId = jobId;
-          this.setMetaValue("active_agent_job_id", jobId);
-          this.setMetaValue("active_agent_user_id", String(payload.userId));
-          this.setMetaValue("active_agent_started_at", String(Date.now()));
-          this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
+      let handedOffToBg = false;
+      try {
+        const response = await runAutonomousAgentSse({
+          request,
+          env: this.env,
+          ctx: {
+            waitUntil: (p: Promise<any>) => this.ctx.waitUntil(p),
+            passThroughOnException: () => {},
+          } as unknown as ExecutionContext,
+          selfStub: this,
+          workerOrigin: String(payload.workerOrigin || url.origin),
+          userId: String(payload.userId),
+          projectId: String(payload.projectId),
+          projectName: String(payload.projectName || "Nouvelle application"),
+          template: String(payload.template || "web-react"),
+          prompt: String(payload.prompt || ""),
+          mode: String(payload.mode || "agent"),
+          permissionMode: payload.permissionMode,
+          designPresetId: typeof payload.designPresetId === "string" ? payload.designPresetId : null,
+          modelId: String(payload.modelId || "agent-delmas"),
+          history: Array.isArray(payload.history) ? payload.history : [],
+          imageDataUrl: typeof payload.imageDataUrl === "string" ? payload.imageDataUrl : null,
+          initialFiles: payload.initialFiles && typeof payload.initialFiles === "object" ? payload.initialFiles : undefined,
+          corsHeaders: payload.corsHeaders && typeof payload.corsHeaders === "object" ? payload.corsHeaders : {},
+          isCancelledLocal: (jobId: string) => this.cancelledAgentJobs.has(jobId),
+          onBackgroundJobCreated: (jobId: string, bgPromise: Promise<void>) => {
+            handedOffToBg = true;
+            this.activeAgentJobId = jobId;
+            this.setMetaValue("active_agent_job_id", jobId);
+            this.setMetaValue("active_agent_user_id", String(payload.userId));
+            this.setMetaValue("active_agent_project_id", String(payload.projectId));
+            this.setMetaValue("active_agent_started_at", String(Date.now()));
+            this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
 
-          const tracked = bgPromise.finally(() => {
-            if (this.activeAgentJobId === jobId) {
-              this.activeAgentJobId = null;
-              this.activeAgentPromise = null;
-              this.deleteMetaValue("active_agent_job_id");
-              this.deleteMetaValue("active_agent_user_id");
-              this.deleteMetaValue("active_agent_started_at");
-              this.ctx.storage.deleteAlarm().catch(() => {});
-            }
-            this.cancelledAgentJobs.delete(jobId);
-          });
-          this.activeAgentPromise = tracked;
-          this.ctx.waitUntil(tracked);
-        },
-      });
+            const tracked = bgPromise.finally(() => {
+              if (this.activeAgentJobId === jobId) {
+                this.activeAgentJobId = null;
+                this.activeAgentPromise = null;
+                this.deleteMetaValue("active_agent_job_id");
+                this.deleteMetaValue("active_agent_user_id");
+                this.deleteMetaValue("active_agent_project_id");
+                this.deleteMetaValue("active_agent_started_at");
+                this.ctx.storage.deleteAlarm().catch(() => {});
+              }
+              this.cancelledAgentJobs.delete(jobId);
+            });
+            this.activeAgentPromise = tracked;
+            this.ctx.waitUntil(tracked);
+          },
+        });
+        return response;
+      } finally {
+        if (!handedOffToBg && this.activeAgentJobId === pendingLockId) {
+          this.activeAgentJobId = null;
+        }
+      }
     }
 
     const projectIdMatch = url.pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
@@ -1815,6 +1894,10 @@ export class ProjectSandbox extends DurableObject<Env> {
     try {
       await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
       const upstream = await container.getTcpPort(port).fetch(forwarded);
+      // Préserver intégralement les upgrades WebSocket (Vite HMR 101 Switching Protocols)
+      if (upstream.status === 101 && (upstream as any).webSocket) {
+        return upstream;
+      }
       const outHeaders = sanitizePreviewUpstreamHeaders(upstream.headers);
       return new Response(upstream.body, {
         status: upstream.status,
@@ -1823,8 +1906,15 @@ export class ProjectSandbox extends DurableObject<Env> {
       });
     } catch (err: any) {
       return new Response(
-        `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#fca5a5;font-family:system-ui,sans-serif;padding:24px;text-align:center}</style></head><body><div><h3>Serveur en cours de démarrage…</h3><p style="font-size:12px;color:#a1a1aa">${String(err?.message || "Connexion au port " + port)}</p></div></body></html>`,
-        { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }
+        `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#fca5a5;font-family:system-ui,sans-serif;padding:24px;text-align:center}</style></head><body><div><h3>Serveur en cours de démarrage…</h3><p style="font-size:12px;color:#a1a1aa">${escapeHtmlBasic(String(err?.message || "Connexion au port " + port))}</p></div></body></html>`,
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+          },
+        }
       );
     }
   }

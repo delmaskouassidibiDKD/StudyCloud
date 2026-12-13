@@ -292,7 +292,16 @@ export async function persistSingleFileDeltaToR2AndD1(params: {
 }): Promise<{ ok: boolean; filesCount: number; sizeBytes: number }> {
   const { db, bucket, userId, projectId, existingRow, path, content = "", deleted = false } = params;
   const cleanPath = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
-  if (!db || !userId || !projectId || !cleanPath || cleanPath.includes("..")) {
+  const baseName = cleanPath.split("/").pop() || "";
+  if (
+    !db ||
+    !userId ||
+    !projectId ||
+    !cleanPath ||
+    cleanPath.includes("..") ||
+    baseName === ".env" ||
+    (baseName.startsWith(".env.") && !baseName.endsWith(".example") && !baseName.endsWith(".sample"))
+  ) {
     return { ok: false, filesCount: 0, sizeBytes: 0 };
   }
   try {
@@ -312,6 +321,15 @@ export async function persistSingleFileDeltaToR2AndD1(params: {
     const filesCount = Object.keys(nextFiles).length;
     const now = new Date().toISOString();
 
+    const prevFilesBytes = enc.encode(JSON.stringify(currentFiles)).byteLength;
+    const deltaBytes = Math.max(0, filesBytes - prevFilesBytes);
+    if (!deleted && deltaBytes > 0) {
+      const quota = await checkUserStudyCloudStorageQuota(db, userId, deltaBytes);
+      if (!quota.allowed) {
+        return { ok: false, filesCount: Object.keys(currentFiles).length, sizeBytes: prevFilesBytes };
+      }
+    }
+
     let r2WorkspaceKey = existingRow?.r2_workspace_key ? String(existingRow.r2_workspace_key) : "";
     let d1FilesCol = "{}";
     if (bucket) {
@@ -323,8 +341,10 @@ export async function persistSingleFileDeltaToR2AndD1(params: {
       d1FilesCol = filesJson;
     }
 
-    const prevBytes = Math.max(0, Number(existingRow?.r2_bytes || existingRow?.size_bytes || 0));
-    const nextSize = Math.max(filesBytes, prevBytes - (deleted ? 0 : 0));
+    const chatBytes = Math.max(0, Number(existingRow?.chat_bytes || 0));
+    const prevR2Total = Math.max(0, Number(existingRow?.r2_bytes || existingRow?.size_bytes || 0));
+    const nonCodeBytes = Math.max(chatBytes, prevR2Total - prevFilesBytes);
+    const nextTotalBytes = Math.max(0, filesBytes + nonCodeBytes);
 
     if (existingRow) {
       await db
@@ -333,12 +353,12 @@ export async function persistSingleFileDeltaToR2AndD1(params: {
            SET files_json = ?, r2_workspace_key = ?, files_count = ?, r2_bytes = ?, size_bytes = ?, updated_at = ?
            WHERE id = ? AND user_id = ?`
         )
-        .bind(d1FilesCol, r2WorkspaceKey, filesCount, filesBytes, nextSize, now, projectId, userId)
+        .bind(d1FilesCol, r2WorkspaceKey, filesCount, nextTotalBytes, nextTotalBytes, now, projectId, userId)
         .run()
         .catch(() => {});
     }
     await syncUnifiedStudioStorageSummary(db, userId);
-    return { ok: true, filesCount, sizeBytes: filesBytes };
+    return { ok: true, filesCount, sizeBytes: nextTotalBytes };
   } catch {
     return { ok: false, filesCount: 0, sizeBytes: 0 };
   }

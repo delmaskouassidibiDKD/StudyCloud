@@ -18,6 +18,8 @@ import {
   extractPreviewTokenFromReferer,
   injectPublishedSiteShims,
   renderPrivateSiteGateHtml,
+  sanitizeDevPort,
+  validateSafeDevCommand,
 } from "./phase1Guards";
 import { getUserCreditsSnapshot, reconcileExpiredCreditReservations } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
@@ -49,7 +51,7 @@ import {
   validateMcpServerUrl,
   McpServerConfig,
 } from "./phase7Mcp";
-import type { ProjectSandbox } from "./sandboxDo";
+import { ProjectSandbox } from "./sandboxDo";
 
 export { ProjectSandbox } from "./sandboxDo";
 
@@ -165,6 +167,9 @@ export default {
         });
       }
       const upstream = await stub.fetch(request);
+      if (upstream.status === 101 && (upstream as any).webSocket) {
+        return upstream;
+      }
 
       const activePt = queryPt || headerPt;
       if (activePt) {
@@ -183,16 +188,56 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // 3. Sites publiés multi-fichiers depuis R2 : GET / POST /sites/:slug/*
-    //    Redirection slash final + portail clé Privée + shim localStorage + isolation XSS
+    // 3. Sites publiés multi-fichiers depuis R2 : GET / POST / PUT / DELETE /sites/:slug/*
+    //    Redirection slash final + portail clé Privée + jeton d'assets `__at/:tok/`
+    //    + CORS modules ES (`Access-Control-Allow-Origin: *`) + shim localStorage + isolation XSS
     // ------------------------------------------------------------------------
     const siteMatch = url.pathname.match(/^\/sites\/([a-z0-9-]+)(?:\/(.*))?$/i);
-    if (siteMatch && (request.method === "GET" || request.method === "POST")) {
+    if (siteMatch) {
       const slug = sanitizeSlug(siteMatch[1]);
       const hasTrailingSlashOrSubpath = url.pathname.startsWith(`/sites/${siteMatch[1]}/`);
-      const rawAsset = (siteMatch[2] || "index.html").replace(/\\/g, "/").replace(/^\/+/, "") || "index.html";
-      if (!slug || rawAsset.includes("..") || rawAsset.includes("\0")) {
+      let rawSub = (siteMatch[2] || "index.html").replace(/\\/g, "/").replace(/^\/+/, "") || "index.html";
+      if (!slug || rawSub.includes("..") || rawSub.includes("\0")) {
         return new Response("Ressource invalide.", { status: 400 });
+      }
+
+      // Extraire un éventuel préfixe de jeton d'assets privé `/sites/:slug/__at/:token/:assetPath`
+      let urlAssetToken = "";
+      const atMatch = rawSub.match(/^__at\/([^/]+)\/(.+)$/);
+      if (atMatch) {
+        try {
+          urlAssetToken = decodeURIComponent(atMatch[1]);
+        } catch {
+          urlAssetToken = atMatch[1];
+        }
+        rawSub = atMatch[2].replace(/^\/+/, "") || "index.html";
+      }
+      const rawAsset = rawSub;
+      const isApiSubpath = rawAsset === "api" || rawAsset.startsWith("api/");
+
+      // Réponse JSON propre si un site statique publié tente un appel API (/sites/:slug/api/*) quelle que soit la méthode
+      if (isApiSubpath) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            code: "STATIC_SITE_NO_BACKEND",
+            error:
+              "Cette URL StudyCloud R2 héberge le frontend statique compilé. Les routes /api/* SQLite tournent dans l'Aperçu Conteneur Linux ou via un hébergeur backend externe.",
+          }),
+          {
+            status: 404,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      if (request.method !== "GET" && request.method !== "POST") {
+        return new Response("Méthode non autorisée.", { status: 405 });
       }
 
       // Rediriger `/sites/mon-app` -> `/sites/mon-app/` afin que `./assets/...` et `./images/...` ne fassent JAMAIS de 404 !
@@ -220,6 +265,7 @@ export default {
 
       const isPrivateSite =
         siteRecord?.access_type === "private" && Boolean(String(siteRecord?.access_key || "").trim());
+      let verifiedPrivateToken = "";
       if (isPrivateSite) {
         const siteCookieKey = `dkd_site_${slug}`;
         const siteCookies = parseCookies(request.headers.get("Cookie"));
@@ -260,17 +306,20 @@ export default {
             status: 303,
             headers: {
               Location: `/sites/${slug}/`,
-              "Set-Cookie": `${siteCookieKey}=${encodeURIComponent(unlockToken)}; Path=/sites/${slug}/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+              "Set-Cookie": `${siteCookieKey}=${encodeURIComponent(unlockToken)}; Path=/sites/${slug}/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=43200`,
               "Cache-Control": "private, no-store",
             },
           });
         }
 
         const unlockCookie = siteCookies[siteCookieKey] || "";
-        const cookieValid = await verifyPrivateSiteUnlockToken(env, slug, storedKey, unlockCookie);
-        if (!cookieValid) {
+        const candidateToken = urlAssetToken || unlockCookie;
+        const tokenValid = candidateToken
+          ? await verifyPrivateSiteUnlockToken(env, slug, storedKey, candidateToken)
+          : false;
+        if (!tokenValid) {
           const isRootOrHtml = rawAsset === "index.html" || !rawAsset.includes(".");
-          if (isRootOrHtml) {
+          if (isRootOrHtml && !urlAssetToken) {
             return new Response(renderPrivateSiteGateHtml(siteRecord.title || slug, slug, false), {
               status: 401,
               headers: {
@@ -286,6 +335,7 @@ export default {
             headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" },
           });
         }
+        verifiedPrivateToken = candidateToken;
       } else if (request.method === "POST") {
         return new Response("Méthode non autorisée.", { status: 405 });
       }
@@ -299,13 +349,12 @@ export default {
       // Compatibilité descendante avec d'anciens sites publiés avant le cloisonnement par user_id
       prefixes.push(`dkd-studio-sites/${slug}/`);
 
-      const isApiSubpath = rawAsset === "api" || rawAsset.startsWith("api/");
       let obj: R2ObjectBody | null = null;
       let servedPath = rawAsset;
       for (const prefix of prefixes) {
         obj = await env.BUCKET.get(`${prefix}${rawAsset}`);
         if (obj) break;
-        if (!rawAsset.includes(".") && !isApiSubpath) {
+        if (!rawAsset.includes(".")) {
           obj = await env.BUCKET.get(`${prefix}index.html`);
           if (obj) {
             servedPath = "index.html";
@@ -315,24 +364,6 @@ export default {
       }
 
       if (!obj) {
-        if (isApiSubpath) {
-          return new Response(
-            JSON.stringify({
-              success: false,
-              code: "STATIC_SITE_NO_BACKEND",
-              error:
-                "Cette URL StudyCloud R2 héberge le frontend statique compilé. Les routes /api/* SQLite tournent dans l'Aperçu Conteneur Linux ou via un hébergeur backend externe.",
-            }),
-            {
-              status: 404,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-              },
-            }
-          );
-        }
         return new Response("Site ou ressource introuvable.", {
           status: 404,
           headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
@@ -348,7 +379,9 @@ export default {
       headers.set(
         "Cache-Control",
         isPrivateSite
-          ? "private, no-store"
+          ? isHtmlDoc
+            ? "private, no-store"
+            : "private, max-age=300"
           : isHtmlDoc
             ? "public, max-age=60"
             : isContentHashedAssetPath(servedPath)
@@ -366,14 +399,29 @@ export default {
               .catch(() => {})
           );
         }
-        // Isolation XSS totale + shim localStorage/sessionStorage anti-SecurityError
+        // Isolation XSS totale (origine opaque `null`) + shim localStorage/sessionStorage anti-SecurityError
         headers.set(
           "Content-Security-Policy",
           "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
         );
-        const rawHtml = await obj.text();
+        let rawHtml = await obj.text();
+        // Pour un site privé, injecter <base href="/sites/:slug/__at/:token/"> afin que les ES modules Vite
+        // (`<script type="module" crossorigin>` + chunks dynamiques) chargent avec autorisation depuis l'origine opaque !
+        if (isPrivateSite && verifiedPrivateToken) {
+          const baseTag = `<base href="${url.origin}/sites/${slug}/__at/${encodeURIComponent(verifiedPrivateToken)}/">`;
+          if (/<head[^>]*>/i.test(rawHtml)) {
+            rawHtml = rawHtml.replace(/<head([^>]*)>/i, `<head$1>${baseTag}`);
+          } else {
+            rawHtml = `${baseTag}${rawHtml}`;
+          }
+        }
         return new Response(injectPublishedSiteShims(rawHtml), { status: 200, headers });
       }
+
+      // ESSENTIEL POUR VITE ES MODULES SOUS CSP SANDBOX :
+      // Le HTML tourne en origine opaque `null`, donc `<script type="module" crossorigin>` exige ACAO: * sur les assets !
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("Cross-Origin-Resource-Policy", "cross-origin");
       return new Response(obj.body, { status: 200, headers });
     }
 
@@ -465,7 +513,14 @@ export default {
           if (!ownership.allowed) {
             return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
           }
-        } else if (action !== "agent/status" && action !== "agent/cancel" && action !== "preview/stop") {
+        } else if (action === "agent/status") {
+          // Ne JAMAIS toucher ni revendiquer le Durable Object d'un projet inexistant (anti-squatting DO)
+          return json({ success: true, job: null, pendingInteraction: null, files: null }, 200, cors);
+        } else if (action === "agent/cancel") {
+          return json({ success: true, cancelled: false }, 200, cors);
+        } else if (action === "preview/stop") {
+          return json({ success: true }, 200, cors);
+        } else {
           return json(
             { success: false, error: "Projet introuvable. Créez ou ouvrez d'abord un projet dans DKD Studio." },
             404,
@@ -482,9 +537,9 @@ export default {
       }
 
       // Helper pour hydrater depuis R2 (sans limite 1 Mo) ou D1 legacy uniquement si le conteneur démarre à froid
-      const hydrateFromDbIfNeeded = async (overrideFiles?: Record<string, string>) => {
+      const hydrateFromDbIfNeeded = async (overrideFiles?: Record<string, string>, forceOverwrite = false) => {
         if (overrideFiles && Object.keys(overrideFiles).length > 0) {
-          await stub.hydrateFiles(projectId, overrideFiles, false);
+          await stub.hydrateFiles(projectId, overrideFiles, forceOverwrite);
           return;
         }
         const alreadyHydrated = await stub.isWorkspaceHydrated().catch(() => false);
@@ -495,11 +550,12 @@ export default {
         }
       };
 
-      // POST /api/sandbox/:projectId/hydrate
+      // POST /api/sandbox/:projectId/hydrate (force: true pour Rollback Git & Remplacement global)
       if (action === "hydrate" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
         const files = body?.files && typeof body.files === "object" ? body.files : undefined;
-        await hydrateFromDbIfNeeded(files);
+        const forceOverwrite = Boolean(body?.force);
+        await hydrateFromDbIfNeeded(files, forceOverwrite);
         const list = await stub.listFiles(projectId);
         const status = await stub.getServerStatus();
         let previewUrl: string | null = null;
@@ -522,7 +578,20 @@ export default {
         const body: any = await request.json().catch(() => null);
         if (!body?.path) return json({ success: false, error: "Chemin manquant." }, 400, cors);
         const filePath = String(body.path);
+        const fileBase = filePath.replace(/\\/g, "/").split("/").pop() || "";
+        if (fileBase === ".env" || (fileBase.startsWith(".env.") && !fileBase.endsWith(".example") && !fileBase.endsWith(".sample"))) {
+          return json(
+            { success: false, error: "Utilisez le gestionnaire Secrets (.env) pour modifier les variables d'environnement." },
+            400,
+            cors
+          );
+        }
         const fileContent = String(body.content ?? "");
+        const contentBytes = new TextEncoder().encode(fileContent).byteLength;
+        const quota = await checkUserStudyCloudStorageQuota(env.DB, auth.userId, contentBytes);
+        if (!quota.allowed) {
+          return json({ success: false, code: "STORAGE_QUOTA_EXCEEDED", error: quota.error || "Quota stockage dépassé." }, 413, cors);
+        }
         await hydrateFromDbIfNeeded();
         const res = await stub.writeFile(filePath, fileContent, projectId);
         await persistSingleFileDeltaToR2AndD1({
@@ -594,19 +663,43 @@ export default {
         }
       }
 
-      // POST /api/sandbox/:projectId/preview/start
+      // POST /api/sandbox/:projectId/preview/start (protégé par rate-limit, crédits/projet, whitelist commande et bornage port)
       if (action === "preview/start" && request.method === "POST") {
+        const rl = checkRateLimit(`preview_start:${auth.userId}`, 15, 60_000);
+        if (!rl.allowed) {
+          return json(
+            { success: false, error: `Trop de démarrages serveur rapprochés. Réessayez dans ${rl.retryAfterSec}s.` },
+            429,
+            cors
+          );
+        }
         const body: any = await request.json().catch(() => ({}));
+        const cmdCheck = validateSafeDevCommand(body?.command ? String(body.command) : undefined);
+        if (!cmdCheck.ok) {
+          return json({ success: false, error: cmdCheck.error }, 400, cors);
+        }
+        const safePort = sanitizeDevPort(body?.port ? Number(body.port) : undefined);
+        const creditsSnap = await getUserCreditsSnapshot(env.DB, auth.userId);
+        const hasSavedProject =
+          Number(ownership.row?.files_count || 0) > 0 ||
+          (ownership.row?.r2_workspace_key && String(ownership.row.r2_workspace_key).length > 0);
+        if (creditsSnap.balance < 0.05 && !hasSavedProject) {
+          return json(
+            {
+              success: false,
+              code: "INSUFFICIENT_CREDITS",
+              error: "Solde de crédits IA requis pour démarrer un serveur dans un nouveau conteneur Linux.",
+            },
+            402,
+            cors
+          );
+        }
         await hydrateFromDbIfNeeded(body?.files);
         const projectSecrets = await loadProjectSecretsFromR2(env.BUCKET, auth.userId, projectId);
         if (projectSecrets.length > 0) {
           await stub.syncProjectSecrets(projectSecrets, projectId).catch(() => {});
         }
-        const srv = await stub.startDevServer(
-          projectId,
-          body?.command ? String(body.command) : undefined,
-          body?.port ? Number(body.port) : undefined
-        );
+        const srv = await stub.startDevServer(projectId, cmdCheck.command, safePort);
         let previewUrl: string | null = null;
         if (srv.ok) {
           const pt = await createPreviewToken(env, projectId, auth.userId);
@@ -716,7 +809,7 @@ export default {
       // GET / PUT /api/sandbox/:projectId/mcp (Phase 7B : configuration & découverte des serveurs MCP du projet)
       if (action === "mcp" && request.method === "GET") {
         await hydrateFromDbIfNeeded();
-        const f = await stub.readFile(".dkd/mcp.json", projectId);
+        const f = await stub.readFile(".dkd/mcp.json", projectId, { allowProtected: true });
         const servers = parseMcpConfigFromFile(f.exists ? f.content : "");
         const shouldTest = url.searchParams.get("test") === "1";
         if (shouldTest && servers.length > 0) {
@@ -974,10 +1067,12 @@ export default {
         }
 
         const accessType: "public" | "private" = body?.accessType === "private" ? "private" : "public";
-        const rawAccessKey = accessType === "private" ? String(body?.accessKey || "").trim().slice(0, 64) : "";
+        const rawAccessKeyFull = accessType === "private" ? String(body?.accessKey || "").trim() : "";
+        const isEchoedExistingHash = rawAccessKeyFull.startsWith("sha256:");
+        const rawAccessKey = isEchoedExistingHash ? "" : rawAccessKeyFull.slice(0, 64);
         let hashedAccessKey = "";
         if (accessType === "private") {
-          if (rawAccessKey.length >= 3) {
+          if (rawAccessKey.length >= 6) {
             hashedAccessKey = await hashPrivateSiteKey(slug, rawAccessKey);
           } else if (
             rawAccessKey.length === 0 &&
@@ -986,8 +1081,10 @@ export default {
             String(existingSlugOwner.access_key || "").trim().length >= 3
           ) {
             hashedAccessKey = String(existingSlugOwner.access_key);
+          } else if (rawAccessKey.length >= 3 && rawAccessKey.length < 6) {
+            return json({ success: false, error: "Utilisez une clé d'accès privée d'au moins 6 caractères pour une sécurité optimale." }, 400, cors);
           } else {
-            return json({ success: false, error: "Définissez une clé d'accès d'au moins 3 caractères." }, 400, cors);
+            return json({ success: false, error: "Définissez une clé d'accès d'au moins 6 caractères." }, 400, cors);
           }
         }
 
@@ -1043,16 +1140,29 @@ export default {
             .catch(() => {});
         }
 
-        await deletePrefixObjects(targetPrefix).catch(() => {});
-
+        // Uploader d'abord les nouveaux fichiers, puis supprimer uniquement les anciens fichiers orphelins (zéro coupure 404)
+        const uploadedKeys = new Set<string>();
         for (const asset of built.assets) {
           const cleanAssetPath = String(asset.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
           if (!cleanAssetPath || cleanAssetPath.includes("..")) continue;
+          const fullKey = `${targetPrefix}${cleanAssetPath}`;
           const bytes = base64ToUint8Array(asset.base64);
-          await env.BUCKET.put(`${targetPrefix}${cleanAssetPath}`, bytes, {
+          await env.BUCKET.put(fullKey, bytes, {
             httpMetadata: { contentType: asset.contentType },
           });
+          uploadedKeys.add(fullKey);
         }
+
+        // Nettoyer uniquement les anciens objets qui ne font plus partie de la nouvelle build
+        let cleanupCursor: string | undefined = undefined;
+        let cleanupGuard = 0;
+        do {
+          const listed = await env.BUCKET.list({ prefix: targetPrefix, cursor: cleanupCursor, limit: 200 });
+          const staleKeys = listed.objects.map((o) => o.key).filter((k) => !uploadedKeys.has(k));
+          if (staleKeys.length > 0) await env.BUCKET.delete(staleKeys).catch(() => {});
+          cleanupCursor = listed.truncated ? listed.cursor : undefined;
+          cleanupGuard++;
+        } while (cleanupCursor && cleanupGuard < 10);
 
         // URL canonique avec slash final `/` pour garantir la résolution de `./assets/...` et `./images/...`
         const publishedUrl = `${url.origin}/sites/${slug}/`;

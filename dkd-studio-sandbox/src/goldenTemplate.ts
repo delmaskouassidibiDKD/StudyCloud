@@ -31,7 +31,7 @@ export interface BrandThemeTokens {
   border: string;
 }
 
-function hexLuminance(hex: string): number {
+export function hexLuminance(hex: string): number {
   const clean = String(hex || "").trim().replace(/^#/, "");
   const full =
     clean.length === 3
@@ -50,10 +50,10 @@ function hexLuminance(hex: string): number {
 
 /**
  * Calcule automatiquement une couleur de texte à fort contraste WCAG AA (#09090B ou #FFFFFF)
- * sur n'importe quelle couleur hex (évite le texte blanc illisible sur jaune/cyan/menthe).
+ * sur n'importe quelle couleur hex (seuil 0.22 = équilibre WCAG réel ; évite blanc illisible sur cyan/vert/orange/rose/jaune).
  */
 export function pickContrastingTextHex(bgHex: string): string {
-  return hexLuminance(bgHex) > 0.42 ? "#09090B" : "#FFFFFF";
+  return hexLuminance(bgHex) > 0.22 ? "#09090B" : "#FFFFFF";
 }
 
 export const DEFAULT_BRAND_THEME: BrandThemeTokens = {

@@ -10,9 +10,9 @@ const RULES: Array<{
   {
     id: 'hardcoded-api-key',
     severity: 'high',
-    pattern: /(AIzaSy[0-9A-Za-z_-]{20,}|sk-[a-zA-Z0-9]{20,}|cfut_[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,})/,
+    pattern: /(AIzaSy[0-9A-Za-z_-]{20,}|sk-(?:live|test|ant|proj)?[a-zA-Z0-9_-]{20,}|sk_live_[0-9A-Za-z]{20,}|cfut_[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/,
     title: 'Clé API ou jeton secret exposé dans le code',
-    detail: 'Ne jamais écrire une clé API secrète dans le code client : toute personne visitant le site pourrait la copier.',
+    detail: 'Ne jamais écrire une clé API secrète dans le code client : utilisez le gestionnaire Secrets (.env) dans Outils.',
   },
   {
     id: 'eval-usage',

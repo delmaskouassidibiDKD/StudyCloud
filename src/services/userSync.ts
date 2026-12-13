@@ -86,7 +86,7 @@ export function clearUserDataOnLogout(): void {
     'studycloud_recent_searches',
   ];
 
-  // Nettoyer également toutes les clés dynamiques commençant par unifolder_, studycloud_, user_, study_ ou sc_
+  // Nettoyer également toutes les clés dynamiques commençant par unifolder_, studycloud_, user_, study_, sc_ ou dkd_studio_
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const key = localStorage.key(i);
     if (
@@ -97,12 +97,16 @@ export function clearUserDataOnLogout(): void {
         key.startsWith('user_') ||
         key.startsWith('study_') ||
         key.startsWith('sc_onb_') ||
-        key.startsWith('sc_resend_')
+        key.startsWith('sc_resend_') ||
+        key.startsWith('dkd_studio_')
       )
     ) {
       localStorage.removeItem(key);
     }
   }
+  try {
+    sessionStorage.removeItem('dkd_studio_gh_session_token_v1');
+  } catch {}
 
   // Notifier tous les composants React montés
   window.dispatchEvent(new Event('unifolder_files_updated'));

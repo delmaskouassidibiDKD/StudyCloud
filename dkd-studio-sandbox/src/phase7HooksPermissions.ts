@@ -351,9 +351,10 @@ export function runPreToolUseHooks(params: {
   if (
     toolName === "read_file" &&
     filePath &&
-    /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath)
+    (/(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath) ||
+      /(?:^|\/)\.dkd\/mcp\.json$/i.test(filePath))
   ) {
-    const msg = `Lecture directe de ${filePath} bloquée par le hook PreToolUse (utilisez process.env ou import.meta.env sans lire les valeurs secrètes).`;
+    const msg = `Lecture directe de ${filePath} bloquée par le hook PreToolUse (données secrètes protégées).`;
     events.push({ phase: "PreToolUse", hookId: "builtin-protected-secret-read", tool: toolName, outcome: "deny", message: msg });
     return { allowed: false, events, denyReason: msg };
   }

@@ -80,7 +80,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [title, setTitle] = useState(projectName || 'Mon Application');
   const [slug, setSlug] = useState(publishedSlug || slugify(projectName));
   const [accessType, setAccessType] = useState<'public' | 'private'>(initialAccessType || 'public');
-  const [accessKey, setAccessKey] = useState(initialAccessKey || '');
+  // Ne JAMAIS pré-remplir le champ avec un hash `sha256:...` stocké côté serveur (évite le double-hachage / verrouillage !)
+  const [accessKey, setAccessKey] = useState(
+    initialAccessKey && !initialAccessKey.startsWith('sha256:') ? initialAccessKey : ''
+  );
   const [showKey, setShowKey] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
@@ -123,8 +126,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       setErrorMsg('Le nom de lien doit contenir au moins 3 caractères.');
       return;
     }
-    if (accessType === 'private' && accessKey.trim().length < 3 && !(canKeepExistingPrivateKey && !accessKey.trim())) {
-      setErrorMsg('Définissez une clé d’accès d’au moins 3 caractères.');
+    if (accessType === 'private' && accessKey.trim().length < 6 && !(canKeepExistingPrivateKey && !accessKey.trim())) {
+      setErrorMsg('Définissez une clé d’accès d’au moins 6 caractères.');
       return;
     }
     setIsPublishing(true);

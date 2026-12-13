@@ -100,12 +100,36 @@ export function extractExportedTypeSummary(relPath: string, content: string): st
 
   const lines: string[] = [];
 
-  // Extraire les interfaces / types exportés
-  const ifaceRegex = /export\s+(?:interface|type)\s+[A-Za-z0-9_]+[\s\S]*?(?:\n\}|;)/g;
+  // Extraire les interfaces / types exportés complets (scan équilibré sur `{ ... }` sans couper au premier `;`)
+  const declStartRegex = /export\s+(?:interface|type)\s+[A-Za-z0-9_]+/g;
   let m: RegExpExecArray | null;
-  while ((m = ifaceRegex.exec(content)) !== null) {
-    lines.push(m[0].replace(/\s+/g, " ").trim().slice(0, 220));
-    if (lines.length >= 6) break;
+  while ((m = declStartRegex.exec(content)) !== null) {
+    const startIdx = m.index;
+    const afterName = startIdx + m[0].length;
+    const braceIdx = content.indexOf("{", afterName);
+    const semiIdx = content.indexOf(";", afterName);
+    let endIdx = -1;
+    if (braceIdx >= 0 && (semiIdx === -1 || braceIdx < semiIdx)) {
+      let depth = 0;
+      for (let i = braceIdx; i < content.length; i++) {
+        const ch = content[i];
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            endIdx = i + 1;
+            break;
+          }
+        }
+      }
+    } else if (semiIdx >= 0) {
+      endIdx = semiIdx + 1;
+    }
+    if (endIdx > startIdx) {
+      lines.push(content.slice(startIdx, endIdx).replace(/\s+/g, " ").trim().slice(0, 320));
+      declStartRegex.lastIndex = endIdx;
+      if (lines.length >= 6) break;
+    }
   }
 
   // Extraire les constantes/fonctions/composants exportés

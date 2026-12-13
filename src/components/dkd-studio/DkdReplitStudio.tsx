@@ -101,21 +101,25 @@ import { FileExplorer } from './FileExplorer';
 import { PreviewPane, VisualDesignElementInfo, VisualThemeTokens } from './PreviewPane';
 import { AgentChatPane } from './AgentChatPane';
 import { scanProjectSecurity } from './securityScanner';
+import { lazyWithRetry, LazyViewErrorBoundary } from '../../utils/lazyWithRetry';
 
-// Lot 4 : Code-splitting réel des modules lourds (CodeMirror, xterm.js, QRCode, modales entreprise)
-const CodeEditor = React.lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })));
-const TerminalConsole = React.lazy(() => import('./TerminalConsole').then((m) => ({ default: m.TerminalConsole })));
-const PlannerModal = React.lazy(() => import('./PlannerModal').then((m) => ({ default: m.PlannerModal })));
-const PublishModal = React.lazy(() => import('./PublishModal').then((m) => ({ default: m.PublishModal })));
-const ToolsModal = React.lazy(() => import('./ToolsModal').then((m) => ({ default: m.ToolsModal })));
-const ProjectSearchModal = React.lazy(() =>
-  import('./ProjectSearchModal').then((m) => ({ default: m.ProjectSearchModal }))
+// Lot 4/5 : Code-splitting résilient (retry auto + ErrorBoundary) des modules lourds
+const CodeEditor = lazyWithRetry(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })), 'CodeEditor');
+const TerminalConsole = lazyWithRetry(() => import('./TerminalConsole').then((m) => ({ default: m.TerminalConsole })), 'TerminalConsole');
+const PlannerModal = lazyWithRetry(() => import('./PlannerModal').then((m) => ({ default: m.PlannerModal })), 'PlannerModal');
+const PublishModal = lazyWithRetry(() => import('./PublishModal').then((m) => ({ default: m.PublishModal })), 'PublishModal');
+const ToolsModal = lazyWithRetry(() => import('./ToolsModal').then((m) => ({ default: m.ToolsModal })), 'ToolsModal');
+const ProjectSearchModal = lazyWithRetry(
+  () => import('./ProjectSearchModal').then((m) => ({ default: m.ProjectSearchModal })),
+  'ProjectSearchModal'
 );
-const EnvSecretsModal = React.lazy(() =>
-  import('./EnvSecretsModal').then((m) => ({ default: m.EnvSecretsModal }))
+const EnvSecretsModal = lazyWithRetry(
+  () => import('./EnvSecretsModal').then((m) => ({ default: m.EnvSecretsModal })),
+  'EnvSecretsModal'
 );
-const GitHubExportModal = React.lazy(() =>
-  import('./GitHubExportModal').then((m) => ({ default: m.GitHubExportModal }))
+const GitHubExportModal = lazyWithRetry(
+  () => import('./GitHubExportModal').then((m) => ({ default: m.GitHubExportModal })),
+  'GitHubExportModal'
 );
 
 const StudioPanelFallback: React.FC<{ label: string }> = ({ label }) => (
@@ -261,6 +265,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [githubExportOpen, setGithubExportOpen] = useState(false);
   const [secretsCount, setSecretsCount] = useState(0);
   const [editorJumpToLine, setEditorJumpToLine] = useState<{ path: string; line: number; nonce: number } | null>(null);
+  const [mobileFilesCollapsed, setMobileFilesCollapsed] = useState(false);
   const [pendingDeleteProjectId, setPendingDeleteProjectId] = useState<string | null>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
 
@@ -305,6 +310,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileSyncTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const activeProjectIdRef = useRef<string | null>(null);
   const notificationsMenuRef = useRef<HTMLDivElement | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
   const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -399,6 +405,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   // Charger les checkpoints Git indépendants du chat + compter les secrets .env actifs du projet
   useEffect(() => {
+    activeProjectIdRef.current = project?.id || null;
     if (!project?.id) {
       setSavedCheckpoints([]);
       setSecretsCount(0);
@@ -413,8 +420,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }
     let cancelled = false;
     fetchProjectSecrets(project.id)
-      .then((list) => {
-        if (!cancelled) setSecretsCount(list.length);
+      .then((res) => {
+        if (!cancelled && res.ok) setSecretsCount(res.secrets.length);
       })
       .catch(() => {});
     return () => {
@@ -454,12 +461,29 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (searchOpen) {
+        setSearchOpen(false);
+        return;
+      }
+      if (secretsOpen) {
+        setSecretsOpen(false);
+        return;
+      }
+      if (githubExportOpen) {
+        setGithubExportOpen(false);
+        return;
+      }
+      if (pendingDeleteProjectId) {
+        setPendingDeleteProjectId(null);
+        return;
+      }
       if (mcpModalOpen) {
         setMcpModalOpen(false);
         return;
       }
       if (toolsOpen) {
         setToolsOpen(false);
+        setToolsInitialSubView('menu');
         return;
       }
       if (publishOpen) {
@@ -474,6 +498,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         setWorkspaceMenuOpen(false);
         return;
       }
+      if (mobileOverlayPanel) {
+        setMobileOverlayPanel(null);
+        return;
+      }
       if (viewerExpandLevel >= 3) {
         resetViewerExpand();
       } else if (viewerExpandLevel >= 2) {
@@ -484,7 +512,19 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewerExpandLevel, mcpModalOpen, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
+  }, [
+    viewerExpandLevel,
+    searchOpen,
+    secretsOpen,
+    githubExportOpen,
+    pendingDeleteProjectId,
+    mcpModalOpen,
+    toolsOpen,
+    publishOpen,
+    plannerOpen,
+    workspaceMenuOpen,
+    mobileOverlayPanel,
+  ]);
 
   const handleChangePermissionMode = useCallback((next: StudioPermissionMode) => {
     setPermissionMode(next);
@@ -567,6 +607,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       setMcpServers(res.servers);
       setMcpStatuses(res.serverStatuses);
       setMcpToolsCount(res.toolsCount);
+      // Refléter .dkd/mcp.json dans project.files pour empêcher l'auto-save suivant de l'écraser sur R2
+      const serializedMcp = JSON.stringify({ mcpServers: res.servers }, null, 2);
+      setProject((prev) =>
+        prev && prev.id === project.id
+          ? { ...prev, files: { ...prev.files, '.dkd/mcp.json': serializedMcp } }
+          : prev
+      );
       notify(
         'success',
         res.toolsCount > 0
@@ -791,10 +838,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             : hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0
               ? hydrateIfIdleFiles
               : null;
-        if (refreshed) {
+        if (refreshed && activeProjectIdRef.current === targetProjectId) {
           // Les fichiers finaux viennent déjà d'être persistés côté serveur : éviter un auto-save redondant 1,4 s plus tard
           skipNextAutoSaveRef.current = true;
           setProject((prev) => {
+            if (prev && prev.id !== targetProjectId) return prev;
             const finalFiles = mergeSyncedFiles(prev?.files, effectiveFiles);
             if (Object.keys(finalFiles).length > 0) {
               saveLocalProjectBackup(targetProjectId, finalFiles);
@@ -877,6 +925,23 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       }
     ) => {
       isHydratingRef.current = true;
+      // Détacher tout flux SSE / polling / timers du projet précédent pour empêcher toute corruption croisée !
+      agentAbortRef.current?.abort();
+      agentAbortRef.current = null;
+      if (jobPollTimerRef.current) {
+        clearTimeout(jobPollTimerRef.current);
+        jobPollTimerRef.current = null;
+      }
+      fileSyncTimersRef.current.forEach((t) => clearTimeout(t));
+      fileSyncTimersRef.current.clear();
+      activeProjectIdRef.current = proj.id;
+      setIsAgentRunning(Boolean(opts?.isKnownRunningJob));
+      setLiveAgentState(null);
+      setAgentStatusNote('');
+      setSelectedDesignElement(null);
+      setEditorJumpToLine(null);
+      setRenamingProject(false);
+      setMcpToolsCount(0);
       // Récupération automatique depuis la sauvegarde locale si D1 a renvoyé 0 fichier
       const localBackup = loadLocalProjectBackup(proj.id);
       const recoveredFiles = mergeSyncedFiles(localBackup, proj.files);
@@ -932,7 +997,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       } else if (autoHydrate && keys.length > 0) {
         hydrateSandboxProject(proj.id, safeProj.files)
           .then(async (h) => {
-            if (!isMountedRef.current) return;
+            if (!isMountedRef.current || activeProjectIdRef.current !== proj.id) return;
             setSandboxOnline(true);
             if (h.previewUrl) {
               setLivePreviewUrl(h.previewUrl);
@@ -945,7 +1010,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               setIsStartingPreview(true);
               try {
                 const srv = await startSandboxPreview(proj.id, safeProj.files);
-                if (isMountedRef.current && srv.ok && srv.previewUrl) {
+                if (isMountedRef.current && activeProjectIdRef.current === proj.id && srv.ok && srv.previewUrl) {
                   setLivePreviewUrl(srv.previewUrl);
                   setLivePreviewPort(srv.port);
                   setPreviewNonce((n) => n + 1);
@@ -1202,7 +1267,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       setIsTerminalCmdRunning(true);
 
       try {
-        const res = await execSandboxCommand(project.id, trimmed);
+        const execProjId = project.id;
+        const res = await execSandboxCommand(execProjId, trimmed);
+        if (activeProjectIdRef.current !== execProjId) return;
         setSandboxOnline(true);
         if (res.stdout.trim()) pushConsole('log', res.stdout, 'linux');
         if (res.stderr.trim()) pushConsole(res.ok ? 'warn' : 'error', res.stderr, 'linux');
@@ -1212,10 +1279,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
         // Resynchroniser l'arborescence si la commande a pu créer/modifier des fichiers (fusion non-destructive)
         if (/\b(npm|touch|rm|mv|cp|mkdir|git|python|vite)\b/i.test(trimmed)) {
-          const updated = await fetchSandboxFiles(project.id).catch(() => null);
-          if (updated && Object.keys(updated).length > 0) {
+          const updated = await fetchSandboxFiles(execProjId).catch(() => null);
+          if (updated && Object.keys(updated).length > 0 && activeProjectIdRef.current === execProjId) {
             setProject((prev) => {
-              if (!prev) return prev;
+              if (!prev || prev.id !== execProjId) return prev;
               const nextFiles = mergeSyncedFiles(prev.files, updated, {
                 allowExactReplace: /\brm\b/.test(trimmed),
               });
@@ -1224,8 +1291,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             });
           }
         }
-      } catch {
-        // Fallback local si le conteneur sandbox n'est pas joignable
+      } catch (execErr: any) {
+        // Ne JAMAIS masquer une vraie erreur métier/sécurité/crédits (400/402/403/429) dans le simulateur local !
+        if (execErr?.status && execErr.status >= 400 && execErr.status < 500) {
+          pushConsole('error', execErr?.message || `Erreur Sandbox (HTTP ${execErr.status})`, 'linux');
+          notify('error', execErr?.message || 'Commande refusée par le Sandbox Linux.');
+          return;
+        }
+        // Fallback local uniquement si le conteneur sandbox n'est pas joignable (panne réseau/5xx)
         const result = await executeStudioTerminalCommand({
           rawCmd: trimmed,
           files: project.files,
@@ -1238,8 +1311,35 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         setIsTerminalCmdRunning(false);
       }
     },
-    [project, activeFile, pushConsole]
+    [project, activeFile, pushConsole, notify]
   );
+
+  // Redémarrage dédié du serveur Web (utilisé par EnvSecretsModal même si un onglet .py est ouvert)
+  const handleRestartPreviewServer = useCallback(async () => {
+    if (!project) return;
+    const restartProjId = project.id;
+    setIsStartingPreview(true);
+    setDesktopRightPanel('preview');
+    pushConsole('cmd', '$ Redémarrage du serveur Linux (.env rechargé)…', 'sandbox');
+    try {
+      const srv = await startSandboxPreview(restartProjId, project.files);
+      if (activeProjectIdRef.current !== restartProjId) return;
+      setSandboxOnline(true);
+      if (srv.logs.trim()) pushConsole(srv.ok ? 'log' : 'error', srv.logs, 'server');
+      if (srv.ok && srv.previewUrl) {
+        setLivePreviewUrl(srv.previewUrl);
+        setLivePreviewPort(srv.port);
+        setPreviewNonce((n) => n + 1);
+        notify('success', `Serveur redémarré sur le port ${srv.port} avec les nouvelles variables .env.`);
+      } else {
+        notify('error', srv.logs || 'Impossible de redémarrer le serveur.');
+      }
+    } catch (err: any) {
+      notify('error', err?.message || 'Erreur lors du redémarrage du serveur.');
+    } finally {
+      if (isMountedRef.current) setIsStartingPreview(false);
+    }
+  }, [project, pushConsole, notify]);
 
   // Démarrage manuel du vrai serveur de dev Linux (bouton Exécuter)
   const handleRunActiveProject = useCallback(async () => {
@@ -1515,10 +1615,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 recordedDiffs.push(ev.diff);
                 updateLive((s) => ({ ...s, fileDiffs: [...recordedDiffs] }));
               }
+              if (activeProjectIdRef.current !== targetProj.id) return;
               if (ev.action === 'delete') {
                 recordedOps.push({ action: 'delete', path: ev.path });
                 setProject((prev) => {
-                  if (!prev) return prev;
+                  if (!prev || prev.id !== targetProj.id) return prev;
                   const next = { ...prev.files };
                   delete next[ev.path];
                   saveLocalProjectBackup(prev.id, next);
@@ -1527,7 +1628,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               } else {
                 recordedOps.push({ action: 'write', path: ev.path });
                 setProject((prev) => {
-                  if (!prev) return prev;
+                  if (!prev || prev.id !== targetProj.id) return prev;
                   const next = { ...prev.files, [ev.path]: ev.content };
                   const nextCount = Object.keys(next).length;
                   highestFilesCountRef.current[prev.id] = Math.max(
@@ -1581,7 +1682,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             },
             onDone: (ev) => {
               receivedDone = true;
+              if (activeProjectIdRef.current !== targetProj.id) return;
               setTypingFile(null);
+              skipNextAutoSaveRef.current = true;
               if (ev.previewUrl) {
                 setLivePreviewUrl(ev.previewUrl);
                 setLivePreviewPort(ev.previewPort || 5173);
@@ -1626,6 +1729,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               });
 
               setProject((prev) => {
+                if (prev && prev.id !== targetProj.id) return prev;
                 const base = prev || targetProj;
                 // FUSION ANTI-PERTE : ne JAMAIS remplacer 28 fichiers par 2 ou 0 fichier si le conteneur a redémarré !
                 const safeFiles = mergeSyncedFiles(base.files, ev.files, {
@@ -1683,6 +1787,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               }
             },
             onError: (message) => {
+              if (activeProjectIdRef.current !== targetProj.id) return;
               const errMsg: StudioChatMessage = {
                 id: `e_${Date.now()}`,
                 role: 'assistant',
@@ -1690,7 +1795,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 timestamp: new Date().toISOString(),
                 activities: recordedActivities.length > 0 ? [...recordedActivities] : undefined,
               };
-              setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
+              setProject((prev) =>
+                prev && prev.id === targetProj.id ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev
+              );
               notify('error', message);
             },
           },
@@ -1728,8 +1835,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           content: text,
           timestamp: new Date().toISOString(),
         };
-        setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
-        notify('error', text);
+        setProject((prev) =>
+          prev && prev.id === targetProj.id ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev
+        );
+        if (activeProjectIdRef.current === targetProj.id) {
+          notify('error', text);
+        }
       } finally {
         if (!jobPollTimerRef.current) {
           agentAbortRef.current = null;
@@ -1859,15 +1970,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       });
       setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
       saveLocalProjectBackup(project.id, restored);
-      hydrateSandboxProject(project.id, restored)
+      // force = true : écrase réellement les fichiers dans /workspace et supprime les fichiers postérieurs au snapshot !
+      hydrateSandboxProject(project.id, restored, true)
         .then((h) => {
-          if (h?.previewUrl && isMountedRef.current) {
+          if (h?.previewUrl && isMountedRef.current && activeProjectIdRef.current === project.id) {
             setLivePreviewUrl(h.previewUrl);
           }
           setPreviewNonce((n) => n + 1);
         })
         .catch(() => setPreviewNonce((n) => n + 1));
-      notify('success', 'Version restaurée avec succès.');
+      notify('success', 'Version restaurée sur le code et dans le conteneur Linux.');
     },
     [project, notify]
   );
@@ -1893,7 +2005,19 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         return merged;
       });
     }
-    setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev));
+    const clearedProj = { ...project, chatHistory: [] };
+    skipNextAutoSaveRef.current = true;
+    setProject(clearedProj);
+    saveStudioProject({
+      id: clearedProj.id,
+      name: clearedProj.name,
+      description: clearedProj.description,
+      template: clearedProj.template,
+      files: clearedProj.files,
+      chatHistory: [],
+      plannerHtml: clearedProj.plannerHtml,
+      allowEmptyOverwrite: true,
+    }).catch(() => {});
     notify('success', 'Journal vidé (vos points de restauration Git sont conservés).');
   }, [project, notify]);
 
@@ -1934,22 +2058,28 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const handleRenameFile = useCallback(
     (oldPath: string, newPath: string) => {
-      let movedContent = '';
+      if (!project) return;
+      // Lire le contenu AVANT setProject (sous React 19, l'updater est asynchrone !) et annuler tout debounce pendant
+      const pendingOldTimer = fileSyncTimersRef.current.get(oldPath);
+      if (pendingOldTimer) {
+        clearTimeout(pendingOldTimer);
+        fileSyncTimersRef.current.delete(oldPath);
+      }
+      const movedContent = project.files[oldPath] ?? '';
       setProject((prev) => {
         if (!prev) return prev;
         const nextFiles = { ...prev.files };
-        movedContent = nextFiles[oldPath] ?? '';
+        const content = nextFiles[oldPath] ?? movedContent;
         delete nextFiles[oldPath];
-        nextFiles[newPath] = movedContent;
+        nextFiles[newPath] = content;
+        saveLocalProjectBackup(prev.id, nextFiles);
         return { ...prev, files: nextFiles };
       });
       setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
       if (activeFile === oldPath) setActiveFile(newPath);
-      if (project) {
-        writeSandboxFile(project.id, newPath, movedContent)
-          .then(() => deleteSandboxFile(project.id, oldPath))
-          .catch(() => {});
-      }
+      writeSandboxFile(project.id, newPath, movedContent)
+        .then(() => deleteSandboxFile(project.id, oldPath))
+        .catch(() => {});
     },
     [activeFile, project]
   );
@@ -2026,13 +2156,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           return next;
         });
       }
+      // Annuler tout timer d'édition en attente puis pousser atomiquement le snapshot au conteneur Linux (zéro race R2)
+      fileSyncTimersRef.current.forEach((t) => clearTimeout(t));
+      fileSyncTimersRef.current.clear();
       setProject((prev) => (prev ? { ...prev, files: nextFiles } : prev));
       saveLocalProjectBackup(project.id, nextFiles);
-      for (const p of changedPaths) {
-        if (nextFiles[p] !== undefined) {
-          writeSandboxFile(project.id, p, nextFiles[p]).catch(() => {});
-        }
-      }
+      hydrateSandboxProject(project.id, nextFiles, true)
+        .then(() => setPreviewNonce((n) => n + 1))
+        .catch(() => {});
       notify('success', `${replacementsCount} occurrence(s) remplacée(s) dans ${changedPaths.length} fichier(s).`);
     },
     [project, notify]
@@ -2086,10 +2217,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         return;
       } catch (e: any) {
         if (e?.buildLog) pushConsole('error', e.buildLog, 'publish');
-        if (e?.status === 400 || e?.status === 409 || e?.status === 413) {
-          throw e;
-        }
-        pushConsole('warn', `Fallback publication : ${e?.message || 'build'}`, 'publish');
+        // Ne JAMAIS basculer une app Vite/npm vers le bundler mono-HTML CDN sur 4xx/5xx (ex: 429 rate-limit ou erreur build)
+        throw e;
       }
     }
 
@@ -2224,9 +2353,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           0.0722 * toLin(parseInt(full.slice(4, 6), 16) / 255)
         );
       };
-      const isDarkBg = hexLum(tokens.bg) < 0.28;
-      const primaryFg = hexLum(tokens.primary) > 0.42 ? '#09090B' : '#FFFFFF';
-      const accentFg = hexLum(tokens.accent) > 0.42 ? '#09090B' : '#FFFFFF';
+      const isDarkBg = hexLum(tokens.bg) < 0.25;
+      const primaryFg = hexLum(tokens.primary) > 0.22 ? '#09090B' : '#FFFFFF';
+      const accentFg = hexLum(tokens.accent) > 0.22 ? '#09090B' : '#FFFFFF';
       const muted = isDarkBg ? '#A1A1AA' : '#475569';
       const border = isDarkBg ? '#27272A' : '#E2E8F0';
 
@@ -2425,12 +2554,29 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     if (panel === 'code') {
       return (
         <div className="flex flex-col sm:flex-row h-full w-full min-h-0 overflow-hidden bg-[#0b0b0f]">
-          <div className="h-44 sm:h-full sm:w-44 xl:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-neutral-800 overflow-hidden">
+          <div className="sm:hidden px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between shrink-0">
+            <span className="text-[11px] font-mono text-neutral-300 truncate">{activeFile || 'Fichiers'}</span>
+            <button
+              type="button"
+              onClick={() => setMobileFilesCollapsed((v) => !v)}
+              className="px-2 py-0.5 rounded bg-neutral-800 border border-neutral-700 text-[11px] font-medium text-neutral-200 cursor-pointer shrink-0"
+            >
+              {mobileFilesCollapsed ? `Afficher fichiers (${Object.keys(project.files).length})` : 'Masquer fichiers'}
+            </button>
+          </div>
+          <div
+            className={`${
+              mobileFilesCollapsed ? 'hidden sm:block' : 'h-44 sm:h-full'
+            } sm:w-44 xl:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-neutral-800 overflow-hidden`}
+          >
             <FileExplorer
               projectName={project.name}
               files={project.files}
               activeFile={activeFile}
-              onSelectFile={handleSelectFile}
+              onSelectFile={(p) => {
+                handleSelectFile(p);
+                if (window.innerWidth < 640) setMobileFilesCollapsed(true);
+              }}
               onCreateFile={handleCreateFile}
               onRenameFile={handleRenameFile}
               onDeleteFile={handleDeleteFile}
@@ -2439,24 +2585,26 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             />
           </div>
           <div className="flex-1 min-w-0 min-h-0">
-            <Suspense fallback={<StudioPanelFallback label="Chargement de l'éditeur de code…" />}>
-              <CodeEditor
-                files={project.files}
-                openTabs={openTabs}
-                activeFile={activeFile}
-                typingFile={typingFile}
-                jumpToLine={editorJumpToLine}
-                onSelectTab={handleSelectFile}
-                onCloseTab={handleCloseTab}
-                onChangeFile={handleChangeFile}
-                onSaveFile={handleSaveFileImmediate}
-                onOpenGlobalSearch={() => setSearchOpen(true)}
-                onRunPython={async (p) => {
-                  openPanel('terminal');
-                  await runTerminalCommand(`python3 ${p}`);
-                }}
-              />
-            </Suspense>
+            <LazyViewErrorBoundary fallbackTitle="Éditeur de code momentanément indisponible">
+              <Suspense fallback={<StudioPanelFallback label="Chargement de l'éditeur de code…" />}>
+                <CodeEditor
+                  files={project.files}
+                  openTabs={openTabs}
+                  activeFile={activeFile}
+                  typingFile={typingFile}
+                  jumpToLine={editorJumpToLine}
+                  onSelectTab={handleSelectFile}
+                  onCloseTab={handleCloseTab}
+                  onChangeFile={handleChangeFile}
+                  onSaveFile={handleSaveFileImmediate}
+                  onOpenGlobalSearch={() => setSearchOpen(true)}
+                  onRunPython={async (p) => {
+                    openPanel('terminal');
+                    await runTerminalCommand(`python3 ${p}`);
+                  }}
+                />
+              </Suspense>
+            </LazyViewErrorBoundary>
           </div>
         </div>
       );
@@ -2464,8 +2612,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
     if (panel === 'terminal') {
       return (
-        <Suspense fallback={<StudioPanelFallback label="Initialisation du Terminal Linux…" />}>
-          <TerminalConsole
+        <LazyViewErrorBoundary fallbackTitle="Terminal Linux momentanément indisponible">
+          <Suspense fallback={<StudioPanelFallback label="Initialisation du Terminal Linux…" />}>
+            <TerminalConsole
             entries={consoleEntries}
             onClear={() => setConsoleEntries([])}
             onExecuteCommand={(cmd) => {
@@ -2488,7 +2637,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             onRunActive={handleRunActiveProject}
             sandboxOnline={sandboxOnline}
           />
-        </Suspense>
+          </Suspense>
+        </LazyViewErrorBoundary>
       );
     }
 
@@ -2559,9 +2709,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   return (
     <div className={containerClasses}>
-      {/* Bannière toast globale cadrée dans DKD Studio */}
+      {/* Bannière toast globale au-dessus des modales (z-[100050]) */}
       {banner && (
-        <div className="absolute top-3 left-0 right-0 z-[60] flex justify-center px-4 pointer-events-none">
+        <div className="fixed top-3 left-0 right-0 z-[100050] flex justify-center px-4 pointer-events-none">
           <div
             className={`pointer-events-auto bg-[#1a1b1e] border ${
               banner.type === 'success' ? 'border-emerald-500/40' : 'border-rose-500/40'
@@ -2634,10 +2784,19 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
+                    // Détacher le flux SSE/polling local (sans annuler le job Cloudflare en arrière-plan)
+                    agentAbortRef.current?.abort();
+                    agentAbortRef.current = null;
                     if (jobPollTimerRef.current) {
                       clearTimeout(jobPollTimerRef.current);
                       jobPollTimerRef.current = null;
                     }
+                    fileSyncTimersRef.current.forEach((t) => clearTimeout(t));
+                    fileSyncTimersRef.current.clear();
+                    activeProjectIdRef.current = null;
+                    setIsAgentRunning(false);
+                    setLiveAgentState(null);
+                    setTypingFile(null);
                     saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
                     setScreen('home');
                     fetchActiveSandboxJobs().then(setActiveJobs).catch(() => {});
@@ -2891,7 +3050,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   <Bell className="h-4 w-4" />
                 </button>
                 {notificationsOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-3 space-y-2">
+                  <div className="absolute right-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1rem)] rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-3 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-white">Notifications</span>
                       <button
@@ -3116,7 +3275,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         </div>
       )}
 
-      {/* Modales partagées (lazy-loaded pour un démarrage ultra-rapide) */}
+      {/* Modales partagées (lazy-loaded + protégées par LazyViewErrorBoundary) */}
+      <LazyViewErrorBoundary fallbackTitle="Fenêtre momentanément indisponible">
       <Suspense fallback={null}>
         {plannerOpen && (
           <PlannerModal
@@ -3232,7 +3392,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           <EnvSecretsModal
             projectId={project.id}
             isPreviewRunning={Boolean(livePreviewUrl)}
-            onRestartPreview={handleRunActiveProject}
+            onRestartPreview={handleRestartPreviewServer}
             onSecretsCountChange={setSecretsCount}
             onNotify={notify}
             onClose={() => setSecretsOpen(false)}
@@ -3248,9 +3408,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           />
         )}
       </Suspense>
+      </LazyViewErrorBoundary>
       {pendingDeleteProjectId && (
-        <div className="fixed inset-0 z-[100020] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl p-5 text-neutral-100 space-y-4">
+        <div
+          className="fixed inset-0 z-[100020] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isDeletingProject && setPendingDeleteProjectId(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl p-5 text-neutral-100 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="space-y-1.5">
               <h3 className="text-sm font-bold text-white">Supprimer cette application ?</h3>
               <p className="text-xs text-neutral-400 leading-relaxed">
@@ -3279,8 +3446,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         </div>
       )}
       {mcpModalOpen && project && (
-        <div className="fixed inset-0 z-[100025] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100 flex flex-col max-h-[85vh] overflow-hidden">
+        <div
+          className="fixed inset-0 z-[100025] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !mcpSaving && setMcpModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100 flex flex-col max-h-[85vh] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="px-5 py-3.5 border-b border-neutral-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Plug className="w-4 h-4 text-emerald-400 shrink-0" />

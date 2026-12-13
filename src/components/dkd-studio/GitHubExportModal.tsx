@@ -83,10 +83,13 @@ export const GitHubExportModal: React.FC<GitHubExportModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isPushing) onClose();
+      if (e.key === 'Escape' && !isPushing) {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose, isPushing]);
 
   const handleVerifyAccount = async () => {
@@ -248,7 +251,10 @@ export const GitHubExportModal: React.FC<GitHubExportModalProps> = ({
               <input
                 type="password"
                 value={token}
-                onChange={(e) => setToken(e.target.value)}
+                onChange={(e) => {
+                  setToken(e.target.value);
+                  if (user) setUser(null);
+                }}
                 placeholder="ghp_... ou github_pat_..."
                 className="flex-1 min-w-0 rounded-xl bg-[#121215] border border-neutral-700 px-3 py-2 text-xs font-mono text-white placeholder:text-neutral-500 focus:outline-none focus:border-orange-500"
               />

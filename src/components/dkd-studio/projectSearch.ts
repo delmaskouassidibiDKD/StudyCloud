@@ -34,7 +34,7 @@ function escapeRegExp(str: string): string {
 function buildSearchRegex(
   query: string,
   options: ProjectSearchOptions
-): { ok: true; regex: RegExp } | { ok: false; error: string } {
+): { ok: boolean; regex?: RegExp; error?: string } {
   const q = String(query || '');
   if (!q) return { ok: false, error: '' };
   if (q.length > 240) {
@@ -44,7 +44,7 @@ function buildSearchRegex(
   if (options.wholeWord) {
     source = `\\b(?:${source})\\b`;
   }
-  const flags = options.caseSensitive ? 'g' : 'gi';
+  const flags = (options.caseSensitive ? 'g' : 'gi') + (options.regex ? 'm' : '');
   try {
     return { ok: true, regex: new RegExp(source, flags) };
   } catch (err: any) {
@@ -65,13 +65,15 @@ export function searchProjectFiles(
     return { groups: [], totalMatches: 0, filesMatched: 0, truncated: false };
   }
   const built = buildSearchRegex(query, options);
-  if (!built.ok) {
+  if (!built.ok || !built.regex) {
     return { groups: [], totalMatches: 0, filesMatched: 0, truncated: false, error: built.error };
   }
+  const regex = built.regex;
   const pathFilter = (options.pathFilter || '').trim().toLowerCase();
   const sortedPaths = Object.keys(files || {}).sort((a, b) => a.localeCompare(b));
   const groups: ProjectSearchFileGroup[] = [];
   let totalMatches = 0;
+  let filesMatched = 0;
   let truncated = false;
 
   for (const path of sortedPaths) {
@@ -80,19 +82,21 @@ export function searchProjectFiles(
     if (typeof raw !== 'string' || !raw) continue;
     const lines = raw.split(/\r?\n/);
     const fileMatches: ProjectSearchLineMatch[] = [];
+    let fileHasMatch = false;
 
     for (let i = 0; i < lines.length; i++) {
       const lineText = lines[i];
-      built.regex.lastIndex = 0;
+      regex.lastIndex = 0;
       let m: RegExpExecArray | null;
       let lineGuard = 0;
-      while ((m = built.regex.exec(lineText)) !== null && lineGuard < 50) {
+      while ((m = regex.exec(lineText)) !== null && lineGuard < 50) {
         lineGuard++;
         const len = m[0].length;
         if (len === 0) {
-          built.regex.lastIndex++;
+          regex.lastIndex++;
           continue;
         }
+        fileHasMatch = true;
         totalMatches++;
         if (totalMatches <= maxMatches) {
           fileMatches.push({
@@ -108,6 +112,7 @@ export function searchProjectFiles(
       }
     }
 
+    if (fileHasMatch) filesMatched++;
     if (fileMatches.length > 0) {
       groups.push({ path, matches: fileMatches });
     }
@@ -116,7 +121,7 @@ export function searchProjectFiles(
   return {
     groups,
     totalMatches,
-    filesMatched: groups.length,
+    filesMatched,
     truncated,
   };
 }
@@ -138,9 +143,10 @@ export function replaceInProjectFiles(
   error?: string;
 } {
   const built = buildSearchRegex(query, options);
-  if (!built.ok) {
+  if (!built.ok || !built.regex) {
     return { ok: false, files, changedPaths: [], replacementsCount: 0, error: built.error };
   }
+  const regex = built.regex;
   const pathFilter = (options.pathFilter || '').trim().toLowerCase();
   const targetSet = options.targetPaths ? new Set(options.targetPaths) : null;
   const nextFiles: Record<string, string> = { ...files };
@@ -152,16 +158,17 @@ export function replaceInProjectFiles(
     if (pathFilter && !path.toLowerCase().includes(pathFilter)) continue;
     if (typeof raw !== 'string') continue;
 
-    let fileCount = 0;
-    const updated = raw.replace(built.regex, (...args) => {
-      fileCount++;
-      if (!options.regex) return replacement;
-      // En mode regex, préserver le comportement standard de remplacement $1, $2...
-      const match = String(args[0] || '');
-      return match.replace(new RegExp(built.regex.source, options.caseSensitive ? '' : 'i'), replacement);
-    });
+    regex.lastIndex = 0;
+    const matchesInFile = raw.match(regex);
+    const fileCount = matchesInFile ? matchesInFile.length : 0;
+    if (fileCount === 0) continue;
 
-    if (fileCount > 0 && updated !== raw) {
+    regex.lastIndex = 0;
+    const updated = options.regex
+      ? raw.replace(regex, replacement)
+      : raw.replace(regex, () => replacement);
+
+    if (updated !== raw) {
       nextFiles[path] = updated;
       changedPaths.push(path);
       replacementsCount += fileCount;

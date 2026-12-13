@@ -361,8 +361,8 @@ export function resolveClosestLucideIcon(rawName: string): string | null {
     }
   }
 
-  // 4. Ne réécrire une icône inconnue QUE si elle ressemble fortement à une faute de frappe (dist <= 2)
-  // ou porte le suffixe halluciné "Icon" — ne JAMAIS corrompre les ~1 000 autres icônes valides de lucide-react !
+  // 4. Ne réécrire une icône inconnue QUE si elle porte le suffixe halluciné "Icon" ou une faute de frappe
+  // quasi-certaine sur un nom long (>= 7 car., dist <= 1) — ne JAMAIS corrompre Pill/Soup/Beer/Cat/Dog !
   let bestMatch: string | null = null;
   let bestScore = Infinity;
   for (const valid of KNOWN_LUCIDE_ICONS) {
@@ -374,7 +374,7 @@ export function resolveClosestLucideIcon(rawName: string): string | null {
     }
   }
 
-  if (bestMatch && bestScore <= 2) {
+  if (bestMatch && strippedLower.length >= 7 && bestScore <= 1) {
     return bestMatch;
   }
   if (name.endsWith("Icon") && name.length > 4) {
@@ -565,18 +565,31 @@ export function detectUninstalledNpmImports(
   if (!/\.(tsx?|jsx?)$/i.test(relPath)) return [];
   const allowed = installedPackageNames || PREINSTALLED_TEMPLATE_PACKAGES;
   const missing = new Set<string>();
-  const importRegex = /(?:from|import)\s+(['"])([^'"]+)\1/g;
-  let m: RegExpExecArray | null;
-  while ((m = importRegex.exec(code)) !== null) {
-    const spec = m[2].trim();
-    if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("@/") || spec.startsWith("node:")) {
-      continue;
-    }
-    const pkgName = spec.startsWith("@")
-      ? spec.split("/").slice(0, 2).join("/")
-      : spec.split("/")[0];
-    if (!allowed.has(pkgName) && !PREINSTALLED_TEMPLATE_PACKAGES.has(pkgName)) {
-      missing.add(pkgName);
+  // Ancré strictement sur la grammaire ES import / export-from / dynamic import / require (jamais sur de la prose JSX)
+  const patterns: RegExp[] = [
+    // import "pkg"
+    /^[ \t]*import\s+(['"])([@a-zA-Z0-9._/-]+)\1/gm,
+    // import X / { A, B } / * as X / X, { A } from "pkg"
+    /^[ \t]*import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+(['"])([@a-zA-Z0-9._/-]+)\1/gm,
+    // export * / export * as X / export { A, B } from "pkg"
+    /^[ \t]*export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\})\s+from\s+(['"])([@a-zA-Z0-9._/-]+)\1/gm,
+    // import("pkg") / require("pkg")
+    /(?:\bimport|\brequire)\s*\(\s*(['"])([@a-zA-Z0-9._/-]+)\1\s*\)/gm,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(code)) !== null) {
+      const spec = m[2].trim();
+      if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("@/") || spec.startsWith("node:")) {
+        continue;
+      }
+      const pkgName = spec.startsWith("@")
+        ? spec.split("/").slice(0, 2).join("/")
+        : spec.split("/")[0];
+      if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(pkgName)) continue;
+      if (!allowed.has(pkgName) && !PREINSTALLED_TEMPLATE_PACKAGES.has(pkgName)) {
+        missing.add(pkgName);
+      }
     }
   }
   return Array.from(missing);

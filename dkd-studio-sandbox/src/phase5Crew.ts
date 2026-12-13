@@ -24,6 +24,7 @@
 import { Env, StudioModelConfig, SseEventType } from "./types";
 import { runLlmAgentTurn, selectCandidateModels } from "./llmProvider";
 import { DesignSystemPreset } from "./designSystems";
+import { hexLuminance } from "./goldenTemplate";
 import { fetchStockMediaAssets } from "./mediaProvider";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import { extractExportedTypeSummary } from "./promptComposer";
@@ -44,8 +45,21 @@ export interface CrewAgentState {
 }
 
 export interface ArtDirectionContract {
-  visualDepthStyle: "glassmorphism-dark" | "editorial-hybrid" | "clean-minimal-light" | "bento-cockpit";
-  heroLayout: "full-bleed-glass-overlay" | "split-asymmetric-showcase" | "cinematic-portrait" | "bento-dashboard-header";
+  visualDepthStyle:
+    | "glassmorphism-dark"
+    | "editorial-hybrid"
+    | "clean-minimal-light"
+    | "bento-cockpit"
+    | "vibrant-multi-color"
+    | "pastel-airy"
+    | "editorial-warm"
+    | "neo-brutalist";
+  heroLayout:
+    | "full-bleed-glass-overlay"
+    | "split-asymmetric-showcase"
+    | "cinematic-portrait"
+    | "bento-dashboard-header"
+    | "full-bleed-editorial";
   bentoLayoutPlan: string;
   ambientLighting: string;
   typographyRule: string;
@@ -423,9 +437,17 @@ export function buildFallbackBlueprint(projectName: string, prompt: string): Pro
 export function parseBlueprintFromLlmText(
   rawText: string,
   projectName: string,
-  prompt: string
+  prompt: string,
+  designSystem?: DesignSystemPreset | null
 ): ProjectBlueprint {
   const fb = buildFallbackBlueprint(projectName, prompt);
+  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : true;
+  if (isLightDs && /glassmorphism-dark|dark/i.test(fb.artDirection.visualDepthStyle)) {
+    fb.artDirection.visualDepthStyle = "vibrant-multi-color";
+    fb.artDirection.heroLayout = "split-asymmetric-showcase";
+    fb.artDirection.ambientLighting =
+      "Surfaces lumineuses contrastées bg-brand-surfaceTint + aplats multi-couleurs primary/secondary/accent/tertiary";
+  }
   const str = String(rawText || "").trim();
   if (!str) return fb;
 
@@ -463,8 +485,23 @@ export function parseBlueprintFromLlmText(
   const itemCount = Math.max(8, Math.min(12, Math.round(Number(parsed.dataItemCount) || fb.dataItemCount)));
 
   const rawAd = parsed.artDirection && typeof parsed.artDirection === "object" ? parsed.artDirection : {};
-  const allowedDepth = new Set(["glassmorphism-dark", "editorial-hybrid", "clean-minimal-light", "bento-cockpit"]);
-  const allowedHero = new Set(["full-bleed-glass-overlay", "split-asymmetric-showcase", "cinematic-portrait", "bento-dashboard-header"]);
+  const allowedDepth = new Set([
+    "glassmorphism-dark",
+    "editorial-hybrid",
+    "clean-minimal-light",
+    "bento-cockpit",
+    "vibrant-multi-color",
+    "pastel-airy",
+    "editorial-warm",
+    "neo-brutalist",
+  ]);
+  const allowedHero = new Set([
+    "full-bleed-glass-overlay",
+    "split-asymmetric-showcase",
+    "cinematic-portrait",
+    "bento-dashboard-header",
+    "full-bleed-editorial",
+  ]);
   const rawCharts = Array.isArray(rawAd.chartsRequired)
     ? rawAd.chartsRequired.map((c: any) => String(c || "").trim()).filter(Boolean).slice(0, 5)
     : [];
@@ -748,11 +785,9 @@ export async function runPhase5SpecializedCrew(params: {
     taskRole: "architect",
   });
 
-  let blueprint = buildFallbackBlueprint(projectName, prompt);
+  const isLightDs = designSystem ? hexLuminance(designSystem.theme.bg) >= 0.25 : true;
+  let blueprint = parseBlueprintFromLlmText("", projectName, prompt, designSystem);
   try {
-    const isLightDs = designSystem
-      ? /^#[efcd89ab]/i.test(designSystem.theme.bg)
-      : true;
     const dsHint = designSystem
       ? `Design System actif (${isLightDs ? "THÈME CLAIR / LUMINEUX — NE PAS imposer de fond noir ou glassmorphism-dark" : "THÈME SOMBRE CINÉMATIQUE"}) : ${designSystem.name} (${designSystem.inspiredBy}).
 Palette complète : fond ${designSystem.theme.bg}, surface ${designSystem.theme.surface}, encre ${designSystem.theme.ink}, primaire ${designSystem.theme.primary}, accent ${designSystem.theme.accent}${designSystem.theme.secondary ? `, secondaire ${designSystem.theme.secondary}` : ""}${designSystem.theme.tertiary ? `, tertiaire ${designSystem.theme.tertiary}` : ""}.
@@ -821,7 +856,7 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
       archTpc,
       resolveOutputTokenMultiplier(archTurn.providerUsed)
     );
-    blueprint = parseBlueprintFromLlmText(archTurn.text, projectName, prompt);
+    blueprint = parseBlueprintFromLlmText(archTurn.text, projectName, prompt, designSystem);
   } catch {
     // Fallback déterministe déjà prêt dans `blueprint`
   }

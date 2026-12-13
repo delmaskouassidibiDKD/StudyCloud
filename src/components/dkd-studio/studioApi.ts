@@ -65,6 +65,7 @@ export async function saveStudioProject(payload: {
   files: Record<string, string>;
   chatHistory?: StudioChatMessage[];
   plannerHtml?: string;
+  allowEmptyOverwrite?: boolean;
 }): Promise<{ projectId: string; sizeBytes: number; updatedAt: string }> {
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/projects`, {

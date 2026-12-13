@@ -217,6 +217,33 @@ export interface ToolLoopGuardDecision {
  *  - Détecte 4 échecs d'outils consécutifs -> injecte une directive de reprise ou arrête proprement la boucle
  *    après 2 blocages répétés / 6 échecs d'affilée au lieu de brûler 20 étapes.
  */
+const WORKSPACE_MUTATION_TOOLS = new Set(["write_file", "edit_file", "multi_edit", "delete_file"]);
+const RESETTABLE_VERIFICATION_TOOLS = new Set([
+  "run_command",
+  "typecheck",
+  "start_preview",
+  "inspect_and_test_preview",
+  "read_file",
+  "list_files",
+  "search_code",
+  "get_server_logs",
+  "finish",
+]);
+
+function compactArgFingerprint(raw: string): string {
+  const norm = raw.trim().replace(/\s+/g, " ");
+  if (norm.length <= 320) return `${norm.length}:${norm}`;
+  const midStart = Math.floor(norm.length / 2) - 40;
+  // Hash FNV-1a 32-bit de la chaîne entière + extrait début/milieu/fin (zéro collision sur les 260 premiers car. d'imports)
+  let h = 2166136261;
+  for (let i = 0; i < norm.length; i++) {
+    h ^= norm.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const hex = (h >>> 0).toString(16);
+  return `${norm.length}:${hex}:${norm.slice(0, 100)}|${norm.slice(midStart, midStart + 80)}|${norm.slice(-100)}`;
+}
+
 export class AgentToolLoopGuard {
   private readonly callCounts = new Map<string, number>();
   private consecutiveErrors = 0;
@@ -241,10 +268,19 @@ export class AgentToolLoopGuard {
     const parts: string[] = [];
     for (const k of keys) {
       const val = args[k];
-      const str = typeof val === "string" ? val.trim().replace(/\s+/g, " ").slice(0, 260) : JSON.stringify(val ?? "").slice(0, 260);
-      parts.push(`${k}=${str}`);
+      const rawStr = typeof val === "string" ? val : JSON.stringify(val ?? "");
+      parts.push(`${k}=${compactArgFingerprint(rawStr)}`);
     }
     return `${cleanName}|${parts.join("&")}`;
+  }
+
+  resetVerificationCounts(): void {
+    for (const sig of Array.from(this.callCounts.keys())) {
+      const toolName = sig.split("|")[0];
+      if (RESETTABLE_VERIFICATION_TOOLS.has(toolName)) {
+        this.callCounts.delete(sig);
+      }
+    }
   }
 
   checkBeforeCall(toolName: string, args: Record<string, any>): ToolLoopGuardDecision {
@@ -275,6 +311,10 @@ export class AgentToolLoopGuard {
   recordOutcome(ok: boolean, toolName: string): ToolLoopGuardDecision {
     if (ok) {
       this.consecutiveErrors = 0;
+      // Après toute modification réelle du workspace, un nouveau cycle build/typecheck/QA/finish est légitime !
+      if (WORKSPACE_MUTATION_TOOLS.has(toolName)) {
+        this.resetVerificationCounts();
+      }
       return { blocked: false, shouldAbortLoop: false };
     }
     this.consecutiveErrors++;

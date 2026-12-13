@@ -282,3 +282,83 @@ export function renderPrivateSiteGateHtml(title: string, slug: string, wrongKey:
 </body>
 </html>`;
 }
+
+export function assertSafeShellCommand(
+  command: string,
+  options?: { userTerminal?: boolean }
+): void {
+  const cmd = String(command || "");
+  if (cmd.length > 8000) {
+    throw new Error("Commande shell trop longue (max 8 000 caractères).");
+  }
+  const blockedPatterns: Array<{ re: RegExp; reason: string }> = [
+    {
+      re: /169\.254\.169\.254|169\.254\.170\.2|2852039166|0xa9fea9fe|metadata\.google\.internal|metadata\.azure\.com/i,
+      reason: "Accès aux métadonnées cloud bloqué par sécurité.",
+    },
+    { re: /:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, reason: "Commande de déni de service (fork bomb) bloquée." },
+    {
+      re: /\b(xmrig|cpuminer|minerd|ethminer|lolminer|stratum\+tcp|stratum\+ssl)\b/i,
+      reason: "Logiciel de minage crypto strictement interdit dans le conteneur.",
+    },
+    {
+      re: /\/dev\/(?:tcp|udp)\/|\bnc\s+[^|\n]*-e\b|\bmkfifo\b[^|\n]*\b(?:nc|bash|sh)\b/i,
+      reason: "Reverse shell bloqué par sécurité.",
+    },
+  ];
+  for (const rule of blockedPatterns) {
+    if (rule.re.test(cmd)) {
+      throw new Error(rule.reason);
+    }
+  }
+  if (options?.userTerminal) {
+    if (/\b(?:nohup|setsid|disown|screen|tmux)\b/i.test(cmd)) {
+      throw new Error("Les démons persistants en arrière-plan (nohup/setsid/screen) ne sont pas autorisés dans le terminal utilisateur.");
+    }
+  }
+}
+
+export function validateSafeDevCommand(rawCmd?: string): { ok: true; command?: string } | { ok: false; error: string } {
+  const cmd = String(rawCmd || "").trim();
+  if (!cmd) return { ok: true, command: undefined };
+  if (cmd.length > 260) {
+    return { ok: false, error: "Commande serveur trop longue (max 260 caractères)." };
+  }
+  if (/[;&|`$<>()\r\n]/.test(cmd)) {
+    return { ok: false, error: "Métacaractères shell interdits dans la commande de démarrage serveur." };
+  }
+  const allowedPrefixes = [
+    /^npm\s+run\s+(dev|start|preview)\b/i,
+    /^npm\s+start\b/i,
+    /^npx\s+(?:--yes\s+|-y\s+)?(?:vite|serve|http-server)\b/i,
+    /^python3?\s+-m\s+(?:http\.server|uvicorn|flask)\b/i,
+    /^node\s+(?:server\/index\.mjs|index\.mjs|index\.js|server\.js)\b/i,
+  ];
+  if (!allowedPrefixes.some((re) => re.test(cmd))) {
+    return {
+      ok: false,
+      error: "Commande serveur non autorisée. Utilisez uniquement npm run dev/start/preview, npx vite, npx serve, python3 -m http.server ou node server/index.mjs.",
+    };
+  }
+  try {
+    assertSafeShellCommand(cmd, { userTerminal: true });
+  } catch (e: any) {
+    return { ok: false, error: e?.message || "Commande bloquée par sécurité." };
+  }
+  return { ok: true, command: cmd };
+}
+
+export function sanitizeDevPort(rawPort?: number): number | undefined {
+  if (rawPort === undefined || rawPort === null || !Number.isFinite(Number(rawPort))) return undefined;
+  const p = Math.trunc(Number(rawPort));
+  if (p < 1024 || p > 65535 || p === 3001) return undefined;
+  return p;
+}
+
+export function escapeHtmlBasic(text: string): string {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}

@@ -44,13 +44,14 @@ function round2(n: number): number {
 export async function reconcileExpiredCreditReservations(
   db: D1Database,
   userId: string,
-  options?: { maxAgeMs?: number; activeJobWindowMs?: number; force?: boolean }
+  options?: { maxAgeMs?: number; activeJobWindowMs?: number; force?: boolean; projectId?: string }
 ): Promise<{ refundedCount: number; refundedCredits: number }> {
   if (!db || !userId || userId === "default-user") {
     return { refundedCount: 0, refundedCredits: 0 };
   }
   const nowMs = Date.now();
   const force = Boolean(options?.force);
+  const scopeProjectId = options?.projectId ? String(options.projectId).trim() : "";
   const lastRun = _lastReconcileByUser.get(userId) || 0;
   if (!force && nowMs - lastRun < 60_000) {
     return { refundedCount: 0, refundedCredits: 0 };
@@ -62,26 +63,42 @@ export async function reconcileExpiredCreditReservations(
   }
 
   await ensureReservationTable(db);
-  const maxAgeMs = Math.max(60_000, Number(options?.maxAgeMs ?? 12 * 60_000));
-  const activeJobWindowMs = Math.max(60_000, Number(options?.activeJobWindowMs ?? 8 * 60_000));
+  // En mode crash alarm (`force: true` + `projectId` précis), autoriser le remboursement immédiat (>= 1s)
+  const minWindow = force && scopeProjectId ? 1_000 : 60_000;
+  const maxAgeMs = Math.max(minWindow, Number(options?.maxAgeMs ?? 12 * 60_000));
+  const activeJobWindowMs = Math.max(minWindow, Number(options?.activeJobWindowMs ?? 8 * 60_000));
   const expiredBeforeMs = nowMs - maxAgeMs;
   const activeJobCutoffIso = new Date(nowMs - activeJobWindowMs).toISOString();
 
   let staleRows: any[] = [];
   try {
-    const res = await db
-      .prepare(`
-        SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
-        FROM ai_credit_reservations
-        WHERE user_id = ?
-          AND action_type = 'dkd_studio_agent'
-          AND status = 'held'
-          AND created_at < ?
-        ORDER BY created_at ASC
-        LIMIT 20
-      `)
-      .bind(userId, expiredBeforeMs)
-      .all();
+    const stmt = scopeProjectId
+      ? db
+          .prepare(`
+            SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
+            FROM ai_credit_reservations
+            WHERE user_id = ?
+              AND creation_id = ?
+              AND action_type = 'dkd_studio_agent'
+              AND status = 'held'
+              AND created_at < ?
+            ORDER BY created_at ASC
+            LIMIT 20
+          `)
+          .bind(userId, scopeProjectId, expiredBeforeMs)
+      : db
+          .prepare(`
+            SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
+            FROM ai_credit_reservations
+            WHERE user_id = ?
+              AND action_type = 'dkd_studio_agent'
+              AND status = 'held'
+              AND created_at < ?
+            ORDER BY created_at ASC
+            LIMIT 20
+          `)
+          .bind(userId, expiredBeforeMs);
+    const res = await stmt.all();
     staleRows = Array.isArray(res?.results) ? res.results : [];
   } catch {
     return { refundedCount: 0, refundedCredits: 0 };
@@ -288,7 +305,7 @@ export async function reserveCreditsAtomically(params: {
 
     if (Number(upd?.meta?.changes || 0) > 0) {
       const reservationId = `studio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await db
+      const ins = await db
         .prepare(`
           INSERT INTO ai_credit_reservations (
             reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at
@@ -296,7 +313,26 @@ export async function reserveCreditsAtomically(params: {
         `)
         .bind(reservationId, userId, projectId, actualHold, holdFromGift, holdFromPurchased, Date.now())
         .run()
-        .catch(() => {});
+        .catch(() => null);
+
+      if (!ins) {
+        // Rollback atomique immédiat si l'enregistrement de la réservation échoue
+        await db
+          .prepare(`
+            UPDATE user_ai_credits
+            SET
+              gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
+              purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
+              credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+              remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+              updated_at = datetime('now')
+            WHERE user_id = ?
+          `)
+          .bind(holdFromGift, holdFromPurchased, holdFromGift, holdFromPurchased, holdFromGift, holdFromPurchased, userId)
+          .run()
+          .catch(() => {});
+        return { ok: false, reason: "DB_UNAVAILABLE", remainingBalance: totalAvail };
+      }
 
       return {
         ok: true,

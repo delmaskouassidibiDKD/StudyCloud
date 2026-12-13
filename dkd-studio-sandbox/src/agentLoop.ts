@@ -1981,12 +1981,13 @@ export async function runAutonomousAgentSse(params: {
                     }
                   }
                   // Secours ultime via Flux si toutes les requêtes HTTP externes échouent
-                  if (saved.length === 0 && imagesGeneratedCount < 10 && env.AI) {
+                  if (saved.length === 0 && imagesGeneratedCount < 10 && env.AI && !isBudgetExhausted()) {
                     const fallbackGen = await generateWorkspaceImageBase64(env, q);
                     if (fallbackGen.ok) {
                       const relFile = `public/images/${prefix}-1.${fallbackGen.ext}`;
                       await stub.writeBinaryFile(relFile, fallbackGen.base64, projectId).catch(() => {});
                       imagesGeneratedCount++;
+                      accumulatedCredits += FLUX_IMAGE_CREDITS;
                       saved.push({
                         src: `./images/${prefix}-1.${fallbackGen.ext}`,
                         alt: q.slice(0, 60),
@@ -2145,7 +2146,22 @@ export async function runAutonomousAgentSse(params: {
                       return entries.map((e: any) => String(e.path || e));
                     },
                     searchCode: async (q, dir) => stub.searchCode(q, dir, projectId),
-                    readFile: async (p) => stub.readFile(p, projectId),
+                    readFile: async (p) => {
+                      const cleanP = String(p || "").trim();
+                      const preSub = runPreToolUseHooks({
+                        toolName: "read_file",
+                        args: { path: cleanP },
+                        config: hooksConfig,
+                      });
+                      if (!preSub.allowed || isPathIgnoredByDkdIgnore(cleanP, dkdIgnoreRules)) {
+                        return {
+                          exists: false,
+                          content: `[Accès bloqué par sécurité : ${cleanP}]`,
+                          size: 0,
+                        };
+                      }
+                      return stub.readFile(cleanP, projectId);
+                    },
                     typecheck: async () => {
                       const r = await stub.execCommand("npx tsc --noEmit", projectId, 35_000);
                       return { ok: r.exitCode === 0, output: `${r.stdout}\n${r.stderr}`.trim() };
@@ -3352,14 +3368,22 @@ export async function runAutonomousAgentSse(params: {
           emit("crew_update", { agents: finalCrew });
         }
 
-        // PROTECTION CRÉDITS : si aucun fichier n'a survécu / été produit, rembourser intégralement la réservation !
+        // PROTECTION CRÉDITS : rembourser intégralement UNIQUEMENT si l'agent a échoué dès le départ
+        // sans produire aucun travail ni réponse utile (ferme la faille free-riding sur 20 tours ou Python).
         let creditsPayload: {
           spent: number;
           remaining: number;
           giftRemaining: number;
           purchasedRemaining: number;
         };
-        if (finalFilesCount === 0 && !cancelledByUser) {
+        const shouldRefundEmptyWorkspace =
+          finalFilesCount === 0 &&
+          !cancelledByUser &&
+          !anyWorkDone &&
+          stepsExecuted <= 1 &&
+          !isPurePythonRequest &&
+          activePermissionMode !== "plan";
+        if (shouldRefundEmptyWorkspace) {
           await refundCreditReservation({
             db: env.DB,
             reservation,

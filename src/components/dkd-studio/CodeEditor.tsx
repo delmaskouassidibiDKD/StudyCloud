@@ -44,6 +44,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const editorWrapRef = useRef<HTMLDivElement>(null);
   const editorViewRef = useRef<any>(null);
   const scrollByFileRef = useRef<Map<string, number>>(new Map());
+  const lastHandledJumpNonceRef = useRef<number>(0);
+  const skipNextScrollRestoreRef = useRef<boolean>(false);
 
   const extensions = useMemo(() => {
     const lower = (activeFile || '').toLowerCase();
@@ -108,14 +110,20 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeFile, files, onSaveFile]);
 
-  // Restaurer la position de scroll de chaque fichier lors des changements d'onglet
+  // Restaurer la position de scroll de chaque fichier lors des changements d'onglet (sauf pendant un saut jumpToLine)
   useEffect(() => {
     const scroller = editorWrapRef.current?.querySelector('.cm-scroller') as HTMLElement | null;
     if (!scroller || !activeFile) return;
-    const saved = scrollByFileRef.current.get(activeFile) || 0;
-    requestAnimationFrame(() => {
-      scroller.scrollTop = saved;
-    });
+    const hasPendingJump = Boolean(
+      jumpToLine && jumpToLine.path === activeFile && jumpToLine.nonce !== lastHandledJumpNonceRef.current
+    );
+    if (!hasPendingJump && !skipNextScrollRestoreRef.current) {
+      const saved = scrollByFileRef.current.get(activeFile) || 0;
+      requestAnimationFrame(() => {
+        if (!skipNextScrollRestoreRef.current) scroller.scrollTop = saved;
+      });
+    }
+    skipNextScrollRestoreRef.current = false;
     const onScroll = () => {
       scrollByFileRef.current.set(activeFile, scroller.scrollTop);
     };
@@ -123,27 +131,36 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return () => scroller.removeEventListener('scroll', onScroll);
   }, [activeFile]);
 
-  // Saut direct vers une ligne précise (ex: depuis Recherche globale Ctrl+Shift+F)
+  // Saut direct vers une ligne précise (consommé une seule fois par nonce, sans écrasement par restoreScroll)
   useEffect(() => {
     if (!jumpToLine || jumpToLine.path !== activeFile) return;
+    if (jumpToLine.nonce === lastHandledJumpNonceRef.current) return;
+    skipNextScrollRestoreRef.current = true;
+    let attempts = 0;
+    let timerId: number | null = null;
     const tryJump = () => {
       const view = editorViewRef.current;
-      if (!view || !view.state?.doc) return false;
+      if (!view || !view.state?.doc) {
+        if (attempts++ < 8) {
+          timerId = window.setTimeout(tryJump, 60);
+        }
+        return;
+      }
+      lastHandledJumpNonceRef.current = jumpToLine.nonce;
       const lineNum = Math.max(1, Math.min(jumpToLine.line, view.state.doc.lines));
       const lineInfo = view.state.doc.line(lineNum);
-      view.dispatch({
-        selection: { anchor: lineInfo.from, head: lineInfo.to },
-        scrollIntoView: true,
+      requestAnimationFrame(() => {
+        view.dispatch({
+          selection: { anchor: lineInfo.from, head: lineInfo.to },
+          scrollIntoView: true,
+        });
+        view.focus();
       });
-      view.focus();
-      return true;
     };
-    if (!tryJump()) {
-      const timer = window.setTimeout(() => {
-        tryJump();
-      }, 90);
-      return () => window.clearTimeout(timer);
-    }
+    tryJump();
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [jumpToLine, activeFile]);
 
   const handleCopy = async () => {
@@ -155,7 +172,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-[#0b0b0f] text-neutral-100">
+    <div ref={editorWrapRef} className="flex flex-col h-full w-full min-h-0 bg-[#0b0b0f] text-neutral-100">
       <div className="flex items-center justify-between border-b border-neutral-800 bg-[#141416] shrink-0">
         <div className="flex items-center overflow-x-auto no-scrollbar min-w-0 flex-1">
           {openTabs.map((tabPath) => {
@@ -253,7 +270,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         </div>
       )}
 
-      <div ref={editorWrapRef} className="flex-1 min-h-0 overflow-hidden">
+      <div className="flex-1 min-h-0 overflow-hidden">
         {isBeingWrittenLive && animatedContent !== null ? (
           <pre
             ref={liveScrollRef}

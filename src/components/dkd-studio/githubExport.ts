@@ -106,14 +106,16 @@ export function filterFilesForGitHubExport(
       skipped.push({ path: rawPath, reason: 'Chemin invalide' });
       continue;
     }
-    if (EXCLUDED_GITHUB_DIRS.some((d) => clean === d.slice(0, -1) || clean.startsWith(d))) {
+    if (
+      EXCLUDED_GITHUB_DIRS.some((d) => clean === d.slice(0, -1) || clean.startsWith(d) || clean.includes(`/${d}`))
+    ) {
       skipped.push({ path: clean, reason: 'Dossier généré/exclu' });
       continue;
     }
-    const base = clean.split('/').pop() || '';
+    const baseLower = (clean.split('/').pop() || '').toLowerCase();
     if (
-      base === '.env' ||
-      (base.startsWith('.env.') && !base.endsWith('.example') && !base.endsWith('.sample'))
+      baseLower === '.env' ||
+      (baseLower.startsWith('.env.') && !baseLower.endsWith('.example') && !baseLower.endsWith('.sample'))
     ) {
       skipped.push({ path: clean, reason: 'Secret .env exclu par sécurité' });
       continue;
@@ -123,6 +125,10 @@ export function filterFilesForGitHubExport(
       continue;
     }
     const str = String(content ?? '');
+    if (str.includes('\u0000')) {
+      skipped.push({ path: clean, reason: 'Fichier binaire non texte exclu' });
+      continue;
+    }
     if (str.length > 1_500_000) {
       skipped.push({ path: clean, reason: 'Fichier > 1,5 Mo' });
       continue;
@@ -151,22 +157,44 @@ function ghHeaders(token: string): Record<string, string> {
   };
 }
 
-async function ghFetchJson(url: string, token: string, init?: RequestInit): Promise<any> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...ghHeaders(token),
-      ...(init?.headers || {}),
-    },
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
+async function ghFetchJson(url: string, token: string, init?: RequestInit, retries = 2): Promise<any> {
+  let attempt = 0;
+  while (true) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        ...ghHeaders(token),
+        ...(init?.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok) return data;
+
+    // Retry propre sur secondary rate-limit GitHub (403/429 avec Retry-After ou message rate limit)
+    const isRateLimited =
+      res.status === 429 ||
+      (res.status === 403 && /rate limit|secondary rate/i.test(String(data?.message || '')));
+    if (isRateLimited && attempt < retries) {
+      const retryAfterSec = Number(res.headers.get('Retry-After') || 0);
+      const waitMs = Math.min(8000, Math.max(1200, retryAfterSec > 0 ? retryAfterSec * 1000 : 1800 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, waitMs));
+      attempt++;
+      continue;
+    }
+
     const msg = data?.message || `Erreur GitHub (HTTP ${res.status})`;
     const err: any = new Error(msg);
     err.status = res.status;
     throw err;
   }
-  return data;
+}
+
+function encodeBranchRef(branch: string): string {
+  return branch
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
 }
 
 export async function verifyGitHubToken(token: string): Promise<GitHubUserInfo> {
@@ -223,7 +251,8 @@ export async function pushProjectToGitHub(params: {
   onProgress?: (label: string, percent: number) => void;
 }): Promise<{ repoUrl: string; commitUrl: string; commitSha: string; branch: string; filesPushed: number }> {
   const { token, mode, files, onProgress } = params;
-  const branch = (params.branch || 'main').trim() || 'main';
+  const branch = mode === 'create' ? 'main' : ((params.branch || 'main').trim() || 'main');
+  let targetBranch = branch;
   const commitMessage = (params.commitMessage || 'feat: export depuis DKD Studio (StudyCloud)').trim();
   const entries = Object.entries(files);
   if (entries.length === 0) {
@@ -251,8 +280,19 @@ export async function pushProjectToGitHub(params: {
     owner = String(created.owner?.login || user.login);
     repo = String(created.name || cleanName);
     repoUrl = String(created.html_url || repoUrl);
-    // Courte pause pour laisser GitHub finaliser l'initialisation auto_init du dépôt
-    await new Promise((r) => setTimeout(r, 900));
+    // Utiliser la branche par défaut créée par GitHub (généralement main)
+    if (created.default_branch) {
+      targetBranch = String(created.default_branch);
+    }
+    // Attendre que GitHub finalise le commit auto_init (polling jusqu'à 4×)
+    const createdBaseApi = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+    for (let waitTry = 0; waitTry < 4; waitTry++) {
+      await new Promise((r) => setTimeout(r, 700));
+      const okRef = await ghFetchJson(`${createdBaseApi}/git/ref/heads/${encodeBranchRef(targetBranch)}`, token)
+        .then(() => true)
+        .catch(() => false);
+      if (okRef) break;
+    }
   } else {
     if (repo.includes('/')) {
       const [o, r] = repo.split('/');
@@ -265,13 +305,12 @@ export async function pushProjectToGitHub(params: {
   const baseApi = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
   // 1. Récupérer le commit parent de la branche (ou initialiser si dépôt vide)
-  onProgress?.(`Lecture de la branche ${branch}…`, 26);
+  onProgress?.(`Lecture de la branche ${targetBranch}…`, 26);
   let baseCommitSha: string | null = null;
   let baseTreeSha: string | null = null;
-  let targetBranch = branch;
 
   try {
-    const ref = await ghFetchJson(`${baseApi}/git/ref/heads/${encodeURIComponent(branch)}`, token);
+    const ref = await ghFetchJson(`${baseApi}/git/ref/heads/${encodeBranchRef(targetBranch)}`, token);
     baseCommitSha = String(ref?.object?.sha || '');
   } catch (err: any) {
     if (err?.status === 404 || err?.status === 409) {
@@ -279,7 +318,7 @@ export async function pushProjectToGitHub(params: {
       const repoInfo = await ghFetchJson(baseApi, token).catch(() => null);
       const defBranch = String(repoInfo?.default_branch || 'main');
       try {
-        const defRef = await ghFetchJson(`${baseApi}/git/ref/heads/${encodeURIComponent(defBranch)}`, token);
+        const defRef = await ghFetchJson(`${baseApi}/git/ref/heads/${encodeBranchRef(defBranch)}`, token);
         baseCommitSha = String(defRef?.object?.sha || '');
         targetBranch = defBranch;
       } catch {
@@ -350,8 +389,8 @@ export async function pushProjectToGitHub(params: {
 
   // 5. Mettre à jour (ou créer) la référence de branche
   onProgress?.(`Mise à jour de la branche ${targetBranch}…`, 98);
-  if (targetBranch === branch || !baseCommitSha) {
-    await ghFetchJson(`${baseApi}/git/refs/heads/${encodeURIComponent(targetBranch)}`, token, {
+  if (mode === 'create' || targetBranch === branch || !baseCommitSha) {
+    await ghFetchJson(`${baseApi}/git/refs/heads/${encodeBranchRef(targetBranch)}`, token, {
       method: 'PATCH',
       body: JSON.stringify({ sha: commitSha, force: false }),
     });

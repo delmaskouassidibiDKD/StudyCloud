@@ -23,11 +23,16 @@ export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.
 function buildHeaders(includeJson = true): Record<string, string> {
   const base = getAuthHeaders() as Record<string, string>;
   const uid = getCurrentUserId();
-  return {
-    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
-    ...base,
-    ...(uid ? { 'X-User-Id': uid } : {}),
-  };
+  const out: Record<string, string> = {};
+  // Ne propager QUE les en-têtes attendus par le Sandbox (jamais x-secure-token ni doublon x-user-id / Content-Type sur GET)
+  const authHeader = base['Authorization'] || base['authorization'];
+  const scToken = base['X-StudyCloud-Token'] || base['x-studycloud-token'];
+  const effectiveUid = uid || base['X-User-Id'] || base['x-user-id'] || '';
+  if (includeJson) out['Content-Type'] = 'application/json';
+  if (authHeader) out['Authorization'] = authHeader;
+  if (scToken) out['X-StudyCloud-Token'] = scToken;
+  if (effectiveUid) out['X-User-Id'] = effectiveUid;
+  return out;
 }
 
 export async function fetchSandboxModelsAndCredits(): Promise<{
@@ -54,12 +59,13 @@ export async function fetchSandboxModelsAndCredits(): Promise<{
 
 export async function hydrateSandboxProject(
   projectId: string,
-  files?: Record<string, string>
+  files?: Record<string, string>,
+  force = false
 ): Promise<{ filesCount: number; previewUrl: string | null; serverRunning: boolean }> {
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/hydrate`, {
     method: 'POST',
     headers: buildHeaders(true),
-    body: JSON.stringify({ files: files || {} }),
+    body: JSON.stringify({ files: files || {}, force }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
@@ -108,7 +114,10 @@ export async function execSandboxCommand(
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || `Exécution échouée (HTTP ${res.status})`);
+    const err: any = new Error(data?.error || `Exécution échouée (HTTP ${res.status})`);
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
   }
   return {
     ok: Boolean(data.ok),
@@ -150,7 +159,7 @@ export async function startSandboxPreview(
     previewUrl: data.previewUrl || null,
     port: Number(data.port || 5173),
     command: String(data.command || ''),
-    logs: String(data.logs || ''),
+    logs: String(data.logs || data.error || ''),
   };
 }
 
@@ -703,8 +712,11 @@ export async function cancelSandboxAgentJob(projectId: string): Promise<boolean>
 
 /**
  * Charge les variables d'environnement / secrets (.env) privés du projet depuis le sandbox.
+ * Retourne explicitement `{ ok, secrets, error }` pour ne JAMAIS confondre une panne réseau avec une liste vide !
  */
-export async function fetchProjectSecrets(projectId: string): Promise<StudioEnvSecret[]> {
+export async function fetchProjectSecrets(
+  projectId: string
+): Promise<{ ok: boolean; secrets: StudioEnvSecret[]; error?: string }> {
   try {
     const res = await fetch(
       `${SANDBOX_WORKER_URL}/api/sandbox/${encodeURIComponent(projectId)}/secrets`,
@@ -714,10 +726,23 @@ export async function fetchProjectSecrets(projectId: string): Promise<StudioEnvS
       }
     );
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.success || !Array.isArray(data.secrets)) return [];
-    return data.secrets;
-  } catch {
-    return [];
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        secrets: [],
+        error: data?.error || `Impossible de charger les secrets (HTTP ${res.status})`,
+      };
+    }
+    return {
+      ok: true,
+      secrets: Array.isArray(data.secrets) ? data.secrets : [],
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      secrets: [],
+      error: err?.message || 'Erreur réseau lors du chargement des secrets.',
+    };
   }
 }
 

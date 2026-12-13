@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -37,6 +37,7 @@ export const EnvSecretsModal: React.FC<EnvSecretsModalProps> = ({
 }) => {
   const [secrets, setSecrets] = useState<StudioEnvSecret[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -48,28 +49,42 @@ export const EnvSecretsModal: React.FC<EnvSecretsModalProps> = ({
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const onCloseRef = useRef(onClose);
+  const onSecretsCountRef = useRef(onSecretsCountChange);
+  onCloseRef.current = onClose;
+  onSecretsCountRef.current = onSecretsCountChange;
+
+  const loadFromServer = useCallback(async () => {
+    setLoading(true);
+    setLoadFailed(false);
+    setErrorMsg(null);
+    const res = await fetchProjectSecrets(projectId);
+    if (!res.ok) {
+      setLoadFailed(true);
+      setErrorMsg(res.error || 'Impossible de charger les secrets existants. Réessayez avant d’enregistrer.');
+      setLoading(false);
+      return;
+    }
+    setSecrets(res.secrets);
+    onSecretsCountRef.current?.(res.secrets.length);
+    setLoading(false);
+  }, [projectId]);
+
+  // Charger UNIQUEMENT quand projectId change (jamais sur re-rendu parent / changement d'onClose !)
+  useEffect(() => {
+    void loadFromServer();
+  }, [loadFromServer]);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchProjectSecrets(projectId)
-      .then((list) => {
-        if (!active) return;
-        setSecrets(list);
-        onSecretsCountChange?.(list.length);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      active = false;
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [projectId, onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
 
   const handleAddRow = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,21 +138,39 @@ export const EnvSecretsModal: React.FC<EnvSecretsModalProps> = ({
   };
 
   const handleSave = async () => {
+    if (loadFailed) {
+      setErrorMsg('Rechargez les secrets existants avant d’enregistrer pour éviter d’écraser vos variables.');
+      return;
+    }
     setErrorMsg(null);
+    let nextList = [...secrets];
+    const pendingKey = newKey.trim().toUpperCase();
+    if (pendingKey) {
+      if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(pendingKey)) {
+        setErrorMsg('Nom de variable invalide : utilisez uniquement A-Z, 0-9 et _ (ex: VITE_API_URL).');
+        return;
+      }
+      nextList = [
+        ...nextList.filter((item) => item.key !== pendingKey),
+        { key: pendingKey, value: newValue, isPublicVite: pendingKey.startsWith('VITE_') },
+      ].sort((a, b) => a.key.localeCompare(b.key));
+    }
     setSaving(true);
     try {
       const res = await saveProjectSecrets(
         projectId,
-        secrets.map((s) => ({ key: s.key, value: s.value }))
+        nextList.map((s) => ({ key: s.key, value: s.value }))
       );
       if (!res.ok) {
         setErrorMsg(res.error || "Impossible d'enregistrer les variables.");
         return;
       }
       setSecrets(res.secrets);
+      setNewKey('');
+      setNewValue('');
       setDirty(false);
       setSavedNotice(true);
-      onSecretsCountChange?.(res.secrets.length);
+      onSecretsCountRef.current?.(res.secrets.length);
       onNotify?.('success', `${res.secrets.length} variable(s) .env synchronisée(s) dans le conteneur Linux.`);
     } catch (err: any) {
       setErrorMsg(err?.message || "Erreur réseau lors de l'enregistrement.");
@@ -214,8 +247,17 @@ export const EnvSecretsModal: React.FC<EnvSecretsModalProps> = ({
           </div>
 
           {errorMsg && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-xs text-rose-200">
-              {errorMsg}
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              {loadFailed && (
+                <button
+                  type="button"
+                  onClick={() => void loadFromServer()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+                >
+                  Réessayer
+                </button>
+              )}
             </div>
           )}
 
@@ -397,7 +439,7 @@ export const EnvSecretsModal: React.FC<EnvSecretsModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={saving || (!dirty && !loading && savedNotice)}
+              disabled={saving || loadFailed || loading || (!dirty && !newKey.trim() && savedNotice)}
               onClick={handleSave}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-xs font-bold text-neutral-950 cursor-pointer"
             >
