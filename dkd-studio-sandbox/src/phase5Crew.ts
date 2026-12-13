@@ -28,7 +28,7 @@ import { fetchStockMediaAssets } from "./mediaProvider";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import { extractExportedTypeSummary } from "./promptComposer";
 import { runCompositeCodeAutofix } from "./phase9Composite";
-import { computeTurnCredits } from "./phase2Optimizer";
+import { computeTurnCredits, FLUX_IMAGE_CREDITS, resolveOutputTokenMultiplier } from "./phase2Optimizer";
 import { isAgentJobCancelled } from "./agentJobs";
 import type { ProjectSandbox } from "./sandboxDo";
 
@@ -650,6 +650,7 @@ export async function runPhase5SpecializedCrew(params: {
   recordWrittenFile: (path: string, content: string) => void;
   onMediaCountDelta: (stockDelta: number, generatedDelta: number) => void;
   onPlanReady: (title: string, steps: string[]) => void;
+  isCancelledLocal?: () => boolean;
 }): Promise<Phase5CrewOutcome> {
   const {
     env,
@@ -666,6 +667,7 @@ export async function runPhase5SpecializedCrew(params: {
     recordWrittenFile,
     onMediaCountDelta,
     onPlanReady,
+    isCancelledLocal,
   } = params;
 
   const crewStates = createInitialCrewStates();
@@ -678,6 +680,10 @@ export async function runPhase5SpecializedCrew(params: {
 
   const checkCancelled = async (): Promise<boolean> => {
     if (cancelledFlag) return true;
+    if (isCancelledLocal && isCancelledLocal()) {
+      cancelledFlag = true;
+      return true;
+    }
     if (await isAgentJobCancelled(env.DB, jobId)) {
       cancelledFlag = true;
       return true;
@@ -799,7 +805,12 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
     const archC = archTurn.completionTokens || 350;
     totalPromptTokens += archP;
     totalCompletionTokens += archC;
-    totalCreditsSpent += computeTurnCredits(archP, archC, archTpc);
+    totalCreditsSpent += computeTurnCredits(
+      archP,
+      archC,
+      archTpc,
+      resolveOutputTokenMultiplier(archTurn.providerUsed)
+    );
     blueprint = parseBlueprintFromLlmText(archTurn.text, projectName, prompt);
   } catch {
     // Fallback déterministe déjà prêt dans `blueprint`
@@ -949,6 +960,9 @@ Retourne UNIQUEMENT un JSON valide avec exactement ces clés :
       secondaryImagePath = mediaImages[1]?.src || heroImagePath;
     }
 
+    if (genCount > 0) {
+      totalCreditsSpent += Number((genCount * FLUX_IMAGE_CREDITS).toFixed(4));
+    }
     onMediaCountDelta(stockCount, genCount);
     const totalSaved = mediaImages.length + genCount;
     updateCrew(
@@ -1024,7 +1038,12 @@ CONTRAT EXACT À RESPECTER POUR \`src/data/mockData.ts\` :
       const dataTpc = dataTurn.tokensPerCredit || tokensPerCredit;
       totalPromptTokens += dataP;
       totalCompletionTokens += dataC;
-      totalCreditsSpent += computeTurnCredits(dataP, dataC, dataTpc);
+      totalCreditsSpent += computeTurnCredits(
+        dataP,
+        dataC,
+        dataTpc,
+        resolveOutputTokenMultiplier(dataTurn.providerUsed)
+      );
       const extracted = extractTypeScriptCodeFromResponse(dataTurn.text);
       return { code: extracted };
     } catch {

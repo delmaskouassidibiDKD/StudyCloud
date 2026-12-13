@@ -138,18 +138,42 @@ export function compactAgentConversationHistory(
 }
 
 /**
- * Calcule le coût exact en crédits d'UN seul appel LLM selon SON propre tarif (`tokensPerCredit`).
+ * Coûts unitaires réels des services Cloudflare annexes (marge protégée) :
+ * - Image Flux Workers AI : 0.15 crédit / image générée
+ * - Passe QA Navigateur Chromium + Vision Gemma 4 : 0.25 crédit / passe
+ */
+export const FLUX_IMAGE_CREDITS = 0.15;
+export const BROWSER_QA_CREDITS = 0.25;
+
+/**
+ * Multiplicateur des tokens de sortie (`completionTokens`) selon le fournisseur :
+ * sur Anthropic/OpenAI/OpenRouter/Gemini, 1 token généré coûte 3× à 5× plus cher qu'1 token d'entrée.
+ */
+export function resolveOutputTokenMultiplier(provider?: string): number {
+  const p = String(provider || "").toLowerCase();
+  if (p.includes("anthropic") || p.includes("claude")) return 3.5;
+  if (p.includes("openai") || p.includes("openrouter") || p.includes("google") || p.includes("gemini")) return 2.5;
+  if (p.includes("deepseek")) return 2.0;
+  return 1.0;
+}
+
+/**
+ * Calcule le coût exact en crédits d'UN seul appel LLM selon SON propre tarif (`tokensPerCredit`)
+ * et la pondération réelle des tokens de sortie (`outputMultiplier`).
  * Précision 4 décimales pour accumuler tour par tour sans erreur d'arrondi ni facturation rétroactive.
  */
 export function computeTurnCredits(
   promptTokens: number,
   completionTokens: number,
-  tokensPerCredit = 1000
+  tokensPerCredit = 1000,
+  outputMultiplier = 1.0
 ): number {
   const safeTpc = Math.max(100, Number(tokensPerCredit) || 1000);
-  const total = Math.max(0, Number(promptTokens || 0)) + Math.max(0, Number(completionTokens || 0));
-  if (total === 0) return 0;
-  return Math.round((total / safeTpc) * 10_000) / 10_000;
+  const safeMult = Math.max(1, Number(outputMultiplier) || 1);
+  const weightedTotal =
+    Math.max(0, Number(promptTokens || 0)) + Math.max(0, Number(completionTokens || 0)) * safeMult;
+  if (weightedTotal === 0) return 0;
+  return Math.round((weightedTotal / safeTpc) * 10_000) / 10_000;
 }
 
 /**
@@ -232,7 +256,7 @@ export class AgentToolLoopGuard {
       this.blockedCount++;
       const shouldAbortLoop = this.blockedCount >= this.maxBlocksBeforeAbort;
       const altHint =
-        toolName === "edit_file" || toolName === "multi_edit_file"
+        toolName === "edit_file" || toolName === "multi_edit"
           ? "Remplace cet appel répétitif par `write_file` avec le fichier complet (ou passe à la vérification build/preview)."
           : toolName === "read_file" || toolName === "list_files" || toolName === "search_code"
             ? "Tu possèdes déjà ces informations : cesse de relire en boucle et écris/corrige le code directement."

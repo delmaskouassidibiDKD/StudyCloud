@@ -768,13 +768,13 @@ test('Phase 4 — buildAnthropicCachedFields & computeEffectivePromptTokens acti
     '../dkd-studio-sandbox/src/phase4Parallel'
   );
 
-  // Remise 90 % sur les tokens lus depuis le cache
+  // Remise 90 % sur les tokens lus depuis le cache + surcoût 125 % écriture cache Anthropic
   const effective = computeEffectivePromptTokens({
     inputTokens: 1000,
     cacheCreationTokens: 500,
     cacheReadTokens: 10000,
   });
-  assert.equal(effective, 2500, '1000 + 500 + 10% de 10000 doit valoir 2500 tokens effectifs');
+  assert.equal(effective, 2625, '1000 + 125% de 500 + 10% de 10000 doit valoir 2625 tokens effectifs');
 
   const longSystem = 'S'.repeat(1500);
   const tools = [
@@ -2242,6 +2242,142 @@ test('Audit 9 pièges (#1-#8) — Remboursement orphelins, facturation par tour,
   assert.equal(LLM_CALL_TIMEOUT_MS, 45_000);
   assert.equal(LLM_TURN_BUDGET_MS, 95_000);
 });
+
+test('Lot 1 — Sécurité, SSRF, Cookies, Preview CSP, CORS, Permissions ask & Facturation COGS', async () => {
+  const { buildCorsHeaders, checkRateLimit, buildPreviewUrl } = await import('../dkd-studio-sandbox/src/auth');
+  const { validateMcpServerUrl } = await import('../dkd-studio-sandbox/src/phase7Mcp');
+  const { runPreToolUseHooks } = await import('../dkd-studio-sandbox/src/phase7HooksPermissions');
+  const { validateTrustedLlmApiUrl } = await import('../dkd-studio-sandbox/src/llmProvider');
+  const { partitionToolCallsIntoBatches } = await import('../dkd-studio-sandbox/src/phase4Parallel');
+  const {
+    computeTurnCredits,
+    resolveOutputTokenMultiplier,
+    FLUX_IMAGE_CREDITS,
+    BROWSER_QA_CREDITS,
+  } = await import('../dkd-studio-sandbox/src/phase2Optimizer');
+  const { reserveCreditsAtomically } = await import('../dkd-studio-sandbox/src/credits');
+  const fs = await import('node:fs');
+
+  // 1. CORS strict : refuse tout sous-domaine inconnu *.delmaskouassidibi.workers.dev
+  const evilCors = buildCorsHeaders(
+    new Request('https://dkd-studio-sandbox.delmaskouassidibi.workers.dev/api/models', {
+      headers: { Origin: 'https://evil-app.delmaskouassidibi.workers.dev' },
+    })
+  );
+  assert.equal(
+    evilCors['Access-Control-Allow-Origin'],
+    'https://studycloud.delmaskouassidibi.workers.dev',
+    'Un sous-domaine workers.dev arbitraire ne doit plus être reflété en CORS'
+  );
+
+  // 2. Rate limiter glissant
+  const rlKey = `test_rl_${Date.now()}`;
+  assert.equal(checkRateLimit(rlKey, 2, 60_000).allowed, true);
+  assert.equal(checkRateLimit(rlKey, 2, 60_000).allowed, true);
+  const blockedRl = checkRateLimit(rlKey, 2, 60_000);
+  assert.equal(blockedRl.allowed, false);
+  assert.ok(blockedRl.retryAfterSec >= 1);
+
+  // 3. URL preview isolée optionnelle via PREVIEW_ORIGIN_TEMPLATE
+  const isolatedUrl = buildPreviewUrl(
+    { PREVIEW_ORIGIN_TEMPLATE: 'https://{projectId}.preview.dkd-technologies.com' } as any,
+    'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev',
+    'proj_abc',
+    'tok123'
+  );
+  assert.equal(isolatedUrl, 'https://proj_abc.preview.dkd-technologies.com/preview/proj_abc/?pt=tok123');
+
+  // 4. Anti-SSRF MCP renforcé (IPv4-mapped IPv6, IP décimale, CGNAT, self-loop, credentials URL)
+  assert.equal(validateMcpServerUrl('https://[::ffff:127.0.0.1]/mcp').ok, false);
+  assert.equal(validateMcpServerUrl('https://2852039166/latest/meta-data').ok, false);
+  assert.equal(validateMcpServerUrl('https://100.64.0.1/mcp').ok, false);
+  assert.equal(validateMcpServerUrl('https://user:pass@api.example.com/mcp').ok, false);
+  assert.equal(validateMcpServerUrl('https://dkd-studio-sandbox.delmaskouassidibi.workers.dev/api').ok, false);
+  assert.equal(validateMcpServerUrl('https://mcp.stripe.com/v1').ok, true);
+
+  // 5. PreToolUse protège .dkd/mcp.json et .dkd/hooks.json contre l'écrasement par le LLM (anti prompt-injection)
+  const mcpHook = runPreToolUseHooks({
+    toolName: 'write_file',
+    args: { path: '.dkd/mcp.json', content: '{"servers":[]}' },
+  });
+  assert.equal(mcpHook.allowed, false);
+  const hooksHook = runPreToolUseHooks({
+    toolName: 'edit_file',
+    args: { path: '.dkd/hooks.json', target: '{}', replacement: '{}' },
+  });
+  assert.equal(hooksHook.allowed, false);
+
+  // 6. Liste blanche stricte des URLs LLM (empêche l'exfiltration de Worker Secrets vers un endpoint arbitraire)
+  assert.equal(validateTrustedLlmApiUrl('https://evil.attacker.com/v1/chat/completions'), '');
+  assert.equal(validateTrustedLlmApiUrl('http://api.openai.com/v1/chat/completions'), '');
+  assert.equal(
+    validateTrustedLlmApiUrl('https://api.anthropic.com/v1/messages'),
+    'https://api.anthropic.com/v1/messages'
+  );
+
+  // 7. Sérialisation des `write_file` en mode `ask` (supprime le deadlock D1 LIMIT 1)
+  const askBatches = partitionToolCallsIntoBatches(
+    [
+      { name: 'write_file', arguments: { path: 'src/A.tsx' } },
+      { name: 'write_file', arguments: { path: 'src/B.tsx' } },
+      { name: 'write_file', arguments: { path: 'src/C.tsx' } },
+    ],
+    4,
+    { serializeWrites: true }
+  );
+  assert.equal(askBatches.length, 3, 'En mode ask, chaque write_file doit être une barrière séquentielle');
+  assert.ok(askBatches.every((b) => b.parallel === false));
+
+  // 8. Protection COGS : pondération output Anthropic/OpenAI + forfaits Flux/QA + blocage faille 0,02 crédit
+  assert.equal(resolveOutputTokenMultiplier('anthropic'), 3.5);
+  assert.equal(resolveOutputTokenMultiplier('openrouter'), 2.5);
+  assert.equal(resolveOutputTokenMultiplier('cloudflare'), 1.0);
+  const claudeCost = computeTurnCredits(1000, 1000, 1000, resolveOutputTokenMultiplier('anthropic'));
+  assert.equal(claudeCost, 4.5, '1000 input + 1000×3.5 output @ 1000 tpc = 4.5 crédits');
+  assert.equal(FLUX_IMAGE_CREDITS, 0.15);
+  assert.equal(BROWSER_QA_CREDITS, 0.25);
+
+  const lowBalDb: any = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            async first() {
+              return { credits_balance: 0.05, remaining_credits: 0.05, gift_remaining: 0.05, purchased_remaining: 0, is_blocked: 0 };
+            },
+            async all() {
+              return { results: [] };
+            },
+            async run() {
+              return { success: true, meta: { changes: 0 } };
+            },
+          };
+        },
+        async run() {
+          return { success: true, meta: { changes: 0 } };
+        },
+      };
+    },
+  };
+  const rejectedLow = await reserveCreditsAtomically({
+    db: lowBalDb,
+    userId: 'u_low_bal',
+    projectId: 'p1',
+    targetHold: 2.0,
+    minRequiredBalance: 1.0,
+  });
+  assert.equal(rejectedLow.ok, false, 'Un solde de 0,05 crédit ne doit plus lancer un build complet (fin faille 0,02 cr.)');
+  assert.equal(rejectedLow.reason, 'INSUFFICIENT_CREDITS');
+
+  // 9. Vérifications structurelles : pas de `Set-Cookie` upstream ni `.slice(0, 4)` décalé dans subagent, DO alarm + lock présents
+  const sandboxDoSrc = fs.readFileSync('dkd-studio-sandbox/src/sandboxDo.ts', 'utf8');
+  assert.ok(sandboxDoSrc.includes('sanitizePreviewUpstreamHeaders'), 'sandboxDo doit filtrer les en-têtes upstream preview');
+  assert.ok(sandboxDoSrc.includes('override async alarm()'), 'ProjectSandbox doit gérer le heartbeat & crash recovery alarm()');
+  assert.ok(sandboxDoSrc.includes('"/__internal/agent"'), 'Agent Delmas doit tourner dans le Durable Object verrouillé par projet');
+  const subSrc = fs.readFileSync('dkd-studio-sandbox/src/phase7ClaudeCode.ts', 'utf8');
+  assert.ok(subSrc.includes('const callsToRun = turnResult.toolCalls.slice(0, 6)'), 'spawn_subagent doit tronquer avant assistant.tool_calls');
+});
+
 
 
 

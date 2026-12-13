@@ -3,9 +3,13 @@ import { Env } from "./types";
 import { getGoldenReactTemplateFiles } from "./goldenTemplate";
 import { buildUserWorkspaceR2Keys } from "./storageStore";
 import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Enterprise";
+import { runAutonomousAgentSse } from "./agentLoop";
+import { reconcileExpiredCreditReservations } from "./credits";
+import { updateAgentJobCheckpoint } from "./agentJobs";
 
 const WORKSPACE_ROOT = "/workspace";
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min d'inactivité avant mise en veille (ré-hydratation R2 automatique)
+const AGENT_HEARTBEAT_ALARM_MS = 25_000;
 
 export interface SandboxFileEntry {
   path: string;
@@ -43,17 +47,73 @@ function sanitizeRelPath(raw: string): string {
   return parts.join("/");
 }
 
-function assertSafeShellCommand(command: string): void {
+export function assertSafeShellCommand(
+  command: string,
+  options?: { userTerminal?: boolean }
+): void {
   const cmd = String(command || "");
+  if (cmd.length > 8000) {
+    throw new Error("Commande shell trop longue (max 8 000 caractères).");
+  }
   const blockedPatterns: Array<{ re: RegExp; reason: string }> = [
-    { re: /169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal|metadata\.azure\.com/i, reason: "Accès aux métadonnées cloud bloqué par sécurité." },
+    {
+      re: /169\.254\.169\.254|169\.254\.170\.2|2852039166|0xa9fea9fe|metadata\.google\.internal|metadata\.azure\.com/i,
+      reason: "Accès aux métadonnées cloud bloqué par sécurité.",
+    },
     { re: /:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, reason: "Commande de déni de service (fork bomb) bloquée." },
+    {
+      re: /\b(xmrig|cpuminer|minerd|ethminer|lolminer|stratum\+tcp|stratum\+ssl)\b/i,
+      reason: "Logiciel de minage crypto strictement interdit dans le conteneur.",
+    },
+    {
+      re: /\/dev\/(?:tcp|udp)\/|\bnc\s+[^|\n]*-e\b|\bmkfifo\b[^|\n]*\b(?:nc|bash|sh)\b/i,
+      reason: "Reverse shell bloqué par sécurité.",
+    },
   ];
   for (const rule of blockedPatterns) {
     if (rule.re.test(cmd)) {
       throw new Error(rule.reason);
     }
   }
+  if (options?.userTerminal) {
+    if (/\b(?:nohup|setsid|disown|screen|tmux)\b/i.test(cmd)) {
+      throw new Error("Les démons persistants en arrière-plan (nohup/setsid/screen) ne sont pas autorisés dans le terminal utilisateur.");
+    }
+  }
+}
+
+const PREVIEW_FRAME_ANCESTORS_CSP =
+  "frame-ancestors 'self' https://studycloud.delmaskouassidibi.workers.dev https://studycloud.dkd-technologies.com https://dkd-technologies.com https://www.dkd-technologies.com http://localhost:5173 http://localhost:3000; object-src 'none'; base-uri 'self'";
+
+export function sanitizePreviewUpstreamHeaders(
+  upstreamHeaders: Headers,
+  options?: { isHtml?: boolean }
+): Headers {
+  const outHeaders = new Headers(upstreamHeaders);
+  // Ne JAMAIS laisser le code utilisateur injecter des cookies, un Service Worker racine ou une politique CORS sur l'origine Worker
+  for (const forbidden of [
+    "Set-Cookie",
+    "Service-Worker-Allowed",
+    "Clear-Site-Data",
+    "Access-Control-Allow-Origin",
+    "Access-Control-Allow-Credentials",
+    "Access-Control-Allow-Headers",
+    "Access-Control-Allow-Methods",
+    "X-Frame-Options",
+    "Content-Security-Policy",
+    "Content-Security-Policy-Report-Only",
+  ]) {
+    outHeaders.delete(forbidden);
+  }
+  outHeaders.set("X-Content-Type-Options", "nosniff");
+  outHeaders.set("Referrer-Policy", "no-referrer");
+  outHeaders.set("Cross-Origin-Opener-Policy", "same-origin");
+  outHeaders.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  const ct = (outHeaders.get("Content-Type") || "").toLowerCase();
+  if (options?.isHtml || ct.includes("text/html")) {
+    outHeaders.set("Content-Security-Policy", PREVIEW_FRAME_ANCESTORS_CSP);
+  }
+  return outHeaders;
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -84,6 +144,87 @@ export class ProjectSandbox extends DurableObject<Env> {
   private ownerUserId: string | null = null;
   private workspaceInitialized = false;
   private fileStoreReady = false;
+  private activeAgentJobId: string | null = null;
+  private activeAgentPromise: Promise<void> | null = null;
+  private cancelledAgentJobs = new Set<string>();
+
+  private deleteMetaValue(key: string): void {
+    try {
+      this.ensureFileStoreTable();
+      this.ctx.storage.sql.exec(`DELETE FROM workspace_meta WHERE key = ?`, key);
+    } catch {}
+  }
+
+  private restorePersistedServerMetaIfRunning(): void {
+    if (!this.ctx.container?.running) return;
+    if (!this.devServerPort) {
+      const savedPort = Number(this.getMetaValue("dev_server_port") || 0);
+      if (savedPort > 0) this.devServerPort = savedPort;
+    }
+    if (!this.devServerCommand) {
+      const savedCmd = this.getMetaValue("dev_server_command");
+      if (savedCmd) this.devServerCommand = savedCmd;
+    }
+    if (!this.apiServerPort) {
+      const savedApiPort = Number(this.getMetaValue("api_server_port") || 0);
+      if (savedApiPort > 0) this.apiServerPort = savedApiPort;
+    }
+  }
+
+  async isWorkspaceHydrated(): Promise<boolean> {
+    if (!this.ctx.container?.running || !this.workspaceInitialized) return false;
+    return this.readAllMirrorFiles().length > 0;
+  }
+
+  async readMirrorTextFilesSnapshot(): Promise<Record<string, string>> {
+    return this.readAllMirrorTextFiles();
+  }
+
+  async cancelActiveAgentJob(jobId?: string): Promise<{ ok: boolean; cancelledJobId: string | null }> {
+    const targetId = jobId || this.activeAgentJobId;
+    if (targetId) {
+      this.cancelledAgentJobs.add(targetId);
+    }
+    if (this.activeAgentJobId) {
+      this.cancelledAgentJobs.add(this.activeAgentJobId);
+    }
+    return { ok: true, cancelledJobId: targetId || null };
+  }
+
+  /**
+   * Heartbeat & reprise automatique après éviction Durable Object :
+   * - Tant qu'un job agent tourne dans ce DO, l'alarme le maintient actif au-delà des 30 s de déconnexion client.
+   * - Si le DO a été redémarré brutalement en plein job, l'alarme clôture immédiatement le job D1 orphelin
+   *   et rembourse la réservation de crédits `held` sans faire attendre 8 à 12 minutes à l'utilisateur.
+   */
+  override async alarm(): Promise<void> {
+    if (this.activeAgentJobId) {
+      await this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
+      return;
+    }
+    const orphanJobId = this.getMetaValue("active_agent_job_id");
+    const orphanUserId = this.getMetaValue("active_agent_user_id");
+    if (orphanJobId) {
+      this.deleteMetaValue("active_agent_job_id");
+      this.deleteMetaValue("active_agent_user_id");
+      this.deleteMetaValue("active_agent_started_at");
+      if (this.env.DB) {
+        await updateAgentJobCheckpoint(this.env.DB, orphanJobId, {
+          status: "error",
+          phase: "error",
+          statusMessage: "Création interrompue par un redémarrage serveur. Vos crédits non consommés ont été remboursés.",
+          errorMessage: "Redémarrage temporaire du serveur pendant la création — relancez votre demande.",
+        }).catch(() => {});
+        if (orphanUserId) {
+          await reconcileExpiredCreditReservations(this.env.DB, orphanUserId, {
+            maxAgeMs: 1_000,
+            activeJobWindowMs: 1_000,
+            force: true,
+          }).catch(() => {});
+        }
+      }
+    }
+  }
 
   private ensureFileStoreTable(): void {
     if (this.fileStoreReady) return;
@@ -1005,15 +1146,26 @@ export class ProjectSandbox extends DurableObject<Env> {
       diskFiles = {};
     }
 
-    // Fusionner : le disque prime pour les fichiers présents, mais le miroir SQLite protège
-    // contre toute disparition brutale due à un redémarrage du conteneur Linux.
-    const merged: Record<string, string> = { ...mirrorFiles };
-    for (const [k, v] of Object.entries(diskFiles)) {
-      if (this.isIgnoredMirrorPath(k)) continue;
-      merged[k] = v;
-      if (mirrorFiles[k] !== v) {
-        this.saveFileToMirror(k, v, false);
+    // Si le conteneur a répondu avec des fichiers sur disque, synchroniser aussi les suppressions (rm/mv)
+    // afin que les fichiers supprimés par shell ne ressuscitent jamais. En revanche, si diskFiles est vide
+    // (ex. conteneur en cours de redémarrage), le miroir SQLite protège intégralement contre la perte.
+    const diskCount = Object.keys(diskFiles).length;
+    const merged: Record<string, string> = {};
+    if (diskCount > 0) {
+      for (const [k, v] of Object.entries(diskFiles)) {
+        if (this.isIgnoredMirrorPath(k)) continue;
+        merged[k] = v;
+        if (mirrorFiles[k] !== v) {
+          this.saveFileToMirror(k, v, false);
+        }
       }
+      for (const mk of Object.keys(mirrorFiles)) {
+        if (!(mk in diskFiles)) {
+          this.deleteFileFromMirror(mk);
+        }
+      }
+    } else {
+      Object.assign(merged, mirrorFiles);
     }
 
     let totalBytes = 0;
@@ -1026,28 +1178,40 @@ export class ProjectSandbox extends DurableObject<Env> {
   }
 
   /**
-   * Exécute une vraie commande bash dans le conteneur Linux `/workspace` avec timeout de sécurité.
+   * Exécute une vraie commande bash dans le conteneur Linux `/workspace` avec timeout de sécurité
+   * et terminaison du groupe de processus (`timeout -k 3`) + `ulimit` sur terminal utilisateur.
    */
   async execCommand(
     command: string,
     projectId?: string,
-    timeoutMs = 95_000
+    timeoutMs = 95_000,
+    options?: { userTerminal?: boolean }
   ): Promise<ExecCommandResult> {
-    assertSafeShellCommand(command);
+    assertSafeShellCommand(command, options);
+    const effectiveTimeoutMs = options?.userTerminal
+      ? Math.min(45_000, Math.max(5_000, timeoutMs))
+      : Math.min(120_000, Math.max(5_000, timeoutMs));
+    const timeoutSec = Math.max(3, Math.ceil(effectiveTimeoutMs / 1000));
     const started = Date.now();
     const container = await this.ensureContainerReady(projectId);
-    const proc = await container.exec(["bash", "-lc", command], {
-      cwd: WORKSPACE_ROOT,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        HOME: "/root",
-        TERM: "xterm-256color",
-        CI: "true",
-        NPM_CONFIG_AUDIT: "false",
-        NPM_CONFIG_FUND: "false",
-      },
-    });
+    const wrappedInner = options?.userTerminal
+      ? `ulimit -u 128 -f 102400 2>/dev/null || true; ${command}`
+      : command;
+    const proc = await container.exec(
+      ["timeout", "-k", "3", String(timeoutSec), "bash", "-lc", wrappedInner],
+      {
+        cwd: WORKSPACE_ROOT,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          HOME: "/root",
+          TERM: "xterm-256color",
+          CI: "true",
+          NPM_CONFIG_AUDIT: "false",
+          NPM_CONFIG_FUND: "false",
+        },
+      }
+    );
 
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -1055,17 +1219,20 @@ export class ProjectSandbox extends DurableObject<Env> {
       try {
         proc.kill(9);
       } catch {}
-    }, timeoutMs);
+    }, effectiveTimeoutMs + 4_000);
 
     try {
       const out = await proc.output();
+      if (out.exitCode === 124 || out.exitCode === 137) {
+        timedOut = true;
+      }
       const stdout = new TextDecoder().decode(out.stdout);
       const stderr = new TextDecoder().decode(out.stderr);
       return {
         ok: !timedOut && out.exitCode === 0,
         exitCode: timedOut ? 124 : out.exitCode,
         stdout: stdout.slice(-16000),
-        stderr: (timedOut ? `${stderr}\n[Commande interrompue après ${Math.round(timeoutMs / 1000)}s]` : stderr).slice(-12000),
+        stderr: (timedOut ? `${stderr}\n[Commande interrompue après ${timeoutSec}s]` : stderr).slice(-12000),
         durationMs: Date.now() - started,
       };
     } finally {
@@ -1162,8 +1329,14 @@ export class ProjectSandbox extends DurableObject<Env> {
         }
       }
       this.apiServerPort = apiReady ? 3001 : null;
+      if (this.apiServerPort) {
+        this.setMetaValue("api_server_port", String(this.apiServerPort));
+      } else {
+        this.deleteMetaValue("api_server_port");
+      }
     } else {
       this.apiServerPort = null;
+      this.deleteMetaValue("api_server_port");
     }
 
     // Arrêter proprement un éventuel serveur précédent sur ce port
@@ -1210,6 +1383,8 @@ export class ProjectSandbox extends DurableObject<Env> {
     if (ready) {
       this.devServerPort = port;
       this.devServerCommand = cmd;
+      this.setMetaValue("dev_server_port", String(port));
+      this.setMetaValue("dev_server_command", cmd);
       return { ok: true, port, command: cmd, logs: logCheck.stdout };
     }
 
@@ -1252,10 +1427,14 @@ export class ProjectSandbox extends DurableObject<Env> {
     this.devServerPort = null;
     this.devServerCommand = null;
     this.apiServerPort = null;
+    this.deleteMetaValue("dev_server_port");
+    this.deleteMetaValue("dev_server_command");
+    this.deleteMetaValue("api_server_port");
     return { ok: true };
   }
 
   async getServerStatus(): Promise<DevServerStatus> {
+    this.restorePersistedServerMetaIfRunning();
     const running = Boolean(this.ctx.container?.running && this.devServerPort);
     return {
       running,
@@ -1362,8 +1541,86 @@ export class ProjectSandbox extends DurableObject<Env> {
    */
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // Route interne DO : exécution autonome d'Agent Delmas avec verrou exclusif par projet + heartbeat alarm()
+    // Jamais exposée publiquement (seul index.ts appelle https://do.internal/__internal/agent).
+    if (url.pathname === "/__internal/agent" && request.method === "POST") {
+      const payload: any = await request.json().catch(() => null);
+      if (!payload || !payload.projectId || !payload.userId) {
+        return new Response(JSON.stringify({ success: false, error: "Payload agent invalide." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+
+      // VERROU EXCLUSIF PAR PROJET : si un job tourne déjà sur ce projet, l'annuler proprement et attendre sa libération
+      if (this.activeAgentJobId) {
+        const prevId = this.activeAgentJobId;
+        this.cancelledAgentJobs.add(prevId);
+        if (this.env.DB) {
+          await this.env.DB
+            .prepare(
+              `UPDATE dkd_studio_agent_jobs SET status = 'cancelled', cancel_requested = 1, updated_at = ?
+               WHERE id = ? AND status = 'running'`
+            )
+            .bind(new Date().toISOString(), prevId)
+            .run()
+            .catch(() => {});
+        }
+        if (this.activeAgentPromise) {
+          await Promise.race([
+            this.activeAgentPromise.catch(() => {}),
+            new Promise((r) => setTimeout(r, 8_000)),
+          ]);
+        }
+      }
+
+      return runAutonomousAgentSse({
+        request,
+        env: this.env,
+        ctx: undefined,
+        selfStub: this,
+        workerOrigin: String(payload.workerOrigin || url.origin),
+        userId: String(payload.userId),
+        projectId: String(payload.projectId),
+        projectName: String(payload.projectName || "Nouvelle application"),
+        template: String(payload.template || "web-react"),
+        prompt: String(payload.prompt || ""),
+        mode: String(payload.mode || "agent"),
+        permissionMode: payload.permissionMode,
+        modelId: String(payload.modelId || "agent-delmas"),
+        history: Array.isArray(payload.history) ? payload.history : [],
+        imageDataUrl: typeof payload.imageDataUrl === "string" ? payload.imageDataUrl : null,
+        initialFiles: payload.initialFiles && typeof payload.initialFiles === "object" ? payload.initialFiles : undefined,
+        corsHeaders: payload.corsHeaders && typeof payload.corsHeaders === "object" ? payload.corsHeaders : {},
+        isCancelledLocal: (jobId: string) => this.cancelledAgentJobs.has(jobId),
+        onBackgroundJobCreated: (jobId: string, bgPromise: Promise<void>) => {
+          this.activeAgentJobId = jobId;
+          this.setMetaValue("active_agent_job_id", jobId);
+          this.setMetaValue("active_agent_user_id", String(payload.userId));
+          this.setMetaValue("active_agent_started_at", String(Date.now()));
+          this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
+
+          const tracked = bgPromise.finally(() => {
+            if (this.activeAgentJobId === jobId) {
+              this.activeAgentJobId = null;
+              this.activeAgentPromise = null;
+              this.deleteMetaValue("active_agent_job_id");
+              this.deleteMetaValue("active_agent_user_id");
+              this.deleteMetaValue("active_agent_started_at");
+              this.ctx.storage.deleteAlarm().catch(() => {});
+            }
+            this.cancelledAgentJobs.delete(jobId);
+          });
+          this.activeAgentPromise = tracked;
+          this.ctx.waitUntil(tracked);
+        },
+      });
+    }
+
     const projectIdMatch = url.pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
     const projectId = projectIdMatch ? projectIdMatch[1] : this.currentProjectId || "";
+    this.restorePersistedServerMetaIfRunning();
 
     if (!this.ctx.container?.running || !this.devServerPort) {
       // Tenter de redémarrer automatiquement le serveur de dev si le projet est déjà sur disque
@@ -1395,8 +1652,7 @@ export class ProjectSandbox extends DurableObject<Env> {
       try {
         await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
         const apiRes = await container.getTcpPort(this.apiServerPort).fetch(apiForwarded);
-        const outApiHeaders = new Headers(apiRes.headers);
-        outApiHeaders.set("X-Content-Type-Options", "nosniff");
+        const outApiHeaders = sanitizePreviewUpstreamHeaders(apiRes.headers, { isHtml: false });
         outApiHeaders.set("Cache-Control", "no-store");
         return new Response(apiRes.body, {
           status: apiRes.status,
@@ -1437,12 +1693,7 @@ export class ProjectSandbox extends DurableObject<Env> {
     try {
       await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
       const upstream = await container.getTcpPort(port).fetch(forwarded);
-      // Enlever X-Frame-Options restrictifs pour permettre l'iframe StudyCloud, tout en renforçant la sécurité
-      const outHeaders = new Headers(upstream.headers);
-      outHeaders.delete("X-Frame-Options");
-      outHeaders.delete("Content-Security-Policy");
-      outHeaders.set("X-Content-Type-Options", "nosniff");
-      outHeaders.set("Referrer-Policy", "no-referrer");
+      const outHeaders = sanitizePreviewUpstreamHeaders(upstream.headers);
       return new Response(upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,

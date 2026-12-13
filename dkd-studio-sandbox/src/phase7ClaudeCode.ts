@@ -13,7 +13,12 @@
 
 import { Env, StudioModelConfig } from "./types";
 import { AgentToolSpec, LlmTurnMessage, runLlmAgentTurn } from "./llmProvider";
-import { CompactableMessage, compactAgentConversationHistory, computeTurnCredits } from "./phase2Optimizer";
+import {
+  CompactableMessage,
+  compactAgentConversationHistory,
+  computeTurnCredits,
+  resolveOutputTokenMultiplier,
+} from "./phase2Optimizer";
 
 export interface FileDiffSummary {
   path: string;
@@ -602,24 +607,33 @@ export async function runIsolatedSubagent(params: {
     const turnC = turnResult.completionTokens || 0;
     totalPromptTokens += turnP;
     totalCompletionTokens += turnC;
-    totalCreditsSpent += computeTurnCredits(turnP, turnC, turnResult.tokensPerCredit || 1000);
+    totalCreditsSpent += computeTurnCredits(
+      turnP,
+      turnC,
+      turnResult.tokensPerCredit || 1000,
+      resolveOutputTokenMultiplier(turnResult.providerUsed)
+    );
 
     if (!turnResult.toolCalls || turnResult.toolCalls.length === 0) {
       finalSummary = (turnResult.text || "").trim();
       break;
     }
 
+    // Toujours tronquer AVANT d'enregistrer assistant.tool_calls pour garantir une parité stricte 1-à-1
+    // entre tool_calls et role: "tool" (zéro crash HTTP 400 Anthropic/OpenAI).
+    const callsToRun = turnResult.toolCalls.slice(0, 6);
+
     subMessages.push({
       role: "assistant",
       content: turnResult.text || "",
-      tool_calls: turnResult.toolCalls.map((tc) => ({
+      tool_calls: callsToRun.map((tc) => ({
         id: tc.id,
         type: "function",
         function: { name: tc.name, arguments: JSON.stringify(tc.arguments || {}) },
       })),
     });
 
-    for (const tc of turnResult.toolCalls.slice(0, 4)) {
+    for (const tc of callsToRun) {
       let outStr = "";
       try {
         if (tc.name === "list_files") {

@@ -12,7 +12,7 @@ import {
   reserveCreditsAtomically,
   settleCreditReservation,
 } from "./credits";
-import { createPreviewToken } from "./auth";
+import { buildPreviewUrl, createPreviewToken } from "./auth";
 import { inspectAndTestPreviewInBrowser, BrowserQaReport } from "./browserQa";
 import { generateWorkspaceImageBase64 } from "./imageGen";
 import {
@@ -62,10 +62,13 @@ import {
 } from "./storageStore";
 import {
   AgentToolLoopGuard,
+  BROWSER_QA_CREDITS,
   compactAgentConversationHistory,
   computeTurnCredits,
   estimateLiveCreditsSpent,
+  FLUX_IMAGE_CREDITS,
   resolveCreditBudgetCap,
+  resolveOutputTokenMultiplier,
   extractMissingNpmPackages,
   extractReferencedSrcFiles,
 } from "./phase2Optimizer";
@@ -546,6 +549,10 @@ export async function runAutonomousAgentSse(params: {
   imageDataUrl?: string | null;
   initialFiles?: Record<string, string>;
   corsHeaders: Record<string, string>;
+  selfStub?: ProjectSandbox;
+  workerOrigin?: string;
+  isCancelledLocal?: (jobId: string) => boolean;
+  onBackgroundJobCreated?: (jobId: string, bgPromise: Promise<void>) => void;
 }): Promise<Response> {
   const {
     request,
@@ -563,12 +570,16 @@ export async function runAutonomousAgentSse(params: {
     imageDataUrl,
     initialFiles,
     corsHeaders,
+    selfStub,
+    workerOrigin: explicitWorkerOrigin,
+    isCancelledLocal,
+    onBackgroundJobCreated,
   } = params;
 
   let activePermissionMode: PermissionMode = normalizePermissionMode(initialPermissionMode, mode);
   let currentTodos: TodoItem[] = [];
 
-  const workerOrigin = new URL(request.url).origin;
+  const workerOrigin = explicitWorkerOrigin || new URL(request.url).origin;
 
   // Vérifier d'abord le quota de stockage StudyCloud (R2 + D1) AVANT de réserver des crédits IA
   const storageCheck = await checkUserStudyCloudStorageQuota(env.DB, userId, 64 * 1024);
@@ -585,11 +596,13 @@ export async function runAutonomousAgentSse(params: {
     );
   }
 
+  const isLightweightMode = mode === "lite" || mode === "fix" || activePermissionMode === "plan";
   const reserve = await reserveCreditsAtomically({
     db: env.DB,
     userId,
     projectId,
-    targetHold: mode === "lite" ? 0.35 : 1.8,
+    targetHold: isLightweightMode ? 0.5 : 2.0,
+    minRequiredBalance: isLightweightMode ? 0.25 : 1.0,
   });
 
   if (!reserve.ok || !reserve.reservation) {
@@ -755,14 +768,28 @@ export async function runAutonomousAgentSse(params: {
       let accumulatedCredits = 0;
       let lastModelUsed = "agent-delmas";
       let lastTokensPerCredit = 1000;
-      const recordTurnUsage = (promptTokens: number, completionTokens: number, tokensPerCredit: number) => {
+      const recordTurnUsage = (
+        promptTokens: number,
+        completionTokens: number,
+        tokensPerCredit: number,
+        providerUsed?: string
+      ) => {
         const safeP = Math.max(0, Number(promptTokens) || 0);
         const safeC = Math.max(0, Number(completionTokens) || 0);
         const safeTpc = Math.max(100, Number(tokensPerCredit) || lastTokensPerCredit || 1000);
         totalPromptTokens += safeP;
         totalCompletionTokens += safeC;
-        accumulatedCredits += computeTurnCredits(safeP, safeC, safeTpc);
+        accumulatedCredits += computeTurnCredits(
+          safeP,
+          safeC,
+          safeTpc,
+          resolveOutputTokenMultiplier(providerUsed)
+        );
         lastTokensPerCredit = safeTpc;
+      };
+      const checkJobCancelled = async (): Promise<boolean> => {
+        if (isCancelledLocal && isCancelledLocal(jobId)) return true;
+        return isAgentJobCancelled(env.DB, jobId);
       };
       const getLiveSpentCredits = (): number => Math.max(0, Math.round(accumulatedCredits * 100) / 100);
       let stepsExecuted = 0;
@@ -811,11 +838,24 @@ export async function runAutonomousAgentSse(params: {
       try {
         emit("status", { phase: "booting", message: "Démarrage de la machine Linux isolée…" });
 
-        const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox;
+        const stub =
+          selfStub ||
+          (env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox);
 
         if (initialFiles && Object.keys(initialFiles).length > 0) {
           await stub.hydrateFiles(projectId, initialFiles, false);
         }
+        // Synchroniser aussi le miroir SQLite DO (.dkd/mcp.json, .dkd/hooks.json, éditions IDE récentes)
+        try {
+          const mirrorSnap = await stub.readMirrorTextFilesSnapshot();
+          for (const [mk, mv] of Object.entries(mirrorSnap || {})) {
+            if (mk && !authoritativeFiles[mk]) {
+              authoritativeFiles[mk] = mv;
+            } else if (mk === ".dkd/mcp.json" || mk === ".dkd/hooks.json") {
+              authoritativeFiles[mk] = mv;
+            }
+          }
+        } catch {}
 
         // PILIER 1 : Bootstrap automatique du Template Doré « Zéro Erreur » si nouveau projet Web vide !
         const isPurePythonRequest =
@@ -987,11 +1027,18 @@ export async function runAutonomousAgentSse(params: {
         }
 
         // PHASE 5 — ORCHESTRATION MULTI-AGENTS SPÉCIALISÉS EN PARALLÈLE (Architecte -> Médias || Données -> Intégrateur & QA)
+        // Plafond budgétaire vérifié AVANT Phase 5 (min 2,0 cr. pour lancer le Crew multi-agents + Flux)
+        const preCrewBalance = Math.max(
+          0,
+          Math.round(((reserve.remainingBalance ?? 0) + reservation.heldCredits) * 100) / 100
+        );
+        const preCrewCap = resolveCreditBudgetCap(mode, preCrewBalance);
         let phase5CrewStates: CrewAgentState[] | null = null;
         let crewHandoffContext = "";
 
         if (
           activePermissionMode !== "plan" &&
+          preCrewCap >= 2.0 &&
           shouldRunPhase5Crew({
             isExistingApp,
             isPurePython: isPurePythonRequest,
@@ -1012,6 +1059,7 @@ export async function runAutonomousAgentSse(params: {
             designSystem: matchedDs,
             emit,
             recordWrittenFile,
+            isCancelledLocal: () => Boolean(isCancelledLocal && isCancelledLocal(jobId)),
             onMediaCountDelta: (stockDelta, genDelta) => {
               stockMediaDownloadedCount += stockDelta;
               imagesGeneratedCount += genDelta;
@@ -1244,7 +1292,7 @@ export async function runAutonomousAgentSse(params: {
             previewStarted = true;
             previewPort = srv.port;
             const pt = await createPreviewToken(env, projectId, userId);
-            previewUrl = `${workerOrigin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+            previewUrl = buildPreviewUrl(env, workerOrigin, projectId, pt);
             // PREVIEW GATE STRICT : n'exposer l'URL à l'utilisateur QUE si explicitement validée !
             if (exposeToUser) {
               previewExposedToUser = true;
@@ -1314,6 +1362,9 @@ export async function runAutonomousAgentSse(params: {
             previewUrl,
             userGoal: prompt || projectName,
           });
+          if (env.BROWSER) {
+            accumulatedCredits += BROWSER_QA_CREDITS;
+          }
 
           const blockingCodeErrors = lastCodeReviewIssues.filter((i) => i.severity === "error");
           const hasJsCrash = Boolean(
@@ -1402,13 +1453,13 @@ export async function runAutonomousAgentSse(params: {
 
         for (let step = 1; step <= maxSteps && !finished && !cancelledByUser && !abortLoopDueToStuck; step++) {
           // Vérifier UNIQUEMENT si l'utilisateur a cliqué explicitement sur Stop (POST /agent/cancel)
-          if (await isAgentJobCancelled(env.DB, jobId)) {
+          if (await checkJobCancelled()) {
             cancelledByUser = true;
             break;
           }
-          // Plafond de sécurité en crédits (exact tour par tour, strictement borné au solde réel)
+          // Plafond de sécurité en crédits appliqué dès step >= 1 (zéro contournement sur les 2 premiers tours)
           const liveSpentBeforeStep = getLiveSpentCredits();
-          if (step > 2 && liveSpentBeforeStep >= creditBudgetCap) {
+          if (liveSpentBeforeStep >= creditBudgetCap) {
             emit("terminal", {
               stream: "stdout",
               text: `[Budget Sécurité] Plafond atteint (${liveSpentBeforeStep.toFixed(2)}/${creditBudgetCap.toFixed(2)} cr.) — finalisation et lancement de l'aperçu.`,
@@ -1504,10 +1555,19 @@ export async function runAutonomousAgentSse(params: {
           }
 
           lastModelUsed = turn.modelUsed;
+          const fallbackPromptEst = Math.max(
+            1200,
+            Math.round(JSON.stringify(messages).length / 4)
+          );
+          const fallbackCompletionEst = Math.max(
+            200,
+            Math.round(((turn.text || "").length + JSON.stringify(turn.toolCalls || []).length) / 4)
+          );
           recordTurnUsage(
-            turn.promptTokens || 1400,
-            turn.completionTokens || 500,
-            turn.tokensPerCredit || 1000
+            turn.promptTokens || fallbackPromptEst,
+            turn.completionTokens || fallbackCompletionEst,
+            turn.tokensPerCredit || 1000,
+            turn.providerUsed
           );
           anyWorkDone = true;
 
@@ -1719,7 +1779,7 @@ export async function runAutonomousAgentSse(params: {
                 const permRes = await waitForAgentInteractionResolution({
                   db: env.DB,
                   interactionId: permInteractionId,
-                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  isCancelled: () => checkJobCancelled(),
                   timeoutMs: 110_000,
                 });
 
@@ -2432,6 +2492,7 @@ export async function runAutonomousAgentSse(params: {
                     const relFile = `public/images/${safeName}.${gen.ext}`;
                     const wr = await stub.writeBinaryFile(relFile, gen.base64, projectId);
                     imagesGeneratedCount++;
+                    accumulatedCredits += FLUX_IMAGE_CREDITS;
                     const webSrc = `./images/${safeName}.${gen.ext}`;
                     toolOk = true;
                     toolResultStr = JSON.stringify({
@@ -2617,7 +2678,7 @@ export async function runAutonomousAgentSse(params: {
                 const answerRes = await waitForAgentInteractionResolution({
                   db: env.DB,
                   interactionId,
-                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  isCancelled: () => checkJobCancelled(),
                   timeoutMs: 110_000,
                 });
 
@@ -2671,7 +2732,7 @@ export async function runAutonomousAgentSse(params: {
                 const planRes = await waitForAgentInteractionResolution({
                   db: env.DB,
                   interactionId,
-                  isCancelled: () => isAgentJobCancelled(env.DB, jobId),
+                  isCancelled: () => checkJobCancelled(),
                   timeoutMs: 110_000,
                 });
 
@@ -2863,7 +2924,9 @@ export async function runAutonomousAgentSse(params: {
             return { id: tc.id, name: tc.name, content: toolResultStr };
           };
 
-          const toolBatches = partitionToolCallsIntoBatches(turn.toolCalls, 4);
+          const toolBatches = partitionToolCallsIntoBatches(turn.toolCalls, 4, {
+            serializeWrites: activePermissionMode === "ask",
+          });
           const orderedToolResults: Array<{ id: string; name: string; content: string } | null> = new Array(
             turn.toolCalls.length
           ).fill(null);
@@ -2954,9 +3017,10 @@ export async function runAutonomousAgentSse(params: {
             }).catch(() => null);
             if (emergencyTurn) {
               recordTurnUsage(
-                emergencyTurn.promptTokens || 1200,
-                emergencyTurn.completionTokens || 600,
-                emergencyTurn.tokensPerCredit || lastTokensPerCredit
+                emergencyTurn.promptTokens || 1600,
+                emergencyTurn.completionTokens || 800,
+                emergencyTurn.tokensPerCredit || lastTokensPerCredit,
+                emergencyTurn.providerUsed
               );
               for (const tc of emergencyTurn.toolCalls) {
                 if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
@@ -3057,7 +3121,7 @@ export async function runAutonomousAgentSse(params: {
             Boolean(lastQaReport && lastQaReport.hasJsCrash));
           emergencyPass++
         ) {
-          if (await isAgentJobCancelled(env.DB, jobId)) {
+          if (await checkJobCancelled()) {
             cancelledByUser = true;
             break;
           }
@@ -3106,9 +3170,10 @@ export async function runAutonomousAgentSse(params: {
           }).catch(() => null);
           if (!fixTurn || fixTurn.toolCalls.length === 0) break;
           recordTurnUsage(
-            fixTurn.promptTokens || 1400,
-            fixTurn.completionTokens || 600,
-            fixTurn.tokensPerCredit || lastTokensPerCredit
+            fixTurn.promptTokens || 1600,
+            fixTurn.completionTokens || 700,
+            fixTurn.tokensPerCredit || lastTokensPerCredit,
+            fixTurn.providerUsed
           );
           let patched = false;
           const editFailures: string[] = [];
@@ -3477,7 +3542,9 @@ export async function runAutonomousAgentSse(params: {
       }
   })();
 
-  if (ctx) {
+  if (onBackgroundJobCreated) {
+    onBackgroundJobCreated(jobId, backgroundJob);
+  } else if (ctx) {
     ctx.waitUntil(backgroundJob);
   }
 

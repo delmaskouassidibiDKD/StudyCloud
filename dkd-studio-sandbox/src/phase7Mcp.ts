@@ -37,19 +37,28 @@ export interface DiscoveredMcpTool {
 
 const PRIVATE_HOST_PATTERNS: RegExp[] = [
   /^localhost$/i,
+  /^localhost\./i,
+  /^0\./,
   /^127\./,
   /^10\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
   /^192\.168\./,
   /^169\.254\./,
-  /^0\.0\.0\.0$/,
   /^172\.(1[6-9]|2\d|3[01])\./,
+  /^\d+$/, // IP décimale entière (ex: 2852039166)
+  /^0x[0-9a-f]+$/i, // IP hexadécimale
+  /^\[?::\]?$/,
   /^\[?::1\]?$/,
+  /^\[?::ffff:/i, // IPv4-mapped IPv6 ([::ffff:127.0.0.1] / [::ffff:169.254.169.254])
+  /^\[?0:0:0:0:0:(?:0|ffff):/i,
   /^\[?fc[0-9a-f]{2}:/i,
   /^\[?fd[0-9a-f]{2}:/i,
-  /^\[?fe80:/i,
+  /^\[?fe[89ab][0-9a-f]:/i,
   /\.local$/i,
   /\.internal$/i,
+  /\.localhost$/i,
   /metadata\.google\.internal$/i,
+  /^dkd-studio-sandbox\./i,
 ];
 
 export function validateMcpServerUrl(rawUrl: string): { ok: boolean; normalized?: string; error?: string } {
@@ -64,8 +73,11 @@ export function validateMcpServerUrl(rawUrl: string): { ok: boolean; normalized?
   if (parsed.protocol !== "https:") {
     return { ok: false, error: "Seules les URLs HTTPS sécurisées sont autorisées pour MCP." };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "Les identifiants intégrés dans l'URL MCP sont interdits." };
+  }
   const host = parsed.hostname.toLowerCase();
-  if (PRIVATE_HOST_PATTERNS.some((re) => re.test(host))) {
+  if (!host || !host.includes(".") || PRIVATE_HOST_PATTERNS.some((re) => re.test(host))) {
     return { ok: false, error: `Hôte privé ou local interdit pour MCP (${host}).` };
   }
   return { ok: true, normalized: parsed.toString() };
@@ -163,6 +175,7 @@ async function sendMcpJsonRpc(
   try {
     const res = await fetch(urlCheck.normalized, {
       method: "POST",
+      redirect: "manual",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
@@ -176,6 +189,13 @@ async function sendMcpJsonRpc(
       }),
       signal: controller.signal,
     });
+
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        error: `Redirection HTTP ${res.status} bloquée par sécurité anti-SSRF MCP.`,
+      };
+    }
 
     if (!res.ok) {
       const txt = await res.text().catch(() => "");

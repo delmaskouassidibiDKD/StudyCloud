@@ -1,13 +1,43 @@
 import { Env, VerifiedStudyCloudUser } from "./types";
 
-const ALLOWED_ORIGINS = [
+const ALLOWED_ORIGINS = new Set([
   "https://studycloud.delmaskouassidibi.workers.dev",
+  "https://dkd-studio-sandbox.delmaskouassidibi.workers.dev",
   "https://studycloud.dkd-technologies.com",
   "https://dkd-technologies.com",
+  "https://www.dkd-technologies.com",
   "http://localhost:5173",
   "http://localhost:3000",
   "http://127.0.0.1:5173",
-];
+]);
+
+const DEFAULT_CORS_ORIGIN = "https://studycloud.delmaskouassidibi.workers.dev";
+
+// Rate-limiter en mémoire par isolate (fenêtre glissante anti-abus sur /exec, /agent, /publish, /sites/:slug)
+const _rateBuckets = new Map<string, number[]>();
+
+export function checkRateLimit(
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; remaining: number; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const existing = (_rateBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= maxRequests) {
+    const oldest = existing[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    _rateBuckets.set(bucketKey, existing);
+    return { allowed: false, remaining: 0, retryAfterSec };
+  }
+  existing.push(now);
+  _rateBuckets.set(bucketKey, existing);
+  if (_rateBuckets.size > 2000) {
+    const firstKey = _rateBuckets.keys().next().value;
+    if (firstKey) _rateBuckets.delete(firstKey);
+  }
+  return { allowed: true, remaining: Math.max(0, maxRequests - existing.length), retryAfterSec: 0 };
+}
 
 // Clé éphémère en mémoire (jamais de secret codé en dur) si aucune variable d'env n'est encore définie en dev
 let _ephemeralPreviewSecret: string | null = null;
@@ -26,11 +56,10 @@ export function buildCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get("Origin") || "";
   const allowed =
     Boolean(origin) &&
-    (ALLOWED_ORIGINS.includes(origin) ||
-      origin.endsWith(".delmaskouassidibi.workers.dev") ||
-      origin.endsWith(".dkd-technologies.com"));
+    (ALLOWED_ORIGINS.has(origin) ||
+      (origin.startsWith("https://") && origin.endsWith(".dkd-technologies.com")));
   return {
-    "Access-Control-Allow-Origin": allowed ? origin : ALLOWED_ORIGINS[0],
+    "Access-Control-Allow-Origin": allowed ? origin : DEFAULT_CORS_ORIGIN,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-StudyCloud-Token",
     "Access-Control-Allow-Credentials": "true",
@@ -142,6 +171,46 @@ export async function verifyProjectOwnership(
     exists: true,
     row,
   };
+}
+
+/**
+ * Enregistre atomiquement la propriété D1 d'un nouveau projet avant tout accès au Durable Object,
+ * empêchant le squattage d'identifiants `projectId` par un autre utilisateur.
+ */
+export async function claimNewProjectOwnershipAtomically(
+  db: D1Database,
+  projectId: string,
+  userId: string,
+  name = "Nouvelle application",
+  template = "web-react"
+): Promise<{ allowed: boolean; exists: boolean; row: any | null }> {
+  const cleanId = sanitizeProjectId(projectId);
+  if (!cleanId || !userId || !db) return { allowed: false, exists: false, row: null };
+
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO dkd_studio_projects (id, user_id, name, template, files_json, size_bytes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '{}', 0, ?, ?)`
+    )
+    .bind(cleanId, userId, String(name || "Nouvelle application").slice(0, 120), String(template || "web-react").slice(0, 40), now, now)
+    .run()
+    .catch(() => {});
+
+  return verifyProjectOwnership(db, cleanId, userId);
+}
+
+/**
+ * Construit l'URL d'aperçu sécurisée (supporte l'isolation sur sous-domaine dédié via
+ * `env.PREVIEW_ORIGIN_TEMPLATE` ex: `https://{projectId}.preview.dkd-technologies.com`).
+ */
+export function buildPreviewUrl(env: Env, fallbackOrigin: string, projectId: string, previewToken: string): string {
+  const tpl = String(env.PREVIEW_ORIGIN_TEMPLATE || "").trim();
+  if (tpl && tpl.includes("{projectId}") && tpl.startsWith("https://")) {
+    const isolatedOrigin = tpl.replace(/\{projectId\}/g, projectId).replace(/\/+$/, "");
+    return `${isolatedOrigin}/preview/${projectId}/?pt=${encodeURIComponent(previewToken)}`;
+  }
+  return `${fallbackOrigin}/preview/${projectId}/?pt=${encodeURIComponent(previewToken)}`;
 }
 
 export function sanitizeProjectId(raw: string): string {

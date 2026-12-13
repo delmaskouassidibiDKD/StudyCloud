@@ -172,19 +172,59 @@ function resolveDefaultApiUrl(provider: StudioModelConfig["provider"], accountId
   }
 }
 
+const TRUSTED_LLM_API_HOSTS = new Set([
+  "api.cloudflare.com",
+  "openrouter.ai",
+  "api.openai.com",
+  "api.anthropic.com",
+  "api.deepseek.com",
+  "generativelanguage.googleapis.com",
+  "api.groq.com",
+  "api.together.xyz",
+  "api.mistral.ai",
+  "api.x.ai",
+  "dashscope.aliyuncs.com",
+  "api.moonshot.cn",
+  "open.bigmodel.cn",
+]);
+
+export function validateTrustedLlmApiUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase();
+    if (TRUSTED_LLM_API_HOSTS.has(host) || host.endsWith(".openai.azure.com")) {
+      return parsed.toString();
+    }
+  } catch {}
+  return "";
+}
+
 function resolveProviderToken(
   provider: StudioModelConfig["provider"],
   explicitToken: string,
   env: Env,
   remoteConfig: any
 ): string {
-  if (explicitToken) return explicitToken;
-  if (provider === "openrouter") return String(env.OPENROUTER_API_KEY || remoteConfig?.openrouter_api_key || "").trim();
-  if (provider === "openai") return String(env.OPENAI_API_KEY || remoteConfig?.openai_api_key || "").trim();
-  if (provider === "deepseek") return String(env.DEEPSEEK_API_KEY || remoteConfig?.deepseek_api_key || "").trim();
-  if (provider === "google") return String(env.GEMINI_API_KEY || remoteConfig?.gemini_api_key || "").trim();
-  if (provider === "anthropic") return String(env.ANTHROPIC_API_KEY || remoteConfig?.anthropic_api_key || "").trim();
-  return String(remoteConfig?.cf_ai_token || env.CF_AI_TOKEN || "").trim();
+  // Priorité stricte aux Worker Secrets (jamais écrasés par un endpoint public)
+  if (provider === "openrouter") {
+    return String(env.OPENROUTER_API_KEY || explicitToken || remoteConfig?.openrouter_api_key || "").trim();
+  }
+  if (provider === "openai") {
+    return String(env.OPENAI_API_KEY || explicitToken || remoteConfig?.openai_api_key || "").trim();
+  }
+  if (provider === "deepseek") {
+    return String(env.DEEPSEEK_API_KEY || explicitToken || remoteConfig?.deepseek_api_key || "").trim();
+  }
+  if (provider === "google") {
+    return String(env.GEMINI_API_KEY || explicitToken || remoteConfig?.gemini_api_key || "").trim();
+  }
+  if (provider === "anthropic") {
+    return String(env.ANTHROPIC_API_KEY || explicitToken || remoteConfig?.anthropic_api_key || "").trim();
+  }
+  return String(env.CF_AI_TOKEN || explicitToken || remoteConfig?.cf_ai_token || "").trim();
 }
 
 /**
@@ -222,7 +262,9 @@ export async function resolveStudioCatalog(env: Env): Promise<{
       if (provider !== "cloudflare" && !token) continue;
 
       const acct = String(m.account_id || defaultAccountId).trim();
-      const apiUrl = rawUrl || resolveDefaultApiUrl(provider, acct);
+      const validatedRemoteUrl = rawUrl ? validateTrustedLlmApiUrl(rawUrl) : "";
+      if (rawUrl && !validatedRemoteUrl) continue;
+      const apiUrl = validatedRemoteUrl || resolveDefaultApiUrl(provider, acct);
       const isVision =
         modelId.includes("gemma-4") ||
         modelId.includes("scout") ||
@@ -479,15 +521,19 @@ function safeParseJsonArgs(raw: any): Record<string, any> {
 
 const KNOWN_AGENT_TOOL_NAMES = new Set([
   "load_skill",
-  "load_design_system",
   "search_media",
-  "list_public_apis",
   "set_plan",
+  "todo_write",
+  "ask_user",
+  "exit_plan_mode",
+  "update_memory",
+  "spawn_subagent",
   "list_files",
   "search_code",
   "read_file",
   "write_file",
   "edit_file",
+  "multi_edit",
   "delete_file",
   "generate_image",
   "typecheck",

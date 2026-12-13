@@ -15,6 +15,8 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   PREVIEW_SIGNING_SECRET?: string;
   JWT_SECRET?: string;
+  /** Optionnel : modèle d'origine isolée pour les previews (ex: https://{projectId}.preview.dkd-technologies.com) */
+  PREVIEW_ORIGIN_TEMPLATE?: string;
 }
 
 export interface VerifiedStudyCloudUser {

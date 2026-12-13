@@ -1,6 +1,9 @@
 import { Env } from "./types";
 import {
   buildCorsHeaders,
+  buildPreviewUrl,
+  checkRateLimit,
+  claimNewProjectOwnershipAtomically,
   createPreviewToken,
   createPrivateSiteUnlockToken,
   hashPrivateSiteKey,
@@ -18,7 +21,6 @@ import {
 } from "./phase1Guards";
 import { getUserCreditsSnapshot, reconcileExpiredCreditReservations } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
-import { runAutonomousAgentSse } from "./agentLoop";
 import {
   getLatestProjectAgentJob,
   listUserActiveAgentJobs,
@@ -28,6 +30,7 @@ import {
   checkUserStudyCloudStorageQuota,
   ensureEnterpriseStudioSchema,
   loadProjectFilesFromR2OrD1,
+  persistSingleFileDeltaToR2AndD1,
   syncUnifiedStudioStorageSummary,
 } from "./storageStore";
 import {
@@ -71,16 +74,27 @@ function base64ToUint8Array(b64: string): Uint8Array {
   return out;
 }
 
-function parseCookies(cookieHeader: string | null): Record<string, string> {
+export function parseCookies(cookieHeader: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(";")) {
     const idx = part.indexOf("=");
     if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      const k = part.slice(0, idx).trim();
+      const rawV = part.slice(idx + 1).trim();
+      if (!k) continue;
+      try {
+        out[k] = decodeURIComponent(rawV);
+      } catch {
+        out[k] = rawV;
+      }
     }
   }
   return out;
+}
+
+function isContentHashedAssetPath(assetPath: string): boolean {
+  return /^assets\/.+-[a-zA-Z0-9_-]{6,}\.(?:js|mjs|css|woff2?|ttf|png|jpe?g|webp|avif|svg)$/i.test(assetPath);
 }
 
 export default {
@@ -154,7 +168,7 @@ export default {
         const headers = new Headers(upstream.headers);
         headers.append(
           "Set-Cookie",
-          `${cookieKey}=${encodeURIComponent(activePt)}; Path=/preview/${projectId}; SameSite=None; Secure; HttpOnly; Partitioned; Max-Age=21600`
+          `${cookieKey}=${encodeURIComponent(activePt)}; Path=/preview/${projectId}/; SameSite=None; Secure; HttpOnly; Partitioned; Max-Age=21600`
         );
         return new Response(upstream.body, {
           status: upstream.status,
@@ -191,11 +205,14 @@ export default {
         .first()
         .catch(() => null);
 
-      if (siteRecord && Number(siteRecord.is_active ?? 1) === 0) {
-        return new Response("Ce site a été retiré d'Internet par son auteur.", {
-          status: 404,
-          headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
-        });
+      if (!siteRecord || Number(siteRecord.is_active ?? 1) === 0) {
+        return new Response(
+          siteRecord ? "Ce site a été retiré d'Internet par son auteur." : "Site introuvable.",
+          {
+            status: 404,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+          }
+        );
       }
 
       const isPrivateSite =
@@ -206,6 +223,18 @@ export default {
         const storedKey = String(siteRecord.access_key || "");
 
         if (request.method === "POST") {
+          const clientIp = request.headers.get("CF-Connecting-IP") || "anon";
+          const rl = checkRateLimit(`site_unlock:${slug}:${clientIp}`, 12, 5 * 60_000);
+          if (!rl.allowed) {
+            return new Response("Trop de tentatives. Réessayez dans quelques minutes.", {
+              status: 429,
+              headers: {
+                "Content-Type": "text/plain; charset=utf-8",
+                "Retry-After": String(rl.retryAfterSec),
+                "Cache-Control": "private, no-store",
+              },
+            });
+          }
           let providedKey = "";
           try {
             const fd = await request.formData();
@@ -300,7 +329,9 @@ export default {
           ? "private, no-store"
           : isHtmlDoc
             ? "public, max-age=60"
-            : "public, max-age=31536000, immutable"
+            : isContentHashedAssetPath(servedPath)
+              ? "public, max-age=31536000, immutable"
+              : "public, max-age=300, must-revalidate"
       );
 
       if (isHtmlDoc) {
@@ -394,9 +425,31 @@ export default {
 
       await ensureEnterpriseStudioSchema(env.DB);
 
-      const ownership = await verifyProjectOwnership(env.DB, projectId, auth.userId);
+      let ownership = await verifyProjectOwnership(env.DB, projectId, auth.userId);
       if (!ownership.allowed) {
         return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
+      }
+
+      // ANTI-SQUATTING `projectId` : seuls `/hydrate`, `/agent` et `/preview/start` peuvent enregistrer
+      // atomiquement un nouveau projet dans D1 ; les autres routes exigent un projet existant appartenant à l'utilisateur.
+      const canCreateProjectRoute =
+        (action === "hydrate" && request.method === "POST") ||
+        (action === "agent" && request.method === "POST") ||
+        (action === "preview/start" && request.method === "POST");
+
+      if (!ownership.exists) {
+        if (canCreateProjectRoute) {
+          ownership = await claimNewProjectOwnershipAtomically(env.DB, projectId, auth.userId);
+          if (!ownership.allowed) {
+            return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
+          }
+        } else if (action !== "agent/status" && action !== "agent/cancel" && action !== "preview/stop") {
+          return json(
+            { success: false, error: "Projet introuvable. Créez ou ouvrez d'abord un projet dans DKD Studio." },
+            404,
+            cors
+          );
+        }
       }
 
       const stub = env.PROJECT_SANDBOX.get(env.PROJECT_SANDBOX.idFromName(projectId)) as unknown as ProjectSandbox;
@@ -406,12 +459,14 @@ export default {
         return json({ success: false, error: ownErr?.message || "Accès refusé à cet espace." }, 403, cors);
       }
 
-      // Helper pour hydrater depuis R2 (sans limite 1 Mo) ou D1 legacy si le conteneur démarre à froid
+      // Helper pour hydrater depuis R2 (sans limite 1 Mo) ou D1 legacy uniquement si le conteneur démarre à froid
       const hydrateFromDbIfNeeded = async (overrideFiles?: Record<string, string>) => {
         if (overrideFiles && Object.keys(overrideFiles).length > 0) {
           await stub.hydrateFiles(projectId, overrideFiles, false);
           return;
         }
+        const alreadyHydrated = await stub.isWorkspaceHydrated().catch(() => false);
+        if (alreadyHydrated) return;
         const storedFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
         if (Object.keys(storedFiles).length > 0) {
           await stub.hydrateFiles(projectId, storedFiles, false);
@@ -428,7 +483,7 @@ export default {
         let previewUrl: string | null = null;
         if (status.running && status.port) {
           const pt = await createPreviewToken(env, projectId, auth.userId);
-          previewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+          previewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
         }
         return json({ success: true, filesCount: list.length, filesList: list, previewUrl, server: status }, 200, cors);
       }
@@ -440,33 +495,81 @@ export default {
         return json({ success: true, files: snapshot.files, totalBytes: snapshot.totalBytes }, 200, cors);
       }
 
-      // PUT /api/sandbox/:projectId/file
+      // PUT /api/sandbox/:projectId/file (écrit dans le conteneur/DO ET persiste immédiatement dans R2 + D1)
       if (action === "file" && request.method === "PUT") {
         const body: any = await request.json().catch(() => null);
         if (!body?.path) return json({ success: false, error: "Chemin manquant." }, 400, cors);
+        const filePath = String(body.path);
+        const fileContent = String(body.content ?? "");
         await hydrateFromDbIfNeeded();
-        const res = await stub.writeFile(String(body.path), String(body.content ?? ""), projectId);
+        const res = await stub.writeFile(filePath, fileContent, projectId);
+        await persistSingleFileDeltaToR2AndD1({
+          db: env.DB,
+          bucket: env.BUCKET,
+          userId: auth.userId,
+          projectId,
+          existingRow: ownership.row,
+          path: res.path || filePath,
+          content: fileContent,
+          deleted: false,
+        });
         return json({ success: true, ...res }, 200, cors);
       }
 
-      // DELETE /api/sandbox/:projectId/file
+      // DELETE /api/sandbox/:projectId/file (supprime dans le conteneur/DO ET synchronise R2 + D1)
       if (action === "file" && request.method === "DELETE") {
         const path = url.searchParams.get("path") || "";
         if (!path) return json({ success: false, error: "Chemin manquant." }, 400, cors);
         await hydrateFromDbIfNeeded();
         const res = await stub.deleteFile(path, projectId);
+        await persistSingleFileDeltaToR2AndD1({
+          db: env.DB,
+          bucket: env.BUCKET,
+          userId: auth.userId,
+          projectId,
+          existingRow: ownership.row,
+          path,
+          deleted: true,
+        });
         return json({ success: true, ...res }, 200, cors);
       }
 
-      // POST /api/sandbox/:projectId/exec (Terminal interactif réel Linux)
+      // POST /api/sandbox/:projectId/exec (Terminal interactif réel Linux — protégé par rate-limit, crédits/projet, ulimit & timeout)
       if (action === "exec" && request.method === "POST") {
+        const rl = checkRateLimit(`exec:${auth.userId}`, 25, 60_000);
+        if (!rl.allowed) {
+          return json(
+            { success: false, error: `Trop de commandes terminal. Réessayez dans ${rl.retryAfterSec}s.` },
+            429,
+            cors
+          );
+        }
+        const creditsSnap = await getUserCreditsSnapshot(env.DB, auth.userId);
+        const hasSavedContent =
+          Number(ownership.row?.size_bytes || 0) > 0 ||
+          (ownership.row?.r2_workspace_key && String(ownership.row.r2_workspace_key).length > 0);
+        if (creditsSnap.balance < 0.05 && !hasSavedContent) {
+          return json(
+            {
+              success: false,
+              code: "INSUFFICIENT_CREDITS",
+              error: "Solde de crédits IA requis pour exécuter des commandes dans un nouveau conteneur Linux.",
+            },
+            402,
+            cors
+          );
+        }
         const body: any = await request.json().catch(() => null);
         const command = String(body?.command || "").trim();
         if (!command) return json({ success: false, error: "Commande vide." }, 400, cors);
         await hydrateFromDbIfNeeded();
-        const res = await stub.execCommand(command, projectId, 95_000);
-        const list = await stub.listFiles(projectId);
-        return json({ success: true, ...res, filesCount: list.length }, 200, cors);
+        try {
+          const res = await stub.execCommand(command, projectId, 45_000, { userTerminal: true });
+          const list = await stub.listFiles(projectId);
+          return json({ success: true, ...res, filesCount: list.length }, 200, cors);
+        } catch (execErr: any) {
+          return json({ success: false, error: execErr?.message || "Commande bloquée par sécurité." }, 400, cors);
+        }
       }
 
       // POST /api/sandbox/:projectId/preview/start
@@ -481,7 +584,7 @@ export default {
         let previewUrl: string | null = null;
         if (srv.ok) {
           const pt = await createPreviewToken(env, projectId, auth.userId);
-          previewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+          previewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
         }
         return json({ success: srv.ok, previewUrl, ...srv }, srv.ok ? 200 : 500, cors);
       }
@@ -489,7 +592,7 @@ export default {
       // GET /api/sandbox/:projectId/preview/token (Rafraîchir instantanément un jeton d'aperçu signé)
       if (action === "preview/token" && request.method === "GET") {
         const pt = await createPreviewToken(env, projectId, auth.userId);
-        const previewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+        const previewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
         return json({ success: true, previewUrl }, 200, cors);
       }
 
@@ -512,12 +615,12 @@ export default {
           const st = await stub.getServerStatus();
           if ((st.running && st.port) || job.previewUrl) {
             const pt = await createPreviewToken(env, projectId, auth.userId);
-            livePreviewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+            livePreviewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
           }
         } catch {
           if (job.previewUrl) {
             const pt = await createPreviewToken(env, projectId, auth.userId);
-            livePreviewUrl = `${url.origin}/preview/${projectId}/?pt=${encodeURIComponent(pt)}`;
+            livePreviewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
           }
         }
 
@@ -642,6 +745,16 @@ export default {
         await hydrateFromDbIfNeeded();
         const serialized = serializeMcpConfig(validated);
         await stub.writeFile(".dkd/mcp.json", serialized, projectId);
+        await persistSingleFileDeltaToR2AndD1({
+          db: env.DB,
+          bucket: env.BUCKET,
+          userId: auth.userId,
+          projectId,
+          existingRow: ownership.row,
+          path: ".dkd/mcp.json",
+          content: serialized,
+          deleted: false,
+        });
         const discovered =
           body?.test !== false && validated.length > 0
             ? await discoverMcpToolsForServers(validated)
@@ -671,17 +784,38 @@ export default {
         const serialized = JSON.stringify(hooksObj, null, 2);
         await hydrateFromDbIfNeeded();
         await stub.writeFile(".dkd/hooks.json", serialized, projectId);
+        await persistSingleFileDeltaToR2AndD1({
+          db: env.DB,
+          bucket: env.BUCKET,
+          userId: auth.userId,
+          projectId,
+          existingRow: ownership.row,
+          path: ".dkd/hooks.json",
+          content: serialized,
+          deleted: false,
+        });
         return json({ success: true, hooks: parseHooksConfig(serialized) }, 200, cors);
       }
 
-      // POST /api/sandbox/:projectId/agent/cancel (Annulation EXPLICITE uniquement via bouton Stop)
+      // POST /api/sandbox/:projectId/agent/cancel (Annulation EXPLICITE instantanée D1 + DO mémoire)
       if (action === "agent/cancel" && request.method === "POST") {
-        const cancelled = await requestCancelProjectAgentJobs(env.DB, projectId, auth.userId);
+        const [cancelled] = await Promise.all([
+          requestCancelProjectAgentJobs(env.DB, projectId, auth.userId),
+          stub.cancelActiveAgentJob().catch(() => null),
+        ]);
         return json({ success: true, cancelled }, 200, cors);
       }
 
-      // POST /api/sandbox/:projectId/agent (BOUCLE AUTONOME DÉTACHÉE EN ARRIÈRE-PLAN + SSE!)
+      // POST /api/sandbox/:projectId/agent (EXÉCUTION AUTONOME HÉBERGÉE DANS LE DURABLE OBJECT + VERROU + HEARTBEAT ALARM + SSE!)
       if (action === "agent" && request.method === "POST") {
+        const rl = checkRateLimit(`agent:${auth.userId}`, 12, 60_000);
+        if (!rl.allowed) {
+          return json(
+            { success: false, error: `Trop de requêtes Agent Delmas. Réessayez dans ${rl.retryAfterSec}s.` },
+            429,
+            cors
+          );
+        }
         const body: any = await request.json().catch(() => null);
         if (!body) return json({ success: false, error: "JSON invalide." }, 400, cors);
 
@@ -697,27 +831,39 @@ export default {
         const requestedMode = String(body.mode || "agent").toLowerCase();
         const permissionMode = normalizePermissionMode(body.permissionMode, requestedMode);
 
-        return runAutonomousAgentSse({
-          request,
-          env,
-          ctx,
-          userId: auth.userId,
-          projectId,
-          projectName: String(body.projectName || ownership.row?.name || "Nouvelle application"),
-          template: String(body.template || ownership.row?.template || "web-react"),
-          prompt: String(body.prompt || "").trim(),
-          mode: requestedMode,
-          permissionMode,
-          modelId: String(body.modelId || "agent-delmas"),
-          history: Array.isArray(body.history) ? body.history : [],
-          imageDataUrl: typeof body.imageDataUrl === "string" ? body.imageDataUrl : null,
-          initialFiles,
-          corsHeaders: cors,
-        });
+        return stub.fetch(
+          new Request("https://do.internal/__internal/agent", {
+            method: "POST",
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+            body: JSON.stringify({
+              workerOrigin: url.origin,
+              userId: auth.userId,
+              projectId,
+              projectName: String(body.projectName || ownership.row?.name || "Nouvelle application"),
+              template: String(body.template || ownership.row?.template || "web-react"),
+              prompt: String(body.prompt || "").trim(),
+              mode: requestedMode,
+              permissionMode,
+              modelId: String(body.modelId || "agent-delmas"),
+              history: Array.isArray(body.history) ? body.history : [],
+              imageDataUrl: typeof body.imageDataUrl === "string" ? body.imageDataUrl : null,
+              initialFiles,
+              corsHeaders: cors,
+            }),
+          })
+        );
       }
 
       // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 cloisonné par compte -> URL publique ou privée)
       if (action === "publish" && request.method === "POST") {
+        const rl = checkRateLimit(`publish:${auth.userId}`, 8, 60_000);
+        if (!rl.allowed) {
+          return json(
+            { success: false, error: `Trop de publications rapprochées. Réessayez dans ${rl.retryAfterSec}s.` },
+            429,
+            cors
+          );
+        }
         const body: any = await request.json().catch(() => ({}));
         await hydrateFromDbIfNeeded(body?.files);
 

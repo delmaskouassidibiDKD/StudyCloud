@@ -62,9 +62,11 @@ function normalizePathKey(raw: unknown): string {
  */
 export function partitionToolCallsIntoBatches<T extends BatchableToolCall>(
   toolCalls: T[],
-  maxConcurrency = 4
+  maxConcurrency = 4,
+  options?: { serializeWrites?: boolean }
 ): ToolExecutionBatch<T>[] {
   const limit = Math.max(1, Math.min(6, Math.floor(maxConcurrency) || 4));
+  const serializeWrites = Boolean(options?.serializeWrites);
   const batches: ToolExecutionBatch<T>[] = [];
 
   let currentParallel: Array<{ index: number; call: T }> = [];
@@ -87,10 +89,10 @@ export function partitionToolCallsIntoBatches<T extends BatchableToolCall>(
     const name = String(call.name || "");
 
     const isReadOrMedia = PARALLEL_READ_AND_MEDIA_TOOLS.has(name);
-    const isWriteFile = name === "write_file";
+    const isWriteFile = name === "write_file" && !serializeWrites;
 
     if (!isReadOrMedia && !isWriteFile) {
-      // Barrière strictement séquentielle (run_command, edit_file, delete_file, set_plan, start_preview, QA, finish…)
+      // Barrière strictement séquentielle (run_command, edit_file, delete_file, set_plan, start_preview, QA, finish, ou write_file en mode ask…)
       flushParallel();
       batches.push({ parallel: false, calls: [{ index, call }] });
       continue;
@@ -119,7 +121,7 @@ export function partitionToolCallsIntoBatches<T extends BatchableToolCall>(
 /**
  * Calcule le nombre effectif de tokens d'entrée facturables en tenant compte du
  * Prompt Caching : les tokens lus depuis le cache (`cacheReadTokens`) ne pèsent
- * que 10 % du coût normal (aligné sur Anthropic / OpenAI / Gemini).
+ * que 10 % du coût normal, tandis que l'écriture cache (`cacheCreationTokens`) pèse 125 % (tarif Anthropic).
  */
 export function computeEffectivePromptTokens(usage: {
   inputTokens?: number;
@@ -129,7 +131,7 @@ export function computeEffectivePromptTokens(usage: {
   const baseInput = Math.max(0, Number(usage.inputTokens || 0));
   const cacheRead = Math.max(0, Number(usage.cacheReadTokens || 0));
   const cacheCreate = Math.max(0, Number(usage.cacheCreationTokens || 0));
-  return Math.round(baseInput + cacheCreate + cacheRead * 0.1);
+  return Math.round(baseInput + cacheCreate * 1.25 + cacheRead * 0.1);
 }
 
 /**

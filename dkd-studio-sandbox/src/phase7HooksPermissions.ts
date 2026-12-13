@@ -324,8 +324,11 @@ export function parseHooksConfig(rawJson: string | undefined | null): HooksConfi
 
 function matchesHookPattern(matcher: string | undefined, value: string): boolean {
   if (!matcher || matcher === "*") return true;
+  if (matcher.length > 160 || /(\([^)]*[+*][^)]*\))[+*]/.test(matcher)) {
+    return value.toLowerCase().includes(matcher.toLowerCase());
+  }
   try {
-    return new RegExp(matcher, "i").test(value);
+    return new RegExp(matcher, "i").test(value.slice(0, 2000));
   } catch {
     return value.toLowerCase().includes(matcher.toLowerCase());
   }
@@ -344,9 +347,14 @@ export function runPreToolUseHooks(params: {
   const filePath = String(args?.path || "").trim();
   const command = String(args?.command || "").trim();
 
-  // 1. Built-in PreToolUse: protection chemins critiques (.git/, ../)
+  // 1. Built-in PreToolUse: protection chemins critiques (.git/, ../.env, .dkd/mcp.json, .dkd/hooks.json)
   if ((toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit" || toolName === "delete_file") && filePath) {
-    if (filePath.includes("..") || /(?:^|\/)\.git(?:\/|$)/.test(filePath) || /(?:^|\/)\.env(?:\.local)?$/i.test(filePath)) {
+    if (
+      filePath.includes("..") ||
+      /(?:^|\/)\.git(?:\/|$)/.test(filePath) ||
+      /(?:^|\/)\.env(?:\.local)?$/i.test(filePath) ||
+      /(?:^|\/)\.dkd\/(?:mcp|hooks)\.json$/i.test(filePath)
+    ) {
       const msg = `Chemin protégé bloqué par le hook PreToolUse : ${filePath}`;
       events.push({ phase: "PreToolUse", hookId: "builtin-protected-path", tool: toolName, outcome: "deny", message: msg });
       return { allowed: false, events, denyReason: msg };

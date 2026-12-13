@@ -217,13 +217,16 @@ export async function reserveCreditsAtomically(params: {
   userId: string;
   projectId?: string | null;
   targetHold?: number;
+  minRequiredBalance?: number;
 }): Promise<ReserveResult> {
-  const { db, userId, projectId = null, targetHold = 1.2 } = params;
+  const { db, userId, projectId = null, targetHold = 1.2, minRequiredBalance = 0.25 } = params;
   if (!db || !userId || userId === "default-user") {
     return { ok: false, reason: "DB_UNAVAILABLE" };
   }
   await ensureReservationTable(db);
   await reconcileExpiredCreditReservations(db, userId, { force: true }).catch(() => {});
+
+  const safeMinRequired = round2(Math.max(0.05, Number(minRequiredBalance) || 0.25));
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const row: any = await db
@@ -247,7 +250,7 @@ export async function reserveCreditsAtomically(params: {
       row.gift_remaining != null ? Number(row.gift_remaining) : Math.max(0, totalAvail - paidAvail)
     );
     const eligibleAvail = round2(giftAvail + paidAvail);
-    if (eligibleAvail < 0.02) {
+    if (eligibleAvail < safeMinRequired) {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
     }
 
@@ -382,44 +385,60 @@ export async function settleCreditReservation(params: {
       .run()
       .catch(() => {});
   } else if (delta > 0) {
-    const freshRow: any = await db
-      .prepare("SELECT gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ?")
-      .bind(reservation.userId)
-      .first()
-      .catch(() => null);
-    const curGift = round2(Number(freshRow?.gift_remaining || 0));
-    const curPaid = round2(Number(freshRow?.purchased_remaining || 0));
-    const extraGift = curGift >= delta ? delta : curGift;
-    const extraPaid = curGift >= delta ? 0 : round2(Math.min(round2(delta - curGift), curPaid));
-    effectiveConsumed = round2(reservation.heldCredits + extraGift + extraPaid);
+    // Débit atomique optimiste (2 essais) avec garde WHERE >= extraGift/extraPaid pour empêcher tout découvert concurrent
+    let extraApplied = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const freshRow: any = await db
+        .prepare("SELECT gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ?")
+        .bind(reservation.userId)
+        .first()
+        .catch(() => null);
+      const curGift = round2(Number(freshRow?.gift_remaining || 0));
+      const curPaid = round2(Number(freshRow?.purchased_remaining || 0));
+      const extraGift = curGift >= delta ? delta : curGift;
+      const extraPaid = curGift >= delta ? 0 : round2(Math.min(round2(delta - curGift), curPaid));
+      effectiveConsumed = round2(reservation.heldCredits + extraGift + extraPaid);
 
-    await db
-      .prepare(`
-        UPDATE user_ai_credits
-        SET
-          gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
-          purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
-          credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
-          remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
-          total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
-          total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
-          last_usage_at = datetime('now'),
-          updated_at = datetime('now')
-        WHERE user_id = ?
-      `)
-      .bind(
-        extraGift,
-        extraPaid,
-        extraGift,
-        extraPaid,
-        extraGift,
-        extraPaid,
-        totalTokens,
-        effectiveConsumed,
-        reservation.userId
-      )
-      .run()
-      .catch(() => {});
+      const debitRes: any = await db
+        .prepare(`
+          UPDATE user_ai_credits
+          SET
+            gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
+            purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
+            credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+            remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+            total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+            total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+            last_usage_at = datetime('now'),
+            updated_at = datetime('now')
+          WHERE user_id = ?
+            AND ROUND(COALESCE(gift_remaining, 0), 2) >= ?
+            AND ROUND(COALESCE(purchased_remaining, 0), 2) >= ?
+        `)
+        .bind(
+          extraGift,
+          extraPaid,
+          extraGift,
+          extraPaid,
+          extraGift,
+          extraPaid,
+          totalTokens,
+          effectiveConsumed,
+          reservation.userId,
+          extraGift,
+          extraPaid
+        )
+        .run()
+        .catch(() => null);
+
+      if (Number(debitRes?.meta?.changes || 0) > 0) {
+        extraApplied = true;
+        break;
+      }
+    }
+    if (!extraApplied) {
+      effectiveConsumed = reservation.heldCredits;
+    }
   } else {
     await db
       .prepare(`

@@ -273,3 +273,71 @@ export async function syncUnifiedStudioStorageSummary(db: D1Database, userId: st
       .catch(() => {});
   } catch {}
 }
+
+/**
+ * Persiste immédiatement une édition ou suppression unitaire (PUT/DELETE /file, PUT /mcp, PUT /hooks)
+ * dans R2 + D1 afin que l'agent (et un redémarrage à froid) voie toujours la dernière version.
+ */
+export async function persistSingleFileDeltaToR2AndD1(params: {
+  db: D1Database;
+  bucket: R2Bucket | undefined;
+  userId: string;
+  projectId: string;
+  existingRow: any | null;
+  path: string;
+  content?: string;
+  deleted?: boolean;
+}): Promise<{ ok: boolean; filesCount: number; sizeBytes: number }> {
+  const { db, bucket, userId, projectId, existingRow, path, content = "", deleted = false } = params;
+  const cleanPath = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!db || !userId || !projectId || !cleanPath || cleanPath.includes("..")) {
+    return { ok: false, filesCount: 0, sizeBytes: 0 };
+  }
+  try {
+    await ensureEnterpriseStudioSchema(db);
+    const currentFiles = await loadProjectFilesFromR2OrD1(bucket, existingRow);
+    const nextFiles: Record<string, string> = { ...currentFiles };
+    if (deleted) {
+      delete nextFiles[cleanPath];
+    } else {
+      nextFiles[cleanPath] = String(content);
+    }
+
+    const keys = buildUserWorkspaceR2Keys(userId, projectId);
+    const enc = new TextEncoder();
+    const filesJson = JSON.stringify(nextFiles);
+    const filesBytes = enc.encode(filesJson).byteLength;
+    const filesCount = Object.keys(nextFiles).length;
+    const now = new Date().toISOString();
+
+    let r2WorkspaceKey = existingRow?.r2_workspace_key ? String(existingRow.r2_workspace_key) : "";
+    let d1FilesCol = "{}";
+    if (bucket) {
+      await bucket.put(keys.workspaceKey, filesJson, {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+      r2WorkspaceKey = keys.workspaceKey;
+    } else {
+      d1FilesCol = filesJson;
+    }
+
+    const prevBytes = Math.max(0, Number(existingRow?.r2_bytes || existingRow?.size_bytes || 0));
+    const nextSize = Math.max(filesBytes, prevBytes - (deleted ? 0 : 0));
+
+    if (existingRow) {
+      await db
+        .prepare(
+          `UPDATE dkd_studio_projects
+           SET files_json = ?, r2_workspace_key = ?, files_count = ?, r2_bytes = ?, size_bytes = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+        .bind(d1FilesCol, r2WorkspaceKey, filesCount, filesBytes, nextSize, now, projectId, userId)
+        .run()
+        .catch(() => {});
+    }
+    await syncUnifiedStudioStorageSummary(db, userId);
+    return { ok: true, filesCount, sizeBytes: filesBytes };
+  } catch {
+    return { ok: false, filesCount: 0, sizeBytes: 0 };
+  }
+}
