@@ -65,8 +65,6 @@ import {
   ActiveSandboxJobSummary,
   deleteSandboxFile,
   execSandboxCommand,
-  fetchActiveSandboxJobs,
-  fetchProjectMcpServers,
   fetchProjectSecrets,
   fetchSandboxFiles,
   fetchSandboxModelsAndCredits,
@@ -74,7 +72,6 @@ import {
   publishSandboxProductionSite,
   refreshSandboxPreviewToken,
   SANDBOX_WORKER_URL,
-  saveProjectMcpServers,
   startSandboxPreview,
   stopSandboxPreview,
   writeSandboxFile,
@@ -551,11 +548,55 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     setMcpError('');
     setMcpLoading(true);
     try {
-      const res = await fetchProjectMcpServers(project.id, false);
+      // Lire la configuration déclarative locale (.dkd/mcp.json) + état live natif `StudioAgent.mcp`
+      let declaredServers: StudioMcpServerConfig[] = [];
+      try {
+        const raw = project.files['.dkd/mcp.json'];
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.mcpServers)) declaredServers = parsed.mcpServers;
+        }
+      } catch {
+        declaredServers = [];
+      }
+
+      const ctrl = studioAgentCtrlRef.current;
+      const liveMcp = ctrl && ctrl.projectId === project.id ? await ctrl.listMcpServers() : null;
+      const liveServersObj = (liveMcp?.servers || {}) as Record<string, any>;
+      const liveTools = Array.isArray(liveMcp?.tools) ? liveMcp.tools : [];
+
+      const liveStatuses: StudioMcpServerStatus[] = Object.entries(liveServersObj).map(([id, srv]) => {
+        const count = liveTools.filter((t: any) => t?.serverId === id).length;
+        const isReady = String(srv?.state || '').toLowerCase() === 'ready';
+        return {
+          id,
+          name: String(srv?.name || id),
+          ok: isReady,
+          toolsCount: count,
+          error: !isReady && srv?.state ? `État : ${srv.state}` : undefined,
+        };
+      });
+
+      // Fusionner les serveurs connectés dans le DO même s'ils ne figurent pas encore dans .dkd/mcp.json
+      const mergedServers: StudioMcpServerConfig[] = [...declaredServers];
+      for (const [id, srv] of Object.entries(liveServersObj)) {
+        const url = String(srv?.server_url || '');
+        if (!url) continue;
+        const exists = mergedServers.some((s) => s.id === id || s.url === url);
+        if (!exists) {
+          mergedServers.push({
+            id,
+            name: String(srv?.name || id),
+            url,
+            enabled: true,
+          });
+        }
+      }
+
       if (isMountedRef.current) {
-        setMcpServers(res.servers);
-        setMcpStatuses(res.serverStatuses);
-        setMcpToolsCount(res.toolsCount);
+        setMcpServers(mergedServers);
+        setMcpStatuses(liveStatuses);
+        setMcpToolsCount(liveTools.length);
       }
     } catch (e: any) {
       if (isMountedRef.current) setMcpError(e?.message || 'Impossible de charger les serveurs MCP.');
@@ -610,39 +651,80 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     setMcpSaving(true);
     setMcpError('');
     try {
-      const res = await saveProjectMcpServers(project.id, mcpServers, true);
-      if (!isMountedRef.current) return;
-      if (!res.ok) {
-        setMcpError(res.error || 'Échec de sauvegarde MCP.');
+      const ctrl = studioAgentCtrlRef.current;
+      if (!ctrl || ctrl.projectId !== project.id) {
+        setMcpError('Connexion WebSocket StudioAgent non prête. Réessayez dans un instant.');
         return;
       }
-      setMcpServers(res.servers);
-      setMcpStatuses(res.serverStatuses);
-      setMcpToolsCount(res.toolsCount);
-      // Refléter .dkd/mcp.json dans project.files pour empêcher l'auto-save suivant de l'écraser sur R2
-      const serializedMcp = JSON.stringify({ mcpServers: res.servers }, null, 2);
+
+      // 1. Synchroniser directement avec `StudioAgent.mcp` (Cloudflare Agents SDK natif)
+      const currentLive = await ctrl.listMcpServers();
+      const existingServers = (currentLive?.servers || {}) as Record<string, any>;
+      const desiredActiveUrls = new Set(
+        mcpServers.filter((s) => s.enabled && s.url).map((s) => s.url.trim())
+      );
+
+      for (const [liveId, srv] of Object.entries(existingServers)) {
+        const liveUrl = String(srv?.server_url || '').trim();
+        if (!desiredActiveUrls.has(liveUrl)) {
+          await ctrl.disconnectMcpServer(liveId);
+        }
+      }
+
+      const errors: string[] = [];
+      for (const srv of mcpServers) {
+        if (!srv.enabled || !srv.url) continue;
+        const conn = await ctrl.connectMcpServer({
+          name: srv.name,
+          url: srv.url,
+          headers: srv.headers,
+        });
+        if (!conn.ok) {
+          errors.push(`${srv.name}: ${conn.error || 'Connexion refusée'}`);
+        }
+      }
+
+      // 2. Relire l'état MCP réel découvert par Cloudflare Agents SDK
+      const refreshed = await ctrl.listMcpServers();
+      const refreshedServersObj = (refreshed?.servers || {}) as Record<string, any>;
+      const refreshedTools = Array.isArray(refreshed?.tools) ? refreshed.tools : [];
+      const nextStatuses: StudioMcpServerStatus[] = Object.entries(refreshedServersObj).map(([id, srv]) => {
+        const count = refreshedTools.filter((t: any) => t?.serverId === id).length;
+        const isReady = String(srv?.state || '').toLowerCase() === 'ready';
+        return {
+          id,
+          name: String(srv?.name || id),
+          ok: isReady,
+          toolsCount: count,
+          error: !isReady && srv?.state ? `État : ${srv.state}` : undefined,
+        };
+      });
+
+      // 3. Persister .dkd/mcp.json dans le workspace & le conteneur Linux
+      const serializedMcp = JSON.stringify({ mcpServers }, null, 2);
+      void writeSandboxFile(project.id, '.dkd/mcp.json', serializedMcp).catch(() => {});
+
+      if (!isMountedRef.current) return;
+      setMcpStatuses(nextStatuses);
+      setMcpToolsCount(refreshedTools.length);
       setProject((prev) =>
         prev && prev.id === project.id
           ? { ...prev, files: { ...prev.files, '.dkd/mcp.json': serializedMcp } }
           : prev
       );
-      // Connecter également chaque serveur actif directement sur le StudioAgent natif (`this.mcp`)
-      const ctrl = studioAgentCtrlRef.current;
-      if (ctrl && ctrl.projectId === project.id) {
-        for (const srv of res.servers) {
-          if (srv.enabled && srv.url) {
-            void ctrl.connectMcpServer({ name: srv.name, url: srv.url, headers: srv.headers });
-          }
-        }
+
+      if (errors.length > 0) {
+        setMcpError(errors.join(' · '));
+      } else {
+        notify(
+          'success',
+          refreshedTools.length > 0
+            ? `MCP natif configuré · ${refreshedTools.length} outil(s) découvert(s).`
+            : 'Configuration MCP enregistrée (.dkd/mcp.json).'
+        );
       }
-      notify(
-        'success',
-        res.toolsCount > 0
-          ? `MCP configuré · ${res.toolsCount} outil(s) découvert(s).`
-          : 'Configuration MCP enregistrée (.dkd/mcp.json).'
-      );
     } catch (e: any) {
-      if (isMountedRef.current) setMcpError(e?.message || 'Erreur lors du test MCP.');
+      if (isMountedRef.current) setMcpError(e?.message || 'Erreur lors de la synchronisation MCP.');
     } finally {
       if (isMountedRef.current) setMcpSaving(false);
     }
@@ -1025,11 +1107,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     let cancelled = false;
     async function bootstrap() {
       setIsLoadingProjects(true);
-      const [sandboxModelsRes, projList, runningJobs] = await Promise.all([
+      const [sandboxModelsRes, projList] = await Promise.all([
         fetchSandboxModelsAndCredits().catch(() => null),
         listStudioProjects().catch(() => null),
-        fetchActiveSandboxJobs().catch(() => [] as ActiveSandboxJobSummary[]),
       ]);
+      const runningJobs: ActiveSandboxJobSummary[] = [];
       if (cancelled) return;
 
       if (sandboxModelsRes) {
@@ -2441,7 +2523,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                     setTypingFile(null);
                     saveStudioResumeState({ screen: 'home', savedAt: Date.now() });
                     setScreen('home');
-                    fetchActiveSandboxJobs().then(setActiveJobs).catch(() => {});
                   }}
                   className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
                 >

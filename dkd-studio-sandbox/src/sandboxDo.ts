@@ -8,9 +8,6 @@ import {
   ProjectSecretEntry,
 } from "./storageStore";
 import { computeDepsCacheKey, getFullStackSqliteBackendFiles } from "./phase6Enterprise";
-import { runAutonomousAgentSse } from "./agentLoop";
-import { reconcileExpiredCreditReservations } from "./credits";
-import { updateAgentJobCheckpoint } from "./agentJobs";
 import {
   assertSafeShellCommand,
   escapeHtmlBasic,
@@ -38,7 +35,6 @@ export {
 export { FORBIDDEN_PUBLISH_DIRS, computeSmartFileEdit } from "./sandboxEngine";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min d'inactivité avant mise en veille (ré-hydratation R2 automatique)
-const AGENT_HEARTBEAT_ALARM_MS = 25_000;
 
 export interface SandboxFileEntry {
   path: string;
@@ -137,9 +133,6 @@ export class ProjectSandbox extends DurableObject<Env> {
   private ownerUserId: string | null = null;
   private workspaceInitialized = false;
   private fileStoreReady = false;
-  private activeAgentJobId: string | null = null;
-  private activeAgentPromise: Promise<void> | null = null;
-  private cancelledAgentJobs = new Set<string>();
   private containerBootPromise: Promise<Container> | null = null;
   private wsEngine: SandboxWorkspaceEngine | null = null;
   private lastBackupAtMs = 0;
@@ -184,54 +177,6 @@ export class ProjectSandbox extends DurableObject<Env> {
 
   async readMirrorTextFilesSnapshot(): Promise<Record<string, string>> {
     return this.readAllMirrorTextFiles();
-  }
-
-  async cancelActiveAgentJob(jobId?: string): Promise<{ ok: boolean; cancelledJobId: string | null }> {
-    const targetId = jobId || this.activeAgentJobId;
-    if (targetId) {
-      this.cancelledAgentJobs.add(targetId);
-    }
-    if (this.activeAgentJobId) {
-      this.cancelledAgentJobs.add(this.activeAgentJobId);
-    }
-    return { ok: true, cancelledJobId: targetId || null };
-  }
-
-  override async alarm(): Promise<void> {
-    if (this.activeAgentJobId) {
-      await this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
-      return;
-    }
-    const orphanJobId = this.getMetaValue("active_agent_job_id");
-    const orphanUserId = this.getMetaValue("active_agent_user_id");
-    const orphanProjectId =
-      this.getMetaValue("active_agent_project_id") ||
-      this.currentProjectId ||
-      this.getMetaValue("project_id") ||
-      undefined;
-    if (orphanJobId) {
-      this.deleteMetaValue("active_agent_job_id");
-      this.deleteMetaValue("active_agent_user_id");
-      this.deleteMetaValue("active_agent_project_id");
-      this.deleteMetaValue("active_agent_started_at");
-      if (this.env.DB) {
-        await updateAgentJobCheckpoint(this.env.DB, orphanJobId, {
-          status: "error",
-          phase: "error",
-          statusMessage:
-            "Création interrompue par un redémarrage serveur. Vos crédits non consommés ont été remboursés.",
-          errorMessage: "Redémarrage temporaire du serveur pendant la création — relancez votre demande.",
-        }).catch(() => {});
-        if (orphanUserId) {
-          await reconcileExpiredCreditReservations(this.env.DB, orphanUserId, {
-            maxAgeMs: 1_000,
-            activeJobWindowMs: 1_000,
-            force: true,
-            projectId: orphanProjectId,
-          }).catch(() => {});
-        }
-      }
-    }
   }
 
   private ensureFileStoreTable(): void {
@@ -1338,97 +1283,6 @@ export class ProjectSandbox extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-
-    if (url.pathname === "/__internal/agent" && request.method === "POST") {
-      const payload: any = await request.json().catch(() => null);
-      if (!payload || !payload.projectId || !payload.userId) {
-        return new Response(JSON.stringify({ success: false, error: "Payload agent invalide." }), {
-          status: 400,
-          headers: { "Content-Type": "application/json; charset=utf-8" },
-        });
-      }
-
-      if (this.activeAgentJobId) {
-        const prevId = this.activeAgentJobId;
-        this.cancelledAgentJobs.add(prevId);
-        if (this.env.DB && !prevId.startsWith("pending_")) {
-          await this.env.DB
-            .prepare(
-              `UPDATE dkd_studio_agent_jobs SET status = 'cancelled', cancel_requested = 1, updated_at = ?
-               WHERE id = ? AND status = 'running'`
-            )
-            .bind(new Date().toISOString(), prevId)
-            .run()
-            .catch(() => {});
-        }
-        if (this.activeAgentPromise) {
-          await Promise.race([
-            this.activeAgentPromise.catch(() => {}),
-            new Promise((r) => setTimeout(r, 8_000)),
-          ]);
-        }
-      }
-      const pendingLockId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      this.activeAgentJobId = pendingLockId;
-
-      let handedOffToBg = false;
-      try {
-        const response = await runAutonomousAgentSse({
-          request,
-          env: this.env,
-          ctx: {
-            waitUntil: (p: Promise<any>) => this.ctx.waitUntil(p),
-            passThroughOnException: () => {},
-          } as unknown as ExecutionContext,
-          selfStub: this,
-          workerOrigin: String(payload.workerOrigin || url.origin),
-          userId: String(payload.userId),
-          projectId: String(payload.projectId),
-          projectName: String(payload.projectName || "Nouvelle application"),
-          template: String(payload.template || "web-react"),
-          prompt: String(payload.prompt || ""),
-          mode: String(payload.mode || "agent"),
-          permissionMode: payload.permissionMode,
-          designPresetId: typeof payload.designPresetId === "string" ? payload.designPresetId : null,
-          modelId: String(payload.modelId || "agent-delmas"),
-          history: Array.isArray(payload.history) ? payload.history : [],
-          imageDataUrl: typeof payload.imageDataUrl === "string" ? payload.imageDataUrl : null,
-          initialFiles: payload.initialFiles && typeof payload.initialFiles === "object" ? payload.initialFiles : undefined,
-          corsHeaders: payload.corsHeaders && typeof payload.corsHeaders === "object" ? payload.corsHeaders : {},
-          isCancelledLocal: (jobId: string) => this.cancelledAgentJobs.has(jobId),
-          onBackgroundJobCreated: (jobId: string, bgPromise: Promise<void>) => {
-            handedOffToBg = true;
-            this.activeAgentJobId = jobId;
-            this.setMetaValue("active_agent_job_id", jobId);
-            this.setMetaValue("active_agent_user_id", String(payload.userId));
-            this.setMetaValue("active_agent_project_id", String(payload.projectId));
-            this.setMetaValue("active_agent_started_at", String(Date.now()));
-            this.ctx.storage.setAlarm(Date.now() + AGENT_HEARTBEAT_ALARM_MS).catch(() => {});
-
-            const tracked = bgPromise.finally(() => {
-              if (this.activeAgentJobId === jobId) {
-                this.activeAgentJobId = null;
-                this.activeAgentPromise = null;
-                this.deleteMetaValue("active_agent_job_id");
-                this.deleteMetaValue("active_agent_user_id");
-                this.deleteMetaValue("active_agent_project_id");
-                this.deleteMetaValue("active_agent_started_at");
-                this.ctx.storage.deleteAlarm().catch(() => {});
-              }
-              this.cancelledAgentJobs.delete(jobId);
-              this.ctx.waitUntil(this.backupWorkspaceSnapshotToR2(String(payload.projectId), true).catch(() => null));
-            });
-            this.activeAgentPromise = tracked;
-            this.ctx.waitUntil(tracked);
-          },
-        });
-        return response;
-      } finally {
-        if (!handedOffToBg && this.activeAgentJobId === pendingLockId) {
-          this.activeAgentJobId = null;
-        }
-      }
-    }
 
     const projectIdMatch = url.pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
     const projectId = projectIdMatch ? projectIdMatch[1] : this.currentProjectId || "";

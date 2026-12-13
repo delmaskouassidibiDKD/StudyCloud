@@ -21,13 +21,8 @@ import {
   sanitizeDevPort,
   validateSafeDevCommand,
 } from "./phase1Guards";
-import { getUserCreditsSnapshot, reconcileExpiredCreditReservations } from "./credits";
+import { getUserCreditsSnapshot } from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
-import {
-  getLatestProjectAgentJob,
-  listUserActiveAgentJobs,
-  requestCancelProjectAgentJobs,
-} from "./agentJobs";
 import {
   checkUserStudyCloudStorageQuota,
   ensureEnterpriseStudioSchema,
@@ -38,19 +33,6 @@ import {
   syncUnifiedStudioStorageSummary,
   validateAndNormalizeSecrets,
 } from "./storageStore";
-import {
-  getPendingProjectInteraction,
-  normalizePermissionMode,
-  parseHooksConfig,
-  resolveAgentInteraction,
-} from "./phase7HooksPermissions";
-import {
-  discoverMcpToolsForServers,
-  parseMcpConfigFromFile,
-  serializeMcpConfig,
-  validateMcpServerUrl,
-  McpServerConfig,
-} from "./phase7Mcp";
 import { routeAgentRequest } from "agents";
 import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
@@ -545,18 +527,6 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // 4B. Tâches Agent en cours en arrière-plan : GET /api/sandbox/active-jobs
-    // ------------------------------------------------------------------------
-    if (url.pathname === "/api/sandbox/active-jobs" && request.method === "GET") {
-      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
-      if (!auth.verified || !auth.userId) {
-        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
-      }
-      const jobs = await listUserActiveAgentJobs(env.DB, auth.userId);
-      return json({ success: true, jobs }, 200, cors);
-    }
-
-    // ------------------------------------------------------------------------
     // 5. Routes authentifiées Sandbox par projet : /api/sandbox/:projectId/...
     // ------------------------------------------------------------------------
     const sbMatch = url.pathname.match(/^\/api\/sandbox\/([^/]+)\/(.+)$/);
@@ -582,11 +552,10 @@ export default {
         return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
       }
 
-      // ANTI-SQUATTING `projectId` : seuls `/hydrate`, `/agent` et `/preview/start` peuvent enregistrer
+      // ANTI-SQUATTING `projectId` : seuls `/hydrate` et `/preview/start` peuvent enregistrer
       // atomiquement un nouveau projet dans D1 ; les autres routes exigent un projet existant appartenant à l'utilisateur.
       const canCreateProjectRoute =
         (action === "hydrate" && request.method === "POST") ||
-        (action === "agent" && request.method === "POST") ||
         (action === "preview/start" && request.method === "POST");
 
       if (!ownership.exists) {
@@ -595,11 +564,6 @@ export default {
           if (!ownership.allowed) {
             return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
           }
-        } else if (action === "agent/status") {
-          // Ne JAMAIS toucher ni revendiquer le Durable Object d'un projet inexistant (anti-squatting DO)
-          return json({ success: true, job: null, pendingInteraction: null, files: null }, 200, cors);
-        } else if (action === "agent/cancel") {
-          return json({ success: true, cancelled: false }, 200, cors);
         } else if (action === "preview/stop") {
           return json({ success: true }, 200, cors);
         } else {
@@ -803,175 +767,6 @@ export default {
         return json({ success: true }, 200, cors);
       }
 
-      // GET /api/sandbox/:projectId/agent/status (Reprise live après rechargement / mise à jour !)
-      if (action === "agent/status" && request.method === "GET") {
-        const job = await getLatestProjectAgentJob(env.DB, projectId, auth.userId);
-        if (!job) {
-          return json({ success: true, job: null }, 200, cors);
-        }
-
-        // Toujours signer un jeton HMAC frais si un aperçu existe ou si le serveur tourne
-        let livePreviewUrl = job.previewUrl;
-        try {
-          const st = await stub.getServerStatus();
-          if ((st.running && st.port) || job.previewUrl) {
-            const pt = await createPreviewToken(env, projectId, auth.userId);
-            livePreviewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
-          }
-        } catch {
-          if (job.previewUrl) {
-            const pt = await createPreviewToken(env, projectId, auth.userId);
-            livePreviewUrl = buildPreviewUrl(env, url.origin, projectId, pt);
-          }
-        }
-
-        // Rembourser automatiquement toute réservation held orpheline (> 12 min) si le job a expiré
-        if (job.status === "error") {
-          await reconcileExpiredCreditReservations(env.DB, auth.userId).catch(() => {});
-        }
-
-        // Ne JAMAIS scanner R2 + exportSnapshot() toutes les 2,2 s pendant que l'agent est en cours !
-        // Les fichiers sont livrés uniquement quand la tâche est terminée (ou sur demande explicite hors exécution).
-        let files: Record<string, string> | undefined;
-        const wantFiles =
-          job.status === "done" ||
-          (url.searchParams.get("includeFiles") === "1" && job.status !== "running");
-        if (wantFiles) {
-          const dbFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
-          let snapFiles: Record<string, string> = {};
-          try {
-            const snap = await stub.exportSnapshot(projectId);
-            if (snap && snap.files && typeof snap.files === "object") {
-              snapFiles = snap.files;
-            }
-          } catch {}
-          const merged: Record<string, string> = { ...dbFiles, ...snapFiles };
-          if (Object.keys(merged).length > 0) {
-            files = merged;
-          }
-        }
-
-        const pendingInteraction = await getPendingProjectInteraction(env.DB, projectId, auth.userId).catch(
-          () => null
-        );
-
-        return json(
-          {
-            success: true,
-            job: { ...job, previewUrl: livePreviewUrl },
-            pendingInteraction,
-            files: files || null,
-          },
-          200,
-          cors
-        );
-      }
-
-      // POST /api/sandbox/:projectId/agent/respond (Phase 7B : répondre à ask_user / plan_approval / permission_request)
-      if (action === "agent/respond" && request.method === "POST") {
-        const body: any = await request.json().catch(() => null);
-        const interactionId = String(body?.interactionId || "").trim();
-        const rawDecision = String(body?.decision || "answered").toLowerCase();
-        const decision: "approved" | "rejected" | "answered" =
-          rawDecision === "approved" || rawDecision === "rejected" ? rawDecision : "answered";
-        const answer = String(body?.answer ?? "").trim();
-        if (!interactionId) {
-          return json({ success: false, error: "Identifiant d'interaction manquant." }, 400, cors);
-        }
-        const resolved = await resolveAgentInteraction(env.DB, {
-          interactionId,
-          projectId,
-          userId: auth.userId,
-          decision,
-          answer,
-        });
-        return json({ success: true, resolved }, 200, cors);
-      }
-
-      // GET / PUT /api/sandbox/:projectId/mcp (Phase 7B : configuration & découverte des serveurs MCP du projet)
-      if (action === "mcp" && request.method === "GET") {
-        await hydrateFromDbIfNeeded();
-        const f = await stub.readFile(".dkd/mcp.json", projectId, { allowProtected: true });
-        const servers = parseMcpConfigFromFile(f.exists ? f.content : "");
-        const shouldTest = url.searchParams.get("test") === "1";
-        if (shouldTest && servers.length > 0) {
-          const discovered = await discoverMcpToolsForServers(servers);
-          return json(
-            {
-              success: true,
-              servers,
-              serverStatuses: discovered.serverStatuses,
-              tools: discovered.tools.map((t) => ({
-                name: t.qualifiedName,
-                serverId: t.serverId,
-                serverName: t.serverName,
-                remoteToolName: t.remoteToolName,
-                description: t.spec.description,
-                readOnly: t.readOnly,
-              })),
-            },
-            200,
-            cors
-          );
-        }
-        return json({ success: true, servers, serverStatuses: [], tools: [] }, 200, cors);
-      }
-
-      if (action === "mcp" && request.method === "PUT") {
-        const body: any = await request.json().catch(() => null);
-        const rawServers: any[] = Array.isArray(body?.servers) ? body.servers : [];
-        const validated: McpServerConfig[] = [];
-        for (const s of rawServers.slice(0, 6)) {
-          const check = validateMcpServerUrl(String(s?.url || ""));
-          if (!check.ok || !check.normalized) {
-            return json({ success: false, error: check.error || "URL MCP invalide." }, 400, cors);
-          }
-          const safeHeaders: Record<string, string> = {};
-          if (s?.headers && typeof s.headers === "object") {
-            for (const [k, v] of Object.entries(s.headers)) {
-              if (typeof k === "string" && typeof v === "string" && k.length < 64 && v.length < 1024) {
-                safeHeaders[k] = v;
-              }
-            }
-          }
-          validated.push({
-            id: String(s?.id || s?.name || `mcp_${validated.length + 1}`),
-            name: String(s?.name || s?.id || "Serveur MCP").slice(0, 60),
-            url: check.normalized,
-            enabled: s?.enabled !== false,
-            readOnly: Boolean(s?.readOnly),
-            ...(Object.keys(safeHeaders).length > 0 ? { headers: safeHeaders } : {}),
-          });
-        }
-        await hydrateFromDbIfNeeded();
-        const serialized = serializeMcpConfig(validated);
-        await stub.writeFile(".dkd/mcp.json", serialized, projectId, { allowProtected: true });
-        await persistSingleFileDeltaToR2AndD1({
-          db: env.DB,
-          bucket: env.BUCKET,
-          userId: auth.userId,
-          projectId,
-          existingRow: ownership.row,
-          path: ".dkd/mcp.json",
-          content: serialized,
-          deleted: false,
-        });
-        const discovered =
-          body?.test !== false && validated.length > 0
-            ? await discoverMcpToolsForServers(validated)
-            : { tools: [], serverStatuses: [] };
-        return json(
-          {
-            success: true,
-            servers: validated,
-            serverStatuses: discovered.serverStatuses,
-            toolsCount: discovered.tools.length,
-          },
-          200,
-          cors
-        );
-      }
-
       // GET / PUT /api/sandbox/:projectId/secrets (Lot 4 : Gestionnaire .env / Secrets isolé du code source & R2 public)
       if (action === "secrets" && request.method === "GET") {
         const entries = await loadProjectSecretsFromR2(env.BUCKET, auth.userId, projectId);
@@ -1022,90 +817,6 @@ export default {
           },
           200,
           cors
-        );
-      }
-
-      // GET / PUT /api/sandbox/:projectId/hooks (Phase 7B : règles déterministes .dkd/hooks.json)
-      if (action === "hooks" && request.method === "GET") {
-        await hydrateFromDbIfNeeded();
-        const f = await stub.readFile(".dkd/hooks.json", projectId);
-        return json({ success: true, hooks: parseHooksConfig(f.exists ? f.content : "") }, 200, cors);
-      }
-
-      if (action === "hooks" && request.method === "PUT") {
-        const body: any = await request.json().catch(() => null);
-        const hooksObj = body?.hooks && typeof body.hooks === "object" ? body.hooks : {};
-        const serialized = JSON.stringify(hooksObj, null, 2);
-        await hydrateFromDbIfNeeded();
-        await stub.writeFile(".dkd/hooks.json", serialized, projectId);
-        await persistSingleFileDeltaToR2AndD1({
-          db: env.DB,
-          bucket: env.BUCKET,
-          userId: auth.userId,
-          projectId,
-          existingRow: ownership.row,
-          path: ".dkd/hooks.json",
-          content: serialized,
-          deleted: false,
-        });
-        return json({ success: true, hooks: parseHooksConfig(serialized) }, 200, cors);
-      }
-
-      // POST /api/sandbox/:projectId/agent/cancel (Annulation EXPLICITE instantanée D1 + DO mémoire)
-      if (action === "agent/cancel" && request.method === "POST") {
-        const [cancelled] = await Promise.all([
-          requestCancelProjectAgentJobs(env.DB, projectId, auth.userId),
-          stub.cancelActiveAgentJob().catch(() => null),
-        ]);
-        return json({ success: true, cancelled }, 200, cors);
-      }
-
-      // POST /api/sandbox/:projectId/agent (EXÉCUTION AUTONOME HÉBERGÉE DANS LE DURABLE OBJECT + VERROU + HEARTBEAT ALARM + SSE!)
-      if (action === "agent" && request.method === "POST") {
-        const rl = checkRateLimit(`agent:${auth.userId}`, 12, 60_000);
-        if (!rl.allowed) {
-          return json(
-            { success: false, error: `Trop de requêtes Agent Delmas. Réessayez dans ${rl.retryAfterSec}s.` },
-            429,
-            cors
-          );
-        }
-        const body: any = await request.json().catch(() => null);
-        if (!body) return json({ success: false, error: "JSON invalide." }, 400, cors);
-
-        let initialFiles: Record<string, string> | undefined =
-          body.files && typeof body.files === "object" ? body.files : undefined;
-        if (!initialFiles || Object.keys(initialFiles).length === 0) {
-          const storedFiles = await loadProjectFilesFromR2OrD1(env.BUCKET, ownership.row);
-          if (Object.keys(storedFiles).length > 0) {
-            initialFiles = storedFiles;
-          }
-        }
-
-        const requestedMode = String(body.mode || "agent").toLowerCase();
-        const permissionMode = normalizePermissionMode(body.permissionMode, requestedMode);
-
-        return stub.fetch(
-          new Request("https://do.internal/__internal/agent", {
-            method: "POST",
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-            body: JSON.stringify({
-              workerOrigin: url.origin,
-              userId: auth.userId,
-              projectId,
-              projectName: String(body.projectName || ownership.row?.name || "Nouvelle application"),
-              template: String(body.template || ownership.row?.template || "web-react"),
-              prompt: String(body.prompt || "").trim(),
-              mode: requestedMode,
-              permissionMode,
-              designPresetId: typeof body.designPresetId === "string" ? body.designPresetId.trim().slice(0, 48) : null,
-              modelId: String(body.modelId || "agent-delmas"),
-              history: Array.isArray(body.history) ? body.history : [],
-              imageDataUrl: typeof body.imageDataUrl === "string" ? body.imageDataUrl : null,
-              initialFiles,
-              corsHeaders: cors,
-            }),
-          })
         );
       }
 

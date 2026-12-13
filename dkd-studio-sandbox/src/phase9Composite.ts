@@ -21,7 +21,10 @@
 
 import { autoFixTypeScriptImports } from "./promptComposer";
 import { normalizeWorkspaceRelPath } from "./phase1Guards";
-import type { AgentToolSpec } from "./llmProvider";
+
+export interface MinimalToolSpec {
+  name: string;
+}
 
 /**
  * Catalogue vérifié des icônes les plus utilisées de `lucide-react` (^0.468.0).
@@ -782,10 +785,10 @@ const LITE_FIX_MODE_TOOLS = new Set<string>([
  * (plan / python / lite / fix / agent) pour réduire la latence, économiser ~35-55 %
  * de tokens d'outils et empêcher les appels d'outils hors-sujet.
  */
-export function selectToolsForSession(
-  allTools: AgentToolSpec[],
+export function selectToolsForSession<T extends MinimalToolSpec>(
+  allTools: T[],
   opts: { mode?: string; permissionMode?: string; isPurePython?: boolean }
-): AgentToolSpec[] {
+): T[] {
   const mode = String(opts.mode || "agent").toLowerCase();
   const permissionMode = String(opts.permissionMode || "full_auto").toLowerCase();
   const isPurePython = Boolean(opts.isPurePython);

@@ -52,30 +52,3 @@ export interface AgentPlanStep {
   label: string;
   status: "pending" | "in_progress" | "done" | "error";
 }
-
-export type SseEventType =
-  | "status"
-  | "plan"
-  | "todo_update"
-  | "thought"
-  | "thinking_delta"
-  | "text_delta"
-  | "tool_progress"
-  | "tool_start"
-  | "tool_end"
-  | "file_write"
-  | "checkpoint"
-  | "subagent_update"
-  | "compact"
-  | "ask_user"
-  | "plan_approval"
-  | "permission_request"
-  | "hook_event"
-  | "mcp_status"
-  | "terminal"
-  | "preview_ready"
-  | "qa_report"
-  | "credits_progress"
-  | "crew_update"
-  | "done"
-  | "error";
