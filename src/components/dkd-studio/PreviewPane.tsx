@@ -149,6 +149,24 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [elBgTouched, setElBgTouched] = useState(false);
   const [elColorTouched, setElColorTouched] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const deviceMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (deviceMenuRef.current && !deviceMenuRef.current.contains(e.target as Node)) {
+        setDeviceDropdownOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeviceDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
 
   useEffect(() => {
     if (themeTokens) setDraftTokens(themeTokens);
@@ -373,7 +391,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       {/* Sélecteur d'appareil & orientation (en mode mobile ou tablette) */}
       {viewportMode !== 'desktop' && (
         <div className="px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 text-xs shrink-0 relative">
-          <div className="relative flex items-center gap-1.5">
+          <div className="relative flex items-center gap-1.5" ref={deviceMenuRef}>
             {viewportMode === 'mobile' ? (
               <button
                 type="button"
@@ -553,27 +571,29 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
             <p className="text-xs font-medium">Démarrage du serveur de développement Linux…</p>
           </div>
-        ) : viewportMode === 'desktop' ? (
-          <iframe
-            ref={iframeRef}
-            onLoad={() => {
-              if (designMode) postToPreview({ type: 'DKD_DESIGN_MODE_SET', enabled: true });
-            }}
-            key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
-            {...iframeProps}
-            title="Aperçu en direct"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
-            className="w-full h-full border-0 bg-white"
-          />
         ) : (
-          <div className="p-4 flex items-center justify-center min-h-full">
+          <div
+            className={
+              viewportMode === 'desktop'
+                ? 'w-full h-full flex items-stretch justify-stretch'
+                : 'p-4 flex items-center justify-center min-h-full'
+            }
+          >
             <div
-              style={{
-                width: `${Math.round((frameWidth * zoomPercent) / 100)}px`,
-                height: `${Math.round((frameHeight * zoomPercent) / 100)}px`,
-                borderRadius: `${Math.round((selectedDevice.radius * zoomPercent) / 100)}px`,
-              }}
-              className="relative bg-neutral-950 border-[8px] border-[#1f1f23] shadow-2xl overflow-hidden shrink-0"
+              style={
+                viewportMode === 'desktop'
+                  ? undefined
+                  : {
+                      width: `${Math.round((frameWidth * zoomPercent) / 100)}px`,
+                      height: `${Math.round((frameHeight * zoomPercent) / 100)}px`,
+                      borderRadius: `${Math.round((selectedDevice.radius * zoomPercent) / 100)}px`,
+                    }
+              }
+              className={
+                viewportMode === 'desktop'
+                  ? 'w-full h-full overflow-hidden bg-[#0d0d0f]'
+                  : 'relative bg-neutral-950 border-[8px] border-[#1f1f23] shadow-2xl overflow-hidden shrink-0'
+              }
             >
               <iframe
                 ref={iframeRef}
@@ -582,15 +602,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 }}
                 key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
                 {...iframeProps}
-                title={selectedDevice.label}
+                title={viewportMode === 'desktop' ? 'Aperçu en direct' : selectedDevice.label}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
-                style={{
-                  width: `${frameWidth}px`,
-                  height: `${frameHeight}px`,
-                  transform: `scale(${zoomPercent / 100})`,
-                  transformOrigin: 'top left',
-                }}
-                className="border-0 bg-white"
+                style={
+                  viewportMode === 'desktop'
+                    ? undefined
+                    : {
+                        width: `${frameWidth}px`,
+                        height: `${frameHeight}px`,
+                        transform: `scale(${zoomPercent / 100})`,
+                        transformOrigin: 'top left',
+                      }
+                }
+                className={viewportMode === 'desktop' ? 'w-full h-full border-0 bg-[#0d0d0f]' : 'border-0 bg-[#0d0d0f]'}
               />
             </div>
           </div>

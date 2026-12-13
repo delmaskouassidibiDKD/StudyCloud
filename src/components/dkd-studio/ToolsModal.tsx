@@ -53,8 +53,14 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
   const findings = useMemo(() => scanProjectSecurity(files), [files]);
 
   const modalNode = (
-    <div className="fixed inset-0 z-[100010] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100">
+    <div
+      className="fixed inset-0 z-[100010] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* En-tête fidèle à WrenchDrawer.tsx */}
         <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between sticky top-0 bg-[#18181b] z-10">
           <div className="flex items-center gap-2.5">
@@ -254,16 +260,16 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
           {subView === 'guide' && (
             <div className="space-y-2.5 p-1 text-xs text-neutral-300 leading-relaxed">
               <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
-                <p className="font-bold text-white mb-1">1. Accès direct au Terminal</p>
-                <p>Agent Delmas peut exécuter <code className="px-1 bg-neutral-800 rounded">check</code>, <code className="px-1 bg-neutral-800 rounded">audit</code> et <code className="px-1 bg-neutral-800 rounded">python main.py</code> dans votre Terminal pour vérifier et corriger automatiquement votre code.</p>
+                <p className="font-bold text-white mb-1">1. Conteneur Linux isolé &amp; Terminal réel</p>
+                <p>Agent Delmas exécute de vraies commandes Linux : <code className="px-1 bg-neutral-800 rounded">npm run build</code>, <code className="px-1 bg-neutral-800 rounded">npx tsc --noEmit</code>, <code className="px-1 bg-neutral-800 rounded">npm install</code> et <code className="px-1 bg-neutral-800 rounded">python3 main.py</code> pour compiler et vérifier automatiquement votre application.</p>
               </div>
               <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
-                <p className="font-bold text-white mb-1">2. Web (React / Tailwind / HTML) &amp; Python 3</p>
-                <p>Créez des sites web modernes visibles dans l&apos;émulateur (Bureau, Tablette, iPhone, Samsung, Pixel...) ou des programmes Python 3 exécutés dans le navigateur.</p>
+                <p className="font-bold text-white mb-1">2. Web (React / Tailwind / Vite) &amp; Python 3</p>
+                <p>Créez des applications modernes visibles dans l&apos;émulateur (Bureau, Tablette, iPhone, Samsung, Pixel...) avec Mode Design Visuel 0 crédit, ou des scripts Python 3 dans le conteneur Linux.</p>
               </div>
               <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
                 <p className="font-bold text-white mb-1">3. Publication en 1 clic</p>
-                <p>Utilisez le bouton Globe en haut pour mettre votre site en ligne avec une vraie URL StudyCloud (publique ou protégée par clé).</p>
+                <p>Utilisez le bouton Globe en haut pour compiler avec Vite et publier sur Internet via StudyCloud R2 (lien public ou protégé par clé, avec QR Code mobile).</p>
               </div>
             </div>
           )}

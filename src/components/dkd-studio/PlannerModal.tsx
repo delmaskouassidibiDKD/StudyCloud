@@ -38,13 +38,36 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
   onClose,
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
+  const colorMenuRef = useRef<HTMLDivElement>(null);
+  const initializedRef = useRef(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
 
+  // Initialiser le contenu UNE SEULE FOIS au montage pour ne jamais renvoyer le curseur à l'index 0 pendant la frappe
   useEffect(() => {
-    if (editorRef.current) {
+    if (editorRef.current && !initializedRef.current) {
       editorRef.current.innerHTML = initialHtml || '';
+      initializedRef.current = true;
     }
   }, [initialHtml]);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (colorMenuRef.current && !colorMenuRef.current.contains(e.target as Node)) {
+        setShowColorPicker(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showColorPicker) setShowColorPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [showColorPicker]);
 
   const syncHtml = () => {
     if (editorRef.current) {
@@ -122,7 +145,7 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
         <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd('insertOrderedList')} className="p-2 hover:bg-neutral-100 rounded text-neutral-700 cursor-pointer" title="Liste numérotée">
           <ListOrdered className="h-4 w-4" />
         </button>
-        <div className="relative">
+        <div className="relative" ref={colorMenuRef}>
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}

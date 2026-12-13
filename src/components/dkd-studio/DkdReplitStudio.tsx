@@ -3,10 +3,12 @@ import JSZip from 'jszip';
 import {
   ArrowLeft,
   Bell,
+  Check,
   CheckCircle2,
   Cloud,
   CloudOff,
   Code2,
+  Edit3,
   Eye,
   Folder,
   GitBranch,
@@ -211,6 +213,21 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<Array<{ id: string; text: string; time: string }>>([]);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  const [chatPaneWidth, setChatPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('dkd_studio_chat_pane_width') || 0);
+      if (saved >= 260 && saved <= 640) return saved;
+    } catch {}
+    return 350;
+  });
+  const [renamingProject, setRenamingProject] = useState(false);
+  const [renameProjectDraft, setRenameProjectDraft] = useState('');
+  const [savedCheckpoints, setSavedCheckpoints] = useState<
+    Array<{ id: string; label: string; timestamp: string; filesCount: number; snapshot: Record<string, string> }>
+  >([]);
 
   // Modales
   const [plannerOpen, setPlannerOpen] = useState(false);
@@ -259,7 +276,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fileSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileSyncTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const notificationsMenuRef = useRef<HTMLDivElement | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
   const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
@@ -307,9 +325,46 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       agentAbortRef.current?.abort();
       if (jobPollTimerRef.current) clearTimeout(jobPollTimerRef.current);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      if (fileSyncTimerRef.current) clearTimeout(fileSyncTimerRef.current);
+      fileSyncTimersRef.current.forEach((timer) => clearTimeout(timer));
+      fileSyncTimersRef.current.clear();
     };
   }, []);
+
+  // Suivi responsive viewport (un seul AgentChatPane monté en DOM) + fermeture notifications au clic extérieur / Escape
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    const onDocDown = (e: MouseEvent) => {
+      if (notificationsMenuRef.current && !notificationsMenuRef.current.contains(e.target as Node)) {
+        setNotificationsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotificationsOpen(false);
+    };
+    window.addEventListener('resize', onResize);
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  // Charger les checkpoints Git indépendants du chat pour le projet actif
+  useEffect(() => {
+    if (!project?.id) {
+      setSavedCheckpoints([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`dkd_studio_git_cp_${project.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setSavedCheckpoints(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setSavedCheckpoints([]);
+    }
+  }, [project?.id]);
 
   // Persister en continu l'écran & projet ouverts pour revenir EXACTEMENT au même endroit après rechargement ou mise à jour
   useEffect(() => {
@@ -1682,13 +1737,133 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     (path: string, content: string) => {
       setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: content } } : prev));
       if (!project) return;
-      if (fileSyncTimerRef.current) clearTimeout(fileSyncTimerRef.current);
+      const key = `${project.id}::${path}`;
+      const prevTimer = fileSyncTimersRef.current.get(key);
+      if (prevTimer) clearTimeout(prevTimer);
       const pid = project.id;
-      fileSyncTimerRef.current = setTimeout(() => {
+      const nextTimer = setTimeout(() => {
+        fileSyncTimersRef.current.delete(key);
         writeSandboxFile(pid, path, content).catch(() => {});
       }, 450);
+      fileSyncTimersRef.current.set(key, nextTimer);
     },
     [project]
+  );
+
+  const handleSaveFileImmediate = useCallback(
+    (path: string, content: string) => {
+      if (!project) return;
+      const key = `${project.id}::${path}`;
+      const prevTimer = fileSyncTimersRef.current.get(key);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        fileSyncTimersRef.current.delete(key);
+      }
+      const nextFiles = { ...project.files, [path]: content };
+      skipNextAutoSaveRef.current = true;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      setProject((prev) => (prev ? { ...prev, files: nextFiles } : prev));
+      saveLocalProjectBackup(project.id, nextFiles);
+      void persistProjectNow({ ...project, files: nextFiles });
+      writeSandboxFile(project.id, path, content).catch(() => {});
+      notify('success', `${path} enregistré.`);
+    },
+    [project, persistProjectNow, notify]
+  );
+
+  const handleCommitProjectRename = useCallback(async () => {
+    setRenamingProject(false);
+    if (!project) return;
+    const trimmed = renameProjectDraft.trim().slice(0, 80);
+    if (!trimmed || trimmed === project.name) return;
+    const updated = { ...project, name: trimmed };
+    skipNextAutoSaveRef.current = true;
+    setProject(updated);
+    setProjectsList((prev) => prev.map((p) => (p.id === project.id ? { ...p, name: trimmed } : p)));
+    await persistProjectNow(updated).catch(() => {});
+    notify('success', `Projet renommé en « ${trimmed} ».`);
+  }, [project, renameProjectDraft, persistProjectNow, notify]);
+
+  const handleRollbackSnapshotSafe = useCallback(
+    (snapshot: Record<string, string>) => {
+      if (!project) return;
+      if (!isSnapshotSafeForRollback(snapshot)) {
+        notify('error', 'Impossible de restaurer un état vide.');
+        return;
+      }
+      const restored = filterValidStudioFiles(snapshot);
+      setProject((prev) => (prev ? { ...prev, files: restored } : prev));
+      const restoredKeys = Object.keys(restored);
+      setOpenTabs((prev) => {
+        const valid = prev.filter((t) => restoredKeys.includes(t));
+        return valid.length > 0 ? valid : restoredKeys.slice(0, 1);
+      });
+      setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
+      saveLocalProjectBackup(project.id, restored);
+      hydrateSandboxProject(project.id, restored)
+        .then((h) => {
+          if (h?.previewUrl && isMountedRef.current) {
+            setLivePreviewUrl(h.previewUrl);
+          }
+          setPreviewNonce((n) => n + 1);
+        })
+        .catch(() => setPreviewNonce((n) => n + 1));
+      notify('success', 'Version restaurée avec succès.');
+    },
+    [project, notify]
+  );
+
+  const handleClearChatPreservingCheckpoints = useCallback(() => {
+    if (!project) return;
+    const extracted = project.chatHistory
+      .filter((m) => m.role === 'assistant' && m.snapshotBefore && isSnapshotSafeForRollback(m.snapshotBefore))
+      .map((m) => ({
+        id: m.id,
+        label: (m.content || 'Checkpoint').slice(0, 75),
+        timestamp: m.timestamp,
+        filesCount: Object.keys(m.snapshotBefore || {}).length,
+        snapshot: m.snapshotBefore!,
+      }));
+    if (extracted.length > 0) {
+      setSavedCheckpoints((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        const merged = [...prev, ...extracted.filter((c) => !seen.has(c.id))].slice(-20);
+        try {
+          localStorage.setItem(`dkd_studio_git_cp_${project.id}`, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      });
+    }
+    setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev));
+    notify('success', 'Journal vidé (vos points de restauration Git sont conservés).');
+  }, [project, notify]);
+
+  const startResizingChatPane = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = chatPaneWidth;
+      const onMove = (ev: MouseEvent) => {
+        const nextW = Math.max(260, Math.min(640, startW + (ev.clientX - startX)));
+        setChatPaneWidth(nextW);
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        setChatPaneWidth((cur) => {
+          try {
+            localStorage.setItem('dkd_studio_chat_pane_width', String(cur));
+          } catch {}
+          return cur;
+        });
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [chatPaneWidth]
   );
 
   const handleCreateFile = useCallback(
@@ -1856,7 +2031,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       projectName: project.name,
       includeConsoleBridge: true,
     });
-  }, [project]);
+  }, [project?.files, project?.name]);
 
   useEffect(() => {
     autoFixFromPreviewRef.current = (errText: string) => {
@@ -2147,6 +2322,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               onCreateFile={handleCreateFile}
               onRenameFile={handleRenameFile}
               onDeleteFile={handleDeleteFile}
+              onNotify={(kind, msg) => notify(kind === 'error' ? 'error' : 'success', msg)}
             />
           </div>
           <div className="flex-1 min-w-0 min-h-0">
@@ -2158,6 +2334,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               onSelectTab={handleSelectFile}
               onCloseTab={handleCloseTab}
               onChangeFile={handleChangeFile}
+              onSaveFile={handleSaveFileImmediate}
               onRunPython={async (p) => {
                 openPanel('terminal');
                 await runTerminalCommand(`python3 ${p}`);
@@ -2196,8 +2373,21 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       );
     }
 
-    // Panneau Git / Historique des versions & Rollback
-    const checkpoints = project.chatHistory.filter((m) => m.role === 'assistant' && m.snapshotBefore);
+    // Panneau Git / Historique des versions & Rollback (découplé du chat : survit même si le journal est vidé)
+    const chatCheckpoints = project.chatHistory
+      .filter((m) => m.role === 'assistant' && m.snapshotBefore && isSnapshotSafeForRollback(m.snapshotBefore))
+      .map((m) => ({
+        id: m.id,
+        label: m.content.slice(0, 75),
+        timestamp: m.timestamp,
+        filesCount: m.operations?.length || Object.keys(m.snapshotBefore || {}).length,
+        snapshot: m.snapshotBefore!,
+      }));
+    const seenCpIds = new Set(chatCheckpoints.map((c) => c.id));
+    const allCheckpoints = [
+      ...savedCheckpoints.filter((c) => !seenCpIds.has(c.id)),
+      ...chatCheckpoints,
+    ];
     return (
       <div className="flex flex-col h-full w-full min-h-0 bg-[#141416] text-neutral-100">
         <div className="px-4 py-3 border-b border-neutral-800 flex items-center justify-between">
@@ -2208,31 +2398,25 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           <span className="text-xs text-neutral-400">{Object.keys(project.files).length} fichiers suivis</span>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {checkpoints.length === 0 ? (
+          {allCheckpoints.length === 0 ? (
             <p className="text-xs text-neutral-500 text-center py-8">
               Les points de restauration automatiques apparaîtront ici après chaque étape de l&apos;Agent.
             </p>
           ) : (
-            [...checkpoints].reverse().map((cp) => (
+            [...allCheckpoints].reverse().map((cp) => (
               <div
                 key={cp.id}
                 className="rounded-xl border border-neutral-800 bg-[#1a1a1e] p-3.5 flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-white truncate">{cp.content.slice(0, 75)}</p>
+                  <p className="text-xs font-semibold text-white truncate">{cp.label}</p>
                   <p className="text-[11px] text-neutral-400 mt-0.5">
-                    {new Date(cp.timestamp).toLocaleTimeString('fr-FR')} · {cp.operations?.length || 0} fichier(s)
+                    {new Date(cp.timestamp).toLocaleTimeString('fr-FR')} · {cp.filesCount} fichier(s)
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    const restored = { ...cp.snapshotBefore! };
-                    setProject((prev) => (prev ? { ...prev, files: restored } : prev));
-                    hydrateSandboxProject(project.id, restored).catch(() => {});
-                    setPreviewNonce((n) => n + 1);
-                    notify('success', 'Version précédente restaurée.');
-                  }}
+                  onClick={() => handleRollbackSnapshotSafe(cp.snapshot)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-medium text-white shrink-0 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -2351,7 +2535,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
-                    if (project) stopSandboxPreview(project.id);
                     resetViewerExpand();
                     onBack();
                   }}
@@ -2419,9 +2602,43 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 )}
               </button>
 
-              <span className="hidden xl:inline-block text-xs font-semibold text-neutral-300 truncate max-w-[150px] pl-1">
-                {project.name}
-              </span>
+              {renamingProject ? (
+                <div className="hidden sm:flex items-center gap-1 pl-1">
+                  <input
+                    value={renameProjectDraft}
+                    onChange={(e) => setRenameProjectDraft(e.target.value)}
+                    onBlur={() => void handleCommitProjectRename()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleCommitProjectRename();
+                      if (e.key === 'Escape') setRenamingProject(false);
+                    }}
+                    autoFocus
+                    className="w-36 bg-[#18181b] border border-sky-500/70 rounded-md px-2 py-0.5 text-xs text-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleCommitProjectRename()}
+                    className="p-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                    title="Enregistrer le nom"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameProjectDraft(project.name);
+                    setRenamingProject(true);
+                  }}
+                  title="Cliquer pour renommer le projet"
+                  className="hidden xl:inline-flex items-center gap-1 text-xs font-semibold text-neutral-300 hover:text-white truncate max-w-[175px] pl-1 cursor-pointer group"
+                >
+                  <span className="truncate">{project.name}</span>
+                  <Edit3 className="w-3 h-3 text-neutral-500 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                </button>
+              )}
             </div>
 
             {/* Droite : Exécuter + Cloud + PublishGlobeIcon + TvMonitorIcon + Bell + Wrench + Zoom & Plein écran */}
@@ -2493,7 +2710,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 <TvMonitorIcon className="h-4 w-4" />
               </button>
 
-              <div className="relative">
+              <div className="relative" ref={notificationsMenuRef}>
                 <button
                   type="button"
                   onClick={() => setNotificationsOpen((o) => !o)}
@@ -2544,193 +2761,163 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             </div>
           </header>
 
-          {/* DESKTOP : Chat Agent Journal Propre à gauche | 3 onglets Aperçu / Code / Terminal à droite */}
-          <div className={`${isFullViewportMode ? 'hidden md:flex' : 'hidden lg:flex'} flex-1 min-h-0 w-full overflow-hidden`}>
-            <aside className="w-[310px] xl:w-[360px] 2xl:w-[390px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
-              <AgentChatPane
-                messages={project.chatHistory}
-                isRunning={isAgentRunning}
-                liveState={liveAgentState}
-                statusNote={agentStatusNote}
-                onStopAgent={handleStopAgent}
-                models={models}
-                selectedModel={selectedModel}
-                onSelectModel={setSelectedModel}
-                credits={credits}
-                onOpenCredits={() => openStudyCloudPricing('ai')}
-                onSendPrompt={({ prompt, mode, imageDataUrl }) =>
-                  invokeAgentOnProject(project, { prompt, mode, imageDataUrl })
-                }
-                onOpenPlanner={() => setPlannerOpen(true)}
-                onJumpToFile={(path) => {
-                  handleSelectFile(path);
-                  setDesktopRightPanel('code');
-                }}
-                onOpenTerminal={() => setDesktopRightPanel('terminal')}
-                onRollbackSnapshot={(snapshot) => {
-                  if (!isSnapshotSafeForRollback(snapshot)) {
-                    notify('error', 'Impossible de restaurer un état vide.');
-                    return;
+          {/* ESPACE DE TRAVAIL UNIFIÉ : UNE SEULE INSTANCE DE AgentChatPane (zéro double-rendu, zéro perte de brouillon) */}
+          {(() => {
+            const isDesktopSplit = viewportWidth >= (isFullViewportMode ? 768 : 1024);
+            return (
+              <div className="flex-1 min-h-0 w-full flex relative overflow-hidden">
+                <aside
+                  style={isDesktopSplit ? { width: `${chatPaneWidth}px` } : undefined}
+                  className={
+                    isDesktopSplit
+                      ? 'shrink-0 border-r border-neutral-800 flex flex-col min-h-0'
+                      : 'w-full h-full flex flex-col min-h-0'
                   }
-                  const restored = filterValidStudioFiles(snapshot);
-                  setProject((prev) => (prev ? { ...prev, files: restored } : prev));
-                  const restoredKeys = Object.keys(restored);
-                  setOpenTabs((prev) => {
-                    const valid = prev.filter((t) => restoredKeys.includes(t));
-                    return valid.length > 0 ? valid : restoredKeys.slice(0, 1);
-                  });
-                  setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
-                  saveLocalProjectBackup(project.id, restored);
-                  hydrateSandboxProject(project.id, restored)
-                    .then((h) => {
-                      if (h?.previewUrl && isMountedRef.current) {
-                        setLivePreviewUrl(h.previewUrl);
+                >
+                  <AgentChatPane
+                    messages={project.chatHistory}
+                    isRunning={isAgentRunning}
+                    liveState={liveAgentState}
+                    statusNote={agentStatusNote}
+                    onStopAgent={handleStopAgent}
+                    models={models}
+                    selectedModel={selectedModel}
+                    onSelectModel={setSelectedModel}
+                    credits={credits}
+                    onOpenCredits={() => openStudyCloudPricing('ai')}
+                    onSendPrompt={({ prompt, mode, imageDataUrl }) =>
+                      invokeAgentOnProject(project, { prompt, mode, imageDataUrl })
+                    }
+                    onOpenPlanner={() => setPlannerOpen(true)}
+                    onJumpToFile={(path) => {
+                      handleSelectFile(path);
+                      if (isDesktopSplit) {
+                        setDesktopRightPanel('code');
+                      } else {
+                        setMobileOverlayPanel('code');
                       }
-                      setPreviewNonce((n) => n + 1);
-                    })
-                    .catch(() => setPreviewNonce((n) => n + 1));
-                  notify('success', 'Checkpoint restauré.');
-                }}
-                onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
-                permissionMode={permissionMode}
-                onChangePermissionMode={handleChangePermissionMode}
-                onRespondInteraction={handleRespondInteraction}
-                mcpToolsCount={mcpToolsCount}
-                onOpenMcpModal={handleOpenMcpModal}
-              />
-            </aside>
+                    }}
+                    onOpenTerminal={() => {
+                      if (isDesktopSplit) {
+                        setDesktopRightPanel('terminal');
+                      } else {
+                        setMobileOverlayPanel('terminal');
+                      }
+                    }}
+                    onRollbackSnapshot={handleRollbackSnapshotSafe}
+                    onClearChat={handleClearChatPreservingCheckpoints}
+                    permissionMode={permissionMode}
+                    onChangePermissionMode={handleChangePermissionMode}
+                    onRespondInteraction={handleRespondInteraction}
+                    mcpToolsCount={mcpToolsCount}
+                    onOpenMcpModal={handleOpenMcpModal}
+                    onNotify={(kind, msg) => notify(kind === 'error' ? 'error' : 'success', msg)}
+                  />
+                </aside>
 
-            <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[#0b0b0f]">
-              {/* 3 onglets propres de l'espace de travail Replit : Aperçu | Code | Terminal */}
-              <div className="px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setDesktopRightPanel('preview')}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      desktopRightPanel === 'preview'
-                        ? 'bg-[#27272c] text-white border border-neutral-700'
-                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
-                    }`}
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Aperçu</span>
-                    {livePreviewUrl && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDesktopRightPanel('code')}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      desktopRightPanel === 'code'
-                        ? 'bg-[#27272c] text-white border border-neutral-700'
-                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
-                    }`}
-                  >
-                    <Code2 className="w-3.5 h-3.5" />
-                    <span>Code</span>
-                    <span className="text-[10px] text-neutral-500">({Object.keys(project.files).length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDesktopRightPanel('terminal')}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      desktopRightPanel === 'terminal'
-                        ? 'bg-[#27272c] text-white border border-neutral-700'
-                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
-                    }`}
-                  >
-                    <TerminalIcon className="w-3.5 h-3.5" />
-                    <span>Terminal</span>
-                    {recentErrorStrings.length > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 text-[10px]">
-                        {recentErrorStrings.length}
+                {isDesktopSplit && (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Glisser pour redimensionner la largeur du chat"
+                    onMouseDown={startResizingChatPane}
+                    className="w-1.5 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 active:bg-sky-500/60 transition-colors"
+                  />
+                )}
+
+                {isDesktopSplit && (
+                  <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[#0b0b0f]">
+                    {/* 3 onglets propres de l'espace de travail Replit : Aperçu | Code | Terminal */}
+                    <div className="px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDesktopRightPanel('preview')}
+                          className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            desktopRightPanel === 'preview'
+                              ? 'bg-[#27272c] text-white border border-neutral-700'
+                              : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                          }`}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Aperçu</span>
+                          {livePreviewUrl && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDesktopRightPanel('code')}
+                          className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            desktopRightPanel === 'code'
+                              ? 'bg-[#27272c] text-white border border-neutral-700'
+                              : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                          }`}
+                        >
+                          <Code2 className="w-3.5 h-3.5" />
+                          <span>Code</span>
+                          <span className="text-[10px] text-neutral-500">({Object.keys(project.files).length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDesktopRightPanel('terminal')}
+                          className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            desktopRightPanel === 'terminal'
+                              ? 'bg-[#27272c] text-white border border-neutral-700'
+                              : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                          }`}
+                        >
+                          <TerminalIcon className="w-3.5 h-3.5" />
+                          <span>Terminal</span>
+                          {recentErrorStrings.length > 0 && (
+                            <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 text-[10px]">
+                              {recentErrorStrings.length}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+
+                      {typingFile && (
+                        <span className="text-[11px] font-mono text-sky-400 flex items-center gap-1.5 truncate">
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          <span className="truncate">{typingFile}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-h-0 overflow-hidden">
+                      {renderRightContent(desktopRightPanel)}
+                    </div>
+                  </main>
+                )}
+
+                {/* MOBILE / COMPACT : Tiroir plein écran avec barre dédiée (le bouton Fermer ne recouvre JAMAIS les actions !) */}
+                {!isDesktopSplit && mobileOverlayPanel && (
+                  <div className="absolute inset-0 z-30 bg-[#121212] flex flex-col">
+                    <div className="h-9 px-3 border-b border-neutral-800 bg-[#161618] flex items-center justify-between shrink-0">
+                      <span className="text-xs font-semibold text-neutral-200">
+                        {mobileOverlayPanel === 'preview'
+                          ? 'Aperçu en direct'
+                          : mobileOverlayPanel === 'code'
+                            ? 'Code & Fichiers'
+                            : mobileOverlayPanel === 'terminal'
+                              ? 'Terminal Linux'
+                              : 'Git & Versions'}
                       </span>
-                    )}
-                  </button>
-                </div>
-
-                {typingFile && (
-                  <span className="text-[11px] font-mono text-sky-400 flex items-center gap-1.5 truncate">
-                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                    <span className="truncate">{typingFile}</span>
-                  </span>
+                      <button
+                        type="button"
+                        onClick={() => setMobileOverlayPanel(null)}
+                        aria-label="Fermer le panneau"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-[11px] font-medium text-neutral-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Fermer</span>
+                      </button>
+                    </div>
+                    <div className="flex-1 min-h-0">{renderRightContent(mobileOverlayPanel)}</div>
+                  </div>
                 )}
               </div>
-
-              <div className="flex-1 min-h-0 overflow-hidden">
-                {renderRightContent(desktopRightPanel)}
-              </div>
-            </main>
-          </div>
-
-          {/* MOBILE / COMPACT : Chat Journal Propre + Tiroirs plein écran avec bouton ✕ */}
-          <div className={`${isFullViewportMode ? 'flex md:hidden' : 'flex lg:hidden'} flex-1 min-h-0 w-full relative overflow-hidden`}>
-            <div className="w-full h-full min-h-0">
-              <AgentChatPane
-                messages={project.chatHistory}
-                isRunning={isAgentRunning}
-                liveState={liveAgentState}
-                statusNote={agentStatusNote}
-                onStopAgent={handleStopAgent}
-                models={models}
-                selectedModel={selectedModel}
-                onSelectModel={setSelectedModel}
-                credits={credits}
-                onOpenCredits={() => openStudyCloudPricing('ai')}
-                onSendPrompt={({ prompt, mode, imageDataUrl }) =>
-                  invokeAgentOnProject(project, { prompt, mode, imageDataUrl })
-                }
-                onOpenPlanner={() => setPlannerOpen(true)}
-                onJumpToFile={(path) => {
-                  handleSelectFile(path);
-                  setMobileOverlayPanel('code');
-                }}
-                onOpenTerminal={() => setMobileOverlayPanel('terminal')}
-                onRollbackSnapshot={(snapshot) => {
-                  if (!isSnapshotSafeForRollback(snapshot)) {
-                    notify('error', 'Impossible de restaurer un état vide.');
-                    return;
-                  }
-                  const restored = filterValidStudioFiles(snapshot);
-                  setProject((prev) => (prev ? { ...prev, files: restored } : prev));
-                  const restoredKeys = Object.keys(restored);
-                  setOpenTabs((prev) => {
-                    const valid = prev.filter((t) => restoredKeys.includes(t));
-                    return valid.length > 0 ? valid : restoredKeys.slice(0, 1);
-                  });
-                  setActiveFile((cur) => (restoredKeys.includes(cur) ? cur : restoredKeys[0] || ''));
-                  saveLocalProjectBackup(project.id, restored);
-                  hydrateSandboxProject(project.id, restored)
-                    .then((res) => {
-                      if (res?.previewUrl) setLivePreviewUrl(res.previewUrl);
-                      setPreviewNonce((n) => n + 1);
-                    })
-                    .catch(() => setPreviewNonce((n) => n + 1));
-                  notify('success', 'Checkpoint restauré.');
-                }}
-                onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
-                permissionMode={permissionMode}
-                onChangePermissionMode={handleChangePermissionMode}
-                onRespondInteraction={handleRespondInteraction}
-                mcpToolsCount={mcpToolsCount}
-                onOpenMcpModal={handleOpenMcpModal}
-              />
-            </div>
-
-            {mobileOverlayPanel && (
-              <div className="absolute inset-0 z-30 bg-[#121212] flex flex-col">
-                <button
-                  type="button"
-                  onClick={() => setMobileOverlayPanel(null)}
-                  aria-label="Fermer"
-                  className="absolute top-2 right-2 w-8 h-8 bg-neutral-800 border border-neutral-700 hover:bg-neutral-700 text-neutral-200 rounded-lg shadow-lg z-40 flex items-center justify-center text-xs cursor-pointer"
-                >
-                  ✕
-                </button>
-                <div className="flex-1 min-h-0">{renderRightContent(mobileOverlayPanel)}</div>
-              </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2744,8 +2931,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev));
               invokeAgentOnProject(project, {
                 prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
-                mode: 'plan',
-                displayPrompt: `Plan soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
+                mode: 'agent',
+                displayPrompt: `Cahier soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
               });
             } else {
               handleStartFromHomePrompt({

@@ -8,7 +8,7 @@ import { json } from '@codemirror/lang-json';
 import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { indentationMarkers } from '@replit/codemirror-indentation-markers';
-import { Copy, Check, X, FileCode2, Play, Loader2 } from 'lucide-react';
+import { Copy, Check, X, FileCode2, Play, Loader2, Save } from 'lucide-react';
 
 interface CodeEditorProps {
   files: Record<string, string>;
@@ -18,6 +18,7 @@ interface CodeEditorProps {
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeFile: (path: string, nextContent: string) => void;
+  onSaveFile?: (path: string, content: string) => void;
   onRunPython?: (path: string) => void;
 }
 
@@ -29,11 +30,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onSelectTab,
   onCloseTab,
   onChangeFile,
+  onSaveFile,
   onRunPython,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const [animatedContent, setAnimatedContent] = useState<string | null>(null);
   const liveScrollRef = useRef<HTMLPreElement>(null);
+  const editorWrapRef = useRef<HTMLDivElement>(null);
+  const scrollByFileRef = useRef<Map<string, number>>(new Map());
 
   const extensions = useMemo(() => {
     const lower = (activeFile || '').toLowerCase();
@@ -78,6 +83,40 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }, 28);
     return () => window.clearInterval(timer);
   }, [isBeingWrittenLive, activeFile, content]);
+
+  const handleSaveNow = () => {
+    if (!activeFile || files[activeFile] === undefined) return;
+    onSaveFile?.(activeFile, files[activeFile]);
+    setJustSaved(true);
+    window.setTimeout(() => setJustSaved(false), 1400);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!editorWrapRef.current?.contains(document.activeElement)) return;
+        e.preventDefault();
+        handleSaveNow();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeFile, files, onSaveFile]);
+
+  // Restaurer la position de scroll de chaque fichier lors des changements d'onglet
+  useEffect(() => {
+    const scroller = editorWrapRef.current?.querySelector('.cm-scroller') as HTMLElement | null;
+    if (!scroller || !activeFile) return;
+    const saved = scrollByFileRef.current.get(activeFile) || 0;
+    requestAnimationFrame(() => {
+      scroller.scrollTop = saved;
+    });
+    const onScroll = () => {
+      scrollByFileRef.current.set(activeFile, scroller.scrollTop);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [activeFile]);
 
   const handleCopy = async () => {
     try {
@@ -136,6 +175,21 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               Run Python
             </button>
           )}
+          {onSaveFile && activeFile && (
+            <button
+              type="button"
+              onClick={handleSaveNow}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                justSaved
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+              }`}
+              title="Enregistrer immédiatement (Ctrl+S)"
+            >
+              {justSaved ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{justSaved ? 'Enregistré' : 'Ctrl+S'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}
@@ -161,7 +215,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         </div>
       )}
 
-      <div className="flex-1 min-h-0 overflow-hidden">
+      <div ref={editorWrapRef} className="flex-1 min-h-0 overflow-hidden">
         {isBeingWrittenLive && animatedContent !== null ? (
           <pre
             ref={liveScrollRef}

@@ -26,6 +26,7 @@ interface FileExplorerProps {
   onCreateFile: (path: string, initialContent?: string) => void;
   onRenameFile: (oldPath: string, newPath: string) => void;
   onDeleteFile: (path: string) => void;
+  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 interface TreeNode {
@@ -82,6 +83,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onCreateFile,
   onRenameFile,
   onDeleteFile,
+  onNotify,
 }) => {
   const [search, setSearch] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({ src: true, 'src/components': true });
@@ -89,6 +91,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [newFilePath, setNewFilePath] = useState('');
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
 
   const filteredPaths = useMemo(() => {
@@ -129,16 +133,39 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const importFileList = async (list: FileList | File[]) => {
+    const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|mp4|mp3|wav|woff2?|ttf|exe|bin)$/i;
+    let added = 0;
+    for (const file of Array.from(list)) {
+      if (file.size > 400_000) {
+        onNotify?.('error', `${file.name} dépasse 400 Ko et n'a pas été importé.`);
+        continue;
+      }
+      if (BINARY_EXT_RE.test(file.name) || (file.type && !file.type.startsWith('text/') && !/json|javascript|typescript|xml|svg/i.test(file.type))) {
+        onNotify?.('error', `${file.name} est un fichier binaire : importez uniquement du code/texte ou joignez les images dans le chat IA.`);
+        continue;
+      }
+      try {
+        const text = await file.text();
+        if (text.includes('\u0000')) {
+          onNotify?.('error', `${file.name} contient des données binaires non supportées dans l'éditeur texte.`);
+          continue;
+        }
+        onCreateFile(file.name, text);
+        added++;
+      } catch {
+        onNotify?.('error', `Impossible de lire ${file.name}.`);
+      }
+    }
+    if (added > 0) {
+      onNotify?.('success', `${added} fichier(s) importé(s) dans le projet.`);
+    }
+  };
+
   const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files;
     if (!list || list.length === 0) return;
-    for (const file of Array.from(list)) {
-      if (file.size > 400_000) continue;
-      try {
-        const text = await file.text();
-        onCreateFile(file.name, text);
-      } catch {}
-    }
+    await importFileList(list);
     e.target.value = '';
   };
 
@@ -202,30 +229,67 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 {renderFileIcon(node.name)}
                 <span className="truncate font-mono">{node.name}</span>
               </div>
-              <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRenamingPath(node.path);
-                    setRenameValue(node.path);
-                  }}
-                  className="p-1 text-neutral-400 hover:text-white rounded"
-                  title="Renommer"
-                >
-                  <Edit3 className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteFile(node.path);
-                  }}
-                  className="p-1 text-neutral-400 hover:text-rose-400 rounded"
-                  title="Supprimer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
+              <div
+                className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                  pendingDeletePath === node.path
+                    ? 'opacity-100'
+                    : 'opacity-80 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100'
+                }`}
+              >
+                {pendingDeletePath === node.path ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteFile(node.path);
+                        setPendingDeletePath(null);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold cursor-pointer"
+                      title="Confirmer la suppression"
+                    >
+                      Suppr.
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeletePath(null);
+                      }}
+                      className="p-0.5 text-neutral-400 hover:text-white rounded cursor-pointer"
+                      title="Annuler"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeletePath(null);
+                        setRenamingPath(node.path);
+                        setRenameValue(node.path);
+                      }}
+                      className="p-1 text-neutral-400 hover:text-white rounded cursor-pointer"
+                      title="Renommer"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeletePath(node.path);
+                      }}
+                      className="p-1 text-neutral-400 hover:text-rose-400 rounded cursor-pointer"
+                      title="Supprimer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -234,7 +298,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     });
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-[#141416] text-neutral-200">
+    <div
+      className={`flex flex-col h-full w-full min-h-0 bg-[#141416] text-neutral-200 transition-colors ${
+        isDraggingOver ? 'ring-2 ring-inset ring-sky-500/70 bg-sky-950/20' : ''
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingOver(true);
+      }}
+      onDragLeave={() => setIsDraggingOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingOver(false);
+        if (e.dataTransfer?.files?.length) {
+          void importFileList(e.dataTransfer.files);
+        }
+      }}
+    >
       <div className="px-3 py-2 border-b border-neutral-800 bg-[#161618] flex items-center justify-between gap-2 shrink-0">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
           Fichiers ({Object.keys(files).length})

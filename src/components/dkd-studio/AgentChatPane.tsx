@@ -73,6 +73,7 @@ interface AgentChatPaneProps {
   }) => Promise<void> | void;
   mcpToolsCount?: number;
   onOpenMcpModal?: () => void;
+  onNotify?: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 const PERMISSION_MODE_META: Record<
@@ -137,11 +138,14 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   onRespondInteraction,
   mcpToolsCount = 0,
   onOpenMcpModal,
+  onNotify,
 }) => {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'agent' | 'lite'>('agent');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
@@ -153,6 +157,9 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  const permMenuRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
 
   useEffect(() => {
@@ -161,7 +168,45 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   }, [liveState?.pendingInteraction?.interactionId]);
 
   useEffect(() => {
-    if (scrollRef.current) {
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (modelMenuRef.current && !modelMenuRef.current.contains(target)) setModelMenuOpen(false);
+      if (permMenuRef.current && !permMenuRef.current.contains(target)) setPermMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModelMenuOpen(false);
+        setPermMenuOpen(false);
+        setConfirmClearOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const handleChatScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distFromBottom <= 96;
+    isNearBottomRef.current = near;
+    setShowScrollToBottom(!near && el.scrollHeight > el.clientHeight + 120);
+  };
+
+  const scrollToBottomNow = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+  };
+
+  useEffect(() => {
+    if (scrollRef.current && isNearBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [
@@ -195,6 +240,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     const text = input.trim();
     if (!text && !attachedImage) return;
     const effectiveMode: 'agent' | 'lite' | 'plan' = permissionMode === 'plan' ? 'plan' : mode;
+    isNearBottomRef.current = true;
     onSendPrompt({ prompt: text, mode: effectiveMode, imageDataUrl: attachedImage });
     setInput('');
     setAttachedImage(null);
@@ -240,7 +286,10 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
       return;
     }
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      onNotify?.('error', 'Dictée vocale non supportée sur ce navigateur (utilisez Chrome ou Edge).');
+      return;
+    }
     try {
       const rec = new SpeechRec();
       rec.lang = 'fr-FR';
@@ -408,7 +457,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
     <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100">
       {/* Barre modèle & crédits sombre #161618 */}
       <div className="px-3 py-2 border-b border-neutral-800/80 bg-[#161618] flex items-center justify-between gap-2 shrink-0 relative">
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1" ref={modelMenuRef}>
           <button
             type="button"
             onClick={() => setModelMenuOpen((o) => !o)}
@@ -454,21 +503,46 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
             {credits ? `${credits.balance.toFixed(1)} cr.` : 'Crédits'}
           </button>
 
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearChat}
-              className="p-1.5 rounded-lg text-neutral-500 hover:text-white hover:bg-neutral-800 cursor-pointer"
-              title="Effacer le journal"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
+          {messages.length > 0 &&
+            (confirmClearOpen ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearChat();
+                    setConfirmClearOpen(false);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold cursor-pointer"
+                >
+                  Effacer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOpen(false)}
+                  className="px-1.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-[10px] cursor-pointer"
+                >
+                  Non
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearOpen(true)}
+                className="p-1.5 rounded-lg text-neutral-500 hover:text-white hover:bg-neutral-800 cursor-pointer"
+                title="Effacer le journal (les versions Git sont conservées)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            ))}
         </div>
       </div>
 
       {/* Fil d'activité propre (JAMAIS de code brut dans le chat — journal Replit en direct) */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div
+        ref={scrollRef}
+        onScroll={handleChatScroll}
+        className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3 relative"
+      >
         {messages.length === 0 && !isRunning ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 text-neutral-500">
             <p className="text-sm font-medium text-neutral-300">Agent Delmas · Environnement Linux</p>
@@ -477,7 +551,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
             </p>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIdx) => {
             const cleanText = sanitizeChatNarration(msg.content);
             const activitiesCount = msg.activities?.length || 0;
             const isExpanded = Boolean(expandedTimelineIds[msg.id]);
@@ -604,6 +678,34 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                       })()}
 
                   {msg.role === 'assistant' && msg.qaReport && renderQaCard(msg.qaReport)}
+
+                  {msg.role === 'assistant' &&
+                    !isRunning &&
+                    !msg.snapshotBefore &&
+                    /erreur|interrompu|impossible|expir[eé]|[eé]chou[eé]|d[eé]lai|timeout|invalide/i.test(cleanText) &&
+                    (() => {
+                      const prevUser = [...messages.slice(0, msgIdx)].reverse().find((m) => m.role === 'user');
+                      if (!prevUser?.content?.trim()) return null;
+                      return (
+                        <div className="mt-2 pt-2 border-t border-neutral-800/80 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              isNearBottomRef.current = true;
+                              onSendPrompt({
+                                prompt: prevUser.content,
+                                mode: permissionMode === 'plan' ? 'plan' : mode,
+                                imageDataUrl: prevUser.imagePreview || null,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-[11px] font-semibold text-sky-300 cursor-pointer transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Réessayer
+                          </button>
+                        </div>
+                      );
+                    })()}
 
                   {msg.role === 'assistant' && (msg.creditsSpent !== undefined || msg.snapshotBefore) && (
                     <div className="mt-2 pt-2 border-t border-neutral-800/80 flex items-center justify-between gap-2 text-[10px] text-neutral-500">
@@ -806,11 +908,13 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                       if (e.key === 'Enter' && interactionReply.trim()) {
                         e.preventDefault();
                         const pi = liveState.pendingInteraction!;
-                        void submitInteractionDecision(
-                          pi,
-                          pi.kind === 'ask_user' ? 'answered' : 'rejected',
-                          interactionReply
-                        );
+                        const replyDecision: 'approved' | 'rejected' | 'answered' =
+                          pi.kind === 'ask_user'
+                            ? 'answered'
+                            : pi.kind === 'permission' && /\b(oui|ok|autoris|accepte|valide|vas-y|go)\b/i.test(interactionReply)
+                              ? 'approved'
+                              : 'rejected';
+                        void submitInteractionDecision(pi, replyDecision, interactionReply);
                       }
                     }}
                     placeholder={
@@ -825,11 +929,13 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                     disabled={submittingInteraction || !interactionReply.trim()}
                     onClick={() => {
                       const pi = liveState.pendingInteraction!;
-                      void submitInteractionDecision(
-                        pi,
-                        pi.kind === 'ask_user' ? 'answered' : 'rejected',
-                        interactionReply
-                      );
+                      const replyDecision: 'approved' | 'rejected' | 'answered' =
+                        pi.kind === 'ask_user'
+                          ? 'answered'
+                          : pi.kind === 'permission' && /\b(oui|ok|autoris|accepte|valide|vas-y|go)\b/i.test(interactionReply)
+                            ? 'approved'
+                            : 'rejected';
+                      void submitInteractionDecision(pi, replyDecision, interactionReply);
                     }}
                     className="px-2.5 py-1.5 rounded-lg bg-white text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 text-[11px] font-semibold cursor-pointer shrink-0"
                   >
@@ -1130,15 +1236,8 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Joindre fichier"
-                className="p-1.5 text-neutral-400 hover:text-neutral-200 hover:bg-[#27272b] rounded-xl transition-colors cursor-pointer"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Insérer image"
+                aria-label="Joindre une image ou maquette"
+                title="Joindre une image ou maquette"
                 className="p-1.5 text-neutral-400 hover:text-neutral-200 hover:bg-[#27272b] rounded-xl transition-colors cursor-pointer"
               >
                 <ImageIcon className="h-4 w-4" />
@@ -1155,10 +1254,10 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                 type="button"
                 onClick={onOpenPlanner}
                 className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
-                title="Ouvrir l'éditeur de plan"
+                title="Ouvrir le cahier des charges / éditeur de plan détaillé"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
-                Plan
+                Cahier
               </button>
 
               <button
@@ -1172,7 +1271,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               </button>
 
               {onChangePermissionMode && (
-                <div className="relative">
+                <div className="relative" ref={permMenuRef}>
                   <button
                     type="button"
                     onClick={() => setPermMenuOpen((o) => !o)}
@@ -1243,6 +1342,16 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {showScrollToBottom && (
+                <button
+                  type="button"
+                  onClick={scrollToBottomNow}
+                  title="Revenir en bas du fil"
+                  className="px-2 py-1 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-[10px] font-semibold text-sky-300 cursor-pointer"
+                >
+                  ↓ Bas
+                </button>
+              )}
               <button
                 type="button"
                 onClick={toggleVoice}
@@ -1255,15 +1364,27 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
               >
                 {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </button>
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={isRunning || (!input.trim() && !attachedImage)}
-                aria-label="Envoyer"
-                className="p-2 bg-white text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 rounded-full transition-colors cursor-pointer"
-              >
-                {isRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-              </button>
+              {isRunning && onStopAgent ? (
+                <button
+                  type="button"
+                  onClick={onStopAgent}
+                  aria-label="Arrêter l'agent"
+                  title="Arrêter l'agent en cours"
+                  className="p-2 bg-rose-600 text-white hover:bg-rose-500 rounded-full transition-colors cursor-pointer"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={isRunning || (!input.trim() && !attachedImage)}
+                  aria-label="Envoyer"
+                  className="p-2 bg-white text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 rounded-full transition-colors cursor-pointer"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
         </div>

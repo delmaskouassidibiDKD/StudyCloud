@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
@@ -131,10 +131,29 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
+  const [voiceWarning, setVoiceWarning] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
 
   const currentModel =
     models.find((m) => m.id === selectedModel) ||
@@ -180,7 +199,11 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
       return;
     }
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      setVoiceWarning('Dictée vocale non supportée sur ce navigateur (utilisez Chrome ou Edge).');
+      window.setTimeout(() => setVoiceWarning(null), 3500);
+      return;
+    }
     try {
       const rec = new SpeechRec();
       rec.lang = 'fr-FR';
@@ -455,15 +478,8 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="Joindre une image ou maquette"
-                    className="p-2 text-neutral-400 hover:text-neutral-200 hover:bg-[#27272b] rounded-xl transition-colors cursor-pointer"
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Insérer une capture d'écran"
+                    title="Joindre une image ou capture d'écran"
+                    aria-label="Joindre une image ou capture d'écran"
                     className="p-2 text-neutral-400 hover:text-neutral-200 hover:bg-[#27272b] rounded-xl transition-colors cursor-pointer"
                   >
                     <ImageIcon className="h-4 w-4" />
@@ -479,14 +495,15 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                   <button
                     type="button"
                     onClick={onOpenPlanner}
+                    title="Rédiger un cahier des charges / plan détaillé"
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-300 bg-[#27272b] hover:bg-[#323236] rounded-xl transition-colors border border-[#3f3f46] cursor-pointer"
                   >
                     <span className="w-2 h-2 rounded-full bg-blue-400" />
-                    Plan
+                    Cahier
                   </button>
 
                   {/* Sélecteur de modèle */}
-                  <div className="relative">
+                  <div className="relative" ref={modelMenuRef}>
                     <button
                       type="button"
                       onClick={() => setModelMenuOpen((o) => !o)}
@@ -554,6 +571,9 @@ export const StudioHomeScreen: React.FC<StudioHomeScreenProps> = ({
                   </button>
                 </div>
               </div>
+              {voiceWarning && (
+                <p className="mt-2 text-[11px] text-amber-300 px-1">{voiceWarning}</p>
+              )}
             </div>
 
             {/* Sélecteur rapide d'ambiance & palette de couleurs */}

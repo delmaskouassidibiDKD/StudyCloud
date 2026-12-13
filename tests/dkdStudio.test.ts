@@ -2481,6 +2481,46 @@ test('Lot 2 — Moteur Design Multi-Couleurs, 8 nouveaux presets, contraste WCAG
   assert.ok(html.includes('--chart-5'));
 });
 
+test('Lot 3 — UX IDE, Mobile & Zéro Friction (Planner, 1 seul Chat, Mobile ✕, Debounce par fichier, Git, Preview unique, Ctrl+S)', async () => {
+  const fs = await import('node:fs');
+
+  // 1. PlannerModal : initialisation unique anti-reset curseur
+  const plannerSrc = fs.readFileSync('src/components/dkd-studio/PlannerModal.tsx', 'utf8');
+  assert.ok(plannerSrc.includes('initializedRef'), 'PlannerModal ne doit initialiser innerHTML qu’une fois au montage');
+
+  // 2. DkdReplitStudio : 1 seule instance <AgentChatPane, barre mobile Fermer, Map debounce par fichier, Git découplé, submit agent, resize & rename
+  const studioSrc = fs.readFileSync('src/components/dkd-studio/DkdReplitStudio.tsx', 'utf8');
+  const chatMounts = (studioSrc.match(/<AgentChatPane\b/g) || []).length;
+  assert.equal(chatMounts, 1, 'DkdReplitStudio ne doit monter qu’UNE seule instance de AgentChatPane');
+  assert.ok(!studioSrc.includes('absolute top-2 right-2 w-8 h-8'), 'Le bouton Fermer mobile ne doit plus recouvrir les actions des panneaux');
+  assert.ok(studioSrc.includes('fileSyncTimersRef'), 'Le debounce d’édition doit être géré par une Map par fichier');
+  assert.ok(studioSrc.includes('handleClearChatPreservingCheckpoints'), 'Vider le chat doit préserver les checkpoints Git');
+  assert.ok(studioSrc.includes('startResizingChatPane'), 'Le panneau chat desktop doit être redimensionnable');
+  assert.ok(studioSrc.includes('handleCommitProjectRename'), 'Le projet doit pouvoir être renommé inline');
+  assert.ok(studioSrc.includes("displayPrompt: `Cahier soumis") && !studioSrc.includes("mode: 'plan',\n                displayPrompt: `Plan soumis"), 'Soumettre un plan depuis PlannerModal doit lancer mode agent');
+
+  // 3. PreviewPane : 1 seul iframe stable (pas de reload ni flash blanc bg-white entre Desktop/Mobile)
+  const previewSrc = fs.readFileSync('src/components/dkd-studio/PreviewPane.tsx', 'utf8');
+  const iframeCount = (previewSrc.match(/<iframe\b/g) || []).length;
+  assert.equal(iframeCount, 1, 'PreviewPane doit monter un seul iframe stable quel que soit le viewport');
+  assert.ok(!previewSrc.includes('border-0 bg-white'), 'L’iframe aperçu ne doit pas flasher en bg-white');
+
+  // 4. AgentChatPane : Stop direct, Réessayer, auto-scroll intelligent, confirmation effacement
+  const chatSrc = fs.readFileSync('src/components/dkd-studio/AgentChatPane.tsx', 'utf8');
+  assert.ok(chatSrc.includes('isNearBottomRef'), 'AgentChatPane doit respecter la position de lecture utilisateur');
+  assert.ok(chatSrc.includes('confirmClearOpen'), 'Effacer le chat doit demander confirmation');
+  assert.ok(chatSrc.includes('Réessayer'), 'AgentChatPane doit proposer un bouton Réessayer sur erreur');
+  assert.ok(chatSrc.includes('aria-label="Arrêter l\'agent"'), 'Le bouton Envoyer doit basculer en Stop pendant l’exécution');
+
+  // 5. FileExplorer tactile + confirmation 2 clics + CodeEditor Ctrl+S
+  const explorerSrc = fs.readFileSync('src/components/dkd-studio/FileExplorer.tsx', 'utf8');
+  assert.ok(!explorerSrc.includes('hidden group-hover:flex'), 'Les actions FileExplorer doivent être accessibles sur mobile/tactile');
+  assert.ok(explorerSrc.includes('pendingDeletePath'), 'La suppression d’un fichier doit demander une confirmation');
+  const editorSrc = fs.readFileSync('src/components/dkd-studio/CodeEditor.tsx', 'utf8');
+  assert.ok(editorSrc.includes("e.key.toLowerCase() === 's'"), 'CodeEditor doit supporter Ctrl+S / Cmd+S');
+});
+
+
 
 
 
