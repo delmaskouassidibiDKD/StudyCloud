@@ -863,7 +863,7 @@ export default {
         }
         await hydrateFromDbIfNeeded();
         const serialized = serializeMcpConfig(validated);
-        await stub.writeFile(".dkd/mcp.json", serialized, projectId);
+        await stub.writeFile(".dkd/mcp.json", serialized, projectId, { allowProtected: true });
         await persistSingleFileDeltaToR2AndD1({
           db: env.DB,
           bucket: env.BUCKET,

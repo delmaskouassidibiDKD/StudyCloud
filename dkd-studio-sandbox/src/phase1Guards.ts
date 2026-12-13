@@ -362,3 +362,50 @@ export function escapeHtmlBasic(text: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+/**
+ * Normalisation canonique UNIQUE des chemins relatifs de `/workspace`, partagée
+ * entre `PreToolUse`, `@lock`, `.dkd/ignore`, `phase4Parallel` et `sandboxDo`.
+ * Empêche les contournements du type `.dkd//hooks.json`, `.env/`, `./.env`,
+ * `workspace/src/index.css` ou `.git\config`.
+ */
+export function normalizeWorkspaceRelPath(raw: unknown): string {
+  const s = String(raw ?? "")
+    .replace(/\0/g, "")
+    .replace(/\\/g, "/")
+    .trim();
+  if (!s) return "";
+  let cleaned = s.replace(/^\/+/, "");
+  while (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
+  if (cleaned === "workspace" || cleaned.startsWith("workspace/")) {
+    cleaned = cleaned.replace(/^workspace\/?/, "");
+  }
+  const segments = cleaned
+    .split("/")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0 && p !== ".");
+  return segments.join("/");
+}
+
+/**
+ * Vérifie si un chemin (après normalisation canonique) cible un fichier sensible
+ * protégé (`.env*`, `.dkd/mcp.json`, `.dkd/hooks.json`, `.git/*`, traversal `..`).
+ */
+export function isProtectedWorkspacePath(raw: unknown, access: "read" | "write"): boolean {
+  const rawStr = String(raw ?? "");
+  if (rawStr.includes("\0")) return true;
+  const norm = normalizeWorkspaceRelPath(rawStr);
+  if (!norm) return false;
+  const segments = norm.split("/");
+  if (segments.some((p) => p === "..")) return true;
+
+  const isEnvSecret = /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(norm);
+  const isMcpJson = /(?:^|\/)\.dkd\/mcp\.json$/i.test(norm);
+  const isHooksJson = /(?:^|\/)\.dkd\/hooks\.json$/i.test(norm);
+  const isGitMeta = /(?:^|\/)\.git(?:\/|$)/i.test(norm);
+
+  if (access === "read") {
+    return isEnvSecret || isMcpJson;
+  }
+  return isEnvSecret || isMcpJson || isHooksJson || isGitMeta;
+}

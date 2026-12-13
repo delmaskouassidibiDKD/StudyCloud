@@ -52,7 +52,7 @@ export function compactAgentConversationHistory(
       for (const tc of m.tool_calls) {
         const name = tc.function?.name || "";
         const rawArgs = String(tc.function?.arguments || "");
-        if ((name === "write_file" || name === "edit_file") && rawArgs.length > 500) {
+        if ((name === "write_file" || name === "edit_file" || name === "multi_edit") && rawArgs.length > 500) {
           let filePath = "fichier";
           try {
             const parsed = JSON.parse(rawArgs);
@@ -61,7 +61,9 @@ export function compactAgentConversationHistory(
           const nextArgs = JSON.stringify(
             name === "write_file"
               ? { path: filePath, content: `[Déjà écrit sur disque (${rawArgs.length} car.) — utilise read_file si besoin]` }
-              : { path: filePath, target: "[déjà appliqué]", replacement: "[déjà appliqué]" }
+              : name === "multi_edit"
+                ? { path: filePath, edits: [{ target: "[déjà appliqué]", replacement: "[déjà appliqué]" }] }
+                : { path: filePath, target: "[déjà appliqué]", replacement: "[déjà appliqué]" }
           );
           if (nextArgs.length < rawArgs.length) {
             charsSaved += rawArgs.length - nextArgs.length;
@@ -94,10 +96,15 @@ export function compactAgentConversationHistory(
         ) {
           const outText = String(parsed.output || parsed.stdout || parsed.logs || "");
           const errText = String(parsed.stderr || "");
+          const combined = (errText ? `${errText}\n${outText}` : outText).trim();
+          const summaryText =
+            combined.length > 560
+              ? `${combined.slice(0, 220)}\n…\n${combined.slice(-320)}`
+              : combined;
           replacement = JSON.stringify({
             ok: Boolean(parsed.ok),
             exitCode: parsed.exitCode,
-            summary: (errText || outText).slice(-320) || "OK",
+            summary: summaryText || "OK",
           });
         } else if (toolName === "inspect_and_test_preview" && parsed && typeof parsed === "object") {
           replacement = JSON.stringify({

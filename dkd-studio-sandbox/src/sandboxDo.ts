@@ -14,10 +14,18 @@ import { updateAgentJobCheckpoint } from "./agentJobs";
 import {
   assertSafeShellCommand,
   escapeHtmlBasic,
+  isProtectedWorkspacePath,
   sanitizeDevPort,
   validateSafeDevCommand,
 } from "./phase1Guards";
-export { assertSafeShellCommand, escapeHtmlBasic, sanitizeDevPort, validateSafeDevCommand } from "./phase1Guards";
+export {
+  assertSafeShellCommand,
+  escapeHtmlBasic,
+  isProtectedWorkspacePath,
+  normalizeWorkspaceRelPath,
+  sanitizeDevPort,
+  validateSafeDevCommand,
+} from "./phase1Guards";
 
 const WORKSPACE_ROOT = "/workspace";
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min d'inactivité avant mise en veille (ré-hydratation R2 automatique)
@@ -788,8 +796,16 @@ export class ProjectSandbox extends DurableObject<Env> {
     }
   }
 
-  async writeFile(relPath: string, content: string, projectId?: string): Promise<{ ok: boolean; path: string; size: number }> {
+  async writeFile(
+    relPath: string,
+    content: string,
+    projectId?: string,
+    options?: { allowProtected?: boolean }
+  ): Promise<{ ok: boolean; path: string; size: number }> {
     const clean = sanitizeRelPath(relPath);
+    if (!options?.allowProtected && isProtectedWorkspacePath(clean, "write")) {
+      throw new Error(`Écriture directe de ${clean} bloquée par sécurité (fichier protégé).`);
+    }
     const script = `
       const fs = require('fs');
       const path = require('path');
@@ -812,9 +828,13 @@ export class ProjectSandbox extends DurableObject<Env> {
     relPath: string,
     target: string,
     replacement: string,
-    projectId?: string
+    projectId?: string,
+    options?: { allowProtected?: boolean }
   ): Promise<{ ok: boolean; path: string; content: string; error?: string }> {
     const clean = sanitizeRelPath(relPath);
+    if (!options?.allowProtected && isProtectedWorkspacePath(clean, "write")) {
+      return { ok: false, path: clean, content: "", error: `Édition directe de ${clean} bloquée par sécurité (fichier protégé).` };
+    }
     const script = `
       const fs = require('fs');
       const path = require('path');
@@ -926,8 +946,15 @@ export class ProjectSandbox extends DurableObject<Env> {
     }
   }
 
-  async deleteFile(relPath: string, projectId?: string): Promise<{ ok: boolean; path: string }> {
+  async deleteFile(
+    relPath: string,
+    projectId?: string,
+    options?: { allowProtected?: boolean }
+  ): Promise<{ ok: boolean; path: string }> {
     const clean = sanitizeRelPath(relPath);
+    if (!options?.allowProtected && isProtectedWorkspacePath(clean, "write")) {
+      throw new Error(`Suppression directe de ${clean} bloquée par sécurité (fichier protégé).`);
+    }
     const script = `
       const fs = require('fs');
       const path = require('path');
@@ -1553,12 +1580,21 @@ export class ProjectSandbox extends DurableObject<Env> {
       6000
     );
 
-    if (ready) {
+    if (ready && (!hasSqliteApi || Boolean(this.apiServerPort))) {
       this.devServerPort = port;
       this.devServerCommand = cmd;
       this.setMetaValue("dev_server_port", String(port));
       this.setMetaValue("dev_server_command", cmd);
       return { ok: true, port, command: cmd, logs: logCheck.stdout };
+    }
+
+    if (ready && hasSqliteApi && !this.apiServerPort) {
+      return {
+        ok: false,
+        port,
+        command: cmd,
+        logs: `Le backend SQLite (server/index.mjs) n'a pas démarré sur :3001.\n${logCheck.stdout || logCheck.stderr}`,
+      };
     }
 
     return {

@@ -29,6 +29,8 @@ export interface ToolExecutionBatch<T extends BatchableToolCall = BatchableToolC
   calls: Array<{ index: number; call: T }>;
 }
 
+import { normalizeWorkspaceRelPath } from "./phase1Guards";
+
 const PARALLEL_READ_AND_MEDIA_TOOLS = new Set([
   "read_file",
   "list_files",
@@ -37,17 +39,12 @@ const PARALLEL_READ_AND_MEDIA_TOOLS = new Set([
   "generate_image",
   "list_public_apis",
   "get_server_logs",
-  "load_skill",
-  "spawn_subagent",
+  // Note Lot 6A : load_skill (qui écrit src/index.css + DESIGN.md) et spawn_subagent
+  // (qui exécute tsc --noEmit) sont des barrières séquentielles pour éviter toute race avec write_file.
 ]);
 
 function normalizePathKey(raw: unknown): string {
-  return String(raw || "")
-    .replace(/\\/g, "/")
-    .replace(/^\/+/, "")
-    .replace(/^workspace\//, "")
-    .trim()
-    .toLowerCase();
+  return normalizeWorkspaceRelPath(raw).toLowerCase();
 }
 
 /**

@@ -20,6 +20,7 @@
  */
 
 import { autoFixTypeScriptImports } from "./promptComposer";
+import { normalizeWorkspaceRelPath } from "./phase1Guards";
 import type { AgentToolSpec } from "./llmProvider";
 
 /**
@@ -302,6 +303,17 @@ const LUCIDE_SEMANTIC_ALIASES: Record<string, string> = {
   BriefcaseIcon: "Briefcase",
   BuildingIcon: "Building2",
   HouseIcon: "Home",
+  CheckBadge: "BadgeCheck",
+  CheckBadgeIcon: "BadgeCheck",
+  RocketLaunch: "Rocket",
+  RocketLaunchIcon: "Rocket",
+  ArrowTrendingUp: "TrendingUp",
+  ArrowTrendingDown: "TrendingDown",
+  DocumentText: "FileText",
+  DocumentTextIcon: "FileText",
+  ShieldLock: "ShieldCheck",
+  HeartFilled: "Heart",
+  StarFilled: "Star",
 };
 
 function levenshtein(a: string, b: string): number {
@@ -361,26 +373,22 @@ export function resolveClosestLucideIcon(rawName: string): string | null {
     }
   }
 
-  // 4. Ne réécrire une icône inconnue QUE si elle porte le suffixe halluciné "Icon" ou une faute de frappe
-  // quasi-certaine sur un nom long (>= 7 car., dist <= 1) — ne JAMAIS corrompre Pill/Soup/Beer/Cat/Dog !
-  let bestMatch: string | null = null;
-  let bestScore = Infinity;
-  for (const valid of KNOWN_LUCIDE_ICONS) {
-    const vl = valid.toLowerCase();
-    const dist = levenshtein(strippedLower, vl);
-    if (dist < bestScore) {
-      bestScore = dist;
-      bestMatch = valid;
-    }
-  }
-
-  if (bestMatch && strippedLower.length >= 7 && bestScore <= 1) {
-    return bestMatch;
-  }
+  // 4. Ne JAMAIS corrompre par Levenshtein une vraie icône Lucide 0.468 hors de notre sous-ensemble
+  // (ex: FolderPen, CalendarX, SearchX, PackageX, ShieldX, Columns2, PiggyBank, UtensilsCrossed...).
+  // Appliquer le fuzzy uniquement si le nom porte le suffixe halluciné "Icon" (ex: ShoppingBagIcon).
   if (name.endsWith("Icon") && name.length > 4) {
+    let bestMatch: string | null = null;
+    let bestScore = Infinity;
+    for (const valid of KNOWN_LUCIDE_ICONS) {
+      const vl = valid.toLowerCase();
+      const dist = levenshtein(strippedLower, vl);
+      if (dist < bestScore) {
+        bestScore = dist;
+        bestMatch = valid;
+      }
+    }
     return bestMatch && bestScore <= 4 ? bestMatch : "Sparkles";
   }
-  // Conserver les vraies icônes Lucide valides hors de notre sous-ensemble (ex: PiggyBank, UtensilsCrossed, BadgeCheck...)
   return null;
 }
 
@@ -454,26 +462,53 @@ export function repairLucideIconsInCode(code: string): { code: string; repairs: 
  * `useMemo`, `useCallback`, `useRef`, `useReducer`) s'ils ont été oubliés dans `import ... from "react"`.
  */
 export function repairMissingReactHookImports(relPath: string, code: string): { code: string; addedHooks: string[] } {
-  if (!/\.(tsx|jsx)$/i.test(relPath)) return { code, addedHooks: [] };
+  if (!/\.(tsx?|jsx?)$/i.test(relPath)) return { code, addedHooks: [] };
 
-  const HOOKS = ["useState", "useEffect", "useMemo", "useCallback", "useRef", "useReducer"];
+  // Retirer les commentaires pour éviter les faux positifs dans les commentaires
+  const strippedComments = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const HOOKS = [
+    "useState",
+    "useEffect",
+    "useMemo",
+    "useCallback",
+    "useRef",
+    "useReducer",
+    "useContext",
+    "createContext",
+    "useId",
+    "useLayoutEffect",
+  ];
   const usedHooks = HOOKS.filter((h) => {
-    const callRe = new RegExp(`(?<![.\\w])${h}\\s*(?:<[^>]+>)?\\s*\\(`);
-    return callRe.test(code);
+    // Supporte les appels directs et génériques imbriqués (ex: useState<Map<string, number>>(new Map()))
+    const callRe = new RegExp(`(?<![.\\w])${h}\\s*(?:<[\\s\\S]{1,120}?>)?\\s*\\(`);
+    return callRe.test(strippedComments);
   });
   if (usedHooks.length === 0) return { code, addedHooks: [] };
 
-  // Repérer les hooks déjà importés depuis 'react' ou déclarés localement
-  const reactImportRe = /import\s+([^;\n]+?)\s+from\s+(['"])react\2\s*;?/;
-  const match = reactImportRe.exec(code);
-
+  // Repérer TOUS les imports depuis 'react' (y compris multi-lignes) sans confondre `import type`
+  const reactImportRe = /^[ \t]*import\s+(type\s+)?([\s\S]*?)\s+from\s+(['"])react\3\s*;?/gm;
   const alreadyImported = new Set<string>();
-  if (match) {
-    const clause = match[1];
-    const braceMatch = /\{([^}]+)\}/.exec(clause);
+  let hasDefaultReactImport = false;
+  let valueImportMatch: { index: number; fullImport: string; clause: string; quote: string } | null = null;
+
+  let m: RegExpExecArray | null;
+  while ((m = reactImportRe.exec(code)) !== null) {
+    const isTypeOnly = Boolean(m[1]);
+    const clause = m[2].trim();
+    const quote = m[3];
+    if (!isTypeOnly) {
+      if (/^[A-Za-z_$][\w$]*/.test(clause) && !clause.startsWith("{") && !clause.startsWith("*")) {
+        hasDefaultReactImport = true;
+      }
+      if (!valueImportMatch) {
+        valueImportMatch = { index: m.index, fullImport: m[0], clause, quote };
+      }
+    }
+    const braceMatch = /\{([\s\S]*?)\}/.exec(clause);
     if (braceMatch) {
       for (const token of braceMatch[1].split(",")) {
         const cleaned = token.trim().replace(/^type\s+/, "");
+        if (!cleaned) continue;
         const asParts = cleaned.split(/\s+as\s+/);
         alreadyImported.add((asParts[1] || asParts[0] || "").trim());
       }
@@ -481,64 +516,70 @@ export function repairMissingReactHookImports(relPath: string, code: string): { 
   }
 
   const missing = usedHooks.filter(
-    (h) => !alreadyImported.has(h) && !new RegExp(`\\b(?:function|const|let|var)\\s+${h}\\b`).test(code)
+    (h) => !alreadyImported.has(h) && !new RegExp(`\\b(?:function|const|let|var)\\s+${h}\\b`).test(strippedComments)
   );
   if (missing.length === 0) return { code, addedHooks: [] };
 
-  if (match) {
-    const fullImport = match[0];
-    const clause = match[1].trim();
-    const quote = match[2];
+  if (valueImportMatch) {
+    const { index, fullImport, clause, quote } = valueImportMatch;
     const semi = fullImport.trimEnd().endsWith(";") ? ";" : "";
     let replacementImport = fullImport;
 
     if (clause.includes("{")) {
-      replacementImport = fullImport.replace(/\{([^}]*)\}/, (_m, inner: string) => {
-        const trimmed = inner.trim();
-        const combined = trimmed ? `${trimmed}, ${missing.join(", ")}` : missing.join(", ");
-        return `{ ${combined} }`;
+      replacementImport = fullImport.replace(/\{([\s\S]*?)\}/, (_all, inner: string) => {
+        const trimmed = inner.trim().replace(/,\s*$/, "");
+        const isMultiline = inner.includes("\n");
+        if (!trimmed) return `{ ${missing.join(", ")} }`;
+        if (isMultiline) {
+          return `{\n  ${trimmed},\n  ${missing.join(", ")},\n}`;
+        }
+        return `{ ${trimmed}, ${missing.join(", ")} }`;
       });
     } else if (/^\*\s+as\s+/.test(clause)) {
-      // Ne rien casser si `import * as React` — ajouter un import nommé complémentaire juste en dessous
       replacementImport = `${fullImport}\nimport { ${missing.join(", ")} } from ${quote}react${quote};`;
     } else {
-      // `import React from "react"` -> `import React, { useState, ... } from "react"`
       replacementImport = `import ${clause}, { ${missing.join(", ")} } from ${quote}react${quote}${semi}`;
     }
 
     return {
-      code: code.slice(0, match.index) + replacementImport + code.slice(match.index + fullImport.length),
+      code: code.slice(0, index) + replacementImport + code.slice(index + fullImport.length),
       addedHooks: missing,
     };
   }
 
+  const prefix = hasDefaultReactImport
+    ? `import { ${missing.join(", ")} } from "react";\n`
+    : `import React, { ${missing.join(", ")} } from "react";\n`;
   return {
-    code: `import React, { ${missing.join(", ")} } from "react";\n${code}`,
+    code: `${prefix}${code}`,
     addedHooks: missing,
   };
 }
 
 /**
- * Déduplique les identifiants répétés dans un même `import { A, B, A } from "..."`.
+ * Déduplique les identifiants répétés dans un même `import { A, B, A } from "..."`
+ * (y compris `import Default, { A, A }` et collisions d'alias locaux).
  */
 export function deduplicateNamedImports(code: string): string {
   return code.replace(
-    /import\s*\{([^}]+)\}\s*from\s*(['"][^'"]+['"])\s*;?/g,
-    (full, inner: string, mod: string) => {
+    /^([ \t]*import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?)\{([^}]+)\}(\s*from\s*(['"][^'"]+['"])\s*;?)/gm,
+    (full, head: string, inner: string, tail: string) => {
       const items = inner
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const seen = new Set<string>();
+      const seenLocal = new Set<string>();
       const out: string[] = [];
       for (const it of items) {
-        if (seen.has(it)) continue;
-        seen.add(it);
+        const cleaned = it.replace(/^type\s+/, "").trim();
+        const parts = cleaned.split(/\s+as\s+/);
+        const localName = (parts[1] || parts[0] || it).trim();
+        if (seenLocal.has(localName)) continue;
+        seenLocal.add(localName);
         out.push(it);
       }
       if (out.length === items.length) return full;
-      const semi = full.trimEnd().endsWith(";") ? ";" : "";
-      return `import { ${out.join(", ")} } from ${mod}${semi}`;
+      return `${head}{ ${out.join(", ")} }${tail}`;
     }
   );
 }
@@ -898,7 +939,7 @@ export function parseDkdIgnoreRules(rawContent: string | undefined | null): DkdI
 }
 
 export function isPathIgnoredByDkdIgnore(relPath: string, rules: DkdIgnoreRules): boolean {
-  const clean = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const clean = normalizeWorkspaceRelPath(relPath);
   if (!clean || rules.ignorePatterns.length === 0) return false;
   let ignored = false;
   for (const rule of rules.ignorePatterns) {
@@ -910,7 +951,7 @@ export function isPathIgnoredByDkdIgnore(relPath: string, rules: DkdIgnoreRules)
 }
 
 export function isPathLockedByDkdIgnore(relPath: string, rules: DkdIgnoreRules): boolean {
-  const clean = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const clean = normalizeWorkspaceRelPath(relPath);
   if (!clean || rules.lockedPatterns.length === 0) return false;
   return rules.lockedPatterns.some((r) => r.regex.test(clean));
 }

@@ -6,6 +6,7 @@ const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
 const DASHBOARD_CONFIG_URL =
   "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config";
 export const LLM_CALL_TIMEOUT_MS = 45_000;
+export const LLM_STREAM_TIMEOUT_MS = 80_000;
 export const LLM_TURN_BUDGET_MS = 95_000;
 
 async function fetchWithTimeoutAndRetry(
@@ -521,6 +522,8 @@ function safeParseJsonArgs(raw: any): Record<string, any> {
 
 const KNOWN_AGENT_TOOL_NAMES = new Set([
   "load_skill",
+  "load_design_system",
+  "list_public_apis",
   "search_media",
   "set_plan",
   "todo_write",
@@ -655,7 +658,9 @@ function parseWorkersAiEnvelope(aiRes: any): {
   };
 
   const finishReason: string | null =
-    aiRes?.choices?.[0]?.finish_reason || aiRes?.stop_reason || null;
+    aiRes?.status === "incomplete"
+      ? "length"
+      : aiRes?.choices?.[0]?.finish_reason || aiRes?.stop_reason || null;
 
   // Format A : OpenAI Responses API (`output: [...]`, ex: @cf/openai/gpt-oss-120b)
   if (Array.isArray(aiRes?.output)) {
@@ -767,7 +772,7 @@ async function callAnthropicMessages(params: {
       },
       body: JSON.stringify(anthBody),
     },
-    LLM_CALL_TIMEOUT_MS,
+    wantStream ? LLM_STREAM_TIMEOUT_MS : LLM_CALL_TIMEOUT_MS,
     1,
     deadlineMs
   );
@@ -790,6 +795,7 @@ async function callAnthropicMessages(params: {
       { type: string; id: string; name: string; inputJson: string }
     >();
     let stopReason: string | null = null;
+    let streamError: string | null = null;
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens = 0;
@@ -807,6 +813,10 @@ async function callAnthropicMessages(params: {
         return;
       }
 
+      if (ev.type === "error") {
+        streamError = String(ev.error?.message || ev.message || "Erreur SSE Anthropic");
+        return;
+      }
       if (ev.type === "message_start" && ev.message?.usage) {
         inputTokens = Number(ev.message.usage.input_tokens || 0);
         cacheReadTokens = Number(ev.message.usage.cache_read_input_tokens || 0);
@@ -868,6 +878,10 @@ async function callAnthropicMessages(params: {
           ...(hitMaxTokens || parsed.truncated ? { truncated: true, parseError: parsed.parseError } : {}),
         });
       }
+    }
+
+    if (streamError && toolCalls.length === 0 && !stopReason) {
+      throw new Error(`Anthropic SSE error: ${streamError}`);
     }
 
     const effectivePromptTokens = computeEffectivePromptTokens({
@@ -1109,6 +1123,7 @@ export async function runLlmAgentTurn(params: {
           finalText = fb.cleanText;
           toolCalls = fb.toolCalls;
         }
+
         if (finalText || toolCalls.length > 0) {
           return {
             text: finalText,
@@ -1175,7 +1190,7 @@ export async function runLlmAgentTurn(params: {
           headers,
           body: JSON.stringify(restPayload),
         },
-        perCallTimeout,
+        wantOpenAiStream ? Math.max(perCallTimeout, LLM_STREAM_TIMEOUT_MS) : perCallTimeout,
         1,
         turnDeadline
       );
@@ -1214,6 +1229,7 @@ export async function runLlmAgentTurn(params: {
         const tcMap = new Map<number, { id: string; name: string; arguments: string }>();
         const announcedTools = new Set<number>();
         let finishReason: string | null = null;
+        let streamError: string | null = null;
         let rawPromptTokens = 0;
         let completionTokens = 0;
         let cachedTokens = 0;
@@ -1227,6 +1243,10 @@ export async function runLlmAgentTurn(params: {
           try {
             chunk = JSON.parse(dataStr);
           } catch {
+            return;
+          }
+          if (chunk.error) {
+            streamError = String(chunk.error?.message || chunk.error || "Erreur SSE fournisseur");
             return;
           }
           if (chunk.usage) {
@@ -1314,6 +1334,11 @@ export async function runLlmAgentTurn(params: {
           const fb = extractFallbackToolCalls(rawText);
           finalText = fb.cleanText;
           toolCalls = fb.toolCalls;
+        }
+
+        if (streamError && toolCalls.length === 0 && !finishReason) {
+          lastErr = `${model.provider}/${model.modelId} SSE error: ${String(streamError).slice(0, 180)}`;
+          continue;
         }
 
         if (finalText || toolCalls.length > 0) {

@@ -467,16 +467,24 @@ function stripCodeBlocksForChat(raw: string): string {
 
 function detectLazyTruncation(content: string): string | null {
   const suspicious = [
-    /\/\/\s*\.\.\.\s*(rest|remaining|existing|more|unchanged)/i,
-    /\/\*\s*\.\.\.\s*(rest|remaining|existing|unchanged)/i,
-    /\{\s*\/\*\s*\.\.\.\s*\*\/\s*\}/,
+    /\/\/\s*\.\.\.\s*(rest|remaining|existing|more|unchanged|reste|autres|suite|existant|inchang[eé]|etc)/i,
+    /\/\*\s*\.\.\.\s*(rest|remaining|existing|unchanged|reste|autres|suite|etc)/i,
+    /\{\s*\/\*\s*\.\.\.\s*(?:rest|remaining|reste|autres|suite|etc)?\s*\*\/\s*\}/i,
   ];
   for (const re of suspicious) {
     if (re.test(content)) {
-      return "Le contenu contient une ellipse/troncature ('... rest of code'). Écris TOUJOURS le fichier 100 % complet sans abréger.";
+      return "Le contenu contient une ellipse/troncature ('... rest/reste du code'). Écris TOUJOURS le fichier 100 % complet sans abréger.";
     }
   }
   return null;
+}
+
+function sliceDiagnosticPreservingStderr(raw: string, maxChars = 3600): string {
+  const txt = String(raw || "").trim();
+  if (txt.length <= maxChars) return txt;
+  const headLen = Math.floor(maxChars * 0.35);
+  const tailLen = Math.max(400, maxChars - headLen - 24);
+  return `${txt.slice(0, headLen)}\n... [tronqué] ...\n${txt.slice(-tailLen)}`;
 }
 
 function summarizeToolAction(toolName: string, args: Record<string, any>): string {
@@ -800,7 +808,14 @@ export async function runAutonomousAgentSse(params: {
       let filesWrittenCount = 0;
       let buildVerified = false;
       let viteBuildVerified = false;
+      let tsVerified = false;
       let qaVerified = false;
+      const invalidateVerificationState = () => {
+        buildVerified = false;
+        viteBuildVerified = false;
+        tsVerified = false;
+        qaVerified = false;
+      };
       let previewStarted = false;
       let previewExposedToUser = false;
       let previewUrl = "";
@@ -869,7 +884,14 @@ export async function runAutonomousAgentSse(params: {
 
         let existingEntries = await stub.listFiles(projectId);
         let justBootstrapped = false;
-        if (existingEntries.length === 0 && !isPurePythonRequest) {
+        const hasPackageJsonAlready = existingEntries.some((e) => e.path === "package.json");
+        const isBlankWebStarterNeedingBootstrap =
+          !isPurePythonRequest &&
+          (existingEntries.length === 0 ||
+            (!hasPackageJsonAlready &&
+              existingEntries.length <= 4 &&
+              (template === "web-react" || template === "dashboard" || template === "auto")));
+        if (isBlankWebStarterNeedingBootstrap) {
           emit("status", {
             phase: "installing",
             message: isFullStackRequest
@@ -917,42 +939,19 @@ export async function runAutonomousAgentSse(params: {
           existingEntries = await stub.listFiles(projectId);
         }
 
-        // Garantir que tout projet Web existant bénéficie aussi des composants UI blindés (anti-crash React),
-        // de l'AppErrorBoundary diagnostic, du barrel @/components/ui et d'un tsconfig non-bloquant
+        // Garantir que les projets Web existants disposent des helpers manquants SANS jamais écraser
+        // un `src/main.tsx` personnalisé (BrowserRouter, AuthProvider…) ni le `tsconfig.json` de l'utilisateur
         if (!isPurePythonRequest && !justBootstrapped && existingEntries.length > 0) {
           const tplFiles = getGoldenReactTemplateFiles(projectName);
-          const cnFile = await stub.readFile("src/lib/cn.ts", projectId);
-          const toastFile = await stub.readFile("src/components/ui/Toast.tsx", projectId);
-          const needsUiHardening =
-            !cnFile.exists ||
-            !cnFile.content.includes("renderSafeNode") ||
-            !toastFile.exists ||
-            !toastFile.content.includes("DKD_UI_V2");
           const hasUiFolder = existingEntries.some((e) => e.path.startsWith("src/components/ui/"));
-          if (hasUiFolder && needsUiHardening) {
-            for (const [fPath, fContent] of Object.entries(tplFiles)) {
-              if (
-                fPath === "src/lib/cn.ts" ||
-                fPath === "src/main.tsx" ||
-                fPath.startsWith("src/components/ui/")
-              ) {
-                await stub.writeFile(fPath, fContent, projectId).catch(() => {});
-                recordWrittenFile(fPath, fContent);
-              }
-            }
-          } else if (hasUiFolder && !existingEntries.some((e) => e.path === "src/components/ui/index.ts")) {
-            if (tplFiles["src/components/ui/index.ts"]) {
-              await stub.writeFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"], projectId).catch(() => {});
-              recordWrittenFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"]);
-            }
+          const hasCn = existingEntries.some((e) => e.path === "src/lib/cn.ts");
+          if (hasUiFolder && !hasCn && tplFiles["src/lib/cn.ts"]) {
+            await stub.writeFile("src/lib/cn.ts", tplFiles["src/lib/cn.ts"], projectId).catch(() => {});
+            recordWrittenFile("src/lib/cn.ts", tplFiles["src/lib/cn.ts"]);
           }
-          const tsCfg = await stub.readFile("tsconfig.json", projectId);
-          if (tsCfg.exists && tsCfg.content.includes('"strict": true')) {
-            const relaxedTs = tsCfg.content.replace(
-              '"strict": true',
-              '"strict": false,\n    "noImplicitAny": false,\n    "strictNullChecks": false'
-            );
-            await stub.writeFile("tsconfig.json", relaxedTs, projectId).catch(() => {});
+          if (hasUiFolder && !existingEntries.some((e) => e.path === "src/components/ui/index.ts") && tplFiles["src/components/ui/index.ts"]) {
+            await stub.writeFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"], projectId).catch(() => {});
+            recordWrittenFile("src/components/ui/index.ts", tplFiles["src/components/ui/index.ts"]);
           }
           existingEntries = await stub.listFiles(projectId);
         }
@@ -963,7 +962,8 @@ export async function runAutonomousAgentSse(params: {
           requestedModelId: modelId,
           mode,
           hasImage: Boolean(imageDataUrl),
-          taskRole: mode === "fix" || mode === "lite" ? "fast_fix" : "coding",
+          // En mode "fix" (bouton Corriger), garder les modèles Frontier / GPT-OSS 120B (ne pas dégrader sur GLM Flash 8K)
+          taskRole: mode === "lite" ? "fast_fix" : "coding",
         });
 
         if (candidates.length === 0) {
@@ -1174,7 +1174,7 @@ export async function runAutonomousAgentSse(params: {
           );
           pendingAutoInstallPackages.clear();
           if (toInstall.length === 0) return;
-          const installCmd = `npm install --no-audit --no-fund ${toInstall.join(" ")}`;
+          const installCmd = `npm install --ignore-scripts --no-audit --no-fund ${toInstall.join(" ")}`;
           emit("status", {
             phase: "installing",
             message: `Installation automatique de ${toInstall.join(", ")}…`,
@@ -1317,6 +1317,32 @@ export async function runAutonomousAgentSse(params: {
 
         let lastCodeReviewIssues: CodeReviewIssue[] = [];
 
+        const runStaticAuditOnDisk = async (): Promise<CodeReviewIssue[]> => {
+          try {
+            const [snapForReview, diskEntries] = await Promise.all([
+              stub.exportSnapshot(projectId),
+              stub.listFiles(projectId).catch(() => []),
+            ]);
+            const allDiskPaths = diskEntries.map((e) => e.path);
+            lastCodeReviewIssues = runStaticCodeReviewAudit(snapForReview.files, isDarkTheme, allDiskPaths);
+            const errCount = lastCodeReviewIssues.filter((i) => i.severity === "error").length;
+            emit("terminal", {
+              stream: "stdout",
+              text:
+                errCount > 0
+                  ? `[Code Reviewer] ${errCount} erreur(s) bloquante(s) : ${lastCodeReviewIssues
+                      .filter((i) => i.severity === "error")
+                      .map((i) => `${i.file} (${i.message.slice(0, 80)})`)
+                      .join(" | ")}`
+                  : `[Code Reviewer] Audit statique OK (${lastCodeReviewIssues.length} remarque(s) mineure(s))`,
+            });
+            return lastCodeReviewIssues;
+          } catch {
+            lastCodeReviewIssues = [];
+            return [];
+          }
+        };
+
         const runBrowserQaCheck = async (): Promise<BrowserQaReport> => {
           if (!previewStarted || !previewUrl) {
             const started = await ensureLivePreviewUrl(false);
@@ -1345,24 +1371,8 @@ export async function runAutonomousAgentSse(params: {
             }
           }
 
-          // PASSE 3A : Audit silencieux Code Reviewer (skills/code-reviewer/SKILL.md)
-          try {
-            const snapForReview = await stub.exportSnapshot(projectId);
-            lastCodeReviewIssues = runStaticCodeReviewAudit(snapForReview.files, isDarkTheme);
-            const errCount = lastCodeReviewIssues.filter((i) => i.severity === "error").length;
-            emit("terminal", {
-              stream: "stdout",
-              text:
-                errCount > 0
-                  ? `[Code Reviewer] ${errCount} ajustement(s) détecté(s) : ${lastCodeReviewIssues
-                      .filter((i) => i.severity === "error")
-                      .map((i) => `${i.file} (${i.message.slice(0, 80)})`)
-                      .join(" | ")}`
-                  : `[Code Reviewer] Audit statique OK (${lastCodeReviewIssues.length} remarque(s) mineure(s))`,
-            });
-          } catch {
-            lastCodeReviewIssues = [];
-          }
+          // PASSE 3A : Audit silencieux Code Reviewer (inclut la liste réelle des binaires public/images/*)
+          await runStaticAuditOnDisk();
 
           // PASSE 3B : Vrai Navigateur Chromium (test silencieux avant toute exposition à l'utilisateur)
           emit("status", {
@@ -1387,44 +1397,51 @@ export async function runAutonomousAgentSse(params: {
           );
           report.hasJsCrash = hasJsCrash;
 
-          // Si aucun crash JS et qu'on a déjà fait une passe de polish visuel, accepter pour ne pas bloquer l'utilisateur
-          const hasVisualOrReviewIssues = blockingCodeErrors.length > 0 || !report.ok;
+          // Vérité QA honnête : ne jamais falsifier report.ok ni les compteurs d'erreurs !
+          const hasBlockingQualityIssue =
+            blockingCodeErrors.length > 0 || report.brokenImages.length > 0 || !report.ok;
+          const genuineOk = !hasJsCrash && !hasBlockingQualityIssue;
           const shouldRequireRepair =
-            hasJsCrash || (hasVisualOrReviewIssues && visualPolishCount < MAX_VISUAL_POLISH_REPAIRS);
+            hasJsCrash || (hasBlockingQualityIssue && visualPolishCount < MAX_VISUAL_POLISH_REPAIRS);
 
-          report.ok = !shouldRequireRepair;
+          report.ok = genuineOk;
           lastQaReport = report;
-          qaVerified = report.ok;
+          // Autorise la sortie de boucle après 1 passe de polish uniquement s'il n'y a aucun crash JS ni image cassée
+          qaVerified = genuineOk || (!hasJsCrash && report.brokenImages.length === 0 && !shouldRequireRepair);
 
-          if (report.ok) {
-            // APPLICATION 100 % PROPRE ET VÉRIFIÉE -> OUVRIR LE PREVIEW GATE !
+          if (!hasJsCrash) {
+            // Aucun crash JS -> ouvrir le Preview Gate tout en reportant les vrais compteurs QA
             if (!previewExposedToUser && previewUrl) {
               previewExposedToUser = true;
               emit("preview_ready", { url: previewUrl, port: previewPort, command: "vite" });
             }
             emit("qa_report", {
-              ok: true,
-              consoleErrorsCount: 0,
+              ok: genuineOk,
+              consoleErrorsCount: report.consoleErrors.length + report.pageErrors.length,
               brokenImagesCount: report.brokenImages.length,
-              isBlankPage: false,
+              isBlankPage: report.isBlankPage,
               mobileOverflow: report.mobileOverflow,
-              monochromeWarning: false,
+              monochromeWarning: report.monochromeWarning,
               hasVisualMedia: report.hasVisualMedia,
-              codeReviewErrorsCount: 0,
+              codeReviewErrorsCount: blockingCodeErrors.length,
               buttonsTested: report.buttonsTested,
               buttonsReacted: report.buttonsReacted,
               visualScore: report.visualScore,
               visualCritique: report.visualCritique,
-              visualFixes: [],
+              visualFixes: report.visualFixes,
               screenshotDataUrl: report.screenshotDataUrl,
             });
           }
 
           // Journal purement informatif dans le Terminal (jamais en stderr pour éviter toute alerte rouge avant fin)
-          const qaLogLine = report.ok
+          const qaLogLine = genuineOk
             ? `[QA Navigateur] VALIDÉ · 0 erreur JS · Boutons testés: ${report.buttonsReacted}/${report.buttonsTested}` +
               (report.visualScore != null ? ` · Note visuelle: ${report.visualScore}/10` : "")
-            : `[QA Navigateur] Auto-ajustement en cours (${hasJsCrash ? "correction exécution" : "finition qualité"})…`;
+            : `[QA Navigateur] ${
+                hasJsCrash
+                  ? `Crash JS (${report.consoleErrors.length + report.pageErrors.length} err)`
+                  : `Ajustement qualité (${blockingCodeErrors.length} audit · ${report.brokenImages.length} img cassées)`
+              }`;
           emit("terminal", { stream: "stdout", text: qaLogLine });
 
           return report;
@@ -1641,6 +1658,12 @@ export async function runAutonomousAgentSse(params: {
                 recordWrittenFile("package.json", pkgJson);
                 emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
               });
+              if (checkOut.viteBuildOk) {
+                viteBuildVerified = true;
+              }
+              if (checkOut.tsOk) {
+                tsVerified = true;
+              }
               if (checkOut.ok) {
                 buildVerified = true;
                 lastBuildErrorOutput = "";
@@ -1654,30 +1677,65 @@ export async function runAutonomousAgentSse(params: {
                 messages.push({ role: "assistant", content: cleanNarration || "Je vérifie la compilation." });
                 messages.push({
                   role: "user",
-                  content: `La compilation a échoué (exitCode=${checkOut.exitCode}). Corrige les fichiers concernés avec edit_file ou write_file puis vérifie avec run_command("npm run build") :\n\n${checkOut.output.slice(0, 4200)}`,
+                  content: `La compilation a échoué (exitCode=${checkOut.exitCode}). Corrige les fichiers concernés avec edit_file ou write_file puis vérifie avec run_command("npm run build") :\n\n${sliceDiagnosticPreservingStderr(checkOut.output, 4200)}`,
                 });
                 continue;
               }
             }
 
-            if (filesWrittenCount > 0 && !isPurePythonRequest && !qaVerified && qaRepairCount < MAX_QA_REPAIRS && env.BROWSER) {
-              const report = await runBrowserQaCheck();
-              if (!report.ok) {
-                qaRepairCount++;
-                if (!report.hasJsCrash) visualPolishCount++;
-                emit("status", {
-                  phase: "fixing",
-                  message: report.hasJsCrash
-                    ? `Vérification navigateur — correction automatique silencieuse (${qaRepairCount}/${MAX_QA_REPAIRS})…`
-                    : "Finition visuelle & qualité en cours…",
-                });
-                messages.push({ role: "assistant", content: cleanNarration || "Je lance le test navigateur." });
-                messages.push({
-                  role: "user",
-                  content: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
-                });
-                continue;
+            if (filesWrittenCount > 0 && !isPurePythonRequest && !qaVerified && qaRepairCount < MAX_QA_REPAIRS) {
+              if (env.BROWSER) {
+                const report = await runBrowserQaCheck();
+                if (!qaVerified) {
+                  qaRepairCount++;
+                  if (!report.hasJsCrash) visualPolishCount++;
+                  emit("status", {
+                    phase: "fixing",
+                    message: report.hasJsCrash
+                      ? `Vérification navigateur — correction automatique silencieuse (${qaRepairCount}/${MAX_QA_REPAIRS})…`
+                      : "Finition visuelle & qualité en cours…",
+                  });
+                  messages.push({ role: "assistant", content: cleanNarration || "Je lance le test navigateur." });
+                  messages.push({
+                    role: "user",
+                    content: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
+                  });
+                  continue;
+                }
+              } else {
+                const staticIssues = await runStaticAuditOnDisk();
+                const staticErrors = staticIssues.filter((i) => i.severity === "error");
+                if (staticErrors.length > 0 && visualPolishCount < MAX_VISUAL_POLISH_REPAIRS) {
+                  qaRepairCount++;
+                  visualPolishCount++;
+                  messages.push({ role: "assistant", content: cleanNarration || "Je vérifie la qualité du code." });
+                  messages.push({
+                    role: "user",
+                    content: `L'audit statique a détecté ${staticErrors.length} erreur(s) bloquante(s) :\n${staticErrors
+                      .map((e) => `- ${e.file} : ${e.message}`)
+                      .join("\n")}\nCorrige immédiatement ces points puis relance le build.`,
+                  });
+                  continue;
+                }
+                qaVerified = staticErrors.length === 0;
               }
+            }
+
+            // Stop Hooks (même quand le LLM s'arrête sans appeler finish())
+            const stopHooksNoTool = runStopHooks({
+              todos: currentTodos,
+              buildVerified,
+              filesWrittenCount,
+              config: hooksConfig,
+            });
+            for (const ev of stopHooksNoTool.events) emit("hook_event", ev);
+            if (stopHooksNoTool.shouldBlock && step < maxSteps - 1) {
+              messages.push({ role: "assistant", content: cleanNarration || "Je termine l'étape." });
+              messages.push({
+                role: "user",
+                content: `Hook Stop bloquant : ${stopHooksNoTool.feedback}. Termine ces points avant de conclure.`,
+              });
+              continue;
             }
 
             finalSummary = cleanNarration || finalSummary || "Application développée et vérifiée.";
@@ -2240,15 +2298,16 @@ export async function runAutonomousAgentSse(params: {
                 const path = String(tc.arguments.path || "").trim();
                 const rawContent = String(tc.arguments.content ?? "");
                 const truncWarn = detectLazyTruncation(rawContent);
-                if (tc.truncated && (!path || !rawContent)) {
+                // Rejeter TOUT appel tronqué par max_tokens (même si path et un début de content ont été parsés !)
+                if (tc.truncated) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({
                     ok: false,
                     path,
                     error:
-                      "Appel write_file tronqué par la limite de tokens de sortie (max_tokens). Découpe ce code en composants modulaires plus courts (ex: src/components/...) ou utilise edit_file() sur des blocs ciblés.",
+                      "Appel write_file tronqué par la limite de tokens de sortie (max_tokens) — écriture refusée pour ne pas corrompre le fichier. Découpe ce code en composants modulaires plus courts (ex: src/components/...) ou utilise edit_file() sur des blocs ciblés.",
                   });
-                  toolEndSummary = `Découpage requis (limite tokens) : ${path || "fichier"}`;
+                  toolEndSummary = `Découpage requis (tronqué) : ${path || "fichier"}`;
                 } else if (!path) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({
@@ -2272,8 +2331,7 @@ export async function runAutonomousAgentSse(params: {
                   const wr = await stub.writeFile(path, content, projectId);
                   const diff = computeCompactUnifiedDiff(wr.path, beforeContent, content, fileAction);
                   filesWrittenCount++;
-                  buildVerified = false;
-                  qaVerified = false;
+                  invalidateVerificationState();
                   recordWrittenFile(wr.path, content);
                   emit("file_write", { path: wr.path, content, action: fileAction, size: wr.size, diff });
                   if (wr.path === "src/App.tsx" || wr.path.startsWith("src/data/")) {
@@ -2311,15 +2369,15 @@ export async function runAutonomousAgentSse(params: {
                   isPartialSnippet: true,
                 }).content;
                 const replaceAll = Boolean(tc.arguments.replace_all);
-                if (tc.truncated && (!path || !target)) {
+                if (tc.truncated) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({
                     ok: false,
                     path,
                     error:
-                      "Appel edit_file tronqué par max_tokens. Fais un remplacement plus court sur un bloc précis.",
+                      "Appel edit_file tronqué par max_tokens — refusé pour éviter une édition partielle corrompue. Fais un remplacement plus court sur un bloc précis.",
                   });
-                  toolEndSummary = `Ajustement requis (limite tokens) : ${path || "fichier"}`;
+                  toolEndSummary = `Ajustement requis (tronqué) : ${path || "fichier"}`;
                 } else {
                   emit("status", { phase: "coding", message: `Modification de ${path}…` });
                   const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -2330,7 +2388,8 @@ export async function runAutonomousAgentSse(params: {
                   let editError = "";
 
                   if (replaceAll) {
-                    const loaded = beforeContent !== undefined ? { exists: true, content: beforeContent } : await stub.readFile(path, projectId);
+                    // Toujours lire le disque réel (évite d'écraser une modification issue de run_command / npm install)
+                    const loaded = await stub.readFile(path, projectId);
                     if (!loaded.exists) {
                       editError = `Fichier introuvable : ${path}`;
                     } else {
@@ -2364,8 +2423,7 @@ export async function runAutonomousAgentSse(params: {
 
                     toolOk = true;
                     filesWrittenCount++;
-                    buildVerified = false;
-                    qaVerified = false;
+                    invalidateVerificationState();
                     const diff = computeCompactUnifiedDiff(finalPath, beforeContent, finalContent, "edit");
                     recordWrittenFile(finalPath, finalContent);
                     emit("file_write", { path: finalPath, content: finalContent, action: "edit", diff });
@@ -2403,17 +2461,22 @@ export async function runAutonomousAgentSse(params: {
                   }).content,
                   replace_all: Boolean(e?.replace_all),
                 }));
-                if (!path || normalizedEdits.length === 0) {
+                if (tc.truncated) {
+                  toolOk = false;
+                  toolResultStr = JSON.stringify({
+                    ok: false,
+                    path,
+                    error: "Appel multi_edit tronqué par max_tokens — refusé pour éviter une édition partielle. Fais moins de blocs par appel.",
+                  });
+                  toolEndSummary = `Multi-édition tronquée : ${path || "fichier"}`;
+                } else if (!path || normalizedEdits.length === 0) {
                   toolOk = false;
                   toolResultStr = JSON.stringify({ ok: false, error: "Paramètres 'path' et 'edits' requis pour multi_edit." });
                   toolEndSummary = "Paramètres multi_edit incomplets";
                 } else {
                   emit("status", { phase: "coding", message: `Multi-édition atomique de ${path} (${normalizedEdits.length} blocs)…` });
-                  const cleanKey = path.replace(/\\/g, "/").replace(/^\/+/, "");
-                  const loaded =
-                    authoritativeFiles[cleanKey] !== undefined
-                      ? { exists: true, content: authoritativeFiles[cleanKey] }
-                      : await stub.readFile(path, projectId);
+                  // Toujours lire le disque réel pour ne pas écraser une modification issue d'une commande shell
+                  const loaded = await stub.readFile(path, projectId);
                   if (!loaded.exists) {
                     toolOk = false;
                     toolResultStr = JSON.stringify({ ok: false, path, error: `Fichier introuvable : ${path}` });
@@ -2426,8 +2489,7 @@ export async function runAutonomousAgentSse(params: {
                       queuePendingAutoInstall(fullAutofix.missingPackages);
                       const wr = await stub.writeFile(path, finalMultiContent, projectId);
                       filesWrittenCount++;
-                      buildVerified = false;
-                      qaVerified = false;
+                      invalidateVerificationState();
                       const diff = computeCompactUnifiedDiff(wr.path, loaded.content, finalMultiContent, "edit");
                       recordWrittenFile(wr.path, finalMultiContent);
                       emit("file_write", { path: wr.path, content: finalMultiContent, action: "edit", diff });
@@ -2469,6 +2531,8 @@ export async function runAutonomousAgentSse(params: {
                 const beforeContent = authoritativeFiles[cleanKey];
                 const diff = computeCompactUnifiedDiff(path, beforeContent, "", "delete");
                 await stub.deleteFile(path, projectId);
+                filesWrittenCount++;
+                invalidateVerificationState();
                 recordDeletedFile(path);
                 emit("file_write", { path, content: "", action: "delete", diff });
                 toolResultStr = JSON.stringify({ ok: true, path });
@@ -2592,8 +2656,13 @@ export async function runAutonomousAgentSse(params: {
                 toolEndSummary = "Logs serveur récupérés";
               } else if (tc.name === "run_command") {
                 const command = String(tc.arguments.command || "").trim();
+                const hasShellChain = /[|;&]/.test(command);
                 const isInstall = /\b(npm\s+i|npm\s+install|pip\s+install|yarn|pnpm|bun\s+install)\b/i.test(command);
-                const isBuild = /\b(npm\s+run\s+build|vite\s+build|tsc\b)\b/i.test(command);
+                const isViteBuildCmd =
+                  !hasShellChain && /^(?:npm\s+run\s+build|npx\s+vite\s+build|vite\s+build)\b/i.test(command);
+                const isTscCmd =
+                  !hasShellChain && /^(?:npx\s+tsc|tsc|npm\s+run\s+typecheck)\b/i.test(command);
+                const isBuild = isViteBuildCmd || isTscCmd;
                 if (isBuild) {
                   await flushAutoInstallPendingPackages();
                 }
@@ -2611,10 +2680,22 @@ export async function runAutonomousAgentSse(params: {
                 // Ne pas pousser d'alerte rouge stderr pendant la construction/auto-réparation
                 if (res.stderr.trim()) emit("terminal", { stream: isBuild || isInstall ? "stdout" : "stderr", text: res.stderr });
                 toolOk = isBuild ? true : res.ok;
-                if (isBuild && res.ok) {
+                // Séparer strictement vite build et tsc --noEmit (ne jamais marquer buildVerified sur l'un seul !)
+                if (isViteBuildCmd && res.ok) {
                   viteBuildVerified = true;
-                  buildVerified = true;
+                  if (tsVerified) buildVerified = true;
                   advancePlanProgress(currentPlan, "building", emit, currentPlanTitle);
+                } else if (isTscCmd && res.ok) {
+                  tsVerified = true;
+                  if (viteBuildVerified) buildVerified = true;
+                } else if (isViteBuildCmd && !res.ok) {
+                  viteBuildVerified = false;
+                  buildVerified = false;
+                  lastBuildErrorOutput = `${res.stderr}\n${res.stdout}`.trim();
+                } else if (isTscCmd && !res.ok) {
+                  tsVerified = false;
+                  buildVerified = false;
+                  lastBuildErrorOutput = `${res.stderr}\n${res.stdout}`.trim();
                 }
                 toolResultStr = JSON.stringify({
                   ok: res.ok,
@@ -2828,10 +2909,9 @@ export async function runAutonomousAgentSse(params: {
                       recordWrittenFile("package.json", pkgJson);
                       emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
                     });
-                    if (checkOut.viteBuildOk) {
-                      viteBuildVerified = true;
-                    }
-                    if (checkOut.ok || (checkOut.viteBuildOk && buildRepairCount >= 1)) {
+                    viteBuildVerified = Boolean(checkOut.viteBuildOk);
+                    tsVerified = Boolean(checkOut.tsOk);
+                    if (checkOut.ok) {
                       buildVerified = true;
                       lastBuildErrorOutput = "";
                     } else {
@@ -2842,8 +2922,8 @@ export async function runAutonomousAgentSse(params: {
                       toolResultStr = JSON.stringify({
                         ok: false,
                         error: `Impossible de terminer : ${
-                          checkOut.viteBuildOk ? "TypeScript" : "Compilation Vite"
-                        } a signalé des erreurs (exitCode=${checkOut.exitCode}). Corrige ces lignes puis relance npm run build :\n${checkOut.output.slice(0, 3800)}`,
+                          checkOut.viteBuildOk ? "TypeScript / Backend" : "Compilation Vite"
+                        } a signalé des erreurs (exitCode=${checkOut.exitCode}). Corrige ces lignes puis relance npm run build :\n${sliceDiagnosticPreservingStderr(checkOut.output, 3800)}`,
                       });
                       toolEndSummary = "Finalisation compilation…";
                     }
@@ -2854,20 +2934,39 @@ export async function runAutonomousAgentSse(params: {
                     filesWrittenCount > 0 &&
                     !isPurePythonRequest &&
                     !qaVerified &&
-                    qaRepairCount < MAX_QA_REPAIRS &&
-                    env.BROWSER
+                    qaRepairCount < MAX_QA_REPAIRS
                   ) {
-                    const report = await runBrowserQaCheck();
-                    if (!report.ok) {
-                      qaRepairCount++;
-                      if (!report.hasJsCrash) visualPolishCount++;
-                      finishBlocked = true;
-                      toolOk = true;
-                      toolResultStr = JSON.stringify({
-                        ok: false,
-                        error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
-                      });
-                      toolEndSummary = "Auto-correction navigateur en cours…";
+                    if (env.BROWSER) {
+                      const report = await runBrowserQaCheck();
+                      if (!qaVerified) {
+                        qaRepairCount++;
+                        if (!report.hasJsCrash) visualPolishCount++;
+                        finishBlocked = true;
+                        toolOk = true;
+                        toolResultStr = JSON.stringify({
+                          ok: false,
+                          error: formatQaFeedbackForAgent(report, lastCodeReviewIssues),
+                        });
+                        toolEndSummary = "Auto-correction navigateur en cours…";
+                      }
+                    } else {
+                      const staticIssues = await runStaticAuditOnDisk();
+                      const staticErrors = staticIssues.filter((i) => i.severity === "error");
+                      if (staticErrors.length > 0 && visualPolishCount < MAX_VISUAL_POLISH_REPAIRS) {
+                        qaRepairCount++;
+                        visualPolishCount++;
+                        finishBlocked = true;
+                        toolOk = true;
+                        toolResultStr = JSON.stringify({
+                          ok: false,
+                          error: `Audit statique bloquant (${staticErrors.length} erreur(s)) :\n${staticErrors
+                            .map((e) => `- ${e.file} : ${e.message}`)
+                            .join("\n")}`,
+                        });
+                        toolEndSummary = "Correction audit statique…";
+                      } else {
+                        qaVerified = staticErrors.length === 0;
+                      }
                     }
                   }
 
@@ -3051,8 +3150,18 @@ export async function runAutonomousAgentSse(params: {
                 emergencyTurn.providerUsed
               );
               for (const tc of emergencyTurn.toolCalls) {
-                if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
-                  const p = String(tc.arguments.path);
+                if (tc.truncated) continue;
+                const preHookEmergency = runPreToolUseHooks({
+                  toolName: tc.name,
+                  args: tc.arguments || {},
+                  config: hooksConfig,
+                });
+                if (!preHookEmergency.allowed) continue;
+                const emPath = String(tc.arguments?.path || "").trim();
+                if (emPath && isPathLockedByDkdIgnore(emPath, dkdIgnoreRules)) continue;
+
+                if (tc.name === "write_file" && emPath && tc.arguments?.content) {
+                  const p = emPath;
                   const rawC = String(tc.arguments.content);
                   if (!detectLazyTruncation(rawC)) {
                     const fixRes = runCompositeCodeAutofix(p, rawC, installedPkgSet);
@@ -3060,13 +3169,12 @@ export async function runAutonomousAgentSse(params: {
                     queuePendingAutoInstall(fixRes.missingPackages);
                     const wr = await stub.writeFile(p, c, projectId);
                     filesWrittenCount++;
-                    buildVerified = false;
-                    qaVerified = false;
+                    invalidateVerificationState();
                     recordWrittenFile(wr.path, c);
                     emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
                   }
-                } else if (tc.name === "edit_file" && tc.arguments?.path) {
-                  const p = String(tc.arguments.path);
+                } else if (tc.name === "edit_file" && emPath) {
+                  const p = emPath;
                   const ed = await stub.editFile(
                     p,
                     String(tc.arguments.target ?? ""),
@@ -3084,8 +3192,7 @@ export async function runAutonomousAgentSse(params: {
                     }
                     queuePendingAutoInstall(fullFix.missingPackages);
                     filesWrittenCount++;
-                    buildVerified = false;
-                    qaVerified = false;
+                    invalidateVerificationState();
                     recordWrittenFile(ed.path, patchedContent);
                     emit("file_write", { path: ed.path, content: patchedContent, action: "edit" });
                   }
@@ -3095,16 +3202,15 @@ export async function runAutonomousAgentSse(params: {
           }
         }
 
-        // Vérifier le build de façon systématique avant livraison (même si la boucle s'est arrêtée via plafond budget)
-        if (!cancelledByUser && !isPurePythonRequest && filesWrittenCount > 0 && !buildVerified) {
+        // Vérifier le build / syntaxe de façon systématique avant livraison (Web, SQLite ET Python !)
+        if (!cancelledByUser && filesWrittenCount > 0 && !buildVerified) {
           await flushAutoInstallPendingPackages();
           const checkOut = await verifyWorkspaceTypecheckAndBuild(stub, projectId, emit, (pkgJson) => {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
           });
-          if (checkOut.viteBuildOk) {
-            viteBuildVerified = true;
-          }
+          viteBuildVerified = Boolean(checkOut.viteBuildOk);
+          tsVerified = Boolean(checkOut.tsOk);
           buildVerified = checkOut.ok;
           lastBuildErrorOutput = checkOut.ok ? "" : checkOut.output;
         }
@@ -3121,18 +3227,21 @@ export async function runAutonomousAgentSse(params: {
           await ensureLivePreviewUrl(!env.BROWSER);
         }
 
-        // Si le QA navigateur n'a jamais tourné alors que src/App.tsx et le build sont prêts, le lancer maintenant
+        // Si le QA navigateur (ou l'audit statique hors-browser) n'a jamais tourné, le lancer maintenant
         if (
           !cancelledByUser &&
           !isPurePythonRequest &&
           (buildVerified || viteBuildVerified) &&
-          !qaVerified &&
-          previewStarted &&
-          env.BROWSER
+          !qaVerified
         ) {
           const readyForQa = await checkWorkspaceAppTsxReady();
           if (readyForQa.ready) {
-            await runBrowserQaCheck();
+            if (previewStarted && env.BROWSER) {
+              await runBrowserQaCheck();
+            } else if (!env.BROWSER) {
+              const staticIssues = await runStaticAuditOnDisk();
+              qaVerified = staticIssues.filter((i) => i.severity === "error").length === 0;
+            }
           }
         }
 
@@ -3143,10 +3252,9 @@ export async function runAutonomousAgentSse(params: {
           emergencyPass <= 3 &&
           !cancelledByUser &&
           !isBudgetExhausted() &&
-          !isPurePythonRequest &&
           filesWrittenCount > 0 &&
           ((!buildVerified && Boolean(lastBuildErrorOutput) && (!viteBuildVerified || emergencyPass === 1)) ||
-            Boolean(lastQaReport && lastQaReport.hasJsCrash));
+            (!isPurePythonRequest && Boolean(lastQaReport && lastQaReport.hasJsCrash)));
           emergencyPass++
         ) {
           if (await checkJobCancelled()) {
@@ -3163,9 +3271,10 @@ export async function runAutonomousAgentSse(params: {
           compactAgentConversationHistory(messages, 6);
 
           const rawDiagnostic = isBuildFail
-            ? lastBuildErrorOutput.slice(0, 3200)
+            ? sliceDiagnosticPreservingStderr(lastBuildErrorOutput, 3600)
             : formatQaFeedbackForAgent(lastQaReport!, lastCodeReviewIssues);
-          const refFiles = Array.from(new Set([...extractReferencedSrcFiles(rawDiagnostic), "src/App.tsx"])).slice(0, 3);
+          const defaultEntry = isPurePythonRequest ? "main.py" : "src/App.tsx";
+          const refFiles = Array.from(new Set([...extractReferencedSrcFiles(rawDiagnostic), defaultEntry])).slice(0, 3);
           const fileSnippets: string[] = [];
           for (const rf of refFiles) {
             const loaded = await stub.readFile(rf, projectId);
@@ -3184,7 +3293,7 @@ export async function runAutonomousAgentSse(params: {
             content:
               `${rawDiagnostic}\n\n` +
               `URGENT (auto-réparation ${emergencyPass}/3) : corrige cette erreur ` +
-              `${isBuildFail ? "de compilation TypeScript/Vite" : "JS d'exécution dans le navigateur"}.\n` +
+              `${isBuildFail ? "de compilation / syntaxe" : "JS d'exécution dans le navigateur"}.\n` +
               `Voici les fichiers concernés (avec numéros de ligne exacts) :\n\n${fileSnippets.join("\n\n")}\n\n` +
               `Corrige immédiatement la cause racine avec \`edit_file\` (en recopiant le bloc exact SANS les numéros de ligne) ou \`write_file\` (fichier complet, sans troncature).`,
           });
@@ -3203,52 +3312,91 @@ export async function runAutonomousAgentSse(params: {
             fixTurn.tokensPerCredit || lastTokensPerCredit,
             fixTurn.providerUsed
           );
+
+          // Enregistrer l'historique assistant + tool pour que les passes 2..3 voient ce qui a déjà été tenté !
+          messages.push({
+            role: "assistant",
+            content: fixTurn.text || "",
+            tool_calls: fixTurn.toolCalls.map((tc) => ({
+              id: tc.id,
+              type: "function",
+              function: { name: tc.name, arguments: JSON.stringify(tc.arguments || {}) },
+            })),
+          });
+
           let patched = false;
           const editFailures: string[] = [];
           for (const tc of fixTurn.toolCalls) {
-            if (tc.name === "edit_file" && tc.arguments?.path) {
-              const p = String(tc.arguments.path);
-              const ed = await stub.editFile(
-                p,
-                String(tc.arguments.target ?? ""),
-                runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet, {
-                  isPartialSnippet: true,
-                }).content,
-                projectId
-              );
-              if (ed.ok) {
-                const fullFix = runCompositeCodeAutofix(ed.path, ed.content, installedPkgSet);
-                let patchedContent = ed.content;
-                if (fullFix.content !== ed.content) {
-                  await stub.writeFile(ed.path, fullFix.content, projectId);
-                  patchedContent = fullFix.content;
+            let toolOutcome = JSON.stringify({ ok: false, error: "Outil ignoré" });
+            const p = String(tc.arguments?.path || "").trim();
+            if (tc.truncated) {
+              const errMsg = `Appel ${tc.name} tronqué par max_tokens — refusé.`;
+              editFailures.push(errMsg);
+              toolOutcome = JSON.stringify({ ok: false, path: p, error: errMsg });
+            } else {
+              const preHookFix = runPreToolUseHooks({
+                toolName: tc.name,
+                args: tc.arguments || {},
+                config: hooksConfig,
+              });
+              if (!preHookFix.allowed) {
+                toolOutcome = JSON.stringify({ ok: false, path: p, error: preHookFix.denyReason || "Bloqué par hook PreToolUse" });
+              } else if (p && isPathLockedByDkdIgnore(p, dkdIgnoreRules)) {
+                toolOutcome = JSON.stringify({ ok: false, path: p, error: `Fichier verrouillé par @lock : ${p}` });
+              } else if (tc.name === "edit_file" && p) {
+                const ed = await stub.editFile(
+                  p,
+                  String(tc.arguments.target ?? ""),
+                  runCompositeCodeAutofix(p, String(tc.arguments.replacement ?? ""), installedPkgSet, {
+                    isPartialSnippet: true,
+                  }).content,
+                  projectId
+                );
+                if (ed.ok) {
+                  const fullFix = runCompositeCodeAutofix(ed.path, ed.content, installedPkgSet);
+                  let patchedContent = ed.content;
+                  if (fullFix.content !== ed.content) {
+                    await stub.writeFile(ed.path, fullFix.content, projectId);
+                    patchedContent = fullFix.content;
+                  }
+                  queuePendingAutoInstall(fullFix.missingPackages);
+                  patched = true;
+                  invalidateVerificationState();
+                  recordWrittenFile(ed.path, patchedContent);
+                  emit("file_write", { path: ed.path, content: patchedContent, action: "edit" });
+                  toolOutcome = JSON.stringify({ ok: true, path: ed.path });
+                } else {
+                  const errMsg = `edit_file sur ${p} a échoué (${ed.error || "cible introuvable"}) — utilise write_file avec le fichier complet.`;
+                  editFailures.push(errMsg);
+                  toolOutcome = JSON.stringify({ ok: false, path: p, error: errMsg });
                 }
-                queuePendingAutoInstall(fullFix.missingPackages);
-                patched = true;
-                recordWrittenFile(ed.path, patchedContent);
-                emit("file_write", { path: ed.path, content: patchedContent, action: "edit" });
-              } else {
-                editFailures.push(`edit_file sur ${p} a échoué (${ed.error || "cible introuvable"}) — utilise write_file avec le fichier complet.`);
-              }
-            } else if (tc.name === "write_file" && tc.arguments?.path && tc.arguments?.content) {
-              const p = String(tc.arguments.path);
-              const fixRes = runCompositeCodeAutofix(p, String(tc.arguments.content), installedPkgSet);
-              const c = fixRes.content;
-              if (!detectLazyTruncation(c)) {
-                queuePendingAutoInstall(fixRes.missingPackages);
-                const wr = await stub.writeFile(p, c, projectId);
-                patched = true;
-                recordWrittenFile(wr.path, c);
-                emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
+              } else if (tc.name === "write_file" && p && tc.arguments?.content) {
+                const fixRes = runCompositeCodeAutofix(p, String(tc.arguments.content), installedPkgSet);
+                const c = fixRes.content;
+                const lazyErr = detectLazyTruncation(c);
+                if (!lazyErr) {
+                  queuePendingAutoInstall(fixRes.missingPackages);
+                  const wr = await stub.writeFile(p, c, projectId);
+                  patched = true;
+                  invalidateVerificationState();
+                  recordWrittenFile(wr.path, c);
+                  emit("file_write", { path: wr.path, content: c, action: "create", size: wr.size });
+                  toolOutcome = JSON.stringify({ ok: true, path: wr.path });
+                } else {
+                  editFailures.push(lazyErr);
+                  toolOutcome = JSON.stringify({ ok: false, path: p, error: lazyErr });
+                }
               }
             }
+            messages.push({
+              role: "tool",
+              tool_call_id: tc.id,
+              name: tc.name,
+              content: toolOutcome,
+            });
           }
           if (!patched) {
             if (editFailures.length > 0 && emergencyPass < 3) {
-              messages.push({
-                role: "user",
-                content: `${editFailures.join("\n")}\nRéécris le fichier complet proprement via \`write_file\`.`,
-              });
               continue;
             }
             break;
@@ -3258,22 +3406,25 @@ export async function runAutonomousAgentSse(params: {
             recordWrittenFile("package.json", pkgJson);
             emit("file_write", { path: "package.json", content: pkgJson, action: "edit" });
           });
-          if (bCheck.viteBuildOk) {
-            viteBuildVerified = true;
-          }
+          viteBuildVerified = Boolean(bCheck.viteBuildOk);
+          tsVerified = Boolean(bCheck.tsOk);
           buildVerified = bCheck.ok;
           lastBuildErrorOutput = bCheck.ok ? "" : bCheck.output;
-          if (bCheck.ok || bCheck.viteBuildOk) {
+          if (!isPurePythonRequest && (bCheck.ok || bCheck.viteBuildOk)) {
             await ensureLivePreviewUrl(false);
             if (env.BROWSER) await runBrowserQaCheck();
           }
         }
 
-        // RÈGLE ENTREPRISE : si `vite build` a compilé avec succès (0 erreur Rollup/Vite), ne JAMAIS masquer
-        // une application qui fonctionne pour de simples avertissements d'annotations TypeScript !
-        if (!cancelledByUser && !isPurePythonRequest && viteBuildVerified && !buildVerified) {
-          buildVerified = true;
-          lastBuildErrorOutput = "";
+        // RÈGLE DE VÉRITÉ STRICTE : ne tolérer des avertissements TypeScript mineurs QUE si le dernier
+        // `vite build` ACTUEL (sur les fichiers non modifiés depuis) a réellement compilé à 100 % !
+        // Ne JAMAIS masquer un échec `vite build`, un échec `node --check server/index.mjs`, ni un échec Python.
+        if (!cancelledByUser && !isPurePythonRequest && viteBuildVerified && !buildVerified && !tsVerified) {
+          const isBackendFailure = /server\/index\.mjs/i.test(lastBuildErrorOutput);
+          if (!isBackendFailure) {
+            buildVerified = true;
+            lastBuildErrorOutput = "";
+          }
         }
 
         // Garantir que le serveur aperçu tourne dès que le build est validé
@@ -3307,26 +3458,37 @@ export async function runAutonomousAgentSse(params: {
           !cancelledByUser && !isPurePythonRequest && isPlaceholderAppTsx(snapshot.files["src/App.tsx"] || "");
         const finalQa = lastQaReport as BrowserQaReport | null;
         const hasUnresolvedBuildError =
-          !cancelledByUser && !isPurePythonRequest && filesWrittenCount > 0 && !buildVerified && Boolean(lastBuildErrorOutput);
+          !cancelledByUser && filesWrittenCount > 0 && !buildVerified && Boolean(lastBuildErrorOutput);
         const hasUnresolvedRuntimeCrash =
           !cancelledByUser && !isPurePythonRequest && Boolean(finalQa?.hasJsCrash);
-        const hasUnresolvedError = hasUnresolvedBuildError || hasUnresolvedRuntimeCrash;
+        const hasUnresolvedPreviewStartFailure =
+          !cancelledByUser &&
+          !isPurePythonRequest &&
+          filesWrittenCount > 0 &&
+          !stillPlaceholder &&
+          buildVerified &&
+          !previewStarted;
+        const hasUnresolvedError =
+          hasUnresolvedBuildError || hasUnresolvedRuntimeCrash || hasUnresolvedPreviewStartFailure;
 
+        let unresolvedConciseErr = "";
         if (hasUnresolvedError) {
-          const conciseErr = hasUnresolvedBuildError
+          unresolvedConciseErr = hasUnresolvedBuildError
             ? lastBuildErrorOutput
                 .split(/\r?\n/)
                 .map((l) => l.trim())
-                .filter((l) => /error|failed|cannot find|rollup|ts\d{4}/i.test(l))
-                .slice(0, 4)
-                .join(" | ") || lastBuildErrorOutput.slice(0, 400)
-            : finalQa?.runtimeErrorDetail ||
-              finalQa?.pageErrors?.[0] ||
-              finalQa?.consoleErrors?.[0] ||
-              "Erreur d'exécution détectée dans l'aperçu";
+                .filter((l) => /error|failed|cannot find|rollup|ts\d{4}|syntaxerror/i.test(l))
+                .slice(-4)
+                .join(" | ") || lastBuildErrorOutput.slice(-400)
+            : hasUnresolvedPreviewStartFailure
+              ? "Le serveur d'aperçu Vite n'a pas pu démarrer dans le conteneur Linux."
+              : finalQa?.runtimeErrorDetail ||
+                finalQa?.pageErrors?.[0] ||
+                finalQa?.consoleErrors?.[0] ||
+                "Erreur d'exécution détectée dans l'aperçu";
           emit("terminal", {
             stream: "stderr",
-            text: `Erreur non résolue : ${conciseErr.slice(0, 600)}`,
+            text: `Erreur non résolue : ${unresolvedConciseErr.slice(0, 600)}`,
           });
         }
 
@@ -3421,12 +3583,12 @@ export async function runAutonomousAgentSse(params: {
           };
         }
 
-        // Ne jamais afficher une capture d'écran cassée ou une carte QA en erreur dans le chat
+        // Rapporter l'état QA RÉEL (ne jamais falsifier ok: true si des défauts bloquants subsistent)
         const qaPayload =
           finalQa && !finalQa.hasJsCrash
             ? {
-                ok: true,
-                consoleErrorsCount: 0,
+                ok: Boolean(finalQa.ok),
+                consoleErrorsCount: finalQa.consoleErrors.length + finalQa.pageErrors.length,
                 buttonsTested: finalQa.buttonsTested,
                 buttonsReacted: finalQa.buttonsReacted,
                 visualScore: finalQa.visualScore,
@@ -3510,6 +3672,7 @@ export async function runAutonomousAgentSse(params: {
           stepsExecuted,
           modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
           credits: creditsPayload,
+          errorMessage: hasUnresolvedError ? unresolvedConciseErr.slice(0, 500) : "",
         });
 
         emit("status", {
@@ -3530,6 +3693,7 @@ export async function runAutonomousAgentSse(params: {
           modelDisplay: modelId === "agent-delmas" ? "Agent Delmas" : lastModelUsed,
           previewUrl: canExposePreview ? previewUrl : null,
           previewPort: canExposePreview ? previewPort : null,
+          hasUnresolvedError,
           files: snapshot.files,
           qaReport: qaPayload,
           credits: creditsPayload,
@@ -3680,9 +3844,9 @@ async function verifyWorkspaceTypecheckAndBuild(
     }
 
     const tryAutoInstallMissingDeps = async (errText: string): Promise<boolean> => {
-      const missingPkgs = extractMissingNpmPackages(errText);
+      const missingPkgs = sanitizeAutoInstallPackages(extractMissingNpmPackages(errText));
       if (missingPkgs.length === 0) return false;
-      const installCmd = `npm install --no-audit --no-fund ${missingPkgs.join(" ")}`;
+      const installCmd = `npm install --ignore-scripts --no-audit --no-fund ${missingPkgs.join(" ")}`;
       emit("status", {
         phase: "installing",
         message: `Installation automatique de ${missingPkgs.join(", ")}…`,
@@ -3706,7 +3870,7 @@ async function verifyWorkspaceTypecheckAndBuild(
     emit("terminal", { stream: "cmd", text: "$ npm run build" });
     let build = await stub.execCommand("npm run build", projectId, 110_000);
     if (!build.ok) {
-      const rawBuild = `${build.stdout}\n${build.stderr}`;
+      const rawBuild = `${build.stderr}\n${build.stdout}`;
       if (await tryAutoInstallMissingDeps(rawBuild)) {
         emit("terminal", { stream: "cmd", text: "$ npm run build" });
         build = await stub.execCommand("npm run build", projectId, 110_000);
@@ -3720,8 +3884,21 @@ async function verifyWorkspaceTypecheckAndBuild(
         viteBuildOk: false,
         tsOk: false,
         exitCode: build.exitCode,
-        output: `${build.stdout}\n${build.stderr}`.trim(),
+        // Mettre stderr en tête pour ne jamais perdre l'erreur réelle si stdout est long
+        output: `${build.stderr}\n${build.stdout}`.trim(),
       };
+    }
+
+    // 1B. Si projet Full-Stack SQLite (server/index.mjs présent), vérifier sa syntaxe Node avant livraison !
+    const backendEntry = await stub.readFile("server/index.mjs", projectId).catch(() => ({ exists: false, content: "" }));
+    if (backendEntry.exists) {
+      emit("terminal", { stream: "cmd", text: "$ node --check server/index.mjs" });
+      const nodeChk = await stub.execCommand("node --check server/index.mjs", projectId, 15_000);
+      if (!nodeChk.ok) {
+        const nodeErr = `Erreur syntaxe backend server/index.mjs :\n${nodeChk.stderr}\n${nodeChk.stdout}`.trim();
+        emit("terminal", { stream: "stdout", text: nodeErr.slice(0, 1500) });
+        return { ok: false, viteBuildOk: false, tsOk: false, exitCode: nodeChk.exitCode || 1, output: nodeErr };
+      }
     }
 
     // 2. Vérification TypeScript complémentaire (non-bloquante si Vite a déjà compilé proprement)
@@ -3729,19 +3906,19 @@ async function verifyWorkspaceTypecheckAndBuild(
     emit("terminal", { stream: "cmd", text: "$ npx tsc --noEmit" });
     let tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
     if (!tc.ok) {
-      const rawTc = `${tc.stdout}\n${tc.stderr}`;
+      const rawTc = `${tc.stderr}\n${tc.stdout}`;
       if (await tryAutoInstallMissingDeps(rawTc)) {
         tc = await stub.execCommand("npx tsc --noEmit", projectId, 60_000);
       }
     }
     if (!tc.ok) {
-      const rawLines = `${tc.stdout}\n${tc.stderr}`
+      const rawLines = `${tc.stderr}\n${tc.stdout}`
         .split(/\r?\n/)
         .map((l) => l.trimEnd())
         .filter(Boolean);
       const compactErr =
-        rawLines.slice(0, 15).join("\n") +
-        (rawLines.length > 15 ? `\n... (+${rawLines.length - 15} autres lignes)` : "");
+        rawLines.slice(0, 28).join("\n") +
+        (rawLines.length > 28 ? `\n... (+${rawLines.length - 28} autres lignes)` : "");
       if (compactErr) emit("terminal", { stream: "stdout", text: compactErr });
       return { ok: false, viteBuildOk: true, tsOk: false, exitCode: tc.exitCode, output: compactErr };
     }
@@ -3749,19 +3926,30 @@ async function verifyWorkspaceTypecheckAndBuild(
     return { ok: true, viteBuildOk: true, tsOk: true, exitCode: 0, output: `${build.stdout}\n${build.stderr}`.trim() };
   }
 
-  const py = await stub.readFile("main.py", projectId);
-  if (py.exists) {
-    emit("terminal", { stream: "cmd", text: "$ python3 main.py" });
-    const res = await stub.execCommand("python3 main.py", projectId, 30_000);
-    if (res.stdout.trim()) emit("terminal", { stream: "stdout", text: res.stdout });
-    if (res.stderr.trim()) emit("terminal", { stream: "stderr", text: res.stderr });
-    return {
-      ok: res.ok,
-      viteBuildOk: res.ok,
-      tsOk: res.ok,
-      exitCode: res.exitCode,
-      output: `${res.stdout}\n${res.stderr}`,
-    };
+  // Vérification syntaxique rapide et non-bloquante sur TOUS les fichiers Python (`py_compile`)
+  const allEntries = await stub.listFiles(projectId).catch(() => []);
+  const pyFiles = allEntries
+    .map((e) => e.path)
+    .filter((p) => /\.py$/i.test(p) && !p.startsWith("venv/") && !p.startsWith(".venv/"))
+    .slice(0, 20);
+  if (pyFiles.length > 0) {
+    const safePyArgs = pyFiles
+      .filter((p) => /^[A-Za-z0-9._/-]+\.py$/i.test(p))
+      .map((p) => `'${p}'`)
+      .join(" ");
+    if (safePyArgs) {
+      emit("status", { phase: "building", message: "Vérification syntaxe Python (py_compile)…" });
+      emit("terminal", { stream: "cmd", text: `$ python3 -m py_compile ${safePyArgs}` });
+      const pyChk = await stub.execCommand(`python3 -m py_compile ${safePyArgs}`, projectId, 20_000);
+      if (pyChk.stderr.trim()) emit("terminal", { stream: pyChk.ok ? "stdout" : "stderr", text: pyChk.stderr });
+      return {
+        ok: pyChk.ok,
+        viteBuildOk: pyChk.ok,
+        tsOk: pyChk.ok,
+        exitCode: pyChk.exitCode,
+        output: `${pyChk.stderr}\n${pyChk.stdout}`.trim() || "Syntaxe Python OK",
+      };
+    }
   }
 
   return { ok: true, viteBuildOk: true, tsOk: true, exitCode: 0, output: "OK" };

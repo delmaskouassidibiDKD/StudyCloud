@@ -62,29 +62,36 @@ export function autoFixTypeScriptImports(relPath: string, content: string): stri
 
   let fixed = content;
 
-  // 1. Corriger uniquement les imports vers les 15 composants pré-installés (ou le barrel ui) -> "@/components/ui"
+  // 1. Corriger uniquement les imports ES vers les 15 composants pré-installés (ou le barrel ui) -> "@/components/ui"
+  // Préserve intact tout composant personnalisé (ex: `./ui/ThemeToggle` dans un projet existant)
   fixed = fixed.replace(
-    /from\s+(['"])(?:(?:\.{1,2}\/)+(?:components\/)?ui|@\/components\/ui)(?:\/([A-Za-z0-9_-]+))?\1/g,
-    (fullMatch, _quote: string, subMod?: string) => {
+    /^([ \t]*(?:import|export)\b[\s\S]*?\bfrom\s+)(['"])(?:(?:\.{1,2}\/)+(?:components\/)?ui|@\/components\/ui)(?:\/([A-Za-z0-9_-]+))?\2/gm,
+    (fullMatch, head: string, _quote: string, subMod?: string) => {
       if (!subMod || PREINSTALLED_UI_MODULE_NAMES.has(subMod)) {
-        return 'from "@/components/ui"';
+        return `${head}"@/components/ui"`;
       }
-      return `from "@/components/ui/${subMod}"`;
+      return fullMatch;
     }
   );
 
   // 2. Dans src/App.tsx, corriger ../data/... ou ../components/... ou ../types -> "@/..."
   if (relPath === "src/App.tsx") {
-    fixed = fixed.replace(/from\s+(['"])\.\.\/(data|components|lib|types)(.*?)\1/g, 'from "@/$2$3"');
+    fixed = fixed.replace(
+      /^([ \t]*(?:import|export)\b[\s\S]*?\bfrom\s+)(['"])\.\.\/(data|components|lib|types)(.*?)\2/gm,
+      '$1"@/$3$4"'
+    );
   }
 
-  // 3. Dans src/components/*.tsx, corriger ./data/... -> "@/data/..."
-  if (relPath.startsWith("src/components/")) {
-    fixed = fixed.replace(/from\s+(['"])\.\/data(\/[^'"]+)?\1/g, 'from "@/data$2"');
+  // 3. Dans src/components/* ou src/pages/*, corriger ./data/... -> "@/data/..."
+  if (relPath.startsWith("src/components/") || relPath.startsWith("src/pages/")) {
+    fixed = fixed.replace(
+      /^([ \t]*(?:import|export)\b[\s\S]*?\bfrom\s+)(['"])\.\/data(\/[^'"]+)?\2/gm,
+      '$1"@/data$3"'
+    );
   }
 
   // 4. Corriger les chemins d'images absolus "/images/..." -> "./images/..." (indispensable sous /preview/<id>/)
-  fixed = fixed.replace(/(["'`])\/images\/([A-Za-z0-9._/-]+)\1/g, '$1./images/$2$1');
+  fixed = fixed.replace(/(["'`])\/images\/([A-Za-z0-9._/${}-]+)\1/g, '$1./images/$2$1');
 
   return fixed;
 }

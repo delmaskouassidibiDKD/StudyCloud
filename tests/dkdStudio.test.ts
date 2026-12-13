@@ -2759,6 +2759,131 @@ test('Lot 5 — Blindage Final Pré-Lancement (12 P0 + P1 : Publish CORS/Privé,
   assert.ok(userSyncSrc.includes('dkd_studio_gh_session_token_v1'), 'Logout doit purger le PAT GitHub de sessionStorage');
 });
 
+test('Lot 6A — Vérité Build/TS/QA, Normalisation Chemins & Hooks, Autofixer Sans Corruption & Preview Gate', async () => {
+  const fs = await import('node:fs');
+  const { normalizeWorkspaceRelPath, isProtectedWorkspacePath } = await import('../dkd-studio-sandbox/src/phase1Guards');
+  const { runPreToolUseHooks, runPostToolUseHooks, evaluateToolPermission } = await import(
+    '../dkd-studio-sandbox/src/phase7HooksPermissions'
+  );
+  const { partitionToolCallsIntoBatches } = await import('../dkd-studio-sandbox/src/phase4Parallel');
+  const {
+    repairMissingReactHookImports,
+    repairLucideIconsInCode,
+    deduplicateNamedImports,
+    parseDkdIgnoreRules,
+    isPathLockedByDkdIgnore,
+  } = await import('../dkd-studio-sandbox/src/phase9Composite');
+  const { autoFixTypeScriptImports } = await import('../dkd-studio-sandbox/src/promptComposer');
+  const { runStaticCodeReviewAudit } = await import('../dkd-studio-sandbox/src/artDirector');
+  const { LLM_STREAM_TIMEOUT_MS } = await import('../dkd-studio-sandbox/src/llmProvider');
+
+  // 1. Normalisation canonique anti-contournement PreToolUse & @lock
+  assert.equal(normalizeWorkspaceRelPath('.dkd//hooks.json'), '.dkd/hooks.json');
+  assert.equal(normalizeWorkspaceRelPath('workspace/src//index.css'), 'src/index.css');
+  assert.equal(normalizeWorkspaceRelPath('.git\\config'), '.git/config');
+  assert.equal(isProtectedWorkspacePath('.env/', 'write'), true);
+  assert.equal(isProtectedWorkspacePath('.dkd//mcp.json', 'read'), true);
+  assert.equal(isProtectedWorkspacePath('.env.example', 'read'), false);
+
+  assert.equal(runPreToolUseHooks({ toolName: 'write_file', args: { path: '.dkd//hooks.json', content: '{}' } }).allowed, false);
+  assert.equal(runPreToolUseHooks({ toolName: 'write_file', args: { path: '.env/', content: 'A=1' } }).allowed, false);
+  assert.equal(runPreToolUseHooks({ toolName: 'write_file', args: { path: '.git\\config', content: 'x' } }).allowed, false);
+  assert.equal(runPreToolUseHooks({ toolName: 'run_command', args: { command: 'cat .dkd/mcp.json' } }).allowed, false);
+
+  // auto_edit bloque les chaînes shell (; && |) et node -e / python -c
+  assert.equal(
+    evaluateToolPermission({ mode: 'auto_edit', toolName: 'run_command', args: { command: 'ls; cat .env' } }).decision,
+    'ask'
+  );
+  assert.equal(
+    evaluateToolPermission({ mode: 'auto_edit', toolName: 'run_command', args: { command: 'node -e "process.exit(0)"' } }).decision,
+    'ask'
+  );
+  assert.equal(
+    evaluateToolPermission({ mode: 'auto_edit', toolName: 'run_command', args: { command: 'npm run build' } }).decision,
+    'allow'
+  );
+
+  // PostToolUse honore json_syntax + action: deny
+  const postDenied = runPostToolUseHooks({
+    toolName: 'write_file',
+    args: { path: 'package.json' },
+    writtenPath: 'package.json',
+    writtenContent: '{ broken json',
+    config: { PostToolUse: [{ id: 'strict-json', matcher: 'write_file', check: 'json_syntax', action: 'deny' }] },
+  });
+  assert.equal(postDenied.blocked, true);
+
+  // @lock respecte la normalisation canonique
+  const lockRules = parseDkdIgnoreRules('@lock src/index.css');
+  assert.equal(isPathLockedByDkdIgnore('workspace/src//index.css', lockRules), true);
+
+  // 2. Parallélisme sûr : load_skill & spawn_subagent séquentiels + détection conflit src//App.tsx
+  const batches = partitionToolCallsIntoBatches([
+    { id: '1', name: 'write_file', arguments: { path: 'src/App.tsx', content: 'a' } },
+    { id: '2', name: 'write_file', arguments: { path: 'src//App.tsx', content: 'b' } },
+    { id: '3', name: 'load_skill', arguments: { skill_id: 'frontend-design' } },
+    { id: '4', name: 'spawn_subagent', arguments: { role: 'qa' } },
+  ]);
+  assert.equal(batches.length, 4, 'src/App.tsx vs src//App.tsx, load_skill et spawn_subagent doivent être strictement sérialisés');
+
+  // 3. Autofixer SANS corruption : import React multi-lignes + import type + vraies icônes Lucide 0.468
+  const multilineReact = `import React, {\n  useState,\n  useEffect,\n} from "react";\nexport function App() {\n  const [x, setX] = useState(0);\n  useEffect(() => {}, [x]);\n  const m = useMemo(() => x * 2, [x]);\n  return <div>{m}</div>;\n}`;
+  const fixedReact = repairMissingReactHookImports('src/App.tsx', multilineReact);
+  assert.deepEqual(fixedReact.addedHooks, ['useMemo']);
+  assert.equal((fixedReact.code.match(/from\s+["']react["']/g) || []).length, 1, 'Ne doit JAMAIS dupliquer import React sur import multi-lignes');
+
+  const typeOnlyReact = `import type { FC } from "react";\nexport const C: FC = () => { const [v] = useState(1); return <span>{v}</span>; };`;
+  const fixedTypeReact = repairMissingReactHookImports('src/C.tsx', typeOnlyReact);
+  assert.ok(fixedTypeReact.code.includes('import type { FC } from "react";'), 'import type ne doit pas recevoir de hook valeur');
+  assert.ok(fixedTypeReact.code.includes('import React, { useState } from "react";'));
+
+  const validLucide = repairLucideIconsInCode(
+    `import { FolderPen, CalendarX, SearchX, PackageX, ShieldX, Columns2, CheckBadge, RocketLaunch } from "lucide-react";`
+  );
+  for (const keep of ['FolderPen', 'CalendarX', 'SearchX', 'PackageX', 'ShieldX', 'Columns2']) {
+    assert.ok(validLucide.code.includes(keep), `La vraie icône Lucide 0.468 '${keep}' ne doit JAMAIS être corrompue`);
+    assert.ok(!validLucide.code.includes(` as ${keep}`), `'${keep}' ne doit pas être aliasée vers une mauvaise icône`);
+  }
+  assert.ok(validLucide.code.includes('BadgeCheck as CheckBadge'), 'Alias Heroicons CheckBadge doit être réparé');
+  assert.ok(validLucide.code.includes('Rocket as RocketLaunch'), 'Alias Heroicons RocketLaunch doit être réparé');
+
+  const deduped = deduplicateNamedImports(`import React, { useState, useEffect, useState } from "react";`);
+  assert.equal(deduped, `import React, { useState, useEffect } from "react";`);
+
+  // autoFixTypeScriptImports préserve les composants ./ui/Custom existants
+  const preservedCustom = autoFixTypeScriptImports('src/App.tsx', `import { ThemeToggle } from "./ui/ThemeToggle";\nimport { Modal } from "./ui/Modal";`);
+  assert.ok(preservedCustom.includes('from "./ui/ThemeToggle"'), 'Un composant custom ./ui/ThemeToggle doit rester intact');
+  assert.ok(preservedCustom.includes('from "@/components/ui"'), 'Un composant pré-installé ./ui/Modal doit être normalisé');
+
+  // 4. Audit statique vérifie les images locales contre les fichiers binaires réels & tolère obj.alert()
+  const auditIssues = runStaticCodeReviewAudit(
+    {
+      'src/App.tsx': `import { Button } from "@/components/ui";\nexport default function App() { obj.alert("ok"); return <img src="./images/manquante.jpg" />; }`,
+    },
+    false,
+    ['public/images/hero-main.jpg', 'src/App.tsx']
+  );
+  assert.ok(auditIssues.some((i) => i.severity === 'error' && i.message.includes('manquante.jpg')), 'Image locale absente de public/images/ doit être signalée en erreur');
+  assert.ok(!auditIssues.some((i) => i.message.includes('alert()')), 'obj.alert() ne doit pas déclencher un faux positif window.alert()');
+
+  // 5. Timeout stream Frontier dédié + vérifications structurelles agentLoop / Preview Gate
+  assert.ok(LLM_STREAM_TIMEOUT_MS >= 75_000, 'Le timeout stream Frontier doit éviter les coupures à 45s');
+
+  const agentSrc = fs.readFileSync('dkd-studio-sandbox/src/agentLoop.ts', 'utf8');
+  assert.ok(agentSrc.includes('invalidateVerificationState()'), 'Toute mutation doit réinitialiser viteBuildVerified + tsVerified + buildVerified');
+  assert.ok(agentSrc.includes('npm install --ignore-scripts --no-audit --no-fund'), 'Auto-install npm doit imposer --ignore-scripts');
+  assert.ok(agentSrc.includes('node --check server/index.mjs'), 'Le backend SQLite doit être vérifié par node --check');
+  assert.ok(agentSrc.includes('python3 -m py_compile'), 'Les projets Python doivent être vérifiés par py_compile');
+  assert.ok(agentSrc.includes('taskRole: mode === "lite" ? "fast_fix" : "coding"'), 'mode=fix ne doit plus rétrograder sur GLM Flash');
+  assert.ok(agentSrc.includes('hasUnresolvedError,'), 'done event doit propager hasUnresolvedError au frontend');
+  assert.ok(agentSrc.includes('isBlankWebStarterNeedingBootstrap'), 'Un projet vierge web-react sans package.json doit déclencher bootstrapGoldenWebTemplate');
+
+  const studioSrc = fs.readFileSync('src/components/dkd-studio/DkdReplitStudio.tsx', 'utf8');
+  assert.ok(studioSrc.includes('if (ev.hasUnresolvedError)'), 'Frontend onDone doit respecter le Preview Gate en cas d erreur non résolue');
+  assert.ok(studioSrc.includes('jobHasUnresolvedError'), 'Frontend attachToBackgroundJob doit respecter le Preview Gate');
+});
+
 
 
 

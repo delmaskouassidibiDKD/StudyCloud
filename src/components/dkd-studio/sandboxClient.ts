@@ -271,6 +271,7 @@ export interface AgentSseCallbacks {
     modelDisplay: string;
     previewUrl: string | null;
     previewPort: number | null;
+    hasUnresolvedError?: boolean;
     files: Record<string, string>;
     qaReport?: StudioQaReport | null;
     credits: {

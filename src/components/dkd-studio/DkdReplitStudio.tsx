@@ -852,11 +852,17 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               files: finalFiles,
             };
           });
-          if (job.previewUrl) {
+          const jobHasUnresolvedError =
+            Boolean(job.errorMessage) ||
+            /erreur détectée|erreur non résolue/i.test(String(job.statusMessage || ''));
+          if (job.previewUrl && !jobHasUnresolvedError) {
             setLivePreviewUrl(job.previewUrl);
             setLivePreviewPort(job.previewPort || 5173);
             setPreviewNonce((n) => n + 1);
             setDesktopRightPanel('preview');
+          } else if (jobHasUnresolvedError) {
+            // Respect strict du Preview Gate : ne JAMAIS auto-démarrer une application en erreur
+            setDesktopRightPanel('terminal');
           } else if (isFirst && effectiveFiles && Object.keys(effectiveFiles).length > 0) {
             // Job déjà terminé et serveur aperçu en veille : hydrater puis démarrer automatiquement le serveur privé de l'utilisateur
             hydrateSandboxProject(targetProjectId, effectiveFiles)
@@ -1751,9 +1757,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 };
               });
 
-              // Si l'aperçu privé isolé de l'utilisateur n'était pas encore attaché mais que les fichiers Web sont prêts,
-              // le démarrer automatiquement pour afficher immédiatement l'application !
-              if (!ev.previewUrl && Object.keys(fallbackFilesForAutoStart).length > 0) {
+              // Respect strict du Preview Gate : si le backend a retenu l'aperçu pour cause d'erreur non résolue,
+              // ne JAMAIS contourner le garde-fou en auto-démarrant l'app cassée ; ouvrir le Terminal pour corriger.
+              if (ev.hasUnresolvedError) {
+                setDesktopRightPanel('terminal');
+              } else if (!ev.previewUrl && Object.keys(fallbackFilesForAutoStart).length > 0) {
                 const appCode = String(fallbackFilesForAutoStart['src/App.tsx'] || '');
                 const hasRealWebApp =
                   (appCode.length >= 450 && !appCode.includes('Initialisation de votre application')) ||

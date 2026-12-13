@@ -35,7 +35,8 @@ export function isDarkHex(hex: string): boolean {
  */
 export function runStaticCodeReviewAudit(
   files: Record<string, string>,
-  isDarkTheme: boolean
+  isDarkTheme: boolean,
+  allWorkspacePaths?: string[]
 ): CodeReviewIssue[] {
   const issues: CodeReviewIssue[] = [];
   let userCodeFiles = 0;
@@ -43,7 +44,20 @@ export function runStaticCodeReviewAudit(
   let usesLocalImages = false;
   let usesRecharts = false;
   let looksLikeAnalyticsOrFinance = false;
-  const hasPublicImages = Object.keys(files).some((p) => /^public\/images\//i.test(p));
+
+  const knownPaths = new Set<string>(
+    [...Object.keys(files), ...(allWorkspacePaths || [])].map((p) =>
+      String(p || "").replace(/\\/g, "/").replace(/^\/+/, "")
+    )
+  );
+  const publicImagesSet = new Set<string>(
+    Array.from(knownPaths)
+      .filter((p) => /^public\/images\//i.test(p))
+      .map((p) => p.replace(/^public\//i, "").toLowerCase())
+  );
+  const hasPublicImages = publicImagesSet.size > 0;
+  const hasCompleteDiskListing = Array.isArray(allWorkspacePaths) && allWorkspacePaths.length > 0;
+  const missingImagesReported = new Set<string>();
 
   for (const [path, content] of Object.entries(files)) {
     if (!/^src\/.+\.(tsx|ts)$/.test(path)) continue;
@@ -59,8 +73,23 @@ export function runStaticCodeReviewAudit(
       usesPreinstalledUi = true;
     }
 
-    if (/\.\/images\/[A-Za-z0-9._/-]+/.test(code)) {
+    const localImgRe = /["'`]\.\/(images\/[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif|svg))["'`]/gi;
+    let imgMatch: RegExpExecArray | null;
+    while ((imgMatch = localImgRe.exec(code)) !== null) {
       usesLocalImages = true;
+      const relImg = imgMatch[1];
+      if (
+        hasCompleteDiskListing &&
+        !publicImagesSet.has(relImg.toLowerCase()) &&
+        !missingImagesReported.has(relImg.toLowerCase())
+      ) {
+        missingImagesReported.add(relImg.toLowerCase());
+        issues.push({
+          severity: "error",
+          file: path,
+          message: `Image locale introuvable sur disque : ./${relImg} (absente de public/images/). Génère-la ou corrige le chemin.`,
+        });
+      }
     }
 
     if (/from\s+["']recharts["']/.test(code)) {
@@ -79,6 +108,17 @@ export function runStaticCodeReviewAudit(
       });
     }
 
+    if (
+      /\/\/\s*\.\.\.\s*(?:rest|remaining|existing|more|unchanged|reste|autres|suite|etc)/i.test(code) ||
+      /\{\/\*\s*\.\.\.\s*(?:rest|remaining|suite|reste|autres|etc)/i.test(code)
+    ) {
+      issues.push({
+        severity: "error",
+        file: path,
+        message: "Code tronqué / ellipse paresseuse détecté (`// ... reste/suite`) : écris le fichier complet sans omission.",
+      });
+    }
+
     if (/onClick=\{\s*\(\s*\)\s*=>\s*\{\s*\}\s*\}/.test(code)) {
       issues.push({
         severity: "error",
@@ -87,7 +127,7 @@ export function runStaticCodeReviewAudit(
       });
     }
 
-    if (/\bwindow\.(alert|confirm|prompt)\s*\(/.test(code) || /(?<!\w)(alert|confirm)\s*\(/.test(code)) {
+    if (/\bwindow\.(alert|confirm|prompt)\s*\(/.test(code) || /(?<![.\w])(alert|confirm)\s*\(/.test(code)) {
       issues.push({
         severity: "warning",
         file: path,
@@ -137,5 +177,7 @@ export function runStaticCodeReviewAudit(
     });
   }
 
-  return issues.slice(0, 8);
+  // Toujours prioriser les erreurs critiques avant les avertissements pour ne jamais les masquer
+  issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1));
+  return issues.slice(0, 12);
 }

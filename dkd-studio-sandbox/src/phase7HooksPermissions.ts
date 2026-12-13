@@ -15,6 +15,8 @@
  * ============================================================================
  */
 
+import { isProtectedWorkspacePath, normalizeWorkspaceRelPath } from "./phase1Guards";
+
 export type PermissionMode = "plan" | "ask" | "auto_edit" | "full_auto";
 
 export interface TodoItem {
@@ -144,10 +146,14 @@ const RISKY_SHELL_PATTERNS: RegExp[] = [
 const SAFE_AUTO_SHELL_PATTERNS: RegExp[] = [
   /^(?:npm|npx)\s+(?:run\s+(?:build|dev|lint|test|typecheck)|tsc\b|vite\b|vitest\b|test\b)/i,
   /^npm\s+(?:install|i|ci)\b/i,
-  /^python3?\s+/i,
-  /^node\s+/i,
-  /^(?:ls|pwd|cat|head|tail|wc|find|grep|rg)\b/i,
+  /^python3?\s+-m\s+(?:py_compile|pytest|unittest)\b/i,
+  /^python3?\s+[A-Za-z0-9._/-]+\.py$/i,
+  /^node\s+(?:--check\s+)?[A-Za-z0-9._/-]+\.(?:m?js|cjs)$/i,
+  /^(?:ls|pwd|head|tail|wc|find|grep|rg)\b/i,
 ];
+
+const SHELL_CHAIN_OR_METACHAR_RE = /[;&|`$<>\r\n]/;
+const SHELL_PROTECTED_FILE_RE = /(?:^|[\s"'=/])(?:\.env(?:\.(?!example\b|sample\b)[\w.-]+)?|\.dkd\/(?:mcp|hooks)\.json|\.git\/config)(?:$|[\s"'/;])/i;
 
 const SECRET_LEAK_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: "GitHub Token", regex: /\bgh[pousr]_[A-Za-z0-9]{24,}\b/ },
@@ -256,7 +262,11 @@ export function evaluateToolPermission(params: {
           reason: `Confirmer l'exécution de la commande sensible : ${cmd.slice(0, 120)} ?`,
         };
       }
-      if (SAFE_AUTO_SHELL_PATTERNS.some((re) => re.test(cmd))) {
+      if (
+        !SHELL_CHAIN_OR_METACHAR_RE.test(cmd) &&
+        !SHELL_PROTECTED_FILE_RE.test(cmd) &&
+        SAFE_AUTO_SHELL_PATTERNS.some((re) => re.test(cmd))
+      ) {
         return { decision: "allow", riskLevel: "safe", reason: "Commande de build/test standard autorisée." };
       }
       return {
@@ -344,31 +354,29 @@ export function runPreToolUseHooks(params: {
 }): { allowed: boolean; events: HookExecutionEvent[]; denyReason?: string } {
   const { toolName, args, config } = params;
   const events: HookExecutionEvent[] = [];
-  const filePath = String(args?.path || "").trim();
+  const rawFilePath = String(args?.path || "").trim();
+  const filePath = normalizeWorkspaceRelPath(rawFilePath);
   const command = String(args?.command || "").trim();
 
-  // 1. Built-in PreToolUse: protection chemins critiques (.git/, ../.env, .dkd/mcp.json, .dkd/hooks.json)
-  if (
-    toolName === "read_file" &&
-    filePath &&
-    (/(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath) ||
-      /(?:^|\/)\.dkd\/mcp\.json$/i.test(filePath))
-  ) {
-    const msg = `Lecture directe de ${filePath} bloquée par le hook PreToolUse (données secrètes protégées).`;
+  // 1. Built-in PreToolUse: protection chemins critiques après normalisation canonique (.git/, ../.env, .dkd/mcp.json, .dkd/hooks.json)
+  if (toolName === "read_file" && rawFilePath && isProtectedWorkspacePath(rawFilePath, "read")) {
+    const msg = `Lecture directe de ${filePath || rawFilePath} bloquée par le hook PreToolUse (données secrètes protégées).`;
     events.push({ phase: "PreToolUse", hookId: "builtin-protected-secret-read", tool: toolName, outcome: "deny", message: msg });
     return { allowed: false, events, denyReason: msg };
   }
-  if ((toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit" || toolName === "delete_file") && filePath) {
-    if (
-      filePath.includes("..") ||
-      /(?:^|\/)\.git(?:\/|$)/.test(filePath) ||
-      /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/i.test(filePath) ||
-      /(?:^|\/)\.dkd\/(?:mcp|hooks)\.json$/i.test(filePath)
-    ) {
-      const msg = `Chemin protégé bloqué par le hook PreToolUse : ${filePath}`;
-      events.push({ phase: "PreToolUse", hookId: "builtin-protected-path", tool: toolName, outcome: "deny", message: msg });
-      return { allowed: false, events, denyReason: msg };
-    }
+  if (
+    (toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit" || toolName === "delete_file") &&
+    rawFilePath &&
+    isProtectedWorkspacePath(rawFilePath, "write")
+  ) {
+    const msg = `Chemin protégé bloqué par le hook PreToolUse : ${filePath || rawFilePath}`;
+    events.push({ phase: "PreToolUse", hookId: "builtin-protected-path", tool: toolName, outcome: "deny", message: msg });
+    return { allowed: false, events, denyReason: msg };
+  }
+  if (toolName === "run_command" && SHELL_PROTECTED_FILE_RE.test(command)) {
+    const msg = "Accès shell direct aux fichiers protégés (.env, .dkd/mcp.json, .dkd/hooks.json) bloqué par le hook PreToolUse.";
+    events.push({ phase: "PreToolUse", hookId: "builtin-shell-protected-file", tool: toolName, outcome: "deny", message: msg });
+    return { allowed: false, events, denyReason: msg };
   }
 
   // 2. Built-in PreToolUse: scan anti-fuite de tokens/clés avant écriture
@@ -427,18 +435,21 @@ export function runPostToolUseHooks(params: {
   writtenPath?: string;
   writtenContent?: string;
   config?: HooksConfigDocument;
-}): { events: HookExecutionEvent[]; warnings: string[] } {
+}): { events: HookExecutionEvent[]; warnings: string[]; blocked?: boolean; denyReason?: string } {
   const { toolName, writtenPath, writtenContent, config } = params;
+  const normWrittenPath = writtenPath ? normalizeWorkspaceRelPath(writtenPath) : "";
   const events: HookExecutionEvent[] = [];
   const warnings: string[] = [];
+  let blocked = false;
+  let denyReason: string | undefined;
 
   if (
-    writtenPath &&
+    normWrittenPath &&
     typeof writtenContent === "string" &&
     (toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit")
   ) {
     // Validation déterministe JSON sur tout fichier .json modifié
-    if (/\.json$/i.test(writtenPath)) {
+    if (/\.json$/i.test(normWrittenPath)) {
       try {
         JSON.parse(writtenContent);
         events.push({
@@ -446,10 +457,10 @@ export function runPostToolUseHooks(params: {
           hookId: "builtin-json-validator",
           tool: toolName,
           outcome: "allow",
-          message: `JSON valide : ${writtenPath}`,
+          message: `JSON valide : ${normWrittenPath}`,
         });
       } catch (err: any) {
-        const msg = `JSON invalide dans ${writtenPath} : ${err?.message || "erreur de syntaxe"}`;
+        const msg = `JSON invalide dans ${normWrittenPath} : ${err?.message || "erreur de syntaxe"}`;
         events.push({
           phase: "PostToolUse",
           hookId: "builtin-json-validator",
@@ -464,22 +475,43 @@ export function runPostToolUseHooks(params: {
 
   for (const rule of config?.PostToolUse || []) {
     if (!matchesHookPattern(rule.matcher, toolName)) continue;
-    if (rule.pathPattern && !matchesHookPattern(rule.pathPattern, writtenPath || "")) continue;
+    if (rule.pathPattern && !matchesHookPattern(rule.pathPattern, normWrittenPath || "")) continue;
+    const isDeny = rule.action === "deny";
     if (rule.check === "secret_scan" && typeof writtenContent === "string") {
       const hit = SECRET_LEAK_PATTERNS.find((p) => p.regex.test(writtenContent));
       if (hit) {
-        const msg = rule.message || `Secret potentiel (${hit.label}) détecté dans ${writtenPath}`;
-        events.push({ phase: "PostToolUse", hookId: rule.id || "custom-secret", tool: toolName, outcome: "warn", message: msg });
+        const msg = rule.message || `Secret potentiel (${hit.label}) détecté dans ${normWrittenPath}`;
+        events.push({ phase: "PostToolUse", hookId: rule.id || "custom-secret", tool: toolName, outcome: isDeny ? "deny" : "warn", message: msg });
         warnings.push(msg);
+        if (isDeny) {
+          blocked = true;
+          denyReason = denyReason || msg;
+        }
+      }
+    } else if (rule.check === "json_syntax" && typeof writtenContent === "string") {
+      try {
+        JSON.parse(writtenContent);
+      } catch (err: any) {
+        const msg = rule.message || `Syntaxe JSON invalide dans ${normWrittenPath} : ${err?.message || "erreur"}`;
+        events.push({ phase: "PostToolUse", hookId: rule.id || "custom-json", tool: toolName, outcome: isDeny ? "deny" : "warn", message: msg });
+        warnings.push(msg);
+        if (isDeny) {
+          blocked = true;
+          denyReason = denyReason || msg;
+        }
       }
     } else if (rule.message) {
-      const outcome = rule.action === "warn" ? "warn" : "allow";
+      const outcome = isDeny ? "deny" : rule.action === "warn" ? "warn" : "allow";
       events.push({ phase: "PostToolUse", hookId: rule.id || "custom-post", tool: toolName, outcome, message: rule.message });
-      if (outcome === "warn") warnings.push(rule.message);
+      if (outcome === "warn" || outcome === "deny") warnings.push(rule.message);
+      if (isDeny) {
+        blocked = true;
+        denyReason = denyReason || rule.message;
+      }
     }
   }
 
-  return { events, warnings };
+  return { events, warnings, ...(blocked ? { blocked: true, denyReason } : {}) };
 }
 
 /**
