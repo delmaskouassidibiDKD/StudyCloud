@@ -21,6 +21,10 @@
       {
         "name": "PROJECT_SANDBOX",
         "class_name": "ProjectSandbox"
+      },
+      {
+        "name": "STUDIO_AGENT",
+        "class_name": "StudioAgent"
       }
     ]
   },
@@ -28,6 +32,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["ProjectSandbox"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["StudioAgent"]
     }
   ],
   "d1_databases": [

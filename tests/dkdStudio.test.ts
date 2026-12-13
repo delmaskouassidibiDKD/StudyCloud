@@ -3287,6 +3287,139 @@ test('Refonte Native Cloudflare Phase 1 — @cloudflare/sandbox 1.0.3 (Files, Di
   assert.ok(doSrc.split('\n').length < 1600, 'sandboxDo.ts doit avoir été allégé de >400 lignes');
 });
 
+test('Refonte Native Cloudflare Phase 2 — StudioAgent (AIChatAgent, HITL needsApproval, AI SDK v7, MCP, D1 Catalog, Auth JWT & migration v2)', async () => {
+  const fs = await import('node:fs');
+  const {
+    normalizeStudioPermissionMode,
+    shouldRequireDeleteApproval,
+    shouldRequireCommandApproval,
+    resolveProviderBaseUrl,
+    computeStudioTurnCredits,
+    extractLatestUserPromptFromMessages,
+    shouldBootstrapGoldenTemplate,
+    validateStudioMcpServerUrl,
+    STUDIO_FLUX_IMAGE_CREDITS,
+    STUDIO_BROWSER_QA_CREDITS,
+  } = await import('../dkd-studio-sandbox/src/studioAgentPolicy');
+
+  // 1. Politique HITL native (`needsApproval`) pour delete_file et run_command
+  assert.equal(normalizeStudioPermissionMode('ask'), 'ask');
+  assert.equal(normalizeStudioPermissionMode('invalid'), 'auto_edit');
+  assert.equal(shouldRequireDeleteApproval('ask'), true);
+  assert.equal(shouldRequireDeleteApproval('plan'), true);
+  assert.equal(shouldRequireDeleteApproval('auto_edit'), true);
+  assert.equal(shouldRequireDeleteApproval('full_auto'), false);
+
+  assert.equal(shouldRequireCommandApproval('npm run build', 'auto_edit'), false);
+  assert.equal(shouldRequireCommandApproval('npx tsc --noEmit', 'auto_edit'), false);
+  assert.equal(shouldRequireCommandApproval('npm install axios', 'auto_edit'), true, 'npm install doit demander approbation en auto_edit');
+  assert.equal(shouldRequireCommandApproval('ls && rm -rf src', 'auto_edit'), true, 'Chaînage shell doit demander approbation en auto_edit');
+  assert.equal(shouldRequireCommandApproval('npm run build', 'ask'), true, 'ask exige toujours approbation');
+  assert.equal(shouldRequireCommandApproval('npm run build', 'plan'), true, 'plan exige toujours approbation');
+  assert.equal(shouldRequireCommandApproval('npm install axios', 'full_auto'), false);
+  assert.equal(shouldRequireCommandApproval('rm -rf src', 'full_auto'), true, 'rm destructeur reste soumis à approbation même en full_auto');
+  assert.equal(shouldRequireCommandApproval('curl https://example.com', 'full_auto'), true, 'curl reste soumis à approbation');
+
+  // 2. Normalisation baseURL providers AI SDK v7 (anti-SSRF inclus)
+  assert.equal(
+    resolveProviderBaseUrl({ provider: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1/chat/completions' }),
+    'https://openrouter.ai/api/v1'
+  );
+  assert.equal(
+    resolveProviderBaseUrl({ provider: 'anthropic', apiUrl: 'https://api.anthropic.com/v1/messages' }),
+    'https://api.anthropic.com/v1'
+  );
+  assert.equal(
+    resolveProviderBaseUrl({ provider: 'deepseek', apiUrl: 'http://169.254.169.254/latest/meta-data' }),
+    'https://api.deepseek.com/v1',
+    'Une URL non fiable / SSRF doit être rejetée vers la baseURL canonique'
+  );
+
+  // 3. Facturation exacte par tour selon provider + outils Flux / QA
+  const cfCreds = computeStudioTurnCredits({
+    inputTokens: 1000,
+    outputTokens: 1000,
+    tokensPerCredit: 2000,
+    provider: 'cloudflare',
+  });
+  assert.equal(cfCreds, 1.0);
+  const orCreds = computeStudioTurnCredits({
+    inputTokens: 1000,
+    outputTokens: 1000,
+    tokensPerCredit: 400,
+    provider: 'openrouter',
+    extraToolCredits: STUDIO_FLUX_IMAGE_CREDITS + STUDIO_BROWSER_QA_CREDITS,
+  });
+  assert.equal(orCreds, 10.6, 'OpenRouter (mult output 3x = 4000/400 = 10) + 0.35 + 0.25 = 10.60');
+
+  // 4. Extraction prompt UIMessage v7 + détection Golden Template + anti-SSRF MCP
+  assert.equal(
+    extractLatestUserPromptFromMessages([
+      { role: 'user', parts: [{ type: 'text', text: 'Premier message' }] },
+      { role: 'assistant', parts: [{ type: 'text', text: 'Réponse' }] },
+      { role: 'user', parts: [{ type: 'text', text: 'Crée un dashboard finance' }] },
+    ]),
+    'Crée un dashboard finance'
+  );
+  assert.equal(shouldBootstrapGoldenTemplate({ existingPaths: [], template: 'web-react', prompt: 'Crée une boutique' }), true);
+  assert.equal(
+    shouldBootstrapGoldenTemplate({
+      existingPaths: ['package.json', 'src/components/ui/index.ts'],
+      template: 'web-react',
+      prompt: 'Change la couleur',
+    }),
+    false
+  );
+  assert.equal(shouldBootstrapGoldenTemplate({ existingPaths: [], template: 'python', prompt: 'Script tri' }), false);
+
+  assert.equal(validateStudioMcpServerUrl('https://mcp.github.com/sse').ok, true);
+  assert.equal(validateStudioMcpServerUrl('http://mcp.github.com/sse').ok, false);
+  assert.equal(validateStudioMcpServerUrl('https://127.0.0.1/mcp').ok, false);
+  assert.equal(validateStudioMcpServerUrl('https://169.254.169.254/latest').ok, false);
+
+  // 5. Gardes structurelles et sécurité Phase 2 (AIChatAgent, wrangler v2, auth JWT + ownership, zéro couplage legacy)
+  const agentSrc = fs.readFileSync('dkd-studio-sandbox/src/studioAgent.ts', 'utf8');
+  const factorySrc = fs.readFileSync('dkd-studio-sandbox/src/studioModelFactory.ts', 'utf8');
+  const idxSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  const wranglerSrc = fs.readFileSync('dkd-studio-sandbox/wrangler.jsonc', 'utf8');
+
+  assert.ok(agentSrc.includes('extends AIChatAgent<Env, StudioAgentState, StudioAgentProps>'), 'StudioAgent doit étendre AIChatAgent');
+  assert.ok(agentSrc.includes('chatStreamStallTimeoutMs'), 'StudioAgent doit activer le watchdog de stall natif');
+  assert.ok(agentSrc.includes('needsApproval:'), 'StudioAgent doit utiliser le HITL natif needsApproval');
+  assert.ok(agentSrc.includes('this.mcp.getAITools()') && agentSrc.includes('this.addMcpServer('), 'StudioAgent doit brancher le client MCP natif');
+  assert.ok(
+    agentSrc.includes('reserveCreditsAtomically') &&
+      agentSrc.includes('settleCreditReservation') &&
+      agentSrc.includes('refundCreditReservation'),
+    'StudioAgent doit conserver la facturation atomique StudyCloud'
+  );
+  assert.ok(
+    !agentSrc.includes('./agentLoop') &&
+      !agentSrc.includes('./agentJobs') &&
+      !agentSrc.includes('./phase7HooksPermissions') &&
+      !agentSrc.includes('./phase7Mcp'),
+    'StudioAgent ne doit avoir aucune dépendance vers le code legacy voué à suppression en Phase 4'
+  );
+
+  assert.ok(factorySrc.includes('from "agents/models/ai-sdk"'), 'studioModelFactory doit utiliser createAI officiel (pas workers-ai-provider déprécié)');
+  assert.ok(factorySrc.includes('resolveStudioCatalog'), 'studioModelFactory doit respecter le catalogue dynamique D1 StudyCloud');
+
+  assert.ok(idxSrc.includes('export { StudioAgent }'), 'index.ts doit exporter StudioAgent');
+  assert.ok(
+    idxSrc.includes('agents\\/studio-agent\\/') &&
+      idxSrc.includes('routeAgentRequest(') &&
+      idxSrc.includes('cleanUrl.searchParams.delete("token")'),
+    'index.ts doit router StudioAgent via routeAgentRequest en retirant ?token= après vérification JWT + propriété'
+  );
+  assert.ok(
+    wranglerSrc.includes('"name": "STUDIO_AGENT"') &&
+      wranglerSrc.includes('"tag": "v1"') &&
+      wranglerSrc.includes('"tag": "v2"') &&
+      wranglerSrc.includes('"StudioAgent"'),
+    'wrangler.jsonc doit déclarer STUDIO_AGENT et préserver v1 tout en ajoutant la migration v2 SQLite'
+  );
+});
+
 
 
 

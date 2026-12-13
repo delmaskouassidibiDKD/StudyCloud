@@ -51,11 +51,14 @@ import {
   validateMcpServerUrl,
   McpServerConfig,
 } from "./phase7Mcp";
+import { routeAgentRequest } from "agents";
 import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
+import { StudioAgent } from "./studioAgent";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
+export { StudioAgent };
 
 function json(data: any, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -117,7 +120,82 @@ export default {
     // 1. Santé du Worker
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/health") {
-      return json({ success: true, service: "dkd-studio-sandbox", runtime: "cloudflare-containers-debian-trixie" }, 200, cors);
+      return json(
+        {
+          success: true,
+          service: "dkd-studio-sandbox",
+          runtime: "cloudflare-containers-debian-trixie",
+          studioAgent: "cloudflare-agents-sdk-v2",
+        },
+        200,
+        cors
+      );
+    }
+
+    // ------------------------------------------------------------------------
+    // 1B. Cœur Natif Cloudflare Agents SDK : /(api/)?agents/studio-agent/:projectId/*
+    //     WebSocket résumable + persistance SQLite + HITL natif (needsApproval) + MCP
+    //     SÉCURITÉ : Authentification StudyCloud JWT (Bearer ou ?token= pour WebSocket)
+    //     + vérification stricte de propriété D1 avant d'atteindre le Durable Object.
+    // ------------------------------------------------------------------------
+    const studioAgentMatch = url.pathname.match(/^\/(api\/)?agents\/studio-agent\/([^/]+)(\/.*)?$/);
+    if (studioAgentMatch) {
+      const hasApiPrefix = Boolean(studioAgentMatch[1]);
+      const rawProjectId = studioAgentMatch[2];
+      const projectId = sanitizeProjectId(rawProjectId);
+      if (!projectId) {
+        return json({ success: false, error: "Identifiant de projet invalide." }, 400, cors);
+      }
+
+      // Les WebSockets navigateur ne peuvent pas envoyer d'en-tête Authorization custom :
+      // accepter `?token=` uniquement ici puis le retirer de l'URL transmise au Durable Object.
+      const queryToken = (url.searchParams.get("token") || "").trim();
+      const authRequest =
+        !request.headers.get("Authorization") && !request.headers.get("X-StudyCloud-Token") && queryToken
+          ? new Request(url.origin + url.pathname, {
+              headers: { Authorization: `Bearer ${queryToken}` },
+            })
+          : request;
+
+      const auth = await resolveVerifiedStudyCloudUser(authRequest, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      await ensureEnterpriseStudioSchema(env.DB);
+      let ownership = await verifyProjectOwnership(env.DB, projectId, auth.userId);
+      if (!ownership.allowed) {
+        return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
+      }
+      if (!ownership.exists) {
+        ownership = await claimNewProjectOwnershipAtomically(env.DB, projectId, auth.userId);
+        if (!ownership.allowed) {
+          return json({ success: false, error: "Accès refusé à ce projet." }, 403, cors);
+        }
+      }
+
+      // Retirer le token de l'URL avant de transmettre la requête au Durable Object StudioAgent
+      let forwardedRequest = request;
+      if (queryToken) {
+        const cleanUrl = new URL(request.url);
+        cleanUrl.searchParams.delete("token");
+        forwardedRequest = new Request(cleanUrl.toString(), request);
+      }
+
+      const agentRes = await routeAgentRequest(forwardedRequest, env, {
+        prefix: hasApiPrefix ? "api/agents" : "agents",
+        cors,
+        props: {
+          userId: auth.userId,
+          projectId,
+          workerOrigin: url.origin,
+        },
+      });
+      if (agentRes) return agentRes;
+      return json({ success: false, error: "Route StudioAgent introuvable." }, 404, cors);
     }
 
     // ------------------------------------------------------------------------
