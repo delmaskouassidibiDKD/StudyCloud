@@ -63,26 +63,28 @@ import {
 } from './studioApi';
 import {
   ActiveSandboxJobSummary,
-  cancelSandboxAgentJob,
   deleteSandboxFile,
   execSandboxCommand,
   fetchActiveSandboxJobs,
   fetchProjectMcpServers,
   fetchProjectSecrets,
-  fetchSandboxAgentStatus,
   fetchSandboxFiles,
   fetchSandboxModelsAndCredits,
   hydrateSandboxProject,
   publishSandboxProductionSite,
   refreshSandboxPreviewToken,
-  respondToSandboxAgentInteraction,
   SANDBOX_WORKER_URL,
   saveProjectMcpServers,
   startSandboxPreview,
   stopSandboxPreview,
-  streamSandboxAgent,
   writeSandboxFile,
 } from './sandboxClient';
+import {
+  StudioAgentBridge,
+  type StudioAgentBridgeSnapshot,
+  type StudioAgentController,
+  type StudioAgentSendPayload,
+} from './StudioAgentBridge';
 import { getTemplateById } from './templates';
 import { bundleProjectToHtml } from './previewBundler';
 import {
@@ -278,6 +280,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [isAgentRunning, setIsAgentRunning] = useState(false);
   const [agentStatusNote, setAgentStatusNote] = useState<string>('');
   const [liveAgentState, setLiveAgentState] = useState<StudioLiveAgentState | null>(null);
+  const [agentBridgeSnapshot, setAgentBridgeSnapshot] = useState<StudioAgentBridgeSnapshot | null>(null);
 
   // Phase 7B : Mode d'autorisation gradué & Serveurs MCP externes (.dkd/mcp.json)
   const [permissionMode, setPermissionMode] = useState<StudioPermissionMode>(() => {
@@ -310,10 +313,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileSyncTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const filesSyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeProjectIdRef = useRef<string | null>(null);
   const notificationsMenuRef = useRef<HTMLDivElement | null>(null);
-  const agentAbortRef = useRef<AbortController | null>(null);
-  const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const studioAgentCtrlRef = useRef<StudioAgentController | null>(null);
+  const pendingInitialSendRef = useRef<{ projectId: string; payload: StudioAgentSendPayload } | null>(null);
+  const pendingSnapshotByProjectRef = useRef<Record<string, Record<string, string>>>({});
+  const lastSyncedPreviewUrlRef = useRef<string | null>(null);
+  const lastTerminalKeyRef = useRef<string>('');
   const isMountedRef = useRef<boolean>(true);
   const isHydratingRef = useRef<boolean>(false);
   const skipNextAutoSaveRef = useRef<boolean>(false);
@@ -355,9 +362,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       isMountedRef.current = false;
       resetViewerExpand();
       stopPythonExecution();
-      // Fermer uniquement l'écoute SSE locale et le polling — NE JAMAIS annuler le job serveur en arrière-plan !
-      agentAbortRef.current?.abort();
-      if (jobPollTimerRef.current) clearTimeout(jobPollTimerRef.current);
+      // Détacher uniquement les timers locaux — le StudioAgent Durable Object continue côté Cloudflare !
+      if (filesSyncDebounceRef.current) clearTimeout(filesSyncDebounceRef.current);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       fileSyncTimersRef.current.forEach((timer) => clearTimeout(timer));
       fileSyncTimersRef.current.clear();
@@ -531,6 +537,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     try {
       localStorage.setItem('dkd_studio_permission_mode', next);
     } catch {}
+    void studioAgentCtrlRef.current?.syncConfig({ permissionMode: next });
+  }, []);
+
+  const handleSelectModel = useCallback((nextModelId: string) => {
+    setSelectedModel(nextModelId);
+    void studioAgentCtrlRef.current?.syncConfig({ modelId: nextModelId });
   }, []);
 
   const handleOpenMcpModal = useCallback(async () => {
@@ -614,6 +626,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           ? { ...prev, files: { ...prev.files, '.dkd/mcp.json': serializedMcp } }
           : prev
       );
+      // Connecter également chaque serveur actif directement sur le StudioAgent natif (`this.mcp`)
+      const ctrl = studioAgentCtrlRef.current;
+      if (ctrl && ctrl.projectId === project.id) {
+        for (const srv of res.servers) {
+          if (srv.enabled && srv.url) {
+            void ctrl.connectMcpServer({ name: srv.name, url: srv.url, headers: srv.headers });
+          }
+        }
+      }
       notify(
         'success',
         res.toolsCount > 0
@@ -627,6 +648,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }
   }, [project, mcpServers, notify]);
 
+  // Approbation Human-in-the-Loop native AI SDK v7 (`needsApproval` -> `addToolApprovalResponse`)
   const handleRespondInteraction = useCallback(
     async (params: {
       interactionId: string;
@@ -634,17 +656,25 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       answer?: string;
     }) => {
       if (!project) return;
-      const ok = await respondToSandboxAgentInteraction(project.id, params);
-      if (!ok) {
-        notify('error', 'Impossible de transmettre votre réponse à l’agent.');
+      const ctrl = studioAgentCtrlRef.current;
+      if (!ctrl || ctrl.projectId !== project.id) {
+        notify('error', 'Connexion WebSocket StudioAgent non prête. Patientez une seconde et réessayez.');
         return;
       }
+      await ctrl.respondApproval({
+        approvalId: params.interactionId,
+        approved: params.decision === 'approved',
+        reason: params.answer,
+      });
       setLiveAgentState((prev) =>
         prev
           ? {
               ...prev,
               pendingInteraction: null,
-              statusMessage: 'Réponse transmise — reprise de l’agent…',
+              statusMessage:
+                params.decision === 'approved'
+                  ? 'Action autorisée — reprise en direct de StudioAgent…'
+                  : 'Action refusée — StudioAgent adapte sa stratégie…',
             }
           : prev
       );
@@ -716,205 +746,193 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('message', onPreviewMessage);
   }, [livePreviewUrl, pushConsole]);
 
-  // Rattachement en direct à une création qui tourne en arrière-plan sur le serveur Cloudflare
-  const attachToBackgroundJob = useCallback(
-    async (
-      targetProjectId: string,
-      showToastOnAttach = false,
-      hydrateIfIdleFiles?: Record<string, string> | null
-    ) => {
-      if (jobPollTimerRef.current) {
-        clearTimeout(jobPollTimerRef.current);
-        jobPollTimerRef.current = null;
+  // Synchronisation fichiers propre à la demande (zéro polling HTTP toutes les 2,2 s)
+  const syncFilesFromSandboxOnce = useCallback(async (targetProjectId: string) => {
+    if (!isMountedRef.current || activeProjectIdRef.current !== targetProjectId) return;
+    const freshFiles = await fetchSandboxFiles(targetProjectId).catch(() => null);
+    if (!isMountedRef.current || activeProjectIdRef.current !== targetProjectId) return;
+    if (!freshFiles || Object.keys(freshFiles).length === 0) return;
+
+    skipNextAutoSaveRef.current = true;
+    setProject((prev) => {
+      if (!prev || prev.id !== targetProjectId) return prev;
+      const merged = mergeSyncedFiles(prev.files, freshFiles);
+      const count = Object.keys(merged).length;
+      if (count > 0) {
+        highestFilesCountRef.current[targetProjectId] = Math.max(
+          highestFilesCountRef.current[targetProjectId] || 0,
+          count
+        );
+        saveLocalProjectBackup(targetProjectId, merged);
+      }
+      return { ...prev, files: merged };
+    });
+  }, []);
+
+  // Hydratation unique d'un projet ouvert (le WebSocket StudioAgentBridge gère la reprise live après F5)
+  const hydrateWorkspaceOnOpen = useCallback(
+    async (targetProjectId: string, filesToHydrate?: Record<string, string> | null) => {
+      if (!filesToHydrate || Object.keys(filesToHydrate).length === 0) return;
+      try {
+        const h = await hydrateSandboxProject(targetProjectId, filesToHydrate);
+        if (!isMountedRef.current || activeProjectIdRef.current !== targetProjectId) return;
+        setSandboxOnline(true);
+        if (h.previewUrl) {
+          lastSyncedPreviewUrlRef.current = h.previewUrl;
+          setLivePreviewUrl(h.previewUrl);
+          setPreviewNonce((n) => n + 1);
+          return;
+        }
+        const isWebProj =
+          Boolean(filesToHydrate['package.json']) || Boolean(filesToHydrate['index.html']);
+        if (isWebProj && autoStartPreviewProjectRef.current !== targetProjectId) {
+          autoStartPreviewProjectRef.current = targetProjectId;
+          setIsStartingPreview(true);
+          try {
+            const srv = await startSandboxPreview(targetProjectId, filesToHydrate);
+            if (isMountedRef.current && activeProjectIdRef.current === targetProjectId && srv.ok && srv.previewUrl) {
+              lastSyncedPreviewUrlRef.current = srv.previewUrl;
+              setLivePreviewUrl(srv.previewUrl);
+              setLivePreviewPort(srv.port);
+              setPreviewNonce((n) => n + 1);
+            }
+          } catch {
+            // L'utilisateur conserve le bouton Démarrer en secours
+          } finally {
+            if (isMountedRef.current) setIsStartingPreview(false);
+          }
+        }
+      } catch {
+        // Hydratation non bloquante (StudioAgent ré-hydrate aussi côté serveur)
+      }
+    },
+    []
+  );
+
+  // Callbacks temps réel du pont WebSocket natif StudioAgentBridge (useAgent + useAgentChat)
+  const handleStudioAgentControllerChange = useCallback(
+    (ctrl: StudioAgentController | null) => {
+      studioAgentCtrlRef.current = ctrl;
+      if (ctrl && pendingInitialSendRef.current && pendingInitialSendRef.current.projectId === ctrl.projectId) {
+        const queued = pendingInitialSendRef.current;
+        pendingInitialSendRef.current = null;
+        void ctrl.sendPrompt(queued.payload).catch((err: any) => {
+          if (isMountedRef.current) {
+            setIsAgentRunning(false);
+            setAgentStatusNote('');
+            notify('error', err?.message || 'Impossible d’envoyer votre demande à StudioAgent.');
+          }
+        });
+      }
+    },
+    [notify]
+  );
+
+  const handleStudioAgentSnapshot = useCallback(
+    (snap: StudioAgentBridgeSnapshot) => {
+      if (!isMountedRef.current || activeProjectIdRef.current !== snap.projectId) return;
+      setAgentBridgeSnapshot(snap);
+      if (snap.connected) setSandboxOnline(true);
+
+      const runningNow = snap.isStreaming || snap.isRecovering;
+      setIsAgentRunning(runningNow);
+      if (runningNow && saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
       }
 
-      const pollOnce = async (isFirst: boolean) => {
-        if (!isMountedRef.current) return;
-        // Ne JAMAIS demander includeFiles=1 toutes les 2,2 s pendant que l'agent tourne (évite la tempête R2 + Conteneur + Auto-Save)
-        const { job, files, pendingInteraction } = await fetchSandboxAgentStatus(targetProjectId, false).catch(() => ({
-          job: null,
-          files: null,
-          pendingInteraction: null,
-        }));
-        if (!isMountedRef.current) return;
-        if (!job) {
-          // Aucun job actif : on peut hydrater le conteneur Linux et démarrer automatiquement l'aperçu Vite !
-          if (isFirst && hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0) {
-            hydrateSandboxProject(targetProjectId, hydrateIfIdleFiles)
-              .then(async (h) => {
-                if (!isMountedRef.current) return;
-                setSandboxOnline(true);
-                if (h.previewUrl) {
-                  setLivePreviewUrl(h.previewUrl);
-                  setPreviewNonce((n) => n + 1);
-                  return;
-                }
-                const isWebProj =
-                  Boolean(hydrateIfIdleFiles['package.json']) || Boolean(hydrateIfIdleFiles['index.html']);
-                if (isWebProj && autoStartPreviewProjectRef.current !== targetProjectId) {
-                  autoStartPreviewProjectRef.current = targetProjectId;
-                  setIsStartingPreview(true);
-                  try {
-                    const srv = await startSandboxPreview(targetProjectId, hydrateIfIdleFiles);
-                    if (isMountedRef.current && srv.ok && srv.previewUrl) {
-                      setLivePreviewUrl(srv.previewUrl);
-                      setLivePreviewPort(srv.port);
-                      setPreviewNonce((n) => n + 1);
-                    }
-                  } catch {
-                    // L'utilisateur garde le bouton Démarrer manuel en secours
-                  } finally {
-                    if (isMountedRef.current) setIsStartingPreview(false);
-                  }
-                }
-              })
-              .catch(() => {});
-          }
-          return;
-        }
+      setLiveAgentState(snap.liveState);
+      setAgentStatusNote(snap.liveState?.statusMessage || '');
+      setTypingFile(snap.activeWritingPath);
 
-        if (job.previewUrl) {
-          setLivePreviewUrl(job.previewUrl);
-          setLivePreviewPort(job.previewPort || 5173);
-        }
+      // Respect strict du Preview Gate : ne jamais basculer sur un aperçu cassé si lastBuildOk === false
+      const hasBuildFailure = snap.remoteState?.lastBuildOk === false;
+      if (snap.latestPreviewUrl && !hasBuildFailure && snap.latestPreviewUrl !== lastSyncedPreviewUrlRef.current) {
+        lastSyncedPreviewUrlRef.current = snap.latestPreviewUrl;
+        setLivePreviewUrl(snap.latestPreviewUrl);
+        setLivePreviewPort(snap.latestPreviewPort || 5173);
+        setPreviewNonce((n) => n + 1);
+        setDesktopRightPanel('preview');
+      }
 
-        if (job.status === 'running') {
-          // Suspendre immédiatement tout auto-save React tant que l'agent écrit en arrière-plan
-          setIsAgentRunning(true);
-          if (saveTimerRef.current) {
-            clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
-          }
-          setAgentStatusNote(job.statusMessage || 'Création en cours en arrière-plan…');
-          setLiveAgentState((prev) => ({
-            ...(prev || {}),
-            phase: job.phase || 'coding',
-            statusMessage: job.statusMessage || 'Création en cours en arrière-plan…',
-            planTitle: job.planTitle || job.projectName || 'Projet',
-            planSteps: Array.isArray(job.planSteps) ? job.planSteps : [],
-            activities: Array.isArray(job.activities) ? job.activities : [],
-            lastThought: job.lastThought || '',
-            latestQa: job.qaReport || null,
-            pendingInteraction: pendingInteraction || null,
-          }));
-          if (Array.isArray(job.terminalLines) && job.terminalLines.length > 0) {
-            setConsoleEntries(
-              job.terminalLines.map((l, idx) => ({
-                id: `bg_${job.id}_${idx}`,
-                level: l.stream === 'cmd' ? 'cmd' : l.stream === 'stderr' ? 'error' : 'log',
-                text: l.text,
-                timestamp: nowTimeStr(),
-                source: 'agent',
-              }))
-            );
-          }
-          if (isFirst && showToastOnAttach) {
-            notify('success', 'Reprise en direct de votre création en arrière-plan.');
-          }
-          jobPollTimerRef.current = setTimeout(() => {
-            pollOnce(false);
-          }, 2200);
-          return;
-        }
-
-        // Tâche terminée, annulée ou en erreur pendant l'absence (ou pendant le suivi)
-        setIsAgentRunning(false);
-        setTypingFile(null);
-        setAgentStatusNote('');
-        setLiveAgentState(null);
-        setActiveJobs((prev) => prev.filter((j) => j.projectId !== targetProjectId));
-
-        // Recharger le projet complet depuis D1 (qui contient déjà fichiers + réponse finale enregistrée par le serveur !)
-        const refreshed = await getStudioProject(targetProjectId).catch(() => null);
-        if (!isMountedRef.current) return;
-        const localBackup = loadLocalProjectBackup(targetProjectId);
-        const mergedServerFiles = mergeSyncedFiles(
-          mergeSyncedFiles(localBackup, refreshed?.files),
-          files
+      if (
+        snap.remoteState &&
+        typeof snap.remoteState.creditsRemaining === 'number' &&
+        Number.isFinite(snap.remoteState.creditsRemaining)
+      ) {
+        const rem = snap.remoteState.creditsRemaining;
+        setCredits((prev) =>
+          prev
+            ? { ...prev, balance: rem }
+            : { balance: rem, giftRemaining: rem, purchasedRemaining: 0, totalConsumed: 0, tokensPerCredit: 2000 }
         );
-        const effectiveFiles =
-          Object.keys(mergedServerFiles).length > 0
-            ? mergedServerFiles
-            : hydrateIfIdleFiles && Object.keys(hydrateIfIdleFiles).length > 0
-              ? hydrateIfIdleFiles
-              : null;
-        if (refreshed && activeProjectIdRef.current === targetProjectId) {
-          // Les fichiers finaux viennent déjà d'être persistés côté serveur : éviter un auto-save redondant 1,4 s plus tard
-          skipNextAutoSaveRef.current = true;
-          setProject((prev) => {
-            if (prev && prev.id !== targetProjectId) return prev;
-            const finalFiles = mergeSyncedFiles(prev?.files, effectiveFiles);
-            if (Object.keys(finalFiles).length > 0) {
-              saveLocalProjectBackup(targetProjectId, finalFiles);
-            }
-            return {
-              ...refreshed,
-              files: finalFiles,
-            };
-          });
-          const jobHasUnresolvedError =
-            Boolean(job.errorMessage) ||
-            /erreur détectée|erreur non résolue/i.test(String(job.statusMessage || ''));
-          if (job.previewUrl && !jobHasUnresolvedError) {
-            setLivePreviewUrl(job.previewUrl);
-            setLivePreviewPort(job.previewPort || 5173);
-            setPreviewNonce((n) => n + 1);
-            setDesktopRightPanel('preview');
-          } else if (jobHasUnresolvedError) {
-            // Respect strict du Preview Gate : ne JAMAIS auto-démarrer une application en erreur
-            setDesktopRightPanel('terminal');
-          } else if (isFirst && effectiveFiles && Object.keys(effectiveFiles).length > 0) {
-            // Job déjà terminé et serveur aperçu en veille : hydrater puis démarrer automatiquement le serveur privé de l'utilisateur
-            hydrateSandboxProject(targetProjectId, effectiveFiles)
-              .then(async (h) => {
-                if (!isMountedRef.current) return;
-                setSandboxOnline(true);
-                if (h.previewUrl) {
-                  setLivePreviewUrl(h.previewUrl);
-                  setPreviewNonce((n) => n + 1);
-                  return;
-                }
-                const isWebProj =
-                  Boolean(effectiveFiles['package.json']) || Boolean(effectiveFiles['index.html']);
-                if (isWebProj && autoStartPreviewProjectRef.current !== targetProjectId) {
-                  autoStartPreviewProjectRef.current = targetProjectId;
-                  setIsStartingPreview(true);
-                  try {
-                    const srv = await startSandboxPreview(targetProjectId, effectiveFiles);
-                    if (isMountedRef.current && srv.ok && srv.previewUrl) {
-                      setLivePreviewUrl(srv.previewUrl);
-                      setLivePreviewPort(srv.port);
-                      setPreviewNonce((n) => n + 1);
-                    }
-                  } catch {
-                    // Secours manuel via bouton Démarrer
-                  } finally {
-                    if (isMountedRef.current) setIsStartingPreview(false);
-                  }
-                }
-              })
-              .catch(() => {});
-          }
-        }
-        if (job.credits) {
-          setCredits((prev) => ({
-            balance: job.credits!.remaining,
-            giftRemaining: job.credits!.giftRemaining,
-            purchasedRemaining: job.credits!.purchasedRemaining,
-            totalConsumed: (prev?.totalConsumed || 0) + job.credits!.spent,
-            tokensPerCredit: prev?.tokensPerCredit || 1000,
-          }));
-        }
-        if (!isFirst) {
-          if (job.status === 'done') {
-            notify('success', 'Création en arrière-plan terminée et vérifiée.');
-          } else if (job.status === 'error' && job.errorMessage) {
-            notify('error', job.errorMessage);
-          }
-        }
-      };
+      }
 
-      await pollOnce(true);
+      if (snap.terminalLines.length > 0) {
+        const key = `${snap.projectId}:${snap.terminalLines.length}:${snap.terminalLines[snap.terminalLines.length - 1]?.text.slice(0, 80)}`;
+        if (key !== lastTerminalKeyRef.current) {
+          lastTerminalKeyRef.current = key;
+          const latest = snap.terminalLines[snap.terminalLines.length - 1];
+          if (latest) {
+            pushConsole(latest.level, latest.text, 'agent');
+          }
+        }
+      }
+    },
+    [pushConsole]
+  );
+
+  const handleStudioAgentFilesRevision = useCallback(
+    (targetProjectId: string, _revision: number) => {
+      if (filesSyncDebounceRef.current) clearTimeout(filesSyncDebounceRef.current);
+      filesSyncDebounceRef.current = setTimeout(() => {
+        filesSyncDebounceRef.current = null;
+        void syncFilesFromSandboxOnce(targetProjectId);
+      }, 450);
+    },
+    [syncFilesFromSandboxOnce]
+  );
+
+  const handleStudioAgentTurnFinished = useCallback(
+    async (targetProjectId: string, outcome: string) => {
+      if (!isMountedRef.current || activeProjectIdRef.current !== targetProjectId) return;
+      if (filesSyncDebounceRef.current) {
+        clearTimeout(filesSyncDebounceRef.current);
+        filesSyncDebounceRef.current = null;
+      }
+      await syncFilesFromSandboxOnce(targetProjectId);
+
+      // Rafraîchir les crédits exacts (cadeau + achetés) une seule fois à la fin du tour
+      fetchSandboxModelsAndCredits()
+        .then((res) => {
+          if (isMountedRef.current && res?.credits) setCredits(res.credits);
+        })
+        .catch(() => {});
+
+      // Respect strict du Preview Gate : si le dernier build a échoué, ouvrir le Terminal
+      if (agentBridgeSnapshot?.remoteState?.lastBuildOk === false) {
+        setDesktopRightPanel('terminal');
+      }
+      if (outcome === 'error') {
+        notify('error', 'Le tour StudioAgent s’est interrompu sur une erreur. Consultez le chat ou le Terminal.');
+      }
+    },
+    [syncFilesFromSandboxOnce, agentBridgeSnapshot?.remoteState?.lastBuildOk, notify]
+  );
+
+  const handleStudioAgentMcpUpdate = useCallback(
+    (statuses: StudioMcpServerStatus[], toolsCount: number) => {
+      if (!isMountedRef.current) return;
+      setMcpStatuses(statuses);
+      setMcpToolsCount(toolsCount);
+    },
+    []
+  );
+
+  const handleStudioAgentError = useCallback(
+    (message: string) => {
+      if (!isMountedRef.current || !message) return;
+      notify('error', message);
     },
     [notify]
   );
@@ -931,16 +949,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       }
     ) => {
       isHydratingRef.current = true;
-      // Détacher tout flux SSE / polling / timers du projet précédent pour empêcher toute corruption croisée !
-      agentAbortRef.current?.abort();
-      agentAbortRef.current = null;
-      if (jobPollTimerRef.current) {
-        clearTimeout(jobPollTimerRef.current);
-        jobPollTimerRef.current = null;
+      if (filesSyncDebounceRef.current) {
+        clearTimeout(filesSyncDebounceRef.current);
+        filesSyncDebounceRef.current = null;
       }
       fileSyncTimersRef.current.forEach((t) => clearTimeout(t));
       fileSyncTimersRef.current.clear();
       activeProjectIdRef.current = proj.id;
+      lastSyncedPreviewUrlRef.current = null;
+      lastTerminalKeyRef.current = '';
+      setAgentBridgeSnapshot(null);
       setIsAgentRunning(Boolean(opts?.isKnownRunningJob));
       setLiveAgentState(null);
       setAgentStatusNote('');
@@ -981,9 +999,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       setPreviewNonce((n) => n + 1);
       setDesktopRightPanel(opts?.preservePanel || 'preview');
       setMobileOverlayPanel(null);
-      if (opts?.isKnownRunningJob) {
-        setIsAgentRunning(true);
-      }
       setScreen('workspace');
       saveStudioResumeState({
         screen: 'workspace',
@@ -996,42 +1011,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         isHydratingRef.current = false;
       }, 250);
 
-      // Si un job arrière-plan est possible, vérifier d'abord le statut serveur AVANT d'hydrater
-      // pour ne JAMAIS écraser les fichiers en cours d'écriture dans le conteneur Linux !
-      if (opts?.checkBackgroundJob) {
-        attachToBackgroundJob(proj.id, true, autoHydrate ? safeProj.files : null).catch(() => {});
-      } else if (autoHydrate && keys.length > 0) {
-        hydrateSandboxProject(proj.id, safeProj.files)
-          .then(async (h) => {
-            if (!isMountedRef.current || activeProjectIdRef.current !== proj.id) return;
-            setSandboxOnline(true);
-            if (h.previewUrl) {
-              setLivePreviewUrl(h.previewUrl);
-              setPreviewNonce((n) => n + 1);
-              return;
-            }
-            const isWebProj = Boolean(safeProj.files['package.json']) || Boolean(safeProj.files['index.html']);
-            if (isWebProj && autoStartPreviewProjectRef.current !== proj.id) {
-              autoStartPreviewProjectRef.current = proj.id;
-              setIsStartingPreview(true);
-              try {
-                const srv = await startSandboxPreview(proj.id, safeProj.files);
-                if (isMountedRef.current && activeProjectIdRef.current === proj.id && srv.ok && srv.previewUrl) {
-                  setLivePreviewUrl(srv.previewUrl);
-                  setLivePreviewPort(srv.port);
-                  setPreviewNonce((n) => n + 1);
-                }
-              } catch {
-                // Secours manuel via bouton Démarrer
-              } finally {
-                if (isMountedRef.current) setIsStartingPreview(false);
-              }
-            }
-          })
-          .catch(() => {});
+      // Hydratation unique du conteneur si le projet contient déjà des fichiers
+      // (le WebSocket StudioAgentBridge synchronise automatiquement l'historique et reprend tout flux actif)
+      if (autoHydrate && keys.length > 0 && !opts?.isKnownRunningJob) {
+        void hydrateWorkspaceOnOpen(proj.id, safeProj.files);
       }
     },
-    [attachToBackgroundJob]
+    [hydrateWorkspaceOnOpen]
   );
 
   // Chargement initial : modèles Sandbox Linux + projets D1 + reprise automatique du projet & job en arrière-plan
@@ -1388,14 +1374,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const handleStopAgent = useCallback(() => {
     const activeProjId = project?.id;
-    agentAbortRef.current?.abort();
-    agentAbortRef.current = null;
-    if (jobPollTimerRef.current) {
-      clearTimeout(jobPollTimerRef.current);
-      jobPollTimerRef.current = null;
+    pendingInitialSendRef.current = null;
+    if (filesSyncDebounceRef.current) {
+      clearTimeout(filesSyncDebounceRef.current);
+      filesSyncDebounceRef.current = null;
+    }
+    if (studioAgentCtrlRef.current && (!activeProjId || studioAgentCtrlRef.current.projectId === activeProjId)) {
+      void studioAgentCtrlRef.current.stop();
     }
     if (activeProjId) {
-      cancelSandboxAgentJob(activeProjId).catch(() => {});
       setActiveJobs((prev) => prev.filter((j) => j.projectId !== activeProjId));
     }
     setIsAgentRunning(false);
@@ -1406,7 +1393,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   }, [project?.id, notify]);
 
   // ============================================================================
-  // BOUCLE AGENT AUTONOME MULTI-ÉTAPES EN STREAMING SSE (VRAI REPLIT AGENT)
+  // BOUCLE AGENT AUTONOME WEBSOCKET NATIF CLOUDFLARE (`StudioAgentBridge`)
   // ============================================================================
   const invokeAgentOnProject = useCallback(
     async (
@@ -1421,445 +1408,70 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     ) => {
       if (isAgentRunning) return;
 
-      const userMsg: StudioChatMessage = {
-        id: `u_${Date.now()}`,
-        role: 'user',
-        content: params.displayPrompt || params.prompt || 'Maquette jointe',
-        timestamp: new Date().toISOString(),
-        mode: params.mode,
-        imagePreview: params.imageDataUrl || undefined,
-      };
-
       const snapshotBefore = { ...targetProj.files };
-      setProject((prev) =>
-        prev ? { ...prev, chatHistory: [...prev.chatHistory, userMsg] } : { ...targetProj, chatHistory: [userMsg] }
-      );
+      if (isSnapshotSafeForRollback(snapshotBefore)) {
+        pendingSnapshotByProjectRef.current[targetProj.id] = snapshotBefore;
+        setSavedCheckpoints((prev) => {
+          const entry = {
+            id: `cp_${Date.now()}`,
+            label: (params.displayPrompt || params.prompt || 'Avant modification').slice(0, 75),
+            timestamp: new Date().toISOString(),
+            filesCount: Object.keys(snapshotBefore).length,
+            snapshot: snapshotBefore,
+          };
+          const merged = [...prev, entry].slice(-20);
+          try {
+            localStorage.setItem(`dkd_studio_git_cp_${targetProj.id}`, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      }
 
-      const abort = new AbortController();
-      agentAbortRef.current = abort;
-
-      setIsAgentRunning(true);
       if (params.mode === 'fix') {
-        // Masquer immédiatement l'aperçu cassé derrière le rideau de vérification jusqu'à validation 0 erreur
+        lastSyncedPreviewUrlRef.current = null;
         setLivePreviewUrl(null);
       }
       setConsoleEntries((prev) => prev.filter((e) => e.level !== 'error'));
-      setAgentStatusNote('Démarrage de la machine Linux isolée…');
+      setIsAgentRunning(true);
+      setAgentStatusNote('Connexion au moteur StudioAgent Cloudflare…');
       setLiveAgentState({
         phase: 'booting',
-        statusMessage: 'Démarrage de la machine Linux isolée…',
+        statusMessage: 'Connexion au moteur StudioAgent Cloudflare…',
         planTitle: targetProj.name,
         planSteps: [],
         activities: [],
         lastThought: '',
       });
 
-      const recordedActivities: StudioActivityItem[] = [];
-      const recordedOps: Array<{ action: 'write' | 'delete'; path: string }> = [];
-      const recordedDiffs: StudioFileDiff[] = [];
-      const recordedSubagents: StudioSubagentState[] = [];
-      let recordedThinking = '';
-      let recordedPlanTitle = targetProj.name;
-      let recordedPlanSteps: StudioPlanStep[] = [];
-      let receivedDone = false;
-
-      const updateLive = (updater: (cur: StudioLiveAgentState) => StudioLiveAgentState) => {
-        setLiveAgentState((prev) =>
-          updater(
-            prev || {
-              phase: 'coding',
-              statusMessage: 'En cours…',
-              planTitle: targetProj.name,
-              planSteps: [],
-              activities: [],
-              lastThought: '',
-            }
-          )
-        );
+      const sendPayload: StudioAgentSendPayload = {
+        prompt: params.prompt,
+        mode: params.mode,
+        projectName: targetProj.name,
+        template: String(targetProj.template || 'web-react'),
+        modelId: selectedModel,
+        permissionMode: params.mode === 'plan' ? 'plan' : permissionMode,
+        designPresetId: params.designPresetId || 'auto',
+        imageDataUrl: params.imageDataUrl || null,
       };
 
-      try {
-        const currentHistory = targetProj.chatHistory.slice(-6).map((m) => ({
-          role: m.role,
-          content: m.content,
-        }));
-
-        await streamSandboxAgent(
-          {
-            projectId: targetProj.id,
-            projectName: targetProj.name,
-            template: String(targetProj.template || 'web-react'),
-            prompt: params.prompt,
-            mode: params.mode,
-            permissionMode: params.mode === 'plan' ? 'plan' : permissionMode,
-            designPresetId: params.designPresetId || null,
-            modelId: selectedModel,
-            files: targetProj.files,
-            history: currentHistory,
-            imageDataUrl: params.imageDataUrl,
-          },
-          {
-            onStatus: (phase, message) => {
-              setAgentStatusNote(message);
-              updateLive((s) => ({ ...s, phase, statusMessage: message }));
-            },
-            onPlan: (title, steps) => {
-              recordedPlanTitle = title;
-              recordedPlanSteps = steps;
-              updateLive((s) => ({ ...s, planTitle: title, planSteps: steps }));
-            },
-            onTodoUpdate: (todos) => {
-              updateLive((s) => ({ ...s, todos }));
-            },
-            onAskUser: (interaction) => {
-              setAgentStatusNote('En attente de votre réponse…');
-              updateLive((s) => ({
-                ...s,
-                phase: 'awaiting_user',
-                statusMessage: 'En attente de votre réponse…',
-                pendingInteraction: interaction,
-              }));
-            },
-            onPlanApproval: (interaction) => {
-              setAgentStatusNote('Plan prêt — en attente de votre validation…');
-              updateLive((s) => ({
-                ...s,
-                phase: 'plan_approval',
-                statusMessage: 'Plan prêt — en attente de votre validation…',
-                pendingInteraction: interaction,
-              }));
-            },
-            onPermissionRequest: (interaction) => {
-              setAgentStatusNote(`Validation requise : ${interaction.tool || 'action'}`);
-              updateLive((s) => ({
-                ...s,
-                phase: 'permission_request',
-                statusMessage: `Validation requise : ${interaction.tool || 'action'}`,
-                pendingInteraction: interaction,
-              }));
-            },
-            onHookEvent: (hookEv) => {
-              updateLive((s) => ({
-                ...s,
-                hookEvents: [...(s.hookEvents || []).slice(-11), hookEv],
-              }));
-            },
-            onMcpStatus: (ev) => {
-              setMcpStatuses(ev.servers);
-              setMcpToolsCount(ev.toolsCount);
-              updateLive((s) => ({
-                ...s,
-                mcpServersStatus: ev.servers,
-                mcpToolsCount: ev.toolsCount,
-              }));
-            },
-            onThought: (text) => {
-              updateLive((s) => ({ ...s, lastThought: text, streamingText: '', activeToolProgress: undefined }));
-            },
-            onThinkingDelta: (ev) => {
-              recordedThinking = (recordedThinking + ev.text).slice(-3200);
-              updateLive((s) => ({
-                ...s,
-                streamingThinking: ((s.streamingThinking || '') + ev.text).slice(-3200),
-              }));
-            },
-            onTextDelta: (ev) => {
-              updateLive((s) => ({
-                ...s,
-                streamingText: ((s.streamingText || '') + ev.text).slice(-1400),
-              }));
-            },
-            onToolProgress: (ev) => {
-              updateLive((s) => ({
-                ...s,
-                activeToolProgress: ev.tool,
-              }));
-            },
-            onSubagentUpdate: (ev) => {
-              const existingIdx = recordedSubagents.findIndex((sa) => sa.id === ev.id);
-              if (existingIdx >= 0) {
-                recordedSubagents[existingIdx] = { ...recordedSubagents[existingIdx], ...ev };
-              } else {
-                recordedSubagents.push(ev);
-              }
-              updateLive((s) => ({ ...s, subagents: [...recordedSubagents] }));
-            },
-            onCompact: (ev) => {
-              updateLive((s) => ({ ...s, lastCompact: ev }));
-            },
-            onToolStart: (ev) => {
-              const item: StudioActivityItem = {
-                id: ev.id,
-                tool: ev.tool,
-                label: ev.label,
-                status: 'running',
-                path: ev.path,
-                command: ev.command,
-              };
-              recordedActivities.push(item);
-              updateLive((s) => ({
-                ...s,
-                activeToolProgress: undefined,
-                streamingText: '',
-                pendingInteraction: null,
-                activities: [...recordedActivities],
-              }));
-            },
-            onToolEnd: (ev) => {
-              const idx = recordedActivities.findIndex((a) => a.id === ev.id);
-              if (idx >= 0) {
-                recordedActivities[idx] = {
-                  ...recordedActivities[idx],
-                  status: ev.ok ? 'done' : 'error',
-                  summary: ev.summary,
-                };
-              }
-              updateLive((s) => ({ ...s, activities: [...recordedActivities] }));
-            },
-            onFileWrite: (ev) => {
-              if (ev.diff) {
-                recordedDiffs.push(ev.diff);
-                updateLive((s) => ({ ...s, fileDiffs: [...recordedDiffs] }));
-              }
-              if (activeProjectIdRef.current !== targetProj.id) return;
-              if (ev.action === 'delete') {
-                recordedOps.push({ action: 'delete', path: ev.path });
-                setProject((prev) => {
-                  if (!prev || prev.id !== targetProj.id) return prev;
-                  const next = { ...prev.files };
-                  delete next[ev.path];
-                  saveLocalProjectBackup(prev.id, next);
-                  return { ...prev, files: next };
-                });
-              } else {
-                recordedOps.push({ action: 'write', path: ev.path });
-                setProject((prev) => {
-                  if (!prev || prev.id !== targetProj.id) return prev;
-                  const next = { ...prev.files, [ev.path]: ev.content };
-                  const nextCount = Object.keys(next).length;
-                  highestFilesCountRef.current[prev.id] = Math.max(
-                    highestFilesCountRef.current[prev.id] || 0,
-                    nextCount
-                  );
-                  saveLocalProjectBackup(prev.id, next);
-                  return { ...prev, files: next };
-                });
-                // Préparer l'onglet fichier sans forcer de saut visuel brutal hors de l'onglet actif
-                setActiveFile(ev.path);
-                setOpenTabs((prev) => (prev.includes(ev.path) ? prev : [...prev.slice(-7), ev.path]));
-                setTypingFile(ev.path);
-              }
-            },
-            onTerminal: (ev) => {
-              if (ev.stream === 'cmd') {
-                pushConsole('cmd', ev.text, 'agent');
-              } else if (ev.stream === 'stderr') {
-                pushConsole('error', ev.text, 'linux');
-              } else {
-                pushConsole('log', ev.text, 'linux');
-              }
-            },
-            onPreviewReady: (ev) => {
-              setTypingFile(null);
-              setLivePreviewUrl(ev.url);
-              setLivePreviewPort(ev.port);
-              setPreviewNonce((n) => n + 1);
-              setDesktopRightPanel('preview');
-            },
-            onQaReport: (qa) => {
-              if (qa?.ok) {
-                updateLive((s) => ({ ...s, latestQa: qa }));
-              }
-            },
-            onCreditsProgress: (ev) => {
-              updateLive((s) => ({
-                ...s,
-                liveCreditsSpent: ev.spent,
-                liveCreditsBudgetCap: ev.budgetCap,
-                currentStep: ev.step,
-                maxSteps: ev.maxSteps,
-              }));
-            },
-            onCrewUpdate: (agents) => {
-              updateLive((s) => ({
-                ...s,
-                crewAgents: agents,
-              }));
-            },
-            onDone: (ev) => {
-              receivedDone = true;
-              if (activeProjectIdRef.current !== targetProj.id) return;
-              setTypingFile(null);
-              skipNextAutoSaveRef.current = true;
-              if (ev.previewUrl) {
-                setLivePreviewUrl(ev.previewUrl);
-                setLivePreviewPort(ev.previewPort || 5173);
-                setPreviewNonce((n) => n + 1);
-                setDesktopRightPanel('preview');
-              }
-
-              const uniqueOps = recordedOps.filter(
-                (op, i, arr) => arr.findIndex((x) => x.path === op.path && x.action === op.action) === i
-              );
-
-              const explicitDeletes = recordedOps
-                .filter((op) => op.action === 'delete')
-                .map((op) => op.path);
-
-              const assistantMsg: StudioChatMessage = {
-                id: `a_${Date.now()}`,
-                role: 'assistant',
-                content: ev.summary || 'Application développée, compilée et prête.',
-                timestamp: new Date().toISOString(),
-                mode: params.mode,
-                modelDisplay: ev.modelDisplay || 'Agent Delmas',
-                operations: uniqueOps,
-                fileDiffs: recordedDiffs.length > 0 ? [...recordedDiffs] : undefined,
-                thinkingSummary: recordedThinking.trim() ? recordedThinking.trim().slice(0, 2400) : undefined,
-                subagents: recordedSubagents.length > 0 ? [...recordedSubagents] : undefined,
-                planTitle: recordedPlanTitle,
-                planSteps: recordedPlanSteps.map((s) => ({ ...s, status: 'done' })),
-                activities: [...recordedActivities],
-                qaReport: ev.qaReport || null,
-                stepsExecuted: ev.stepsExecuted,
-                creditsSpent: ev.credits?.spent,
-                // Ne JAMAIS proposer "Restaurer avant" vers un snapshot vide (0 fichier) qui effacerait tout le projet !
-                snapshotBefore:
-                  uniqueOps.length > 0 && isSnapshotSafeForRollback(snapshotBefore)
-                    ? snapshotBefore
-                    : undefined,
-              };
-
-              const fallbackFilesForAutoStart = mergeSyncedFiles(targetProj.files, ev.files, {
-                deletedPaths: explicitDeletes,
-              });
-
-              setProject((prev) => {
-                if (prev && prev.id !== targetProj.id) return prev;
-                const base = prev || targetProj;
-                // FUSION ANTI-PERTE : ne JAMAIS remplacer 28 fichiers par 2 ou 0 fichier si le conteneur a redémarré !
-                const safeFiles = mergeSyncedFiles(base.files, ev.files, {
-                  deletedPaths: explicitDeletes,
-                });
-                const safeCount = Object.keys(safeFiles).length;
-                if (safeCount > 0) {
-                  highestFilesCountRef.current[base.id] = Math.max(
-                    highestFilesCountRef.current[base.id] || 0,
-                    safeCount
-                  );
-                  saveLocalProjectBackup(base.id, safeFiles);
-                }
-                return {
-                  ...base,
-                  files: safeFiles,
-                  sizeBytes: ev.sizeBytes || base.sizeBytes,
-                  chatHistory: [...base.chatHistory, assistantMsg],
-                };
-              });
-
-              // Respect strict du Preview Gate : si le backend a retenu l'aperçu pour cause d'erreur non résolue,
-              // ne JAMAIS contourner le garde-fou en auto-démarrant l'app cassée ; ouvrir le Terminal pour corriger.
-              if (ev.hasUnresolvedError) {
-                setDesktopRightPanel('terminal');
-              } else if (!ev.previewUrl && Object.keys(fallbackFilesForAutoStart).length > 0) {
-                const appCode = String(fallbackFilesForAutoStart['src/App.tsx'] || '');
-                const hasRealWebApp =
-                  (appCode.length >= 450 && !appCode.includes('Initialisation de votre application')) ||
-                  (Boolean(fallbackFilesForAutoStart['index.html']) && !fallbackFilesForAutoStart['package.json']);
-                if (hasRealWebApp) {
-                  setIsStartingPreview(true);
-                  startSandboxPreview(targetProj.id, fallbackFilesForAutoStart)
-                    .then((srv) => {
-                      if (isMountedRef.current && srv.ok && srv.previewUrl) {
-                        setLivePreviewUrl(srv.previewUrl);
-                        setLivePreviewPort(srv.port);
-                        setPreviewNonce((n) => n + 1);
-                        setDesktopRightPanel('preview');
-                      }
-                    })
-                    .catch(() => {})
-                    .finally(() => {
-                      if (isMountedRef.current) setIsStartingPreview(false);
-                    });
-                }
-              }
-
-              if (ev.credits) {
-                setCredits((prev) => ({
-                  balance: ev.credits.remaining,
-                  giftRemaining: ev.credits.giftRemaining,
-                  purchasedRemaining: ev.credits.purchasedRemaining,
-                  totalConsumed: (prev?.totalConsumed || 0) + ev.credits.spent,
-                  tokensPerCredit: prev?.tokensPerCredit || 1000,
-                }));
-              }
-            },
-            onError: (message) => {
-              if (activeProjectIdRef.current !== targetProj.id) return;
-              const errMsg: StudioChatMessage = {
-                id: `e_${Date.now()}`,
-                role: 'assistant',
-                content: message,
-                timestamp: new Date().toISOString(),
-                activities: recordedActivities.length > 0 ? [...recordedActivities] : undefined,
-              };
-              setProject((prev) =>
-                prev && prev.id === targetProj.id ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev
-              );
-              notify('error', message);
-            },
-          },
-          abort.signal
-        );
-
-        if (!receivedDone && !abort.signal.aborted) {
-          // Le flux SSE s'est coupé (micro-coupure réseau ou timeout proxy), mais la tâche continue
-          // sur Cloudflare en arrière-plan : basculer silencieusement sur le suivi live !
-          agentAbortRef.current = null;
-          attachToBackgroundJob(targetProj.id, false).catch(() => {});
-          return;
-        }
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        const isCreditsErr = err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402;
-        const isStorageQuotaErr = err?.code === 'STORAGE_QUOTA_EXCEEDED' || err?.status === 413;
-        if (!isCreditsErr && !isStorageQuotaErr) {
-          // Vérifier si le job tourne toujours en arrière-plan sur le serveur avant d'afficher une erreur
-          const liveCheck = await fetchSandboxAgentStatus(targetProj.id, false).catch(() => ({ job: null, files: null }));
-          if (liveCheck.job && liveCheck.job.status === 'running') {
-            agentAbortRef.current = null;
-            attachToBackgroundJob(targetProj.id, false).catch(() => {});
-            return;
+      const ctrl = studioAgentCtrlRef.current;
+      if (ctrl && ctrl.projectId === targetProj.id) {
+        try {
+          await ctrl.sendPrompt(sendPayload);
+        } catch (err: any) {
+          if (isMountedRef.current) {
+            setIsAgentRunning(false);
+            setAgentStatusNote('');
+            setLiveAgentState(null);
+            notify('error', err?.message || 'Erreur lors de l’envoi à StudioAgent.');
           }
         }
-        const text = isCreditsErr
-          ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
-          : isStorageQuotaErr
-            ? err?.message || 'Espace de stockage StudyCloud saturé. Ouvrez Mon stockage pour augmenter votre capacité.'
-            : err?.message || 'Erreur de connexion au serveur Sandbox Linux.';
-        const errMsg: StudioChatMessage = {
-          id: `e_${Date.now()}`,
-          role: 'assistant',
-          content: text,
-          timestamp: new Date().toISOString(),
-        };
-        setProject((prev) =>
-          prev && prev.id === targetProj.id ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev
-        );
-        if (activeProjectIdRef.current === targetProj.id) {
-          notify('error', text);
-        }
-      } finally {
-        if (!jobPollTimerRef.current) {
-          agentAbortRef.current = null;
-          setIsAgentRunning(false);
-          setTypingFile(null);
-          setAgentStatusNote('');
-          setLiveAgentState(null);
-        }
+      } else {
+        // Le pont WebSocket est en train de se monter pour ce projet : mettre en file pour flush immédiat dès connexion
+        pendingInitialSendRef.current = { projectId: targetProj.id, payload: sendPayload };
       }
     },
-    [isAgentRunning, selectedModel, permissionMode, pushConsole, notify, attachToBackgroundJob]
+    [isAgentRunning, selectedModel, permissionMode, notify]
   );
 
   // Démarrage depuis la Page d'Accueil (enregistre immédiatement le projet + lance Agent Delmas en arrière-plan)
@@ -2016,6 +1628,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     const clearedProj = { ...project, chatHistory: [] };
     skipNextAutoSaveRef.current = true;
     setProject(clearedProj);
+    setAgentBridgeSnapshot((prev) => (prev ? { ...prev, messages: [], hasRemoteMessages: false } : prev));
+    studioAgentCtrlRef.current?.clearHistory();
     saveStudioProject({
       id: clearedProj.id,
       name: clearedProj.name,
@@ -2770,9 +2384,29 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         />
       ) : (
         /* ================================================================== */
-        /* ÉCRAN 2 : VRAI IDE REPLIT — LINUX CONTAINER + STREAMING TEMPS RÉEL */
+        /* ÉCRAN 2 : VRAI IDE REPLIT — LINUX CONTAINER + WEBSOCKET STUDIOAGENT */
         /* ================================================================== */
         <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100 relative">
+          {/* Pont WebSocket natif Cloudflare Agents SDK (reprise auto F5 + HITL + MCP) */}
+          <LazyViewErrorBoundary fallbackTitle="Connexion WebSocket StudioAgent interrompue">
+            <Suspense fallback={null}>
+              <StudioAgentBridge
+                key={project.id}
+                projectId={project.id}
+                projectName={project.name}
+                template={String(project.template || 'web-react')}
+                selectedModel={selectedModel}
+                permissionMode={permissionMode}
+                onControllerChange={handleStudioAgentControllerChange}
+                onSnapshot={handleStudioAgentSnapshot}
+                onFilesRevisionChange={handleStudioAgentFilesRevision}
+                onTurnFinished={handleStudioAgentTurnFinished}
+                onMcpUpdate={handleStudioAgentMcpUpdate}
+                onError={handleStudioAgentError}
+              />
+            </Suspense>
+          </LazyViewErrorBoundary>
+
           {/* Tiroir Menu latéral gauche du workspace */}
           {workspaceMenuOpen && (
             <div className="absolute inset-0 z-50 flex">
@@ -2792,16 +2426,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
-                    // Détacher le flux SSE/polling local (sans annuler le job Cloudflare en arrière-plan)
-                    agentAbortRef.current?.abort();
-                    agentAbortRef.current = null;
-                    if (jobPollTimerRef.current) {
-                      clearTimeout(jobPollTimerRef.current);
-                      jobPollTimerRef.current = null;
+                    // Détacher le pont WebSocket local (le StudioAgent Durable Object continue en arrière-plan)
+                    pendingInitialSendRef.current = null;
+                    if (filesSyncDebounceRef.current) {
+                      clearTimeout(filesSyncDebounceRef.current);
+                      filesSyncDebounceRef.current = null;
                     }
                     fileSyncTimersRef.current.forEach((t) => clearTimeout(t));
                     fileSyncTimersRef.current.clear();
                     activeProjectIdRef.current = null;
+                    setAgentBridgeSnapshot(null);
                     setIsAgentRunning(false);
                     setLiveAgentState(null);
                     setTypingFile(null);
@@ -3113,14 +2747,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   }
                 >
                   <AgentChatPane
-                    messages={project.chatHistory}
+                    messages={
+                      agentBridgeSnapshot &&
+                      agentBridgeSnapshot.projectId === project.id &&
+                      agentBridgeSnapshot.hasRemoteMessages
+                        ? agentBridgeSnapshot.messages
+                        : project.chatHistory
+                    }
                     isRunning={isAgentRunning}
                     liveState={liveAgentState}
                     statusNote={agentStatusNote}
                     onStopAgent={handleStopAgent}
                     models={models}
                     selectedModel={selectedModel}
-                    onSelectModel={setSelectedModel}
+                    onSelectModel={handleSelectModel}
                     credits={credits}
                     onOpenCredits={() => openStudyCloudPricing('ai')}
                     onSendPrompt={({ prompt, mode, imageDataUrl }) =>

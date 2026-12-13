@@ -2880,8 +2880,8 @@ test('Lot 6A — Vérité Build/TS/QA, Normalisation Chemins & Hooks, Autofixer 
   assert.ok(agentSrc.includes('isBlankWebStarterNeedingBootstrap'), 'Un projet vierge web-react sans package.json doit déclencher bootstrapGoldenWebTemplate');
 
   const studioSrc = fs.readFileSync('src/components/dkd-studio/DkdReplitStudio.tsx', 'utf8');
-  assert.ok(studioSrc.includes('if (ev.hasUnresolvedError)'), 'Frontend onDone doit respecter le Preview Gate en cas d erreur non résolue');
-  assert.ok(studioSrc.includes('jobHasUnresolvedError'), 'Frontend attachToBackgroundJob doit respecter le Preview Gate');
+  assert.ok(studioSrc.includes('lastBuildOk === false'), 'Frontend StudioAgent doit respecter le Preview Gate en cas d erreur de build');
+  assert.ok(studioSrc.includes("setDesktopRightPanel('terminal')"), 'Frontend doit basculer sur le Terminal lorsque le build a échoué');
 });
 
 test('Lot 6B — Browser QA & Vision, Magic Bytes Images, Crew Honnête, Template Doré & Parité PreviewPane', async () => {
@@ -3418,6 +3418,130 @@ test('Refonte Native Cloudflare Phase 2 — StudioAgent (AIChatAgent, HITL needs
       wranglerSrc.includes('"StudioAgent"'),
     'wrangler.jsonc doit déclarer STUDIO_AGENT et préserver v1 tout en ajoutant la migration v2 SQLite'
   );
+});
+
+test('Refonte Native Cloudflare Phase 3 — Frontend WebSocket StudioAgentBridge (useAgent, useAgentChat, HITL needsApproval & zéro polling 2.2s)', async () => {
+  const fs = await import('node:fs');
+  const {
+    mapUIMessagesToStudioView,
+    extractToolNameFromPart,
+    formatStudioToolLabel,
+  } = await import('../src/components/dkd-studio/studioAgentMapper');
+
+  // 1. Extraction nom outil AI SDK v7 (`tool-<name>` et `dynamic-tool`)
+  assert.equal(extractToolNameFromPart({ type: 'tool-write_file' }), 'write_file');
+  assert.equal(extractToolNameFromPart({ type: 'dynamic-tool', toolName: 'mcp_github_search' }), 'mcp_github_search');
+  assert.equal(formatStudioToolLabel('write_file', { path: 'src/App.tsx' }).label, 'Écriture : src/App.tsx');
+  assert.equal(formatStudioToolLabel('run_command', { command: 'npm run build' }).label, '$ npm run build');
+
+  // 2. Projection UIMessage[] en pause HITL (`approval-requested` -> pendingInteraction Autoriser / Refuser)
+  const pausedView = mapUIMessagesToStudioView({
+    uiMessages: [
+      {
+        id: 'm1',
+        role: 'user',
+        parts: [{ type: 'text', text: 'Installe axios et supprime l ancien fichier' }],
+      },
+      {
+        id: 'm2',
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', text: 'Je vais vérifier puis demander confirmation.' },
+          {
+            type: 'tool-write_file',
+            toolCallId: 'tc1',
+            state: 'output-available',
+            input: { path: 'src/api.ts', content: 'export const x = 1;' },
+            output: { ok: true, size: 19 },
+          },
+          {
+            type: 'tool-run_command',
+            toolCallId: 'tc2',
+            state: 'approval-requested',
+            approval: { id: 'appr_cmd_42' },
+            input: { command: 'npm install axios' },
+          },
+        ],
+      },
+    ],
+    remoteState: {
+      projectId: 'proj_p3',
+      projectName: 'App Test',
+      status: 'waiting_approval',
+      activeModelId: 'agent-delmas',
+      activeModelName: 'Agent Delmas',
+      permissionMode: 'auto_edit',
+      designPresetId: 'auto',
+      previewUrl: null,
+      previewPort: null,
+      planTitle: 'Plan App Test',
+      planSteps: [{ id: 'step_1', label: 'API & dépendances', status: 'in_progress' }],
+      filesRevision: 1,
+      lastBuildOk: null,
+      lastQaScore: null,
+      creditsSpentSession: 0.42,
+      creditsRemaining: 19.58,
+      lastError: null,
+      updatedAt: new Date().toISOString(),
+    },
+    isStreaming: false,
+    isRecovering: false,
+  });
+
+  assert.equal(pausedView.messages.length, 1, 'Le message assistant actif en attente d approbation est affiché dans liveState (zéro doublon)');
+  assert.ok(pausedView.pendingApproval, 'Une demande approval-requested doit être détectée');
+  assert.equal(pausedView.pendingApproval?.approvalId, 'appr_cmd_42');
+  assert.equal(pausedView.liveState?.pendingInteraction?.interactionId, 'appr_cmd_42');
+  assert.deepEqual(pausedView.liveState?.pendingInteraction?.options, ['Autoriser', 'Refuser']);
+  assert.equal(pausedView.liveState?.planSteps.length, 1);
+
+  // 3. Projection d un tour terminé avec build_and_preview + QA navigateur
+  const doneView = mapUIMessagesToStudioView({
+    uiMessages: [
+      { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Crée un site vitrine' }] },
+      {
+        id: 'a1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-build_and_preview',
+            toolCallId: 'tc_b1',
+            state: 'output-available',
+            input: {},
+            output: { ok: true, port: 5173, previewUrl: 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev/preview/proj_p3/?pt=abc' },
+          },
+          {
+            type: 'tool-inspect_and_test_preview',
+            toolCallId: 'tc_qa1',
+            state: 'output-available',
+            input: {},
+            output: { ok: true, visualScore: 9, visualCritique: 'Excellent', consoleErrors: [], brokenImages: [], buttonsTested: 5, buttonsReacted: 5 },
+          },
+          { type: 'text', text: 'Votre site vitrine est compilé et vérifié.' },
+        ],
+      },
+    ],
+    remoteState: null,
+    isStreaming: false,
+    isRecovering: false,
+  });
+
+  assert.equal(doneView.messages.length, 2);
+  assert.equal(doneView.latestPreviewUrl, 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev/preview/proj_p3/?pt=abc');
+  assert.equal(doneView.messages[1].qaReport?.visualScore, 9);
+  assert.equal(doneView.liveState, null);
+
+  // 4. Gardes structurelles Phase 3 (WebSocket natif, zéro polling 2.2s, carte HITL visible en pause, chunk vendor-agents)
+  const bridgeSrc = fs.readFileSync('src/components/dkd-studio/StudioAgentBridge.tsx', 'utf8');
+  const studioSrc = fs.readFileSync('src/components/dkd-studio/DkdReplitStudio.tsx', 'utf8');
+  const chatSrc = fs.readFileSync('src/components/dkd-studio/AgentChatPane.tsx', 'utf8');
+  const viteCfg = fs.readFileSync('vite.config.ts', 'utf8');
+
+  assert.ok(bridgeSrc.includes("from 'agents/react'") && bridgeSrc.includes("from '@cloudflare/ai-chat/react'"), 'StudioAgentBridge doit utiliser useAgent + useAgentChat officiels');
+  assert.ok(bridgeSrc.includes('resume: true') && bridgeSrc.includes('addToolApprovalResponse'), 'StudioAgentBridge doit activer la reprise auto F5 et addToolApprovalResponse natif');
+  assert.ok(studioSrc.includes('<StudioAgentBridge') && !studioSrc.includes('fetchSandboxAgentStatus') && !studioSrc.includes('streamSandboxAgent'), 'DkdReplitStudio doit passer 100 % sur StudioAgentBridge sans polling 2.2s ni SSE manuel');
+  assert.ok(chatSrc.includes('isRunning || Boolean(liveState?.pendingInteraction)'), 'AgentChatPane doit afficher la carte HITL Autoriser/Refuser même lorsque le flux est en pause');
+  assert.ok(viteCfg.includes("'vendor-agents'"), 'vite.config.ts doit isoler le chunk vendor-agents à la demande');
 });
 
 

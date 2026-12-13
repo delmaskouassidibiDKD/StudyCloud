@@ -20,6 +20,17 @@ import {
 
 export const SANDBOX_WORKER_URL = 'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev';
 
+/**
+ * Extrait le jeton de session StudyCloud courant pour authentifier la connexion
+ * WebSocket native vers `StudioAgent` (`/agents/studio-agent/:projectId`).
+ */
+export function getStudyCloudSessionToken(): string {
+  const base = getAuthHeaders() as Record<string, string>;
+  const auth = base['Authorization'] || base['authorization'] || '';
+  if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  return (base['X-StudyCloud-Token'] || base['x-studycloud-token'] || '').trim();
+}
+
 function buildHeaders(includeJson = true): Record<string, string> {
   const base = getAuthHeaders() as Record<string, string>;
   const uid = getCurrentUserId();

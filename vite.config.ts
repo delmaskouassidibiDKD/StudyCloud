@@ -40,8 +40,8 @@ function swVersionPlugin(currentBuildId: string) {
             } else if (/\.(js|css)$/.test(file)) {
               const fullPath = path.join(assetsDir, file);
               const sizeBytes = fs.statSync(fullPath).size;
-              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, PDF, Office, Math, Charts)
-              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|pdf|office|math|charts)-/.test(file);
+              // Ne PAS pré-cacher en arrière-plan sur mobile les gros moteurs à la demande (CodeMirror, xterm, Agents SDK, PDF, Office, Math, Charts)
+              const isHeavyOnDemandVendor = /^vendor-(?:codemirror|xterm|agents|pdf|office|math|charts)-/.test(file);
               if (!isHeavyOnDemandVendor && sizeBytes < 650 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
                 secondaryBundleAssets.add(`/assets/${file}`);
               }
@@ -193,6 +193,15 @@ export default defineConfig(({ command }) => {
             }
             if (id.includes('node_modules/@xterm')) {
               return 'vendor-xterm';
+            }
+            if (
+              id.includes('node_modules/agents/') ||
+              id.includes('node_modules/@cloudflare/ai-chat/') ||
+              id.includes('node_modules/partysocket/') ||
+              id.includes('node_modules/@ai-sdk/') ||
+              id.includes('node_modules/ai/')
+            ) {
+              return 'vendor-agents';
             }
             if (id.includes('node_modules/lucide-react')) {
               return 'vendor-icons';

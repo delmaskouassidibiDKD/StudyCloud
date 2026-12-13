@@ -731,17 +731,21 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
           })
         )}
 
-        {/* Carte vivante temps réel pendant que l'Agent travaille dans le conteneur Linux */}
-        {isRunning && (
+        {/* Carte vivante temps réel (streaming WebSocket OU approbation humaine en pause) */}
+        {(isRunning || Boolean(liveState?.pendingInteraction)) && (
           <div className="rounded-2xl bg-[#16161a] border border-neutral-800 p-3 space-y-2.5 shadow-lg">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                {isRunning ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                ) : (
+                  <ShieldQuestion className="w-4 h-4 text-amber-400 shrink-0" />
+                )}
                 <span className="text-xs font-semibold text-white truncate">
                   {liveState?.statusMessage || statusNote || 'Agent Delmas développe votre application…'}
                 </span>
               </div>
-              {onStopAgent && (
+              {isRunning && onStopAgent && (
                 <button
                   type="button"
                   onClick={onStopAgent}
