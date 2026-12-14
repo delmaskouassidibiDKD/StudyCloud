@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye } from 'lucide-react';
+import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
@@ -23,6 +23,7 @@ import {
   type ClientSessionDocument,
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
+import { LiveVoiceOverlay } from './LiveVoiceOverlay';
 import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
@@ -4425,6 +4426,9 @@ export function AssistantChat({
 
   // Identité unique de l'agent dans le Menu de création (routeur intelligent Option B côté serveur)
   const AGENT_DELMAS_MODEL_ID = 'agent-delmas';
+
+  // Mode Discussion Vocale en Direct (Option 1 : voix personnalisable du navigateur + streaming temps réel)
+  const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState<boolean>(false);
 
   // Modèles IA actifs chargés en arrière-plan pour l'orchestration interne d'Agent Delmas
   const [availableModels, setAvailableModels] = useState<Array<{
@@ -9238,6 +9242,25 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0 self-end">
+                {/* Bouton Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isCreditInsufficient) {
+                      handleOpenAiSubscriptions();
+                      return;
+                    }
+                    setIsLiveVoiceOpen(true);
+                  }}
+                  className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"
+                  title="Discussion vocale en direct (parler à voix haute avec l'IA)"
+                  aria-label="Ouvrir la discussion vocale en direct"
+                >
+                  <AudioLines className="w-4 h-4" />
+                </button>
+
                 {isWaitingServer || isTyping ? (
                   /* Pendant que l'IA réfléchit, répond ou analyse : SEUL le bouton Arrêter est affiché */
                   <button
@@ -9373,6 +9396,30 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           </div>
         </div>
       )}
+
+      {/* Mode Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
+      <LiveVoiceOverlay
+        isOpen={isLiveVoiceOpen}
+        onClose={() => setIsLiveVoiceOpen(false)}
+        assistantName={currentModelDisplay || 'Agent Delmas'}
+        activeDocumentName={resolvedActiveName || null}
+        language={chatLanguage || 'fr'}
+        messages={messages.map((m) => ({
+          id: m.id,
+          sender: m.sender,
+          text: m.text,
+          isStreaming: m.isStreaming,
+          isError: m.isError,
+        }))}
+        isAiBusy={Boolean(isWaitingServer || isTyping)}
+        aiActivityText={aiActivityText}
+        onSendVoiceMessage={(transcript) => {
+          void sendMessage(transcript, undefined, { source: 'live-voice' });
+        }}
+        onInterruptAi={() => {
+          handleCancelTask();
+        }}
+      />
 
       {/* Cerveau Cloudflare Agents SDK (`CreationAgent`) — WebSocket temps réel & outils structurés */}
       {currentConversationId && currentUserId && currentUserId !== 'default-user' && (

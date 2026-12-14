@@ -1,0 +1,1111 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Mic,
+  MicOff,
+  PhoneOff,
+  Volume2,
+  VolumeX,
+  SlidersHorizontal,
+  Play,
+  Pause,
+  X,
+  MessageSquareText,
+  Sparkles,
+  AlertCircle,
+  Loader2,
+  Square,
+} from 'lucide-react';
+import {
+  StreamingVoiceSpeaker,
+  getAvailableSpeechVoices,
+  loadLiveVoicePreferences,
+  saveLiveVoicePreferences,
+  previewSpeechVoice,
+  isNativeSpeechRecognitionSupported,
+  transcribeAudioBlobWithCloudflare,
+  type LiveVoicePreferences,
+  type VoiceOptionInfo,
+} from '../services/liveVoiceEngine';
+import { documentSpeechService } from '../services/documentSpeechService';
+
+export interface LiveVoiceMessageSnapshot {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  isStreaming?: boolean;
+  isError?: boolean;
+}
+
+interface LiveVoiceOverlayProps {
+  isOpen: boolean;
+  onClose: () => void;
+  assistantName: string;
+  activeDocumentName?: string | null;
+  language: string;
+  messages: LiveVoiceMessageSnapshot[];
+  isAiBusy: boolean;
+  aiActivityText?: string;
+  onSendVoiceMessage: (transcript: string) => void;
+  onInterruptAi: () => void;
+}
+
+type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'paused';
+
+const SPEED_PRESETS = [
+  { label: '0.85×', value: 0.85 },
+  { label: '1.0×', value: 1.02 },
+  { label: '1.15×', value: 1.15 },
+  { label: '1.3×', value: 1.3 },
+];
+
+const PITCH_PRESETS = [
+  { label: 'Grave', value: 0.88 },
+  { label: 'Normale', value: 1.0 },
+  { label: 'Claire', value: 1.12 },
+];
+
+export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
+  isOpen,
+  onClose,
+  assistantName,
+  activeDocumentName,
+  language,
+  messages,
+  isAiBusy,
+  aiActivityText,
+  onSendVoiceMessage,
+  onInterruptAi,
+}) => {
+  const [prefs, setPrefs] = useState<LiveVoicePreferences>(() => loadLiveVoicePreferences());
+  const [voices, setVoices] = useState<VoiceOptionInfo[]>([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showTranscriptLog, setShowTranscriptLog] = useState(false);
+
+  const [phase, setPhase] = useState<VoicePhase>('idle');
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [lastUserUtterance, setLastUserUtterance] = useState('');
+  const [currentSpokenPhrase, setCurrentSpokenPhrase] = useState('');
+  const [latestAiDisplayText, setLatestAiDisplayText] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [isFallbackRecording, setIsFallbackRecording] = useState(false);
+
+  const nativeSttSupported = isNativeSpeechRecognitionSupported();
+
+  // Refs pour éviter les closures obsolètes dans les événements audio/speech
+  const prefsRef = useRef<LiveVoicePreferences>(prefs);
+  prefsRef.current = prefs;
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+  const phaseRef = useRef<VoicePhase>(phase);
+  phaseRef.current = phase;
+  const isAiBusyRef = useRef<boolean>(isAiBusy);
+  isAiBusyRef.current = isAiBusy;
+
+  const speakerRef = useRef<StreamingVoiceSpeaker | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferedTranscriptRef = useRef<string>('');
+  const isSubmittingTurnRef = useRef<boolean>(false);
+
+  // Refs pour le niveau sonore micro réel (AudioContext)
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRafRef = useRef<number | null>(null);
+
+  // Refs pour le secours MediaRecorder -> Cloudflare Whisper
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  // Suivi du tour IA actif lancé depuis le Mode Vocal
+  const trackedAiMsgIdRef = useRef<string | null>(null);
+  const baselineMsgCountRef = useRef<number>(messages.length);
+  const waitingForAiReplyRef = useRef<boolean>(false);
+  const hasFlushedTrackedMsgRef = useRef<boolean>(false);
+
+  // Charger les voix système/naturelles du navigateur
+  const refreshVoices = useCallback(() => {
+    const list = getAvailableSpeechVoices(language || 'fr', prefsRef.current.showAllLanguages);
+    setVoices(list);
+    if (list.length > 0 && !prefsRef.current.voiceURI) {
+      const next = { ...prefsRef.current, voiceURI: list[0].voiceURI };
+      setPrefs(next);
+      saveLiveVoicePreferences(next);
+    }
+  }, [language]);
+
+  useEffect(() => {
+    refreshVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const handler = () => refreshVoices();
+      window.speechSynthesis.addEventListener?.('voiceschanged', handler);
+      const t = setTimeout(refreshVoices, 400);
+      return () => {
+        clearTimeout(t);
+        window.speechSynthesis.removeEventListener?.('voiceschanged', handler);
+      };
+    }
+    return undefined;
+  }, [refreshVoices, prefs.showAllLanguages]);
+
+  const updatePrefs = useCallback((patch: Partial<LiveVoicePreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      prefsRef.current = next;
+      saveLiveVoicePreferences(next);
+      speakerRef.current?.updateConfig(next, language || 'fr');
+      return next;
+    });
+  }, [language]);
+
+  // Arrêt propre de l'analyseur micro et du flux audio
+  const stopAudioMeter = useCallback(() => {
+    if (analyserRafRef.current !== null) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        audioCtxRef.current.close();
+      } catch {}
+      audioCtxRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      try {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      } catch {}
+      mediaStreamRef.current = null;
+    }
+    setMicLevel(0);
+  }, []);
+
+  const startAudioMeter = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+    if (mediaStreamRef.current) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (!isOpenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        if (!isOpenRef.current || !audioCtxRef.current) return;
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        const normalized = Math.min(1, rms * 4.5);
+        setMicLevel(normalized);
+        analyserRafRef.current = requestAnimationFrame(tick);
+      };
+      analyserRafRef.current = requestAnimationFrame(tick);
+    } catch {
+      // Si l'utilisateur refuse ou que l'AudioContext est indisponible, on reste sur l'animation douce
+    }
+  }, []);
+
+  const stopListening = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    stopAudioMeter();
+  }, [stopAudioMeter]);
+
+  // Envoi d'une phrase vocale captée vers le cerveau CreationAgent
+  const submitSpokenPrompt = useCallback(
+    (rawTranscript: string) => {
+      const cleaned = String(rawTranscript || '').trim();
+      if (!cleaned || isSubmittingTurnRef.current) return;
+      isSubmittingTurnRef.current = true;
+      stopListening();
+      setInterimTranscript('');
+      setLastUserUtterance(cleaned);
+      setLatestAiDisplayText('');
+      setCurrentSpokenPhrase('');
+      setVoiceError(null);
+
+      baselineMsgCountRef.current = messages.length;
+      trackedAiMsgIdRef.current = null;
+      waitingForAiReplyRef.current = true;
+      hasFlushedTrackedMsgRef.current = false;
+      speakerRef.current?.resetForNewTurn();
+
+      setPhase('thinking');
+      onSendVoiceMessage(cleaned);
+      setTimeout(() => {
+        isSubmittingTurnRef.current = false;
+      }, 350);
+    },
+    [messages.length, onSendVoiceMessage, stopListening]
+  );
+
+  // Démarrer l'écoute micro native (Web Speech API)
+  const startListening = useCallback(() => {
+    if (!isOpenRef.current) return;
+    setVoiceError(null);
+
+    // Si Web Speech Recognition n'est pas supporté, on passe au mode Enregistrement -> Whisper
+    if (!nativeSttSupported) {
+      setPhase('idle');
+      return;
+    }
+
+    stopListening();
+    speakerRef.current?.stop(false);
+    bufferedTranscriptRef.current = '';
+    setInterimTranscript('');
+
+    const w = window as any;
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = (language || 'fr').startsWith('en') ? 'en-US' : 'fr-FR';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      rec.onstart = () => {
+        if (!isOpenRef.current) return;
+        setPhase('listening');
+        setVoiceError(null);
+        void startAudioMeter();
+      };
+
+      rec.onresult = (event: any) => {
+        if (!isOpenRef.current) return;
+        let finalChunk = '';
+        let interimChunk = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = String(res?.[0]?.transcript || '');
+          if (res.isFinal) {
+            finalChunk += text + ' ';
+          } else {
+            interimChunk += text;
+          }
+        }
+        if (finalChunk.trim()) {
+          bufferedTranscriptRef.current = `${bufferedTranscriptRef.current} ${finalChunk}`.trim();
+        }
+        const combined = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+        setInterimTranscript(combined);
+
+        // Détection naturelle de fin de phrase (1.35s de pause après la dernière syllabe)
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        if (combined.length >= 2) {
+          silenceTimerRef.current = setTimeout(() => {
+            const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+            bufferedTranscriptRef.current = '';
+            if (toSend.length >= 2) {
+              submitSpokenPrompt(toSend);
+            }
+          }, 1350);
+        }
+      };
+
+      rec.onerror = (ev: any) => {
+        const code = String(ev?.error || '');
+        if (code === 'aborted') return;
+        if (code === 'no-speech') {
+          return;
+        }
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setVoiceError("Accès au microphone refusé. Autorisez le micro dans votre navigateur pour parler.");
+          stopListening();
+          setPhase('idle');
+          return;
+        }
+        setVoiceError("Micro temporairement indisponible. Cliquez sur le micro pour réessayer.");
+        stopListening();
+        setPhase('idle');
+      };
+
+      rec.onend = () => {
+        if (!isOpenRef.current) return;
+        const leftover = bufferedTranscriptRef.current.trim();
+        if (leftover.length >= 2 && !waitingForAiReplyRef.current) {
+          bufferedTranscriptRef.current = '';
+          submitSpokenPrompt(leftover);
+          return;
+        }
+        // Si on est toujours en mode écoute mains libres sans requête en cours, relancer doucement
+        if (phaseRef.current === 'listening' && !waitingForAiReplyRef.current && prefsRef.current.handsFree) {
+          setTimeout(() => {
+            if (isOpenRef.current && phaseRef.current === 'listening' && !waitingForAiReplyRef.current) {
+              try {
+                rec.start();
+              } catch {
+                setPhase('idle');
+              }
+            }
+          }, 250);
+        } else if (phaseRef.current === 'listening') {
+          stopAudioMeter();
+          setPhase('idle');
+        }
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+    } catch {
+      setVoiceError("Impossible de démarrer la reconnaissance vocale. Vérifiez les permissions micro.");
+      setPhase('idle');
+    }
+  }, [language, nativeSttSupported, startAudioMeter, stopAudioMeter, stopListening, submitSpokenPrompt]);
+
+  // Mode secours universel (Firefox / navigateurs sans Web Speech Recognition) : MediaRecorder -> Whisper
+  const toggleFallbackRecording = useCallback(async () => {
+    if (isFallbackRecording && mediaRecorderRef.current) {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+      setIsFallbackRecording(false);
+      return;
+    }
+
+    setVoiceError(null);
+    speakerRef.current?.stop(false);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stopAudioMeter();
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        audioChunksRef.current = [];
+        if (blob.size < 800) {
+          setPhase('idle');
+          return;
+        }
+        setPhase('transcribing');
+        try {
+          const text = await transcribeAudioBlobWithCloudflare(blob);
+          if (text) {
+            submitSpokenPrompt(text);
+          } else {
+            setVoiceError("Je n'ai pas entendu clairement. Essayez à nouveau.");
+            setPhase('idle');
+          }
+        } catch (err: any) {
+          setVoiceError(err?.message || "Erreur lors de la transcription vocale.");
+          setPhase('idle');
+        }
+      };
+
+      recorder.start();
+      setIsFallbackRecording(true);
+      setPhase('listening');
+      void startAudioMeter();
+    } catch {
+      setVoiceError("Autorisez le microphone pour discuter à voix haute.");
+      setPhase('idle');
+    }
+  }, [isFallbackRecording, startAudioMeter, stopAudioMeter, submitSpokenPrompt]);
+
+  // Initialiser le moteur de synthèse vocale en streaming à l'ouverture de l'overlay
+  useEffect(() => {
+    if (!isOpen) {
+      stopListening();
+      if (mediaRecorderRef.current && isFallbackRecording) {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+        setIsFallbackRecording(false);
+      }
+      speakerRef.current?.stop(false);
+      speakerRef.current = null;
+      waitingForAiReplyRef.current = false;
+      trackedAiMsgIdRef.current = null;
+      setPhase('idle');
+      setInterimTranscript('');
+      setVoiceError(null);
+      return;
+    }
+
+    // Mettre en pause la lecture audio d'un document si elle était active pour éviter la superposition
+    try {
+      documentSpeechService.pause();
+    } catch {}
+
+    const speaker = new StreamingVoiceSpeaker({
+      prefs: prefsRef.current,
+      language: language || 'fr',
+      onSpeakingChange: (speaking, phrase) => {
+        if (!isOpenRef.current) return;
+        if (speaking) {
+          setPhase('speaking');
+          if (phrase) setCurrentSpokenPhrase(phrase);
+        }
+      },
+      onAllFinished: () => {
+        if (!isOpenRef.current) return;
+        waitingForAiReplyRef.current = false;
+        setCurrentSpokenPhrase('');
+        // En mode mains libres, relance automatiquement le micro après que l'IA ait fini de parler !
+        if (prefsRef.current.handsFree && nativeSttSupported && !isAiBusyRef.current) {
+          setTimeout(() => {
+            if (isOpenRef.current && !waitingForAiReplyRef.current) {
+              startListening();
+            }
+          }, 450);
+        } else {
+          setPhase('idle');
+        }
+      },
+    });
+    speakerRef.current = speaker;
+
+    // Démarrer directement l'écoute à l'ouverture si le navigateur supporte SpeechRecognition
+    const openTimer = setTimeout(() => {
+      if (isOpenRef.current && nativeSttSupported) {
+        startListening();
+      }
+    }, 280);
+
+    return () => {
+      clearTimeout(openTimer);
+      stopListening();
+      speaker.stop(false);
+    };
+  }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Observer en temps réel le streaming de la réponse IA et la lire phrase par phrase !
+  useEffect(() => {
+    if (!isOpen || !waitingForAiReplyRef.current) return;
+
+    // Trouver le dernier message IA apparu depuis l'envoi de la question vocale
+    let targetAiMsg: LiveVoiceMessageSnapshot | undefined;
+    if (trackedAiMsgIdRef.current) {
+      targetAiMsg = messages.find((m) => m.id === trackedAiMsgIdRef.current);
+    } else {
+      const recent = messages.slice(Math.max(0, baselineMsgCountRef.current));
+      targetAiMsg = [...recent].reverse().find((m) => m.sender === 'ai');
+      if (targetAiMsg) {
+        trackedAiMsgIdRef.current = targetAiMsg.id;
+      }
+    }
+
+    if (!targetAiMsg) return;
+
+    const text = String(targetAiMsg.text || '');
+    if (text) {
+      setLatestAiDisplayText(text);
+    }
+
+    const stillStreaming = Boolean(targetAiMsg.isStreaming) || isAiBusy;
+
+    if (stillStreaming) {
+      if (text) {
+        speakerRef.current?.feedStreamingText(text);
+      }
+    } else if (!hasFlushedTrackedMsgRef.current) {
+      hasFlushedTrackedMsgRef.current = true;
+      if (text) {
+        speakerRef.current?.flushFinal(text);
+      } else {
+        waitingForAiReplyRef.current = false;
+        setPhase('idle');
+      }
+    }
+  }, [isOpen, messages, isAiBusy]);
+
+  // Action du bouton central : Parler / Arrêter l'écoute / Interrompre l'IA
+  const handlePrimaryMicAction = () => {
+    if (phase === 'speaking' || phase === 'thinking' || phase === 'paused') {
+      // Interruption instantanée (« Barge-in » façon Jarvis)
+      speakerRef.current?.stop(false);
+      waitingForAiReplyRef.current = false;
+      trackedAiMsgIdRef.current = null;
+      if (isAiBusy) {
+        onInterruptAi();
+      }
+      if (nativeSttSupported) {
+        startListening();
+      } else {
+        void toggleFallbackRecording();
+      }
+      return;
+    }
+
+    if (phase === 'listening') {
+      if (!nativeSttSupported) {
+        void toggleFallbackRecording();
+        return;
+      }
+      const pendingText = (interimTranscript || bufferedTranscriptRef.current || '').trim();
+      bufferedTranscriptRef.current = '';
+      if (pendingText.length >= 2) {
+        submitSpokenPrompt(pendingText);
+      } else {
+        stopListening();
+        setPhase('idle');
+      }
+      return;
+    }
+
+    // phase === 'idle'
+    if (nativeSttSupported) {
+      startListening();
+    } else {
+      void toggleFallbackRecording();
+    }
+  };
+
+  const handleTogglePauseSpeech = () => {
+    if (phase === 'speaking') {
+      speakerRef.current?.pause();
+      setPhase('paused');
+    } else if (phase === 'paused') {
+      speakerRef.current?.resume();
+      setPhase('speaking');
+    }
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !prefs.muted;
+    updatePrefs({ muted: nextMuted });
+    if (nextMuted && (phase === 'speaking' || phase === 'paused')) {
+      speakerRef.current?.stop(false);
+      setPhase('idle');
+    }
+  };
+
+  const handleHangUp = () => {
+    stopListening();
+    speakerRef.current?.stop(false);
+    waitingForAiReplyRef.current = false;
+    onClose();
+  };
+
+  if (!isOpen) return null;
+
+  const activeVoiceObj = voices.find((v) => v.voiceURI === prefs.voiceURI) || voices[0] || null;
+  const orbScale =
+    phase === 'listening'
+      ? 1 + Math.min(0.28, micLevel * 0.35)
+      : phase === 'speaking'
+      ? 1.07
+      : phase === 'thinking'
+      ? 1.03
+      : 1;
+
+  const statusMeta: Record<VoicePhase, { title: string; subtitle: string; ringColor: string; textColor: string }> = {
+    idle: {
+      title: 'Prêt à discuter',
+      subtitle: nativeSttSupported
+        ? 'Appuyez sur le micro pour poser votre question à voix haute.'
+        : 'Appuyez sur le micro, parlez, puis appuyez à nouveau pour envoyer.',
+      ringColor: 'border-slate-600/80',
+      textColor: 'text-slate-300',
+    },
+    listening: {
+      title: 'À l’écoute',
+      subtitle: nativeSttSupported
+        ? 'Parlez naturellement — j’envoie dès que vous marquez une courte pause.'
+        : 'Enregistrement en cours… Appuyez sur Arrêter quand vous avez fini.',
+      ringColor: 'border-sky-400/90',
+      textColor: 'text-sky-300',
+    },
+    transcribing: {
+      title: 'Transcription de votre voix',
+      subtitle: 'Analyse audio rapide en cours…',
+      ringColor: 'border-amber-400/80',
+      textColor: 'text-amber-300',
+    },
+    thinking: {
+      title: 'Préparation de la réponse',
+      subtitle: aiActivityText || 'Consultation de votre cours et formulation…',
+      ringColor: 'border-amber-400/90',
+      textColor: 'text-amber-300',
+    },
+    speaking: {
+      title: `${assistantName} vous explique`,
+      subtitle: 'Appuyez sur le micro à tout moment pour interrompre et poser une question.',
+      ringColor: 'border-emerald-400/90',
+      textColor: 'text-emerald-300',
+    },
+    paused: {
+      title: 'Lecture en pause',
+      subtitle: 'Appuyez sur Reprendre pour continuer ou sur le micro pour parler.',
+      ringColor: 'border-slate-500',
+      textColor: 'text-slate-300',
+    },
+  };
+
+  const currentStatus = statusMeta[phase];
+  const recentExchanges = messages.slice(-6);
+
+  return (
+    <div
+      className="fixed inset-0 z-[1300] bg-[#0B1120]/98 backdrop-blur-md text-slate-100 flex flex-col justify-between overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Discussion vocale en direct"
+    >
+      {/* Barre supérieure épurée (3 zones) */}
+      <header className="flex items-center justify-between gap-4 px-5 sm:px-8 py-4 border-b border-slate-800/80 shrink-0">
+        <div className="min-w-0 flex items-center gap-2.5 text-sm">
+          <span className="font-semibold text-white whitespace-nowrap shrink-0">{assistantName}</span>
+          <span className="text-slate-600" aria-hidden="true">·</span>
+          <span className="text-slate-400 truncate">
+            {activeDocumentName ? `Cours actif : ${activeDocumentName}` : 'Discussion vocale en direct'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShowTranscriptLog((v) => !v);
+              setShowSettings(false);
+            }}
+            className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showTranscriptLog
+                ? 'bg-slate-800 text-white border border-slate-700'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-transparent'
+            }`}
+            title="Voir la transcription écrite"
+          >
+            <MessageSquareText className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Transcription</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowSettings((v) => !v);
+              setShowTranscriptLog(false);
+              refreshVoices();
+            }}
+            className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showSettings
+                ? 'bg-sky-500/15 text-sky-300 border border-sky-500/40'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-slate-800'
+            }`}
+            title="Choisir la voix et régler la vitesse"
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>Voix</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleHangUp}
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
+            aria-label="Fermer la discussion vocale"
+            title="Fermer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Scène centrale acoustique + panneau latéral optionnel */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        <main className="flex-1 flex flex-col items-center justify-center px-6 py-6 text-center overflow-y-auto">
+          {/* Orbe acoustique géométrique réactif */}
+          <div className="relative flex items-center justify-center w-52 h-52 sm:w-60 sm:h-60 mb-6 select-none">
+            <div
+              className={`absolute inset-0 rounded-full border ${currentStatus.ringColor} opacity-25 transition-transform duration-150 ease-out`}
+              style={{ transform: `scale(${orbScale * 1.12})` }}
+            />
+            <div
+              className={`absolute inset-4 rounded-full border ${currentStatus.ringColor} opacity-45 transition-transform duration-150 ease-out`}
+              style={{ transform: `scale(${orbScale * 1.04})` }}
+            />
+            <button
+              type="button"
+              onClick={handlePrimaryMicAction}
+              className={`relative w-36 h-36 sm:w-40 sm:h-40 rounded-full bg-[#131B2E] border-2 ${currentStatus.ringColor} shadow-[0_0_50px_rgba(14,165,233,0.12)] flex flex-col items-center justify-center gap-2 transition-transform duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
+              style={{ transform: `scale(${orbScale})` }}
+              aria-label={phase === 'listening' ? 'Envoyer ou arrêter le micro' : 'Parler maintenant'}
+            >
+              {phase === 'thinking' || phase === 'transcribing' ? (
+                <Loader2 className="w-10 h-10 text-amber-300 animate-spin" />
+              ) : phase === 'speaking' ? (
+                <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
+                  {[0.55, 0.95, 0.7, 1, 0.6].map((h, idx) => (
+                    <span
+                      key={idx}
+                      className="w-1.5 rounded-full bg-emerald-400 animate-pulse"
+                      style={{
+                        height: `${Math.round(h * 36)}px`,
+                        animationDelay: `${idx * 120}ms`,
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : phase === 'listening' ? (
+                <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
+                  {[0.4, 0.85, 1, 0.75, 0.45].map((weight, idx) => {
+                    const barScale = Math.max(0.25, Math.min(1, 0.28 + micLevel * weight * 1.1));
+                    return (
+                      <span
+                        key={idx}
+                        className="w-1.5 h-10 rounded-full bg-sky-400 origin-bottom transition-transform duration-75"
+                        style={{ transform: `scaleY(${barScale})` }}
+                      />
+                    );
+                  })}
+                </div>
+              ) : (
+                <Mic className="w-10 h-10 text-slate-300" />
+              )}
+            </button>
+          </div>
+
+          {/* État explicite en texte clair (jamais de couleur seule) */}
+          <h2 className={`text-xl sm:text-2xl font-semibold tracking-tight ${currentStatus.textColor}`}>
+            {currentStatus.title}
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-400 max-w-md leading-relaxed">
+            {currentStatus.subtitle}
+          </p>
+
+          {/* Voix active affichée en métadonnée discrète */}
+          <div className="mt-3 flex items-center justify-center gap-2 text-xs text-slate-500">
+            <span>Voix : {activeVoiceObj ? activeVoiceObj.name : 'Automatique'}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{prefs.rate.toFixed(2).replace(/\.00$/, '')}×</span>
+            <span aria-hidden="true">·</span>
+            <span>{prefs.handsFree ? 'Mains libres' : 'Manuel'}</span>
+          </div>
+
+          {/* Zone de sous-titres en direct (propre, lisible, sans encombrement) */}
+          <div className="mt-6 w-full max-w-2xl min-h-[96px] flex flex-col items-center justify-start gap-3">
+            {voiceError && (
+              <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs sm:text-sm">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{voiceError}</span>
+              </div>
+            )}
+
+            {(interimTranscript || lastUserUtterance) && (
+              <div className="w-full px-4 py-3 rounded-xl bg-slate-900/70 border border-slate-800 text-left">
+                <div className="text-[11px] font-medium text-sky-400 mb-1">
+                  {interimTranscript ? 'Vous dites…' : 'Votre question'}
+                </div>
+                <p className="text-sm sm:text-[15px] text-slate-100 leading-relaxed">
+                  {interimTranscript || lastUserUtterance}
+                </p>
+              </div>
+            )}
+
+            {(currentSpokenPhrase || latestAiDisplayText) && (
+              <div className="w-full px-4 py-3.5 rounded-xl bg-[#131B2E] border border-slate-800 text-left">
+                <div className="text-[11px] font-medium text-emerald-400 mb-1">
+                  {assistantName}
+                </div>
+                <p className="text-sm sm:text-[15px] text-slate-100 leading-relaxed line-clamp-4">
+                  {currentSpokenPhrase || latestAiDisplayText}
+                </p>
+              </div>
+            )}
+          </div>
+        </main>
+
+        {/* Tiroir de choix de voix & réglages audio */}
+        {showSettings && (
+          <aside className="w-full sm:w-[360px] bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-5 absolute sm:relative inset-0 sm:inset-auto z-20">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">Réglages de la voix</h3>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Fermer les réglages"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Sélecteur de voix */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor="live-voice-select" className="text-xs font-medium text-slate-300">
+                  Choisir une voix ({voices.length})
+                </label>
+                <button
+                  type="button"
+                  onClick={() => updatePrefs({ showAllLanguages: !prefs.showAllLanguages })}
+                  className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer"
+                >
+                  {prefs.showAllLanguages ? 'Français uniquement' : 'Toutes les langues'}
+                </button>
+              </div>
+
+              {voices.length > 0 ? (
+                <>
+                  <select
+                    id="live-voice-select"
+                    value={prefs.voiceURI || voices[0]?.voiceURI || ''}
+                    onChange={(e) => updatePrefs({ voiceURI: e.target.value })}
+                    className="w-full px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-400"
+                  >
+                    {voices.map((v) => (
+                      <option key={v.voiceURI} value={v.voiceURI}>
+                        {v.name} — {v.lang}{v.isNatural ? ' (Naturelle)' : ''}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      previewSpeechVoice(
+                        prefs.voiceURI || voices[0]?.voiceURI || '',
+                        prefs.rate,
+                        prefs.pitch,
+                        language || 'fr'
+                      )
+                    }
+                    className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Écouter un aperçu de cette voix</span>
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Votre navigateur utilisera sa voix française par défaut.
+                </p>
+              )}
+            </div>
+
+            {/* Vitesse de parole */}
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-300">Vitesse de parole</div>
+              <div className="grid grid-cols-4 gap-1.5 p-1 bg-slate-900 rounded-lg border border-slate-800">
+                {SPEED_PRESETS.map((preset) => {
+                  const active = Math.abs(prefs.rate - preset.value) < 0.04;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => updatePrefs({ rate: preset.value })}
+                      className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                        active
+                          ? 'bg-sky-500 text-slate-950 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Tonalité */}
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-300">Tonalité</div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-900 rounded-lg border border-slate-800">
+                {PITCH_PRESETS.map((preset) => {
+                  const active = Math.abs(prefs.pitch - preset.value) < 0.05;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => updatePrefs({ pitch: preset.value })}
+                      className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-sky-500 text-slate-950 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mode mains libres */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-200">Conversation mains libres</div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Réactive le micro automatiquement après chaque réponse de l’IA.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.handsFree}
+                onClick={() => updatePrefs({ handsFree: !prefs.handsFree })}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  prefs.handsFree ? 'bg-sky-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                    prefs.handsFree ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Info évolutive Option 1 -> Option 2 */}
+            <div className="mt-auto pt-4 border-t border-slate-800 text-xs text-slate-400 leading-relaxed flex items-start gap-2">
+              <Sparkles className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+              <span>
+                Mode Vocal Standard gratuit activé (voix de votre appareil). Les voix IA Studio Premium seront bientôt proposées en option.
+              </span>
+            </div>
+          </aside>
+        )}
+
+        {/* Tiroir historique écrit des derniers échanges */}
+        {showTranscriptLog && (
+          <aside className="w-full sm:w-[380px] bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-3 absolute sm:relative inset-0 sm:inset-auto z-20">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <h3 className="text-sm font-semibold text-white">Échanges récents</h3>
+              <button
+                type="button"
+                onClick={() => setShowTranscriptLog(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Fermer la transcription"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {recentExchanges.length === 0 ? (
+              <p className="text-xs text-slate-400 py-6 text-center">
+                Vos échanges vocaux apparaîtront ici et resteront sauvegardés dans votre conversation.
+              </p>
+            ) : (
+              recentExchanges.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`p-3 rounded-xl text-xs leading-relaxed border ${
+                    msg.sender === 'user'
+                      ? 'bg-sky-500/10 border-sky-500/25 text-slate-100'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-200'
+                  }`}
+                >
+                  <div className="font-semibold mb-1 text-[11px] text-slate-400">
+                    {msg.sender === 'user' ? 'Vous' : assistantName}
+                  </div>
+                  <p className="whitespace-pre-wrap">{msg.text}</p>
+                </div>
+              ))
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* Barre de contrôles principale (grandes cibles tactiles >= 48px) */}
+      <footer className="px-5 py-5 border-t border-slate-800/80 bg-[#0B1120] shrink-0">
+        <div className="max-w-lg mx-auto flex items-center justify-center gap-4 sm:gap-6">
+          {/* Muet / Volume */}
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            className={`w-12 h-12 rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
+              prefs.muted
+                ? 'bg-slate-800 border-slate-700 text-slate-400'
+                : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+            }`}
+            title={prefs.muted ? 'Réactiver la voix de l’IA' : 'Couper la voix de l’IA'}
+            aria-label={prefs.muted ? 'Réactiver la voix' : 'Couper la voix'}
+          >
+            {prefs.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+          </button>
+
+          {/* Pause / Reprendre pendant que l'IA parle */}
+          {(phase === 'speaking' || phase === 'paused') && (
+            <button
+              type="button"
+              onClick={handleTogglePauseSpeech}
+              className="w-12 h-12 rounded-full flex items-center justify-center bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+              title={phase === 'paused' ? 'Reprendre l’explication' : 'Mettre en pause'}
+              aria-label={phase === 'paused' ? 'Reprendre' : 'Pause'}
+            >
+              {phase === 'paused' ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+            </button>
+          )}
+
+          {/* Bouton principal : Parler / Arrêter / Interrompre */}
+          <button
+            type="button"
+            onClick={handlePrimaryMicAction}
+            className={`h-14 px-6 rounded-full flex items-center justify-center gap-2.5 font-semibold text-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+              phase === 'listening'
+                ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow-[0_0_24px_rgba(56,189,248,0.35)]'
+                : phase === 'speaking' || phase === 'thinking'
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                : 'bg-white hover:bg-slate-100 text-slate-950'
+            }`}
+          >
+            {phase === 'listening' ? (
+              <>
+                {nativeSttSupported ? <Mic className="w-5 h-5" /> : <Square className="w-4 h-4 fill-current" />}
+                <span>{nativeSttSupported ? 'Envoyer maintenant' : 'Terminer et envoyer'}</span>
+              </>
+            ) : phase === 'speaking' || phase === 'thinking' ? (
+              <>
+                <Mic className="w-5 h-5" />
+                <span>Interrompre et parler</span>
+              </>
+            ) : (
+              <>
+                <MicOff className="w-5 h-5" />
+                <span>Parler</span>
+              </>
+            )}
+          </button>
+
+          {/* Raccrocher / Quitter le mode vocal */}
+          <button
+            type="button"
+            onClick={handleHangUp}
+            className="w-12 h-12 rounded-full flex items-center justify-center bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+            title="Quitter la discussion vocale"
+            aria-label="Raccrocher"
+          >
+            <PhoneOff className="w-5 h-5" />
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default LiveVoiceOverlay;
