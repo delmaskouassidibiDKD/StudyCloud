@@ -245,12 +245,11 @@ interface ReportsViewProps {
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ state, onToast }) => {
   const stats = useMemo(() => {
-    const totalAssets = state.assets.length || 1;
     const running = state.assets.filter((a) => a.status === 'EN_MARCHE').length;
-    const availabilityPct = Math.round((running / totalAssets) * 100);
+    const availabilityPct = state.assets.length ? Math.round((running / state.assets.length) * 100) : 0;
 
     const resolved = state.tasks.filter((t) => t.status === 'RESOLUE');
-    const resolutionPct = state.tasks.length ? Math.round((resolved.length / state.tasks.length) * 100) : 100;
+    const resolutionPct = state.tasks.length ? Math.round((resolved.length / state.tasks.length) * 100) : 0;
     const mttrMin = resolved.length
       ? Math.round(
           resolved.reduce((s, t) => s + (t.downtimeMinutes || Math.round(t.elapsedSeconds / 60)), 0) /

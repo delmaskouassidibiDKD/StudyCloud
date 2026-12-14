@@ -79,7 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ? Math.round(
         (state.assets.filter((a) => a.status === 'EN_MARCHE').length / state.assets.length) * 100
       )
-    : 100;
+    : 0;
 
   // Courbe 6 semaines 100% calculée depuis les vraies interventions enregistrées en base D1
   const chartData = useMemo(() => {
@@ -183,7 +183,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-            {stoppedAssets.length > 0 ? stoppedAssets[0].name : 'Toutes les machines tournent'}
+            {stoppedAssets.length > 0
+              ? stoppedAssets[0].name
+              : state.assets.length === 0
+              ? 'Aucun équipement enregistré'
+              : 'Toutes les machines tournent'}
           </div>
         </button>
 
@@ -224,7 +228,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
               {availabilityPct}%
             </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">opérationnel</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {state.assets.length === 0 ? 'aucune machine' : 'opérationnel'}
+            </span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             {state.billingDocs.length} devis & factures classés
