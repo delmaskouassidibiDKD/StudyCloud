@@ -31,6 +31,7 @@ const Page1FilesMenuView = lazyWithRetry(() => import('./Page1FilesMenuView').th
 const RedRobotMenuView = lazyWithRetry(() => import('./RedRobotMenuView').then(m => ({ default: m.RedRobotMenuView })), 'RedRobotMenuView');
 const TeacherClassesView = lazyWithRetry(() => import('./teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })), 'TeacherClassesView');
 const DkdStoreView = lazyWithRetry(() => import('./DkdStoreView').then(m => ({ default: m.DkdStoreView })), 'DkdStoreView');
+const MaintProApp = lazyWithRetry(() => import('./maintpro/MaintProApp').then(m => ({ default: m.MaintProApp })), 'MaintProApp');
 
 const FoldersSubViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
@@ -45,6 +46,7 @@ import {
   Notifications3DIcon,
 } from './HomeApp3DIcons';
 import { ClipChatLogo } from './ClipChatLogo';
+import { MaintPro3DIcon } from './maintpro/MaintPro3DIcon';
 import { NavigationTab } from '../types';
 import { triggerDebouncedCloudBackup, getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI } from '../services/api';
@@ -220,11 +222,12 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     'level-menu',
     'calculator-menu',
     'teacher-classes-menu',
+    'maintpro-menu',
     'page1-files-menu',
     'red-robot-menu',
     'dkd-store',
   ]);
-  const [viewMode, setViewMode] = useState<'home' | 'abondamment' | 'files-menu' | 'storage-menu' | 'schedule-menu' | 'notes-menu' | 'grades-menu' | 'calendar-menu' | 'favorites-menu' | 'clock-menu' | 'level-menu' | 'calculator-menu' | 'red-robot-menu' | 'dkd-store' | string>(() => {
+  const [viewMode, setViewMode] = useState<'home' | 'abondamment' | 'files-menu' | 'storage-menu' | 'schedule-menu' | 'notes-menu' | 'grades-menu' | 'calendar-menu' | 'favorites-menu' | 'clock-menu' | 'level-menu' | 'calculator-menu' | 'red-robot-menu' | 'dkd-store' | 'maintpro-menu' | string>(() => {
     try {
       const saved = (localStorage.getItem('unifolder_view_mode') || '').trim();
       if (saved && (VALID_DASHBOARD_VIEW_MODES.has(saved) || saved.startsWith('matiere-'))) {
@@ -1531,7 +1534,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const [newGradeCoeff, setNewGradeCoeff] = useState('');
 
   const viewerExpandLevel = useViewerExpandLevel();
-  const isDedicatedView = viewMode === 'files-menu' || viewMode === 'page1-files-menu' || viewMode.startsWith('matiere-') || viewMode === 'red-robot-menu' || viewMode === 'dkd-store' || viewMode === 'teacher-classes-menu';
+  const isDedicatedView = viewMode === 'files-menu' || viewMode === 'page1-files-menu' || viewMode.startsWith('matiere-') || viewMode === 'red-robot-menu' || viewMode === 'dkd-store' || viewMode === 'teacher-classes-menu' || viewMode === 'maintpro-menu';
   const isDarkHeader = isDarkMode || Boolean(dashboardWallpaper && viewMode === 'home');
 
   return (
@@ -2613,6 +2616,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           </AppAccessGate>
         </div>
       )}
+      {viewMode === 'maintpro-menu' && (
+        <div className={`fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 bottom-0 ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[64px] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+          <MaintProApp
+            onBack={() => {
+              resetViewerExpand();
+              setActivePageIndex(espaceLibreIndex);
+              setViewMode('home');
+            }}
+            user={user}
+          />
+        </div>
+      )}
       {viewMode === 'storage-menu' && (
         <StorageMenuView
           onBack={() => setViewMode('home')}
@@ -3041,6 +3056,32 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                         : 'text-stone-900 dark:text-stone-100'
                       }`}>
                       ClipChat
+                    </span>
+                  </div>
+
+                  {/* Application MaintPro (Gestion de Maintenance & Atelier — placée juste derrière ClipChat) */}
+                  <div
+                    onClick={(e) => {
+                      if (hasMovedRef.current) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                      }
+                      setActivePageIndex(espaceLibreIndex);
+                      setViewMode('maintpro-menu');
+                    }}
+                    className="group flex flex-col items-center cursor-pointer select-none transition-transform duration-200 hover:scale-105 active:scale-[0.98] w-full max-w-[76px] sm:max-w-[84px] md:max-w-none md:w-full"
+                    title="Ouvrir MaintPro — Gestion Maintenance & Atelier"
+                  >
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_16px_rgba(0,81,195,0.35)] dark:drop-shadow-[0_10px_24px_rgba(56,189,248,0.45)] group-hover:drop-shadow-[0_14px_28px_rgba(0,81,195,0.55)] group-hover:scale-110 active:scale-95 transition-all duration-300">
+                      <MaintPro3DIcon className="w-full h-full" />
+                    </div>
+
+                    <span className={`text-[8.5px] sm:text-[9.5px] md:text-[10.5px] font-bold mt-1 md:mt-1.5 text-center tracking-tight transition-colors line-clamp-2 leading-tight w-full ${dashboardWallpaper
+                        ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] bg-black/50 px-1 md:px-1.5 py-0.5 rounded-full border border-white/10'
+                        : 'text-stone-900 dark:text-stone-100'
+                      }`}>
+                      MaintPro
                     </span>
                   </div>
                 </div>

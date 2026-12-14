@@ -26646,7 +26646,8 @@ ${rawHtmlBody}`;
         publishedUrl: row.published_url || null,
         isPublished: Number(row.is_published || 0) === 1,
         accessType: row.access_type || "public",
-        accessKey: row.access_key || "",
+        // Ne jamais exposer le hash sha256:... brut dans la réponse API projet
+        accessKey: String(row.access_key || "").startsWith("sha256:") ? "" : row.access_key || "",
         publishedAt: row.published_at || null,
         publishHistory,
         chatHistory,
@@ -26863,7 +26864,8 @@ ${rawHtmlBody}`;
     const title = String(body.title || "Mon Application").trim().slice(0, 80) || "Mon Application";
     const logo = String(body.logo || "\u{1F680}").trim().slice(0, 8);
     const accessType = body.accessType === "private" ? "private" : "public";
-    const accessKey = accessType === "private" ? String(body.accessKey || "").trim().slice(0, 64) : "";
+    const rawSubmittedKey = accessType === "private" ? String(body.accessKey || "").trim() : "";
+    let accessKey = rawSubmittedKey.startsWith("sha256:") ? "" : rawSubmittedKey.slice(0, 64);
     const requestedSlug = sanitizeSlug(body.slug || title || projectId);
     if (!projectId) {
       return errorResponse2("Identifiant de projet manquant.", 400, origin);
@@ -26882,7 +26884,10 @@ ${rawHtmlBody}`;
     if (!projectRow) {
       return errorResponse2("Projet introuvable. Sauvegardez-le avant de publier.", 404, origin);
     }
-    const existingSlugOwner = await db.prepare(`SELECT user_id, size_bytes, r2_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1`).bind(requestedSlug).first().catch(() => null);
+    const existingSlugOwner = await db.prepare(`SELECT user_id, size_bytes, r2_key, access_key FROM dkd_studio_published_sites WHERE slug = ? LIMIT 1`).bind(requestedSlug).first().catch(() => null);
+    if (accessType === "private" && !accessKey && existingSlugOwner && String(existingSlugOwner.user_id) === userId && String(existingSlugOwner.access_key || "").trim().length >= 3) {
+      accessKey = String(existingSlugOwner.access_key);
+    }
     if (existingSlugOwner && String(existingSlugOwner.user_id) !== userId) {
       return errorResponse2(`Le lien \xAB ${requestedSlug} \xBB est d\xE9j\xE0 utilis\xE9 par un autre utilisateur. Choisissez un autre nom.`, 409, origin);
     }
@@ -34775,8 +34780,8 @@ var ALLOWED_CORS_ORIGIN_PATTERNS = [
   /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
-  /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
-  /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)+run\.app$/i,
+  /^https:\/\/([a-z0-9-]+\.)+googleusercontent\.com$/i,
   /^https?:\/\/localhost(:\d+)?$/i,
   /^https?:\/\/127\.0\.0\.1(:\d+)?$/i
 ];

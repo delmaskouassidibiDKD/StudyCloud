@@ -343,8 +343,8 @@ const TRUSTED_PROXY_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
-  /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
-  /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)+run\.app$/i,
+  /^https:\/\/([a-z0-9-]+\.)+googleusercontent\.com$/i,
   /^https?:\/\/localhost(:\d+)?$/i,
   /^https?:\/\/127\.0\.0\.1(:\d+)?$/i,
 ];

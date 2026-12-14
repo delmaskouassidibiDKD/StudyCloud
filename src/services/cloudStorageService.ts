@@ -1524,8 +1524,10 @@ export const CloudStorageAPI = {
   // --------------------------------------------------------------------------
   async getWallpaper(): Promise<UserWallpaper | null> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return null;
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${uid}`, {
         method: 'GET',
         headers: getAuthHeaders(),
       });
@@ -1533,15 +1535,21 @@ export const CloudStorageAPI = {
       const data = await res.json();
       return (data && data.success && data.wallpaper) ? data.wallpaper : null;
     } catch (e) {
-      console.warn('[CloudStorageAPI] getWallpaper error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] getWallpaper error:', e);
+      }
       return null;
     }
   },
 
   async saveWallpaper(urlOrDataUrl: string, name?: string): Promise<{ success: boolean; wallpaper?: UserWallpaper }> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return { success: false };
+      }
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${uid}`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
@@ -1556,21 +1564,27 @@ export const CloudStorageAPI = {
         wallpaper: data?.wallpaper,
       };
     } catch (e) {
-      console.error('[CloudStorageAPI] saveWallpaper error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] saveWallpaper error:', e);
+      }
       return { success: false };
     }
   },
 
   async deleteWallpaper(): Promise<boolean> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return false;
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/wallpaper?userId=${uid}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
       return res.ok;
     } catch (e) {
-      console.error('[CloudStorageAPI] deleteWallpaper error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] deleteWallpaper error:', e);
+      }
       return false;
     }
   },
