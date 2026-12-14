@@ -23,6 +23,7 @@ import {
   MaintProState,
   MaintSection,
   MaintTask,
+  addDaysIso,
   formatFrDate,
   formatIsoDate,
   formatShortFrDate,
@@ -80,19 +81,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )
     : 100;
 
-  // Données courbe 6 semaines (ancrées sur l'activité réelle + historique atelier)
+  // Courbe 6 semaines 100% calculée depuis les vraies interventions enregistrées en base D1
   const chartData = useMemo(() => {
-    const resolvedTotal = state.tasks.filter((t) => t.status === 'RESOLUE').length;
-    const openTotal = state.tasks.filter((t) => t.status !== 'RESOLUE').length;
-    return [
-      { semaine: 'S-5', resolues: 9, pannes: 4 },
-      { semaine: 'S-4', resolues: 12, pannes: 6 },
-      { semaine: 'S-3', resolues: 10, pannes: 3 },
-      { semaine: 'S-2', resolues: 14, pannes: 5 },
-      { semaine: 'S-1', resolues: 11, pannes: 4 },
-      { semaine: 'Actuelle', resolues: Math.max(resolvedTotal, 2), pannes: Math.max(openTotal, 1) },
-    ];
-  }, [state.tasks]);
+    const buckets: Array<{ semaine: string; startIso: string; endIso: string; resolues: number; pannes: number }> = [];
+    for (let w = 5; w >= 0; w--) {
+      const endIso = addDaysIso(todayIso, -w * 7);
+      const startIso = addDaysIso(endIso, -6);
+      buckets.push({
+        semaine: w === 0 ? 'Actuelle' : `S-${w}`,
+        startIso,
+        endIso,
+        resolues: 0,
+        pannes: 0,
+      });
+    }
+
+    for (const t of state.tasks) {
+      const refDate = (t.status === 'RESOLUE' ? t.completedDate || t.scheduledDate : t.scheduledDate) || '';
+      if (!refDate) continue;
+      for (const b of buckets) {
+        if (refDate >= b.startIso && refDate <= b.endIso) {
+          if (t.status === 'RESOLUE') b.resolues += 1;
+          else b.pannes += 1;
+          break;
+        }
+      }
+    }
+
+    return buckets.map(({ semaine, resolues, pannes }) => ({ semaine, resolues, pannes }));
+  }, [state.tasks, todayIso]);
+
+  const hasAnyChartActivity = useMemo(
+    () => chartData.some((b) => b.resolues > 0 || b.pannes > 0),
+    [chartData]
+  );
 
   const statusText = (status: MaintTask['status']) => {
     switch (status) {
@@ -385,24 +407,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="flex-1 min-h-[220px] pt-4">
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={chartData} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} vertical={false} />
-                <XAxis dataKey="semaine" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #334155',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    color: '#f8fafc',
-                  }}
-                />
-                <Bar dataKey="resolues" name="Résolues" fill="#0051c3" radius={[3, 3, 0, 0]} maxBarSize={24} />
-                <Bar dataKey="pannes" name="Pannes ouvertes" fill="#dc2626" radius={[3, 3, 0, 0]} maxBarSize={24} />
-              </BarChart>
-            </ResponsiveContainer>
+            {hasAnyChartActivity ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={chartData} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} vertical={false} />
+                  <XAxis dataKey="semaine" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      border: '1px solid #334155',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                      color: '#f8fafc',
+                    }}
+                  />
+                  <Bar dataKey="resolues" name="Résolues" fill="#0051c3" radius={[3, 3, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="pannes" name="Pannes ouvertes" fill="#dc2626" radius={[3, 3, 0, 0]} maxBarSize={24} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[220px] flex flex-col items-center justify-center text-center px-4 text-xs text-slate-500 dark:text-slate-400">
+                <p className="font-semibold text-slate-700 dark:text-slate-200">
+                  Aucune donnée sur les 6 dernières semaines
+                </p>
+                <p className="mt-1">
+                  Enregistrez vos premières pannes et interventions : le graphique se mettra à jour automatiquement.
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">

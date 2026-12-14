@@ -22,7 +22,8 @@ import {
   Upload,
   GraduationCap,
   Store,
-  Sparkles
+  Sparkles,
+  Wrench
 } from 'lucide-react';
 import {
   getUserStorageQuota,
@@ -250,6 +251,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const filesStorage = storageData?.filesStorage;
   const dataStorage = storageData?.dataStorage;
   const teacherStorage = storageData?.teacherGradebookStorage;
+  const maintProStorage = storageData?.maintProStorage;
   const creationStudioStorage = storageData?.creationStudioStorage;
   const dkdStudioStorage = storageData?.dkdStudioStorage;
   const studyMarketStorage = storageData?.studyMarketStorage;
@@ -678,6 +680,69 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     </div>
                     <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
                       {teacherStorage.d1Formatted}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Détail spécifique : Application MaintPro — Maintenance & Atelier (StudyCloud R2 + D1) */}
+            {maintProStorage && (
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-blue-50/40 dark:bg-slate-900/45 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-400 border border-blue-200 dark:border-blue-900">
+                      <Wrench className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                        Application MaintPro — Maintenance &amp; Atelier (R2 &amp; D1)
+                      </h3>
+                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
+                        Inclus dans votre consommation globale · Isolé sur votre compte
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-black text-[#0051c3] dark:text-blue-400">
+                      {maintProStorage.totalFormatted}
+                    </span>
+                    <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-300 font-bold text-[10px] rounded-lg border border-blue-200 dark:border-blue-900">
+                      {maintProStorage.percentage}% du quota
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Part R2 MaintPro */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
+                        <Server className="w-3.5 h-3.5 shrink-0" />
+                        <span>Photos, Scans Bons &amp; Vocaux (R2)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {maintProStorage.taskPhotosCount} photo(s) · {maintProStorage.voucherMediaCount} bon(s)/signature(s) · {maintProStorage.voiceNotesCount} vocal(aux)
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {maintProStorage.r2Formatted}
+                    </span>
+                  </div>
+
+                  {/* Part D1 MaintPro */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-violet-700 dark:text-violet-400">
+                        <Database className="w-3.5 h-3.5 shrink-0" />
+                        <span>Base Atelier — 11 tables (D1)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {maintProStorage.entities.assets} machine(s) · {maintProStorage.entities.tasks} panne(s) · {maintProStorage.entities.vouchers} bon(s) · {maintProStorage.entities.billingDocs} devis/fact.
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {maintProStorage.d1Formatted}
                     </span>
                   </div>
                 </div>

@@ -3826,6 +3826,36 @@ export interface UserStorageQuotaDetails {
       classAverages: number;
     };
   };
+  maintProStorage?: {
+    r2FilesCount: number;
+    r2Bytes: number;
+    r2Formatted: string;
+    taskPhotosCount: number;
+    taskPhotosBytes: number;
+    voucherMediaCount: number;
+    voucherMediaBytes: number;
+    voiceNotesCount: number;
+    voiceNotesBytes: number;
+    d1RowsCount: number;
+    d1Bytes: number;
+    d1Formatted: string;
+    totalBytes: number;
+    totalFormatted: string;
+    percentage: number;
+    entities: {
+      workshops: number;
+      teamMembers: number;
+      assets: number;
+      tasks: number;
+      taskPhotos: number;
+      vouchers: number;
+      voucherLines: number;
+      missingParts: number;
+      stockParts: number;
+      billingDocs: number;
+      billingLines: number;
+    };
+  };
   creationStudioStorage?: {
     r2FilesCount: number;
     r2Bytes: number;

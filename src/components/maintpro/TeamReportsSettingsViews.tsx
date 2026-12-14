@@ -1,11 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   Copy,
+  Database,
   FileDown,
   FileSpreadsheet,
+  HardDrive,
   Plus,
-  RotateCcw,
+  RefreshCw,
   Share2,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,9 +23,11 @@ import {
 } from 'recharts';
 import {
   MaintProState,
+  MaintProStorageSummary,
   TechnicianMember,
   WorkshopSettings,
   formatFcfa,
+  formatStorageBytesFr,
 } from './types';
 import {
   buildWhatsAppSummary,
@@ -163,7 +168,14 @@ export const TeamView: React.FC<TeamViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
-              {state.team.map((member) => {
+              {state.team.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 px-4 text-center text-slate-500 dark:text-slate-400">
+                    Aucun technicien enregistré. Ajoutez les membres de votre équipe pour les affecter aux pannes.
+                  </td>
+                </tr>
+              ) : (
+                state.team.map((member) => {
                 const assigned = state.tasks.filter((t) => t.technicianIds.includes(member.id));
                 const done = assigned.filter((t) => t.status === 'RESOLUE').length;
                 return (
@@ -213,7 +225,8 @@ export const TeamView: React.FC<TeamViewProps> = ({
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
@@ -355,23 +368,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onToast }) => {
             Top équipements par temps d’arrêt (minutes)
           </h3>
           <div className="pt-4 h-[230px]">
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={stats.topAssets} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} vertical={false} />
-                <XAxis dataKey="shortName" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #334155',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    color: '#f8fafc',
-                  }}
-                />
-                <Bar dataKey="arretMin" name="Arrêt (min)" fill="#0051c3" radius={[3, 3, 0, 0]} maxBarSize={32} />
-              </BarChart>
-            </ResponsiveContainer>
+            {stats.topAssets.length > 0 ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={stats.topAssets} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} vertical={false} />
+                  <XAxis dataKey="shortName" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      border: '1px solid #334155',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                      color: '#f8fafc',
+                    }}
+                  />
+                  <Bar dataKey="arretMin" name="Arrêt (min)" fill="#0051c3" radius={[3, 3, 0, 0]} maxBarSize={32} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[220px] flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 px-4">
+                Ajoutez vos équipements et enregistrez vos interventions pour afficher le classement des temps d’arrêt.
+              </div>
+            )}
           </div>
         </section>
 
@@ -404,20 +423,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onToast }) => {
 /* -------------------------------------------------------------------------- */
 interface SettingsViewProps {
   settings: WorkshopSettings;
+  storageUsage?: MaintProStorageSummary | null;
+  accountEmail?: string;
   onUpdateSettings: (patch: Partial<WorkshopSettings>) => void;
-  onResetDemoData: () => void;
+  onReloadCloud: () => void;
   onToast: (msg: string) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  storageUsage,
+  accountEmail,
   onUpdateSettings,
-  onResetDemoData,
+  onReloadCloud,
   onToast,
 }) => {
   const [newHse, setNewHse] = useState('');
   const [newCat, setNewCat] = useState('');
-  const [confirmReset, setConfirmReset] = useState(false);
 
   return (
     <div className="space-y-4 max-w-4xl">
@@ -586,48 +608,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
       </div>
 
-      {/* Réinitialisation données locales */}
-      <section className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="text-xs font-bold text-slate-900 dark:text-white">
-            Sauvegarde locale immédiate (Phase 1)
+      {/* Sécurité compte & Stockage D1/R2 facturé sur Mon Stockage */}
+      <section className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Base de données Cloud isolée & facturation StudyCloud
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Espace strictement lié à votre compte{accountEmail ? ` (${accountEmail})` : ''} — inaccessible aux autres utilisateurs.
+              </p>
+            </div>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Toutes vos saisies sont conservées localement sur cet appareil en attendant la connexion base de données Cloud.
-          </p>
-        </div>
-
-        {!confirmReset ? (
           <button
             type="button"
-            onClick={() => setConfirmReset(true)}
+            onClick={onReloadCloud}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Réinitialiser les exemples</span>
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Actualiser depuis le Cloud</span>
           </button>
-        ) : (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmReset(false)}
-              className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-xs font-semibold cursor-pointer"
-            >
-              Annuler
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onResetDemoData();
-                setConfirmReset(false);
-                onToast('Données d’exemple restaurées.');
-              }}
-              className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer"
-            >
-              Confirmer
-            </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b1120] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-[#0051c3] dark:text-blue-400" />
+                Données atelier (D1)
+              </span>
+              <span className="font-bold tabular-nums text-slate-900 dark:text-white">
+                {formatStorageBytesFr(storageUsage?.d1EstimatedBytes || 0)}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {storageUsage?.d1RowsCount || 0} enregistrement(s) sur 11 tables (machines, pannes, bons, pièces, devis & factures)
+            </p>
           </div>
-        )}
+
+          <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b1120] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                Médias atelier (R2)
+              </span>
+              <span className="font-bold tabular-nums text-slate-900 dark:text-white">
+                {formatStorageBytesFr(storageUsage?.r2Bytes || 0)}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {storageUsage?.taskPhotosCount || 0} photo(s) · {storageUsage?.voucherMediaCount || 0} bon(s)/signature(s) · {storageUsage?.voiceNotesCount || 0} vocal(aux)
+            </p>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          L’espace D1 et R2 utilisé par MaintPro est automatiquement comptabilisé dans votre quota global et visible dans le menu « Mon Stockage » de StudyCloud.
+        </p>
       </section>
     </div>
   );

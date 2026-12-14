@@ -19593,6 +19593,1523 @@ async function dispatchTeacherGradebookRoutes(request, url, path, method, userId
   return errorResponse2(`Route enseignant non trouv\xE9e : ${method} ${path}`, 404, origin);
 }
 
+// worker/src/maintPro.ts
+var MAX_IMAGE_BYTES2 = 1500 * 1024;
+var MAX_AUDIO_BYTES = 3e3 * 1024;
+var SIGNED_MEDIA_TTL_SECONDS2 = 12 * 3600;
+var initializedMaintProDbs = /* @__PURE__ */ new WeakSet();
+async function ensureMaintProTables(db) {
+  if (!db || initializedMaintProDbs.has(db)) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS mp_workshops (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      workshop_name TEXT NOT NULL DEFAULT 'Mon Atelier Maintenance',
+      chief_name TEXT NOT NULL DEFAULT '',
+      company_name TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      currency TEXT NOT NULL DEFAULT 'FCFA',
+      default_vat_rate REAL NOT NULL DEFAULT 18,
+      categories_json TEXT NOT NULL DEFAULT '[]',
+      hse_checklist_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_workshops_user ON mp_workshops(user_id)`,
+    `CREATE TABLE IF NOT EXISTS mp_team_members (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      specialty TEXT NOT NULL DEFAULT 'Maintenance g\xE9n\xE9rale',
+      phone TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'TECHNICIEN',
+      presence TEXT NOT NULL DEFAULT 'PRESENT',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_team_user ON mp_team_members(user_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS mp_assets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '\xC9quipements',
+      brand_model TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'EN_MARCHE',
+      preventive_every_days INTEGER NOT NULL DEFAULT 30,
+      last_maintenance_date TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_assets_user ON mp_assets(user_id, status, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS mp_tasks (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      asset_id TEXT NOT NULL DEFAULT 'custom',
+      asset_name TEXT NOT NULL,
+      scheduled_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      completed_date TEXT DEFAULT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      priority TEXT NOT NULL DEFAULT 'NORMALE',
+      status TEXT NOT NULL DEFAULT 'A_FAIRE',
+      technician_ids_json TEXT NOT NULL DEFAULT '[]',
+      hse_checks_json TEXT NOT NULL DEFAULT '{}',
+      timer_running INTEGER NOT NULL DEFAULT 0,
+      timer_started_at INTEGER DEFAULT NULL,
+      elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+      downtime_minutes INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_fcfa REAL NOT NULL DEFAULT 0,
+      voice_note_r2_key TEXT DEFAULT NULL,
+      voice_note_size_bytes INTEGER NOT NULL DEFAULT 0,
+      voice_note_duration_sec INTEGER DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_tasks_user_date ON mp_tasks(user_id, scheduled_date, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_tasks_user_asset ON mp_tasks(user_id, asset_id)`,
+    `CREATE TABLE IF NOT EXISTS mp_task_photos (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT 'Constat',
+      r2_key TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (task_id) REFERENCES mp_tasks(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_task_photos_task ON mp_task_photos(user_id, task_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS mp_vouchers (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      number TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'PHOTO_PAPIER',
+      date TEXT NOT NULL,
+      asset_id TEXT DEFAULT NULL,
+      asset_name TEXT NOT NULL DEFAULT '',
+      task_id TEXT DEFAULT NULL,
+      operator_name TEXT NOT NULL DEFAULT '',
+      technician_name TEXT NOT NULL DEFAULT '',
+      caisse_recipient TEXT NOT NULL DEFAULT 'Caisse / Magasin Pi\xE8ces',
+      step TEXT NOT NULL DEFAULT 'RECU',
+      photo_r2_key TEXT DEFAULT NULL,
+      photo_size_bytes INTEGER NOT NULL DEFAULT 0,
+      photo_enhanced INTEGER NOT NULL DEFAULT 1,
+      signature_r2_key TEXT DEFAULT NULL,
+      signature_size_bytes INTEGER NOT NULL DEFAULT 0,
+      signed_at TEXT DEFAULT NULL,
+      deposited_at TEXT DEFAULT NULL,
+      retrieved_at TEXT DEFAULT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_vouchers_user ON mp_vouchers(user_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS mp_voucher_lines (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      voucher_id TEXT NOT NULL,
+      ref TEXT NOT NULL DEFAULT '',
+      designation TEXT NOT NULL,
+      quantity REAL NOT NULL DEFAULT 1,
+      unit_price_fcfa REAL NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (voucher_id) REFERENCES mp_vouchers(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_voucher_lines_voucher ON mp_voucher_lines(user_id, voucher_id, sort_order)`,
+    `CREATE TABLE IF NOT EXISTS mp_missing_parts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      asset_id TEXT DEFAULT NULL,
+      asset_name TEXT NOT NULL DEFAULT '',
+      task_id TEXT DEFAULT NULL,
+      name TEXT NOT NULL,
+      reference TEXT NOT NULL DEFAULT '',
+      quantity REAL NOT NULL DEFAULT 1,
+      unit_cost_fcfa REAL NOT NULL DEFAULT 0,
+      urgency TEXT NOT NULL DEFAULT 'HAUTE',
+      status TEXT NOT NULL DEFAULT 'A_ACHETER',
+      requested_date TEXT NOT NULL,
+      received_date TEXT DEFAULT NULL,
+      supplier TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_missing_parts_user ON mp_missing_parts(user_id, status, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS mp_stock_parts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      reference TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'M\xE9canique',
+      quantity REAL NOT NULL DEFAULT 0,
+      min_quantity REAL NOT NULL DEFAULT 1,
+      unit_cost_fcfa REAL NOT NULL DEFAULT 0,
+      location TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_stock_parts_user ON mp_stock_parts(user_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS mp_billing_docs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workshop_id TEXT NOT NULL,
+      number TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'DEVIS',
+      status TEXT NOT NULL DEFAULT 'BROUILLON',
+      date TEXT NOT NULL,
+      valid_until TEXT DEFAULT NULL,
+      client_or_service TEXT NOT NULL,
+      contact_phone TEXT NOT NULL DEFAULT '',
+      asset_name TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL,
+      apply_vat INTEGER NOT NULL DEFAULT 1,
+      vat_rate REAL NOT NULL DEFAULT 18,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (workshop_id) REFERENCES mp_workshops(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_billing_docs_user ON mp_billing_docs(user_id, type, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS mp_billing_lines (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      billing_doc_id TEXT NOT NULL,
+      description TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'PIECE',
+      quantity REAL NOT NULL DEFAULT 1,
+      unit_price_fcfa REAL NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (billing_doc_id) REFERENCES mp_billing_docs(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_mp_billing_lines_doc ON mp_billing_lines(user_id, billing_doc_id, sort_order)`
+  ];
+  await db.batch(statements.map((sql) => db.prepare(sql)));
+  initializedMaintProDbs.add(db);
+}
+function getPrimaryBucket(rawEnv) {
+  return rawEnv?.BUCKET || rawEnv?.MON_R2_STUDYCLOUD || null;
+}
+function generateId(prefix) {
+  const rand = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+function safeJsonParse(raw, fallback) {
+  if (typeof raw !== "string" || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function estimateJsonBytes(val) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(val ?? "")).byteLength + 160;
+  } catch {
+    return 512;
+  }
+}
+function isSafeUserR2Key(key, userId) {
+  if (!key || typeof key !== "string") return false;
+  if (key.includes("..") || key.includes("\0") || key.includes("\\")) return false;
+  return key.startsWith(`maintpro/${userId}/`);
+}
+async function signMediaKey(key, exp, secret) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret || "studycloud-maintpro-media"),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(`${key}|${exp}`));
+  const bytes = new Uint8Array(sigBuf);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+async function verifyMediaSig(key, expStr, sig, secret) {
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) return false;
+  const expected = await signMediaKey(key, exp, secret);
+  if (expected.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
+  }
+  return diff === 0;
+}
+async function buildSignedMediaUrl(baseUrl, r2Key, jwtSecret) {
+  if (!r2Key) return void 0;
+  const exp = Math.floor(Date.now() / 1e3) + SIGNED_MEDIA_TTL_SECONDS2;
+  const sig = await signMediaKey(r2Key, exp, jwtSecret);
+  return `${baseUrl}/api/maintpro/media?key=${encodeURIComponent(r2Key)}&exp=${exp}&sig=${sig}`;
+}
+function decodeBase64DataUrl2(dataUrl) {
+  const match = /^data:([a-zA-Z0-9.+/-]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  const cleanB64 = match[2].replace(/\s+/g, "");
+  const binary = atob(cleanB64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return { mime, bytes };
+}
+function validateImageBytes(bytes) {
+  if (bytes.byteLength < 8 || bytes.byteLength > MAX_IMAGE_BYTES2) {
+    return { ok: false, mime: "", ext: "" };
+  }
+  if (bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
+    return { ok: true, mime: "image/png", ext: "png" };
+  }
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
+    return { ok: true, mime: "image/jpeg", ext: "jpg" };
+  }
+  if (bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) {
+    return { ok: true, mime: "image/webp", ext: "webp" };
+  }
+  return { ok: false, mime: "", ext: "" };
+}
+function validateAudioMimeAndSize(mime, bytes) {
+  if (bytes.byteLength < 16 || bytes.byteLength > MAX_AUDIO_BYTES) {
+    return { ok: false, mime: "", ext: "" };
+  }
+  const clean = mime.toLowerCase();
+  if (clean.includes("webm")) return { ok: true, mime: "audio/webm", ext: "webm" };
+  if (clean.includes("mp4") || clean.includes("m4a")) return { ok: true, mime: "audio/mp4", ext: "m4a" };
+  if (clean.includes("ogg")) return { ok: true, mime: "audio/ogg", ext: "ogg" };
+  if (clean.includes("mpeg") || clean.includes("mp3")) return { ok: true, mime: "audio/mpeg", ext: "mp3" };
+  return { ok: false, mime: "", ext: "" };
+}
+async function deleteR2KeySafe(rawEnv, key, userId) {
+  if (!key || !isSafeUserR2Key(key, userId)) return;
+  const bucket = getPrimaryBucket(rawEnv);
+  if (!bucket) return;
+  try {
+    await bucket.delete(key);
+  } catch {
+  }
+}
+async function computeMaintProStorageUsage(db, userId, _rawEnv) {
+  const empty = {
+    r2FilesCount: 0,
+    r2Bytes: 0,
+    taskPhotosCount: 0,
+    taskPhotosBytes: 0,
+    voucherMediaCount: 0,
+    voucherMediaBytes: 0,
+    voiceNotesCount: 0,
+    voiceNotesBytes: 0,
+    d1RowsCount: 0,
+    d1TextBytes: 0,
+    d1EstimatedBytes: 0,
+    totalBytes: 0,
+    entities: {
+      assets: 0,
+      tasks: 0,
+      vouchers: 0,
+      missingParts: 0,
+      stockParts: 0,
+      billingDocs: 0,
+      team: 0
+    }
+  };
+  if (!db || !userId) return empty;
+  try {
+    await ensureMaintProTables(db);
+    const [
+      workshopStat,
+      teamStat,
+      assetStat,
+      taskStat,
+      photoStat,
+      voucherStat,
+      vLineStat,
+      missingStat,
+      stockStat,
+      billingStat,
+      bLineStat
+    ] = await Promise.all([
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(workshop_name,'')) + LENGTH(COALESCE(chief_name,'')) + LENGTH(COALESCE(company_name,'')) + LENGTH(COALESCE(address,'')) + LENGTH(COALESCE(categories_json,'')) + LENGTH(COALESCE(hse_checklist_json,''))), 0) as textBytes
+           FROM mp_workshops WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(specialty,'')) + LENGTH(COALESCE(phone,''))), 0) as textBytes
+           FROM mp_team_members WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(code,'')) + LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(category,'')) + LENGTH(COALESCE(brand_model,'')) + LENGTH(COALESCE(serial_number,'')) + LENGTH(COALESCE(location,'')) + LENGTH(COALESCE(notes,''))), 0) as textBytes
+           FROM mp_assets WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(asset_name,'')) + LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(description,'')) + LENGTH(COALESCE(technician_ids_json,'')) + LENGTH(COALESCE(hse_checks_json,''))), 0) as textBytes,
+            COALESCE(SUM(CASE WHEN voice_note_r2_key IS NOT NULL AND voice_note_r2_key != '' THEN 1 ELSE 0 END), 0) as voiceCnt,
+            COALESCE(SUM(COALESCE(voice_note_size_bytes, 0)), 0) as voiceBytes
+           FROM mp_tasks WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0, voiceCnt: 0, voiceBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(COALESCE(size_bytes, 0)), 0) as r2Bytes,
+            COALESCE(SUM(LENGTH(COALESCE(label,'')) + LENGTH(COALESCE(r2_key,''))), 0) as textBytes
+           FROM mp_task_photos WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(number,'')) + LENGTH(COALESCE(asset_name,'')) + LENGTH(COALESCE(operator_name,'')) + LENGTH(COALESCE(technician_name,'')) + LENGTH(COALESCE(notes,''))), 0) as textBytes,
+            COALESCE(SUM((CASE WHEN photo_r2_key IS NOT NULL AND photo_r2_key != '' THEN 1 ELSE 0 END) + (CASE WHEN signature_r2_key IS NOT NULL AND signature_r2_key != '' THEN 1 ELSE 0 END)), 0) as mediaCnt,
+            COALESCE(SUM(COALESCE(photo_size_bytes, 0) + COALESCE(signature_size_bytes, 0)), 0) as mediaBytes
+           FROM mp_vouchers WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0, mediaCnt: 0, mediaBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(ref,'')) + LENGTH(COALESCE(designation,''))), 0) as textBytes
+           FROM mp_voucher_lines WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(reference,'')) + LENGTH(COALESCE(asset_name,'')) + LENGTH(COALESCE(supplier,''))), 0) as textBytes
+           FROM mp_missing_parts WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(reference,'')) + LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(category,'')) + LENGTH(COALESCE(location,''))), 0) as textBytes
+           FROM mp_stock_parts WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(number,'')) + LENGTH(COALESCE(client_or_service,'')) + LENGTH(COALESCE(asset_name,'')) + LENGTH(COALESCE(subject,'')) + LENGTH(COALESCE(notes,''))), 0) as textBytes
+           FROM mp_billing_docs WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare(
+        `SELECT COUNT(*) as cnt,
+            COALESCE(SUM(LENGTH(COALESCE(description,''))), 0) as textBytes
+           FROM mp_billing_lines WHERE user_id = ?`
+      ).bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 }))
+    ]);
+    const taskPhotosCount = Number(photoStat?.cnt || 0);
+    const taskPhotosBytes = Number(photoStat?.r2Bytes || 0);
+    const voucherMediaCount = Number(voucherStat?.mediaCnt || 0);
+    const voucherMediaBytes = Number(voucherStat?.mediaBytes || 0);
+    const voiceNotesCount = Number(taskStat?.voiceCnt || 0);
+    const voiceNotesBytes = Number(taskStat?.voiceBytes || 0);
+    const r2FilesCount = taskPhotosCount + voucherMediaCount + voiceNotesCount;
+    const r2Bytes = taskPhotosBytes + voucherMediaBytes + voiceNotesBytes;
+    const d1RowsCount = Number(workshopStat?.cnt || 0) + Number(teamStat?.cnt || 0) + Number(assetStat?.cnt || 0) + Number(taskStat?.cnt || 0) + taskPhotosCount + Number(voucherStat?.cnt || 0) + Number(vLineStat?.cnt || 0) + Number(missingStat?.cnt || 0) + Number(stockStat?.cnt || 0) + Number(billingStat?.cnt || 0) + Number(bLineStat?.cnt || 0);
+    const d1TextBytes = Number(workshopStat?.textBytes || 0) + Number(teamStat?.textBytes || 0) + Number(assetStat?.textBytes || 0) + Number(taskStat?.textBytes || 0) + Number(photoStat?.textBytes || 0) + Number(voucherStat?.textBytes || 0) + Number(vLineStat?.textBytes || 0) + Number(missingStat?.textBytes || 0) + Number(stockStat?.textBytes || 0) + Number(billingStat?.textBytes || 0) + Number(bLineStat?.textBytes || 0);
+    const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
+    return {
+      r2FilesCount,
+      r2Bytes,
+      taskPhotosCount,
+      taskPhotosBytes,
+      voucherMediaCount,
+      voucherMediaBytes,
+      voiceNotesCount,
+      voiceNotesBytes,
+      d1RowsCount,
+      d1TextBytes,
+      d1EstimatedBytes,
+      totalBytes: r2Bytes + d1EstimatedBytes,
+      entities: {
+        assets: Number(assetStat?.cnt || 0),
+        tasks: Number(taskStat?.cnt || 0),
+        vouchers: Number(voucherStat?.cnt || 0),
+        missingParts: Number(missingStat?.cnt || 0),
+        stockParts: Number(stockStat?.cnt || 0),
+        billingDocs: Number(billingStat?.cnt || 0),
+        team: Number(teamStat?.cnt || 0)
+      }
+    };
+  } catch {
+    return empty;
+  }
+}
+var DEFAULT_CATEGORIES = [
+  "Machines de production",
+  "Compresseurs & Pneumatique",
+  "Groupes \xE9lectrog\xE8nes",
+  "Manutention & Chariots",
+  "Pompes & Hydraulique",
+  "Climatisation & Froid"
+];
+var DEFAULT_HSE = [
+  "Coupure \xE9lectrique / consignation effectu\xE9e",
+  "Zone balis\xE9e et s\xE9curis\xE9e",
+  "\xC9quipements de protection (EPI) port\xE9s"
+];
+async function getOrCreateWorkshop(db, user) {
+  let row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(user.id).first();
+  if (row) return row;
+  const now = Date.now();
+  const id = generateId("mpw");
+  const chiefName = String(user.name || user.username || "").trim() || "Chef Maintenancier";
+  await db.prepare(
+    `INSERT INTO mp_workshops (
+        id, user_id, workshop_name, chief_name, company_name, phone, address,
+        currency, default_vat_rate, categories_json, hse_checklist_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id,
+    user.id,
+    "Atelier Maintenance",
+    chiefName,
+    "",
+    "",
+    "",
+    "FCFA",
+    18,
+    JSON.stringify(DEFAULT_CATEGORIES),
+    JSON.stringify(DEFAULT_HSE),
+    now,
+    now
+  ).run();
+  row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(user.id).first();
+  return row;
+}
+async function handleMaintProRoutes(request, url, path, method, deps) {
+  const { db, rawEnv, origin, jwtSecret, getAuthUser, corsHeaders: corsHeaders2, jsonResponse: jsonResponse2, errorResponse: errorResponse2 } = deps;
+  const baseUrl = url.origin;
+  if (path === "/api/maintpro/media" && method === "GET") {
+    const key = String(url.searchParams.get("key") || "").trim();
+    const exp = String(url.searchParams.get("exp") || "").trim();
+    const sig = String(url.searchParams.get("sig") || "").trim();
+    if (!key || key.includes("..") || key.includes("\0") || key.includes("\\") || !key.startsWith("maintpro/")) {
+      return errorResponse2("Cl\xE9 m\xE9dia invalide", 403, origin);
+    }
+    let authorized = false;
+    if (exp && sig) {
+      authorized = await verifyMediaSig(key, exp, sig, jwtSecret);
+    }
+    if (!authorized) {
+      const authUser = await getAuthUser(request);
+      if (authUser && isSafeUserR2Key(key, authUser.id)) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
+      return errorResponse2("Acc\xE8s refus\xE9 \xE0 ce m\xE9dia MaintPro", 403, origin);
+    }
+    const bucket = getPrimaryBucket(rawEnv);
+    if (!bucket) return errorResponse2("Stockage R2 indisponible", 503, origin);
+    const obj = await bucket.get(key);
+    if (!obj) return errorResponse2("Fichier introuvable", 404, origin);
+    const headers = new Headers(corsHeaders2(origin));
+    headers.set("Content-Type", obj.httpMetadata?.contentType || "application/octet-stream");
+    headers.set("Cache-Control", "private, max-age=3600");
+    return new Response(obj.body, { status: 200, headers });
+  }
+  const user = await getAuthUser(request);
+  if (!user || !user.id) {
+    return errorResponse2("Connexion StudyCloud requise pour acc\xE9der \xE0 MaintPro.", 401, origin);
+  }
+  const userId = String(user.id);
+  await ensureMaintProTables(db);
+  const workshop = await getOrCreateWorkshop(db, user);
+  const workshopId = String(workshop.id);
+  const enforceQuota = async (incomingBytes) => {
+    if (!deps.checkStorageQuota) return null;
+    const check = await deps.checkStorageQuota(userId, Math.max(0, incomingBytes));
+    if (!check.allowed) {
+      return jsonResponse2(
+        {
+          success: false,
+          code: "STORAGE_QUOTA_EXCEEDED",
+          error: check.error || 'Votre quota de stockage StudyCloud (D1/R2) est atteint. Augmentez votre espace dans "Mon Stockage" pour continuer.',
+          quota: check
+        },
+        413,
+        origin
+      );
+    }
+    return null;
+  };
+  const syncBillingStorage = async () => {
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {
+      });
+    }
+  };
+  if (path === "/api/maintpro/bootstrap" && method === "GET") {
+    const [
+      teamRes,
+      assetsRes,
+      tasksRes,
+      photosRes,
+      vouchersRes,
+      voucherLinesRes,
+      missingRes,
+      stockRes,
+      billingDocsRes,
+      billingLinesRes,
+      storageUsage
+    ] = await Promise.all([
+      db.prepare("SELECT * FROM mp_team_members WHERE user_id = ? ORDER BY created_at ASC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_assets WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_tasks WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_task_photos WHERE user_id = ? ORDER BY created_at ASC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_vouchers WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_voucher_lines WHERE user_id = ? ORDER BY sort_order ASC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_missing_parts WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_stock_parts WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_billing_docs WHERE user_id = ? ORDER BY created_at DESC").bind(userId).all(),
+      db.prepare("SELECT * FROM mp_billing_lines WHERE user_id = ? ORDER BY sort_order ASC").bind(userId).all(),
+      computeMaintProStorageUsage(db, userId, rawEnv)
+    ]);
+    const photosByTask = /* @__PURE__ */ new Map();
+    for (const p of photosRes.results || []) {
+      const signedUrl = await buildSignedMediaUrl(baseUrl, p.r2_key, jwtSecret);
+      const item = {
+        id: p.id,
+        label: p.label,
+        dataUrl: signedUrl || "",
+        r2Key: p.r2_key,
+        createdAt: new Date(Number(p.created_at) || Date.now()).toLocaleTimeString("fr-FR", {
+          hour: "2-digit",
+          minute: "2-digit"
+        })
+      };
+      const arr = photosByTask.get(p.task_id) || [];
+      arr.push(item);
+      photosByTask.set(p.task_id, arr);
+    }
+    const tasks = await Promise.all(
+      (tasksRes.results || []).map(async (t) => ({
+        id: t.id,
+        scheduledDate: t.scheduled_date,
+        dueDate: t.due_date,
+        completedDate: t.completed_date || void 0,
+        assetId: t.asset_id,
+        assetName: t.asset_name,
+        title: t.title,
+        description: t.description || "",
+        priority: t.priority,
+        status: t.status,
+        technicianIds: safeJsonParse(t.technician_ids_json, []),
+        hseChecks: safeJsonParse(t.hse_checks_json, {}),
+        timerRunning: Boolean(t.timer_running),
+        timerStartedAt: t.timer_started_at ? Number(t.timer_started_at) : void 0,
+        elapsedSeconds: Number(t.elapsed_seconds || 0),
+        downtimeMinutes: Number(t.downtime_minutes || 0),
+        estimatedCostFcfa: Number(t.estimated_cost_fcfa || 0),
+        photos: photosByTask.get(t.id) || [],
+        voiceNoteDataUrl: await buildSignedMediaUrl(baseUrl, t.voice_note_r2_key, jwtSecret),
+        voiceNoteDurationSec: t.voice_note_duration_sec ? Number(t.voice_note_duration_sec) : void 0,
+        createdAt: new Date(Number(t.created_at) || Date.now()).toISOString()
+      }))
+    );
+    const vLinesByVoucher = /* @__PURE__ */ new Map();
+    for (const l of voucherLinesRes.results || []) {
+      const arr = vLinesByVoucher.get(l.voucher_id) || [];
+      arr.push({
+        id: l.id,
+        ref: l.ref || "",
+        designation: l.designation,
+        quantity: Number(l.quantity || 1),
+        unitPriceFcfa: Number(l.unit_price_fcfa || 0)
+      });
+      vLinesByVoucher.set(l.voucher_id, arr);
+    }
+    const vouchers = await Promise.all(
+      (vouchersRes.results || []).map(async (v) => ({
+        id: v.id,
+        number: v.number,
+        mode: v.mode,
+        date: v.date,
+        assetId: v.asset_id || void 0,
+        assetName: v.asset_name,
+        taskId: v.task_id || void 0,
+        operatorName: v.operator_name || "",
+        technicianName: v.technician_name || "",
+        caisseRecipient: v.caisse_recipient || "Caisse / Magasin Pi\xE8ces",
+        step: v.step,
+        photoDataUrl: await buildSignedMediaUrl(baseUrl, v.photo_r2_key, jwtSecret),
+        photoEnhanced: Boolean(v.photo_enhanced),
+        signatureDataUrl: await buildSignedMediaUrl(baseUrl, v.signature_r2_key, jwtSecret),
+        signedAt: v.signed_at || void 0,
+        depositedAt: v.deposited_at || void 0,
+        retrievedAt: v.retrieved_at || void 0,
+        notes: v.notes || "",
+        lines: vLinesByVoucher.get(v.id) || []
+      }))
+    );
+    const bLinesByDoc = /* @__PURE__ */ new Map();
+    for (const l of billingLinesRes.results || []) {
+      const arr = bLinesByDoc.get(l.billing_doc_id) || [];
+      arr.push({
+        id: l.id,
+        description: l.description,
+        kind: l.kind,
+        quantity: Number(l.quantity || 1),
+        unitPriceFcfa: Number(l.unit_price_fcfa || 0)
+      });
+      bLinesByDoc.set(l.billing_doc_id, arr);
+    }
+    const billingDocs = (billingDocsRes.results || []).map((d) => ({
+      id: d.id,
+      number: d.number,
+      type: d.type,
+      status: d.status,
+      date: d.date,
+      validUntil: d.valid_until || void 0,
+      clientOrService: d.client_or_service,
+      contactPhone: d.contact_phone || "",
+      assetName: d.asset_name || "",
+      subject: d.subject,
+      applyVat: Boolean(d.apply_vat),
+      vatRate: Number(d.vat_rate ?? 18),
+      notes: d.notes || "",
+      lines: bLinesByDoc.get(d.id) || []
+    }));
+    return jsonResponse2(
+      {
+        success: true,
+        state: {
+          settings: {
+            workshopName: workshop.workshop_name || "Atelier Maintenance",
+            chiefName: workshop.chief_name || "",
+            companyName: workshop.company_name || "",
+            phone: workshop.phone || "",
+            address: workshop.address || "",
+            currency: workshop.currency || "FCFA",
+            defaultVatRate: Number(workshop.default_vat_rate ?? 18),
+            categories: safeJsonParse(workshop.categories_json, DEFAULT_CATEGORIES),
+            hseChecklist: safeJsonParse(workshop.hse_checklist_json, DEFAULT_HSE)
+          },
+          team: (teamRes.results || []).map((m) => ({
+            id: m.id,
+            name: m.name,
+            specialty: m.specialty || "",
+            phone: m.phone || "",
+            role: m.role,
+            presence: m.presence
+          })),
+          assets: (assetsRes.results || []).map((a) => ({
+            id: a.id,
+            code: a.code,
+            name: a.name,
+            category: a.category,
+            brandModel: a.brand_model || "",
+            serialNumber: a.serial_number || "",
+            location: a.location || "",
+            status: a.status,
+            preventiveEveryDays: Number(a.preventive_every_days || 30),
+            lastMaintenanceDate: a.last_maintenance_date || "",
+            notes: a.notes || ""
+          })),
+          tasks,
+          vouchers,
+          missingParts: (missingRes.results || []).map((p) => ({
+            id: p.id,
+            name: p.name,
+            reference: p.reference || "",
+            quantity: Number(p.quantity || 1),
+            unitCostFcfa: Number(p.unit_cost_fcfa || 0),
+            assetId: p.asset_id || void 0,
+            assetName: p.asset_name || "",
+            taskId: p.task_id || void 0,
+            urgency: p.urgency,
+            status: p.status,
+            requestedDate: p.requested_date,
+            receivedDate: p.received_date || void 0,
+            supplier: p.supplier || ""
+          })),
+          stockParts: (stockRes.results || []).map((s) => ({
+            id: s.id,
+            reference: s.reference,
+            name: s.name,
+            category: s.category || "M\xE9canique",
+            quantity: Number(s.quantity || 0),
+            minQuantity: Number(s.min_quantity || 1),
+            unitCostFcfa: Number(s.unit_cost_fcfa || 0),
+            location: s.location || ""
+          })),
+          billingDocs
+        },
+        storageUsage
+      },
+      200,
+      origin
+    );
+  }
+  if (path === "/api/maintpro/settings" && method === "PUT") {
+    const body = await request.json().catch(() => ({}));
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const now = Date.now();
+    await db.prepare(
+      `UPDATE mp_workshops SET
+          workshop_name = ?, chief_name = ?, company_name = ?, phone = ?, address = ?,
+          currency = ?, default_vat_rate = ?, categories_json = ?, hse_checklist_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+    ).bind(
+      String(body.workshopName ?? workshop.workshop_name).trim() || "Atelier Maintenance",
+      String(body.chiefName ?? workshop.chief_name).trim(),
+      String(body.companyName ?? workshop.company_name).trim(),
+      String(body.phone ?? workshop.phone).trim(),
+      String(body.address ?? workshop.address).trim(),
+      String(body.currency ?? workshop.currency).trim() || "FCFA",
+      Number(body.defaultVatRate ?? workshop.default_vat_rate ?? 18),
+      JSON.stringify(Array.isArray(body.categories) ? body.categories : safeJsonParse(workshop.categories_json, DEFAULT_CATEGORIES)),
+      JSON.stringify(Array.isArray(body.hseChecklist) ? body.hseChecklist : safeJsonParse(workshop.hse_checklist_json, DEFAULT_HSE)),
+      now,
+      workshopId,
+      userId
+    ).run();
+    await syncBillingStorage();
+    return jsonResponse2({ success: true }, 200, origin);
+  }
+  if (path === "/api/maintpro/assets" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.name || "").trim() || !String(body.code || "").trim()) {
+      return errorResponse2("Code et nom de la machine requis.", 400, origin);
+    }
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("ast");
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_assets (
+          id, user_id, workshop_id, code, name, category, brand_model, serial_number,
+          location, status, preventive_every_days, last_maintenance_date, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      String(body.code).trim().toUpperCase(),
+      String(body.name).trim(),
+      String(body.category || "\xC9quipements").trim(),
+      String(body.brandModel || "").trim(),
+      String(body.serialNumber || "").trim(),
+      String(body.location || "").trim(),
+      String(body.status || "EN_MARCHE"),
+      Math.max(1, Number(body.preventiveEveryDays || 30)),
+      String(body.lastMaintenanceDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      String(body.notes || "").trim(),
+      now,
+      now
+    ).run();
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  const assetMatch = /^\/api\/maintpro\/assets\/([^/]+)$/.exec(path);
+  if (assetMatch) {
+    const assetId = decodeURIComponent(assetMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_assets WHERE id = ? AND user_id = ?").bind(assetId, userId).first();
+      if (!existing) return errorResponse2("\xC9quipement introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const quotaErr = await enforceQuota(estimateJsonBytes(body));
+      if (quotaErr) return quotaErr;
+      await db.prepare(
+        `UPDATE mp_assets SET
+            code = ?, name = ?, category = ?, brand_model = ?, serial_number = ?,
+            location = ?, status = ?, preventive_every_days = ?, last_maintenance_date = ?, notes = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        String(body.code ?? existing.code).trim().toUpperCase(),
+        String(body.name ?? existing.name).trim(),
+        String(body.category ?? existing.category).trim(),
+        String(body.brandModel ?? existing.brand_model).trim(),
+        String(body.serialNumber ?? existing.serial_number).trim(),
+        String(body.location ?? existing.location).trim(),
+        String(body.status ?? existing.status),
+        Math.max(1, Number(body.preventiveEveryDays ?? existing.preventive_every_days ?? 30)),
+        String(body.lastMaintenanceDate ?? existing.last_maintenance_date ?? ""),
+        String(body.notes ?? existing.notes ?? "").trim(),
+        Date.now(),
+        assetId,
+        userId
+      ).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM mp_assets WHERE id = ? AND user_id = ?").bind(assetId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/tasks" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.title || "").trim() || !String(body.assetName || "").trim()) {
+      return errorResponse2("Machine et description de la panne requises.", 400, origin);
+    }
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("tsk");
+    const now = Date.now();
+    const assetId = String(body.assetId || "custom");
+    const priority = String(body.priority || "NORMALE");
+    await db.prepare(
+      `INSERT INTO mp_tasks (
+          id, user_id, workshop_id, asset_id, asset_name, scheduled_date, due_date, completed_date,
+          title, description, priority, status, technician_ids_json, hse_checks_json,
+          timer_running, timer_started_at, elapsed_seconds, downtime_minutes, estimated_cost_fcfa,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      assetId,
+      String(body.assetName).trim(),
+      String(body.scheduledDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      String(body.dueDate || body.scheduledDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      body.completedDate || null,
+      String(body.title).trim(),
+      String(body.description || "").trim(),
+      priority,
+      String(body.status || "A_FAIRE"),
+      JSON.stringify(Array.isArray(body.technicianIds) ? body.technicianIds : []),
+      JSON.stringify(body.hseChecks && typeof body.hseChecks === "object" ? body.hseChecks : {}),
+      body.timerRunning ? 1 : 0,
+      body.timerStartedAt || null,
+      Number(body.elapsedSeconds || 0),
+      Number(body.downtimeMinutes || 0),
+      Number(body.estimatedCostFcfa || 0),
+      now,
+      now
+    ).run();
+    if (priority === "URGENTE" && assetId !== "custom") {
+      await db.prepare("UPDATE mp_assets SET status = 'A_LARRET', updated_at = ? WHERE id = ? AND user_id = ?").bind(now, assetId, userId).run();
+    }
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  if (path === "/api/maintpro/tasks/clear-day" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const dateIso = String(body.dateIso || "").trim();
+    const mode = String(body.mode || "RESOLVED_ONLY");
+    if (!dateIso) return errorResponse2("Date requise.", 400, origin);
+    let toDelete = [];
+    if (mode === "RESOLVED_ONLY") {
+      const res = await db.prepare(
+        `SELECT id, voice_note_r2_key FROM mp_tasks
+           WHERE user_id = ? AND status = 'RESOLUE'
+             AND (scheduled_date = ? OR completed_date = ?)`
+      ).bind(userId, dateIso, dateIso).all();
+      toDelete = res.results || [];
+    } else {
+      const res = await db.prepare(
+        `SELECT id, voice_note_r2_key FROM mp_tasks
+           WHERE user_id = ? AND (scheduled_date = ? OR completed_date = ?)`
+      ).bind(userId, dateIso, dateIso).all();
+      toDelete = res.results || [];
+    }
+    for (const t of toDelete) {
+      const photos = await db.prepare("SELECT r2_key FROM mp_task_photos WHERE task_id = ? AND user_id = ?").bind(t.id, userId).all();
+      for (const p of photos.results || []) {
+        await deleteR2KeySafe(rawEnv, p.r2_key, userId);
+      }
+      await deleteR2KeySafe(rawEnv, t.voice_note_r2_key, userId);
+      await db.prepare("DELETE FROM mp_tasks WHERE id = ? AND user_id = ?").bind(t.id, userId).run();
+    }
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, deletedCount: toDelete.length }, 200, origin);
+  }
+  const taskPhotoMatch = /^\/api\/maintpro\/tasks\/([^/]+)\/photos$/.exec(path);
+  if (taskPhotoMatch && method === "POST") {
+    const taskId = decodeURIComponent(taskPhotoMatch[1]);
+    const task = await db.prepare("SELECT id FROM mp_tasks WHERE id = ? AND user_id = ?").bind(taskId, userId).first();
+    if (!task) return errorResponse2("T\xE2che introuvable.", 404, origin);
+    const body = await request.json().catch(() => ({}));
+    const decoded = decodeBase64DataUrl2(String(body.dataUrl || ""));
+    if (!decoded) return errorResponse2("Image invalide.", 400, origin);
+    const valid = validateImageBytes(decoded.bytes);
+    if (!valid.ok) return errorResponse2("Format image non autoris\xE9 ou taille > 1.5 Mo.", 400, origin);
+    const quotaErr = await enforceQuota(decoded.bytes.byteLength + 256);
+    if (quotaErr) return quotaErr;
+    const bucket = getPrimaryBucket(rawEnv);
+    if (!bucket) return errorResponse2("Stockage R2 indisponible.", 503, origin);
+    const photoId = generateId("mph");
+    const r2Key = `maintpro/${userId}/tasks/${taskId}/${photoId}.${valid.ext}`;
+    await bucket.put(r2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_task_photos (id, user_id, task_id, label, r2_key, mime_type, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(photoId, userId, taskId, String(body.label || "Constat"), r2Key, valid.mime, decoded.bytes.byteLength, now).run();
+    await syncBillingStorage();
+    const signedUrl = await buildSignedMediaUrl(baseUrl, r2Key, jwtSecret);
+    return jsonResponse2(
+      {
+        success: true,
+        photo: {
+          id: photoId,
+          label: String(body.label || "Constat"),
+          dataUrl: signedUrl || "",
+          createdAt: new Date(now).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+        }
+      },
+      201,
+      origin
+    );
+  }
+  const taskPhotoDeleteMatch = /^\/api\/maintpro\/tasks\/([^/]+)\/photos\/([^/]+)$/.exec(path);
+  if (taskPhotoDeleteMatch && method === "DELETE") {
+    const taskId = decodeURIComponent(taskPhotoDeleteMatch[1]);
+    const photoId = decodeURIComponent(taskPhotoDeleteMatch[2]);
+    const photo = await db.prepare("SELECT r2_key FROM mp_task_photos WHERE id = ? AND task_id = ? AND user_id = ?").bind(photoId, taskId, userId).first();
+    if (photo) {
+      await deleteR2KeySafe(rawEnv, photo.r2_key, userId);
+      await db.prepare("DELETE FROM mp_task_photos WHERE id = ? AND user_id = ?").bind(photoId, userId).run();
+      await syncBillingStorage();
+    }
+    return jsonResponse2({ success: true }, 200, origin);
+  }
+  const taskVoiceMatch = /^\/api\/maintpro\/tasks\/([^/]+)\/voice$/.exec(path);
+  if (taskVoiceMatch) {
+    const taskId = decodeURIComponent(taskVoiceMatch[1]);
+    const task = await db.prepare("SELECT id, voice_note_r2_key FROM mp_tasks WHERE id = ? AND user_id = ?").bind(taskId, userId).first();
+    if (!task) return errorResponse2("T\xE2che introuvable.", 404, origin);
+    if (method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const decoded = decodeBase64DataUrl2(String(body.dataUrl || ""));
+      if (!decoded) return errorResponse2("Fichier audio invalide.", 400, origin);
+      const valid = validateAudioMimeAndSize(decoded.mime, decoded.bytes);
+      if (!valid.ok) return errorResponse2("Format audio non support\xE9 ou taille > 3 Mo.", 400, origin);
+      const quotaErr = await enforceQuota(decoded.bytes.byteLength + 128);
+      if (quotaErr) return quotaErr;
+      const bucket = getPrimaryBucket(rawEnv);
+      if (!bucket) return errorResponse2("Stockage R2 indisponible.", 503, origin);
+      if (task.voice_note_r2_key) {
+        await deleteR2KeySafe(rawEnv, task.voice_note_r2_key, userId);
+      }
+      const r2Key = `maintpro/${userId}/voice/${taskId}_${Date.now()}.${valid.ext}`;
+      await bucket.put(r2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
+      await db.prepare(
+        `UPDATE mp_tasks SET voice_note_r2_key = ?, voice_note_size_bytes = ?, voice_note_duration_sec = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(r2Key, decoded.bytes.byteLength, Number(body.durationSec || 1), Date.now(), taskId, userId).run();
+      await syncBillingStorage();
+      const signedUrl = await buildSignedMediaUrl(baseUrl, r2Key, jwtSecret);
+      return jsonResponse2({ success: true, voiceNoteDataUrl: signedUrl }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await deleteR2KeySafe(rawEnv, task.voice_note_r2_key, userId);
+      await db.prepare(
+        `UPDATE mp_tasks SET voice_note_r2_key = NULL, voice_note_size_bytes = 0, voice_note_duration_sec = NULL, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(Date.now(), taskId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  const taskMatch = /^\/api\/maintpro\/tasks\/([^/]+)$/.exec(path);
+  if (taskMatch) {
+    const taskId = decodeURIComponent(taskMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_tasks WHERE id = ? AND user_id = ?").bind(taskId, userId).first();
+      if (!existing) return errorResponse2("T\xE2che introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const quotaErr = await enforceQuota(estimateJsonBytes(body));
+      if (quotaErr) return quotaErr;
+      const nextStatus = String(body.status ?? existing.status);
+      const nextAssetId = String(body.assetId ?? existing.asset_id);
+      const now = Date.now();
+      await db.prepare(
+        `UPDATE mp_tasks SET
+            asset_id = ?, asset_name = ?, scheduled_date = ?, due_date = ?, completed_date = ?,
+            title = ?, description = ?, priority = ?, status = ?, technician_ids_json = ?,
+            hse_checks_json = ?, timer_running = ?, timer_started_at = ?, elapsed_seconds = ?,
+            downtime_minutes = ?, estimated_cost_fcfa = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        nextAssetId,
+        String(body.assetName ?? existing.asset_name).trim(),
+        String(body.scheduledDate ?? existing.scheduled_date),
+        String(body.dueDate ?? existing.due_date),
+        body.completedDate !== void 0 ? body.completedDate : existing.completed_date,
+        String(body.title ?? existing.title).trim(),
+        String(body.description ?? existing.description ?? "").trim(),
+        String(body.priority ?? existing.priority),
+        nextStatus,
+        body.technicianIds !== void 0 ? JSON.stringify(body.technicianIds) : existing.technician_ids_json,
+        body.hseChecks !== void 0 ? JSON.stringify(body.hseChecks) : existing.hse_checks_json,
+        body.timerRunning !== void 0 ? body.timerRunning ? 1 : 0 : existing.timer_running,
+        body.timerStartedAt !== void 0 ? body.timerStartedAt : existing.timer_started_at,
+        body.elapsedSeconds !== void 0 ? Number(body.elapsedSeconds) : existing.elapsed_seconds,
+        body.downtimeMinutes !== void 0 ? Number(body.downtimeMinutes) : existing.downtime_minutes,
+        body.estimatedCostFcfa !== void 0 ? Number(body.estimatedCostFcfa) : existing.estimated_cost_fcfa,
+        now,
+        taskId,
+        userId
+      ).run();
+      if (nextStatus === "RESOLUE" && nextAssetId !== "custom") {
+        const openCount = await db.prepare("SELECT COUNT(*) as cnt FROM mp_tasks WHERE user_id = ? AND asset_id = ? AND status != 'RESOLUE'").bind(userId, nextAssetId).first();
+        if (Number(openCount?.cnt || 0) === 0) {
+          await db.prepare(
+            "UPDATE mp_assets SET status = 'EN_MARCHE', last_maintenance_date = ?, updated_at = ? WHERE id = ? AND user_id = ?"
+          ).bind((/* @__PURE__ */ new Date()).toISOString().slice(0, 10), now, nextAssetId, userId).run();
+        }
+      }
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (method === "DELETE") {
+      const existing = await db.prepare("SELECT voice_note_r2_key FROM mp_tasks WHERE id = ? AND user_id = ?").bind(taskId, userId).first();
+      if (existing) {
+        const photos = await db.prepare("SELECT r2_key FROM mp_task_photos WHERE task_id = ? AND user_id = ?").bind(taskId, userId).all();
+        for (const p of photos.results || []) {
+          await deleteR2KeySafe(rawEnv, p.r2_key, userId);
+        }
+        await deleteR2KeySafe(rawEnv, existing.voice_note_r2_key, userId);
+        await db.prepare("DELETE FROM mp_tasks WHERE id = ? AND user_id = ?").bind(taskId, userId).run();
+        await syncBillingStorage();
+      }
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/vouchers" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const id = generateId("vch");
+    const now = Date.now();
+    const bucket = getPrimaryBucket(rawEnv);
+    let photoR2Key = null;
+    let photoSize = 0;
+    if (typeof body.photoDataUrl === "string" && body.photoDataUrl.startsWith("data:image/")) {
+      const decoded = decodeBase64DataUrl2(body.photoDataUrl);
+      if (!decoded) return errorResponse2("Photo du bon invalide.", 400, origin);
+      const valid = validateImageBytes(decoded.bytes);
+      if (!valid.ok) return errorResponse2("Format photo non autoris\xE9 ou taille > 1.5 Mo.", 400, origin);
+      const quotaErr = await enforceQuota(decoded.bytes.byteLength + estimateJsonBytes(body));
+      if (quotaErr) return quotaErr;
+      if (bucket) {
+        photoR2Key = `maintpro/${userId}/vouchers/${id}_paper.${valid.ext}`;
+        await bucket.put(photoR2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
+        photoSize = decoded.bytes.byteLength;
+      }
+    } else {
+      const quotaErr = await enforceQuota(estimateJsonBytes(body));
+      if (quotaErr) return quotaErr;
+    }
+    await db.prepare(
+      `INSERT INTO mp_vouchers (
+          id, user_id, workshop_id, number, mode, date, asset_id, asset_name, task_id,
+          operator_name, technician_name, caisse_recipient, step, photo_r2_key, photo_size_bytes,
+          photo_enhanced, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      String(body.number || `BON-${(/* @__PURE__ */ new Date()).getFullYear()}-${Date.now().toString().slice(-3)}`),
+      String(body.mode || "PHOTO_PAPIER"),
+      String(body.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      body.assetId || null,
+      String(body.assetName || "").trim(),
+      body.taskId || null,
+      String(body.operatorName || "").trim(),
+      String(body.technicianName || "").trim(),
+      String(body.caisseRecipient || "Caisse / Magasin Pi\xE8ces").trim(),
+      String(body.step || "RECU"),
+      photoR2Key,
+      photoSize,
+      body.photoEnhanced ? 1 : 0,
+      String(body.notes || "").trim(),
+      now,
+      now
+    ).run();
+    const lines = Array.isArray(body.lines) ? body.lines : [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!String(ln.designation || "").trim()) continue;
+      await db.prepare(
+        `INSERT INTO mp_voucher_lines (id, user_id, voucher_id, ref, designation, quantity, unit_price_fcfa, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        generateId("vl"),
+        userId,
+        id,
+        String(ln.ref || "").trim(),
+        String(ln.designation).trim(),
+        Number(ln.quantity || 1),
+        Number(ln.unitPriceFcfa || 0),
+        i
+      ).run();
+    }
+    await syncBillingStorage();
+    const photoSignedUrl = await buildSignedMediaUrl(baseUrl, photoR2Key, jwtSecret);
+    return jsonResponse2({ success: true, id, photoDataUrl: photoSignedUrl }, 201, origin);
+  }
+  const voucherMatch = /^\/api\/maintpro\/vouchers\/([^/]+)$/.exec(path);
+  if (voucherMatch) {
+    const voucherId = decodeURIComponent(voucherMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_vouchers WHERE id = ? AND user_id = ?").bind(voucherId, userId).first();
+      if (!existing) return errorResponse2("Bon introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const bucket = getPrimaryBucket(rawEnv);
+      let sigR2Key = existing.signature_r2_key;
+      let sigSize = Number(existing.signature_size_bytes || 0);
+      if (typeof body.signatureDataUrl === "string" && body.signatureDataUrl.startsWith("data:image/")) {
+        const decoded = decodeBase64DataUrl2(body.signatureDataUrl);
+        if (!decoded) return errorResponse2("Signature invalide.", 400, origin);
+        const valid = validateImageBytes(decoded.bytes);
+        if (!valid.ok) return errorResponse2("Format signature invalide.", 400, origin);
+        const quotaErr = await enforceQuota(decoded.bytes.byteLength + 256);
+        if (quotaErr) return quotaErr;
+        if (bucket) {
+          if (sigR2Key) await deleteR2KeySafe(rawEnv, sigR2Key, userId);
+          sigR2Key = `maintpro/${userId}/vouchers/${voucherId}_sig_${Date.now()}.${valid.ext}`;
+          await bucket.put(sigR2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
+          sigSize = decoded.bytes.byteLength;
+        }
+      }
+      await db.prepare(
+        `UPDATE mp_vouchers SET
+            step = ?, signature_r2_key = ?, signature_size_bytes = ?,
+            signed_at = ?, deposited_at = ?, retrieved_at = ?, notes = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        String(body.step ?? existing.step),
+        sigR2Key,
+        sigSize,
+        body.signedAt !== void 0 ? body.signedAt : existing.signed_at,
+        body.depositedAt !== void 0 ? body.depositedAt : existing.deposited_at,
+        body.retrievedAt !== void 0 ? body.retrievedAt : existing.retrieved_at,
+        body.notes !== void 0 ? String(body.notes).trim() : existing.notes,
+        Date.now(),
+        voucherId,
+        userId
+      ).run();
+      await syncBillingStorage();
+      const signatureSignedUrl = await buildSignedMediaUrl(baseUrl, sigR2Key, jwtSecret);
+      return jsonResponse2({ success: true, signatureDataUrl: signatureSignedUrl }, 200, origin);
+    }
+    if (method === "DELETE") {
+      const existing = await db.prepare("SELECT photo_r2_key, signature_r2_key FROM mp_vouchers WHERE id = ? AND user_id = ?").bind(voucherId, userId).first();
+      if (existing) {
+        await deleteR2KeySafe(rawEnv, existing.photo_r2_key, userId);
+        await deleteR2KeySafe(rawEnv, existing.signature_r2_key, userId);
+        await db.prepare("DELETE FROM mp_vouchers WHERE id = ? AND user_id = ?").bind(voucherId, userId).run();
+        await syncBillingStorage();
+      }
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/missing-parts" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.name || "").trim()) return errorResponse2("Nom de pi\xE8ce requis.", 400, origin);
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("mp");
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_missing_parts (
+          id, user_id, workshop_id, asset_id, asset_name, task_id, name, reference,
+          quantity, unit_cost_fcfa, urgency, status, requested_date, supplier, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      body.assetId || null,
+      String(body.assetName || "").trim(),
+      body.taskId || null,
+      String(body.name).trim(),
+      String(body.reference || "").trim(),
+      Math.max(1, Number(body.quantity || 1)),
+      Number(body.unitCostFcfa || 0),
+      String(body.urgency || "HAUTE"),
+      String(body.status || "A_ACHETER"),
+      String(body.requestedDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      String(body.supplier || "").trim(),
+      now,
+      now
+    ).run();
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  const missingMatch = /^\/api\/maintpro\/missing-parts\/([^/]+)$/.exec(path);
+  if (missingMatch) {
+    const partId = decodeURIComponent(missingMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_missing_parts WHERE id = ? AND user_id = ?").bind(partId, userId).first();
+      if (!existing) return errorResponse2("Pi\xE8ce introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const nextStatus = String(body.status ?? existing.status);
+      await db.prepare(
+        `UPDATE mp_missing_parts SET status = ?, received_date = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+      ).bind(
+        nextStatus,
+        body.receivedDate !== void 0 ? body.receivedDate : existing.received_date,
+        Date.now(),
+        partId,
+        userId
+      ).run();
+      if (existing.task_id && (nextStatus === "RECUE" || nextStatus === "MONTEE")) {
+        await db.prepare(
+          "UPDATE mp_tasks SET status = 'EN_COURS', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'BLOQUEE_PIECE'"
+        ).bind(Date.now(), existing.task_id, userId).run();
+      }
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM mp_missing_parts WHERE id = ? AND user_id = ?").bind(partId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/stock-parts" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.name || "").trim()) return errorResponse2("D\xE9signation requise.", 400, origin);
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("stk");
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_stock_parts (
+          id, user_id, workshop_id, reference, name, category, quantity, min_quantity,
+          unit_cost_fcfa, location, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      String(body.reference || `STK-${Date.now().toString().slice(-4)}`).trim(),
+      String(body.name).trim(),
+      String(body.category || "M\xE9canique").trim(),
+      Math.max(0, Number(body.quantity || 0)),
+      Math.max(0, Number(body.minQuantity || 1)),
+      Number(body.unitCostFcfa || 0),
+      String(body.location || "").trim(),
+      now,
+      now
+    ).run();
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  const stockMatch = /^\/api\/maintpro\/stock-parts\/([^/]+)$/.exec(path);
+  if (stockMatch) {
+    const stockId = decodeURIComponent(stockMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_stock_parts WHERE id = ? AND user_id = ?").bind(stockId, userId).first();
+      if (!existing) return errorResponse2("Article introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const nextQty = typeof body.delta === "number" ? Math.max(0, Number(existing.quantity || 0) + body.delta) : Math.max(0, Number(body.quantity ?? existing.quantity ?? 0));
+      await db.prepare("UPDATE mp_stock_parts SET quantity = ?, updated_at = ? WHERE id = ? AND user_id = ?").bind(nextQty, Date.now(), stockId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true, quantity: nextQty }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM mp_stock_parts WHERE id = ? AND user_id = ?").bind(stockId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/billing" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.clientOrService || "").trim() || !String(body.subject || "").trim()) {
+      return errorResponse2("Destinataire et objet requis.", 400, origin);
+    }
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("bil");
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_billing_docs (
+          id, user_id, workshop_id, number, type, status, date, valid_until,
+          client_or_service, contact_phone, asset_name, subject, apply_vat, vat_rate, notes,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      String(body.number || `DOC-${Date.now().toString().slice(-4)}`),
+      String(body.type || "DEVIS"),
+      String(body.status || "BROUILLON"),
+      String(body.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+      body.validUntil || null,
+      String(body.clientOrService).trim(),
+      String(body.contactPhone || "").trim(),
+      String(body.assetName || "").trim(),
+      String(body.subject).trim(),
+      body.applyVat ? 1 : 0,
+      Number(body.vatRate ?? 18),
+      String(body.notes || "").trim(),
+      now,
+      now
+    ).run();
+    const lines = Array.isArray(body.lines) ? body.lines : [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!String(ln.description || "").trim()) continue;
+      await db.prepare(
+        `INSERT INTO mp_billing_lines (id, user_id, billing_doc_id, description, kind, quantity, unit_price_fcfa, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        generateId("bl"),
+        userId,
+        id,
+        String(ln.description).trim(),
+        String(ln.kind || "PIECE"),
+        Number(ln.quantity || 1),
+        Number(ln.unitPriceFcfa || 0),
+        i
+      ).run();
+    }
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  const billingMatch = /^\/api\/maintpro\/billing\/([^/]+)$/.exec(path);
+  if (billingMatch) {
+    const docId = decodeURIComponent(billingMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_billing_docs WHERE id = ? AND user_id = ?").bind(docId, userId).first();
+      if (!existing) return errorResponse2("Document introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      const quotaErr = await enforceQuota(estimateJsonBytes(body));
+      if (quotaErr) return quotaErr;
+      await db.prepare(
+        `UPDATE mp_billing_docs SET
+            type = ?, status = ?, date = ?, valid_until = ?, client_or_service = ?,
+            contact_phone = ?, asset_name = ?, subject = ?, apply_vat = ?, vat_rate = ?, notes = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        String(body.type ?? existing.type),
+        String(body.status ?? existing.status),
+        String(body.date ?? existing.date),
+        body.validUntil !== void 0 ? body.validUntil : existing.valid_until,
+        String(body.clientOrService ?? existing.client_or_service).trim(),
+        String(body.contactPhone ?? existing.contact_phone ?? "").trim(),
+        String(body.assetName ?? existing.asset_name ?? "").trim(),
+        String(body.subject ?? existing.subject).trim(),
+        body.applyVat !== void 0 ? body.applyVat ? 1 : 0 : existing.apply_vat,
+        Number(body.vatRate ?? existing.vat_rate ?? 18),
+        String(body.notes ?? existing.notes ?? "").trim(),
+        Date.now(),
+        docId,
+        userId
+      ).run();
+      if (Array.isArray(body.lines)) {
+        await db.prepare("DELETE FROM mp_billing_lines WHERE billing_doc_id = ? AND user_id = ?").bind(docId, userId).run();
+        for (let i = 0; i < body.lines.length; i++) {
+          const ln = body.lines[i];
+          if (!String(ln.description || "").trim()) continue;
+          await db.prepare(
+            `INSERT INTO mp_billing_lines (id, user_id, billing_doc_id, description, kind, quantity, unit_price_fcfa, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            generateId("bl"),
+            userId,
+            docId,
+            String(ln.description).trim(),
+            String(ln.kind || "PIECE"),
+            Number(ln.quantity || 1),
+            Number(ln.unitPriceFcfa || 0),
+            i
+          ).run();
+        }
+      }
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM mp_billing_docs WHERE id = ? AND user_id = ?").bind(docId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  if (path === "/api/maintpro/team" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    if (!String(body.name || "").trim()) return errorResponse2("Nom du technicien requis.", 400, origin);
+    const quotaErr = await enforceQuota(estimateJsonBytes(body));
+    if (quotaErr) return quotaErr;
+    const id = generateId("tech");
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO mp_team_members (id, user_id, workshop_id, name, specialty, phone, role, presence, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      userId,
+      workshopId,
+      String(body.name).trim(),
+      String(body.specialty || "Maintenance g\xE9n\xE9rale").trim(),
+      String(body.phone || "").trim(),
+      String(body.role || "TECHNICIEN"),
+      String(body.presence || "PRESENT"),
+      now,
+      now
+    ).run();
+    await syncBillingStorage();
+    return jsonResponse2({ success: true, id }, 201, origin);
+  }
+  const teamMatch = /^\/api\/maintpro\/team\/([^/]+)$/.exec(path);
+  if (teamMatch) {
+    const memberId = decodeURIComponent(teamMatch[1]);
+    if (method === "PUT") {
+      const existing = await db.prepare("SELECT * FROM mp_team_members WHERE id = ? AND user_id = ?").bind(memberId, userId).first();
+      if (!existing) return errorResponse2("Membre introuvable.", 404, origin);
+      const body = await request.json().catch(() => ({}));
+      await db.prepare(
+        `UPDATE mp_team_members SET name = ?, specialty = ?, phone = ?, role = ?, presence = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        String(body.name ?? existing.name).trim(),
+        String(body.specialty ?? existing.specialty).trim(),
+        String(body.phone ?? existing.phone).trim(),
+        String(body.role ?? existing.role),
+        String(body.presence ?? existing.presence),
+        Date.now(),
+        memberId,
+        userId
+      ).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM mp_team_members WHERE id = ? AND user_id = ?").bind(memberId, userId).run();
+      await syncBillingStorage();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  return null;
+}
+
 // worker/src/moderationAndSupport.ts
 var APP_BASE_URL2 = "https://studycloud.dkd-technologies.com";
 var WORKER_PUBLIC_BASE_URL = "https://api-worker.dkd-technologies.com";
@@ -19605,7 +21122,7 @@ var moderationSchemaReady = false;
 function escHtml2(v) {
   return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-function safeJsonParse(raw, fallback) {
+function safeJsonParse2(raw, fallback) {
   if (!raw || typeof raw !== "string") return fallback;
   try {
     return JSON.parse(raw);
@@ -19654,7 +21171,7 @@ function validateSupportImageUpload(bytes, declaredMime, fileName) {
     error: "Seules les images (JPG, PNG, WEBP) sont autoris\xE9es. Tout autre type de fichier est bloqu\xE9."
   };
 }
-function decodeBase64DataUrl2(dataUrl) {
+function decodeBase64DataUrl3(dataUrl) {
   const m = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
   try {
@@ -19811,7 +21328,7 @@ async function getModerationSettings(db) {
   const rowsRes = await db.prepare("SELECT setting_key, value_json FROM moderation_settings").all().catch(() => ({ results: [] }));
   const map = /* @__PURE__ */ new Map();
   for (const r of rowsRes?.results || []) {
-    map.set(String(r.setting_key), safeJsonParse(r.value_json, null));
+    map.set(String(r.setting_key), safeJsonParse2(r.value_json, null));
   }
   const rawThresh = map.get("quarantine_thresholds") || {};
   const rawExpire = map.get("support_auto_expire_days") || {};
@@ -20048,7 +21565,7 @@ async function getUserModerationRestrictions(db, userId) {
     publicLinkBlocked: Number(r?.public_link_blocked || 0) === 1,
     publicLinkBlockReason: String(r?.public_link_block_reason || "").trim(),
     removedContentCount: Number(r?.removed_content_count || 0),
-    history: safeJsonParse(r?.moderation_history_json, [])
+    history: safeJsonParse2(r?.moderation_history_json, [])
   };
 }
 async function isUserShopBlocked(db, userId) {
@@ -20082,7 +21599,7 @@ async function appendModerationHistory(db, userId, entry, options) {
   await ensureModerationAndSupportTables(db);
   const existing = await db.prepare("SELECT * FROM user_moderation_restrictions WHERE user_id = ? LIMIT 1").bind(userId).first().catch(() => null);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const prevHistory = safeJsonParse(existing?.moderation_history_json, []);
+  const prevHistory = safeJsonParse2(existing?.moderation_history_json, []);
   const nextHistory = [{ ...entry, at: nowIso }, ...prevHistory].slice(0, 60);
   const nextShopBlocked = options?.shopBlocked !== void 0 ? options.shopBlocked ? 1 : 0 : Number(existing?.shop_blocked || 0);
   const nextShopReason = options?.shopBlocked !== void 0 ? options.shopBlocked ? String(options.shopBlockReason || DEFAULT_SHOP_BLOCKED_MESSAGE) : "" : String(existing?.shop_block_reason || "");
@@ -20207,7 +21724,7 @@ async function resolveTargetSnapshot(db, targetType, targetId) {
       prod.seller_id ? db.prepare("SELECT name, email FROM users WHERE id = ? LIMIT 1").bind(prod.seller_id).first().catch(() => null) : null,
       prod.seller_id ? db.prepare("SELECT shop_name, is_blocked FROM shop_profiles WHERE user_id = ? LIMIT 1").bind(prod.seller_id).first().catch(() => null) : null
     ]);
-    const images = safeJsonParse(prod.image_urls_json, []);
+    const images = safeJsonParse2(prod.image_urls_json, []);
     return {
       found: true,
       title: String(prod.title || "Produit sans titre"),
@@ -20264,7 +21781,7 @@ async function resolveTargetSnapshot(db, targetType, targetId) {
           title: p.title,
           price: p.price,
           category: p.category,
-          image: safeJsonParse(p.image_urls_json, [])[0] || ""
+          image: safeJsonParse2(p.image_urls_json, [])[0] || ""
         }))
       }
     };
@@ -20835,7 +22352,7 @@ async function handleModerationAndSupportRoutes(request, url, path, method, ctx)
     const userId = String(json.userId || "").trim() || void 0;
     const relatedReportId = String(json.relatedReportId || "").trim() || void 0;
     if (json.imageBase64) {
-      const decoded = decodeBase64DataUrl2(String(json.imageBase64));
+      const decoded = decodeBase64DataUrl3(String(json.imageBase64));
       if (!decoded) {
         return {
           subject,
@@ -21037,7 +22554,7 @@ async function handleModerationAndSupportRoutes(request, url, path, method, ctx)
             status: r.status,
             admin_action: r.admin_action,
             admin_note: r.admin_note,
-            snapshot: safeJsonParse(r.snapshot_json, {}),
+            snapshot: safeJsonParse2(r.snapshot_json, {}),
             reports: [],
             distinct_reporters: /* @__PURE__ */ new Set()
           });
@@ -21819,7 +23336,7 @@ Motif : ${finalReason}`,
           pagination: { page, limit, total: Number(countRow?.cnt || 0), hasMore: offset + limit < Number(countRow?.cnt || 0) },
           data: (prodsRes?.results || []).map((p) => ({
             ...p,
-            images: safeJsonParse(p.image_urls_json, []),
+            images: safeJsonParse2(p.image_urls_json, []),
             shop_is_blocked: Number(p.shop_is_blocked || 0) === 1
           }))
         },
@@ -22411,7 +23928,7 @@ ${messageBody}` : messageBody;
 // worker/src/cliptokDelmasSearch.ts
 var ftsSchemaReady = false;
 var lastFtsCheckMs = 0;
-function safeJsonParse2(raw, fallback) {
+function safeJsonParse3(raw, fallback) {
   if (raw === void 0 || raw === null || raw === "") return fallback;
   if (typeof raw !== "string") return raw;
   try {
@@ -22441,9 +23958,9 @@ function resolveDelmasProductPricing(p) {
   const promoRaw = parseNumericFcfa(p?.promo_price);
   const compareRaw = parseNumericFcfa(p?.compare_at_price);
   const wsDirect = parseNumericFcfa(p?.wholesale_price);
-  const unitPricing = safeJsonParse2(p?.unit_pricing_json ?? p?.unit_pricing, []);
-  const tieredPricing = safeJsonParse2(p?.tiered_pricing_json ?? p?.tiered_pricing, []);
-  const wholesaleParams = safeJsonParse2(p?.wholesale_params_json ?? p?.wholesale_params, []);
+  const unitPricing = safeJsonParse3(p?.unit_pricing_json ?? p?.unit_pricing, []);
+  const tieredPricing = safeJsonParse3(p?.tiered_pricing_json ?? p?.tiered_pricing, []);
+  const wholesaleParams = safeJsonParse3(p?.wholesale_params_json ?? p?.wholesale_params, []);
   const unitPrices = [];
   if (Array.isArray(unitPricing)) {
     for (const u of unitPricing) {
@@ -22514,7 +24031,7 @@ function resolveDelmasProductPricing(p) {
 }
 function flattenSpecsAndVariants(p) {
   const parts = [];
-  const specs = safeJsonParse2(p?.custom_specs_json ?? p?.custom_specs, []);
+  const specs = safeJsonParse3(p?.custom_specs_json ?? p?.custom_specs, []);
   if (Array.isArray(specs)) {
     for (const s of specs) {
       if (s && (s.label || s.key || s.name)) {
@@ -22522,7 +24039,7 @@ function flattenSpecsAndVariants(p) {
       }
     }
   }
-  const variants = safeJsonParse2(p?.variants_json ?? p?.variants, []);
+  const variants = safeJsonParse3(p?.variants_json ?? p?.variants, []);
   if (Array.isArray(variants)) {
     for (const v of variants) {
       if (!v) continue;
@@ -22532,9 +24049,9 @@ function flattenSpecsAndVariants(p) {
       if (v.label) parts.push(String(v.label));
     }
   }
-  const cats = safeJsonParse2(p?.categories_json, []);
+  const cats = safeJsonParse3(p?.categories_json, []);
   if (Array.isArray(cats)) parts.push(cats.map(String).join(" "));
-  const tags = safeJsonParse2(p?.tags_json, []);
+  const tags = safeJsonParse3(p?.tags_json, []);
   if (Array.isArray(tags)) parts.push(tags.map(String).join(" "));
   return parts.join(" ").slice(0, 800);
 }
@@ -22649,7 +24166,7 @@ async function ensureDelmasFtsSynced(db, force = false) {
     const shops = allShopsRes.results || [];
     const shopStmts = [];
     for (const s of shops) {
-      const specs = safeJsonParse2(s.shop_specialties_json, []);
+      const specs = safeJsonParse3(s.shop_specialties_json, []);
       shopStmts.push(
         db.prepare(
           `INSERT INTO cliptok_shops_fts (shop_id, shop_name, shop_category, shop_description, location)
@@ -22854,9 +24371,9 @@ function formatProductLineForAi(p, includeFullDetails = false) {
     return shortDesc ? `${base}
   Aper\xE7u: "${shortDesc}"` : base;
   }
-  const specs = safeJsonParse2(p.custom_specs_json, []);
+  const specs = safeJsonParse3(p.custom_specs_json, []);
   const specsTxt = Array.isArray(specs) && specs.length > 0 ? specs.map((s) => `${s.label || s.key || s.name}: ${s.value || ""}`).join(" ; ") : "";
-  const variants = safeJsonParse2(p.variants_json, []);
+  const variants = safeJsonParse3(p.variants_json, []);
   const variantsTxt = Array.isArray(variants) && variants.length > 0 ? variants.slice(0, 12).map((v) => [v.color, v.size, v.name, v.price ? `${v.price} FCFA` : ""].filter(Boolean).join(" / ")).filter(Boolean).join(" ; ") : "";
   return [
     base,
@@ -22868,7 +24385,7 @@ function formatProductLineForAi(p, includeFullDetails = false) {
 }
 function formatShopLineForAi(s) {
   const verified = Number(s.is_verified || 0) === 1 ? "Certifi\xE9e" : "Standard";
-  const specs = safeJsonParse2(s.shop_specialties_json, []);
+  const specs = safeJsonParse3(s.shop_specialties_json, []);
   const specsStr = Array.isArray(specs) && specs.length > 0 ? specs.join(", ") : s.shop_category || "G\xE9n\xE9ral";
   return `- SHOP_ID=${s.id} | Nom="${sanitizeDelmasText(s.shop_name, 90)}" (${verified}) | ${Number(s.subscriber_count || 0)} abonn\xE9s | ${Number(s.product_count || 0)} produits | Sp\xE9cialit\xE9s: ${sanitizeDelmasText(specsStr, 120)} | Ville: ${sanitizeDelmasText(s.city || "Non pr\xE9cis\xE9e", 60)}${s.shop_description ? ` | Description: "${sanitizeDelmasText(s.shop_description, 180)}"` : ""}`;
 }
@@ -23194,7 +24711,7 @@ ${lines.join("\n\n")}` : "Produit introuvable ou indisponible.",
       shop_description: sanitizeDelmasText(shopRow.shop_description, 320)
     };
     const shown = enriched2.slice(0, limit);
-    const hoursObj = safeJsonParse2(shopRow.hours_json, {});
+    const hoursObj = safeJsonParse3(shopRow.hours_json, {});
     const summaryText2 = [
       `VITRINE DE LA BOUTIQUE :`,
       formatShopLineForAi(cleanShop),
@@ -23444,7 +24961,7 @@ function formatDurationLabel(sec) {
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
 }
-function decodeBase64DataUrl3(dataUrl) {
+function decodeBase64DataUrl4(dataUrl) {
   const m = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
   try {
@@ -24827,7 +26344,7 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       let decodedImage = null;
       if (imageBase64) {
         if (!bucket) return errorResponse2("Stockage images indisponible.", 503, origin);
-        const decoded = decodeBase64DataUrl3(imageBase64);
+        const decoded = decodeBase64DataUrl4(imageBase64);
         if (!decoded) return errorResponse2("Format image invalide.", 400, origin);
         const validation = validateClipTokImage(decoded.bytes, decoded.mimeType, imageName);
         if (!validation.valid) return errorResponse2(validation.error || "Image refus\xE9e.", 400, origin);
@@ -25937,7 +27454,7 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     let outExt = "jpg";
     if (mode === "enhance" && refImgRaw) {
       try {
-        const decodedRef = decodeBase64DataUrl3(refImgRaw);
+        const decodedRef = decodeBase64DataUrl4(refImgRaw);
         if (decodedRef && decodedRef.bytes.byteLength > 0 && decodedRef.bytes.byteLength <= 4 * 1024 * 1024) {
           const img2imgRes = await aiBinding.run("@cf/runwayml/stable-diffusion-v1-5-img2img", {
             prompt: `${rawPrompt}, high resolution, crisp details, professional lighting, clean composition`,
@@ -38738,7 +40255,8 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       aiReactionStats,
       dkdStudioStorage,
       teacherStorage,
-      studyMarketStorage
+      studyMarketStorage,
+      maintProStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -38801,20 +40319,24 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
       // 12. Module StudyMarket, Seller Center, Publicités & ClipTok (41 tables D1 + 100 % des objets R2 réels dédupliqués)
-      computeStudyMarketStorageUsage(db, userId, rawEnv)
+      computeStudyMarketStorageUsage(db, userId, rawEnv),
+      // 13. Module MaintPro (11 tables D1 + photos pannes, scans bons, signatures & vocaux R2 dédupliqués)
+      computeMaintProStorageUsage(db, userId, rawEnv)
     ]);
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
     const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
     const studioR2Bytes = Number(dkdStudioStorage?.r2Bytes || 0);
     const studioR2FilesCount = Number(dkdStudioStorage?.r2FilesCount || 0);
+    const mpR2Bytes = Number(maintProStorage?.r2Bytes || 0);
+    const mpR2FilesCount = Number(maintProStorage?.r2FilesCount || 0);
     const smProductMediaBytes = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
     const smProductMediaCount = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
-    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount;
+    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount;
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + Number(classeurStats?.compBytes || 0) + Number(matiereFileStats?.compBytes || 0) + Number(studyFileStats?.compBytes || 0) + Number(downloadStats?.compBytes || 0) + Number(secureStats?.compBytes || 0) + Number(trashStats?.compBytes || 0) + Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0) + Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes;
-    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(dkdStudioStorage?.d1TextBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0);
-    const totalD1Rows = totalFiles - smR2FilesCount - studioR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(dkdStudioStorage?.d1RowsCount || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0);
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes;
+    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(dkdStudioStorage?.d1TextBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0) + Number(maintProStorage?.d1TextBytes || 0);
+    const totalD1Rows = totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(dkdStudioStorage?.d1RowsCount || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0) + Number(maintProStorage?.d1RowsCount || 0);
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + totalD1Rows * 160);
     const creationR2FilesCount = Number(studyImportedStats?.cnt || 0);
     const creationR2Bytes = Number(studyImportedStats?.compBytes || 0);
@@ -38837,7 +40359,7 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       }
     };
     const totalFileOriginalBytes = Number(videoStats?.origBytes || 0) + Number(audioStats?.origBytes || 0) + Number(imageStats?.origBytes || 0) + Number(docStats?.origBytes || 0) + Number(classeurStats?.origBytes || 0) + Number(matiereFileStats?.origBytes || 0) + Number(studyFileStats?.origBytes || 0) + Number(downloadStats?.origBytes || 0) + Number(secureStats?.origBytes || 0) + Number(trashStats?.origBytes || 0) + Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) + Number(teacherStorage?.r2Bytes || 0);
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round(savedBytes / totalOriginalBytes * 1e3) / 10 : 0;
@@ -38895,6 +40417,15 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
           bytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
           originalBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
           compressedBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0)
+        },
+        maintpro_media: {
+          count: mpR2FilesCount,
+          bytes: mpR2Bytes,
+          originalBytes: mpR2Bytes,
+          compressedBytes: mpR2Bytes,
+          taskPhotosCount: Number(maintProStorage?.taskPhotosCount || 0),
+          voucherMediaCount: Number(maintProStorage?.voucherMediaCount || 0),
+          voiceNotesCount: Number(maintProStorage?.voiceNotesCount || 0)
         }
       },
       boutique: {
@@ -38959,6 +40490,15 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
           bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
           textBytes: Number(dkdStudioStorage?.d1TextBytes || 0),
           totalBytes: Number(dkdStudioStorage?.totalBytes || 0)
+        },
+        maintpro_all: {
+          count: Number(maintProStorage?.d1RowsCount || 0),
+          r2FilesCount: mpR2FilesCount,
+          r2Bytes: mpR2Bytes,
+          bytes: Number(maintProStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(maintProStorage?.d1TextBytes || 0),
+          totalBytes: Number(maintProStorage?.totalBytes || 0),
+          entities: maintProStorage?.entities || {}
         }
       }
     };
@@ -39015,6 +40555,7 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       teacherStorage,
       studyMarketStorage,
       creationStudioStorage,
+      maintProStorage,
       dkdStudioStorage: {
         workspacesCount: Number(dkdStudioStorage?.projectsCount || 0),
         blueprintsCount: Number(dkdStudioStorage?.agentJobsCount || 0),
@@ -39253,7 +40794,7 @@ var index_default = {
             user.security_answer_1_hash && typeof user.security_answer_1_hash === "string" && user.security_answer_1_hash.trim().length > 0 && user.security_answer_2_hash && typeof user.security_answer_2_hash === "string" && user.security_answer_2_hash.trim().length > 0
           )
         };
-      }, generateId = function() {
+      }, generateId2 = function() {
         return crypto.randomUUID();
       }, isValidEmail = function(email) {
         if (!email || typeof email !== "string") return false;
@@ -40520,6 +42061,21 @@ a:hover{transform:translateY(-2px)}
         });
         if (teacherRes) return teacherRes;
       }
+      if (path.startsWith("/api/maintpro/")) {
+        const mpRes = await handleMaintProRoutes(request, url, path, method, {
+          db: env.DB,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid, incomingBytes) => checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid) => recalculateAndSaveUserStorage(env.DB, uid, rawEnv)
+        });
+        if (mpRes) return mpRes;
+      }
       if (path.startsWith("/api/payments/") || path.startsWith("/api/billing/") || path.startsWith("/api/admin/billing/") || path.startsWith("/api/webhooks/resend") || path.startsWith("/api/monetized-apps") || path.startsWith("/api/apps/access/")) {
         const paystackRes = await handlePaystackBillingRoutes(request, url, path, method, {
           db: env.DB,
@@ -40650,7 +42206,7 @@ a:hover{transform:translateY(-2px)}
           }
           await deleteUserCompletely(env.DB, existing.id, existing.email, env.BUCKET);
         }
-        const userId = generateId();
+        const userId = generateId2();
         const passwordHash = await hashPassword(password);
         const registrationPayload = JSON.stringify({
           userId,
@@ -40670,7 +42226,7 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare(`
             INSERT INTO email_verifications (id, user_id, email, token, payload, resend_count, block_stage, last_sent_at, expires_at)
             VALUES (?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-          `).bind(generateId(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
+          `).bind(generateId2(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
         } catch (insertErr) {
           if (String(insertErr).includes("FOREIGN KEY") || String(insertErr).includes("SQLITE_CONSTRAINT")) {
             try {
@@ -40681,7 +42237,7 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare(`
               INSERT INTO email_verifications (id, user_id, email, token, payload, resend_count, block_stage, last_sent_at, expires_at)
               VALUES (?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-            `).bind(generateId(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
+            `).bind(generateId2(), userId, cleanEmail, verificationToken, registrationPayload, expiresAt).run();
           } else {
             throw insertErr;
           }
@@ -40815,7 +42371,7 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare(`
             INSERT INTO email_verifications (id, user_id, email, token, resend_count, block_stage, last_sent_at, expires_at)
             VALUES (?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, ?)
-          `).bind(generateId(), user?.id || generateId(), cleanEmail, newToken, newExpiresAt).run();
+          `).bind(generateId2(), user?.id || generateId2(), cleanEmail, newToken, newExpiresAt).run();
           const clientOrigin = request.headers.get("Origin") || "https://studycloud.dkd-technologies.com";
           await sendConfirmationEmail(cleanEmail, userName, newToken, clientOrigin, isLoginFlow);
           return jsonResponse({
@@ -40976,7 +42532,7 @@ a:hover{transform:translateY(-2px)}
             try {
               await ensureRegistrationColumns(env.DB);
               const userData = JSON.parse(record.payload);
-              const userId = userData.userId || record.user_id || generateId();
+              const userId = userData.userId || record.user_id || generateId2();
               const globalDeadlineMs = Date.now() + 30 * 60 * 1e3;
               const stepDeadlineMs = Date.now() + 5 * 60 * 1e3;
               await env.DB.prepare(`
@@ -41052,7 +42608,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), user.id, tokenHash, sessionExpiresAt).run();
+          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run();
           try {
             await env.DB.prepare(`
               UPDATE email_verifications SET
@@ -41179,7 +42735,7 @@ a:hover{transform:translateY(-2px)}
         const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
         await env.DB.prepare(
           "INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
-        ).bind(generateId(), String(userRow.id), tokenHash, sessionExpiresAt).run().catch(() => {
+        ).bind(generateId2(), String(userRow.id), tokenHash, sessionExpiresAt).run().catch(() => {
         });
         return jsonResponse(
           {
@@ -41256,7 +42812,7 @@ a:hover{transform:translateY(-2px)}
         await env.DB.prepare(`
           INSERT INTO email_verifications (id, user_id, email, token, resend_count, block_stage, last_sent_at, expires_at)
           VALUES (?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)
-        `).bind(generateId(), user.id, cleanEmail, verificationToken, expiresAt).run();
+        `).bind(generateId2(), user.id, cleanEmail, verificationToken, expiresAt).run();
         const clientOrigin = request.headers.get("Origin") || "https://studycloud.dkd-technologies.com";
         await sendConfirmationEmail(cleanEmail, user.name, verificationToken, clientOrigin, true);
         return jsonResponse({
@@ -41406,7 +42962,7 @@ a:hover{transform:translateY(-2px)}
         await env.DB.prepare(`
           INSERT INTO password_resets (id, user_id, target_email, reset_code, attempts_today, last_requested_at, expires_at, used)
           VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, 0)
-        `).bind(generateId(), user.id, cleanTargetEmail, resetCode, count + 1, expiresAt).run();
+        `).bind(generateId2(), user.id, cleanTargetEmail, resetCode, count + 1, expiresAt).run();
         const clientOrigin = request.headers.get("Origin") || "https://studycloud.dkd-technologies.com";
         await sendPasswordResetEmail(cleanTargetEmail, user.name, resetCode, clientOrigin);
         return jsonResponse({
@@ -41495,7 +43051,7 @@ a:hover{transform:translateY(-2px)}
         }
         let user = await env.DB.prepare("SELECT * FROM users WHERE google_id = ? OR LOWER(TRIM(email)) = ?").bind(profile.id, cleanGoogleEmail).first();
         if (!user) {
-          const userId = generateId();
+          const userId = generateId2();
           let newRefCode = generateReferralCode();
           try {
             let codeExists = await env.DB.prepare("SELECT id FROM users WHERE referral_code = ?").bind(newRefCode).first();
@@ -41560,7 +43116,7 @@ a:hover{transform:translateY(-2px)}
         const token = await createJWT({ userId: user.id, email: user.email, name: user.name });
         const tokenHash = await hashToken(token);
         const expiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-        await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), user.id, tokenHash, expiresAt).run();
+        await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, expiresAt).run();
         const safeUser = sanitizeUser(user);
         return jsonResponse({
           success: true,
@@ -41613,7 +43169,7 @@ a:hover{transform:translateY(-2px)}
         try {
           const tokenHash = await hashToken(token);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), user.id, tokenHash, sessionExpiresAt).run();
+          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run();
         } catch (e) {
         }
         if (isPollutedWallpaperAvatar(user.avatar_url)) {
@@ -41643,7 +43199,7 @@ a:hover{transform:translateY(-2px)}
         try {
           const tokenHash = await hashToken(token);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), payload.userId, tokenHash, sessionExpiresAt).run();
+          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), payload.userId, tokenHash, sessionExpiresAt).run();
         } catch (e) {
         }
         return jsonResponse({ success: true, isOnline: true, last_active_at: (/* @__PURE__ */ new Date()).toISOString() }, 200, origin);
@@ -49002,7 +50558,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), user.id, tokenHash, sessionExpiresAt).run().catch(() => {
+          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run().catch(() => {
           });
           return jsonResponse({
             success: true,
@@ -49017,7 +50573,7 @@ a:hover{transform:translateY(-2px)}
           if (existing) return errorResponse("Un compte existe d\xE9j\xE0 avec cet email. Veuillez vous connecter.", 409, origin);
           const pwdCheck = validatePasswordFormat(password);
           if (!pwdCheck.valid) return errorResponse(pwdCheck.error || "Mot de passe trop faible", 400, origin);
-          const newUserId = generateId();
+          const newUserId = generateId2();
           const pwdHash = await hashPassword(password);
           const cleanName = (name || cleanEmail.split("@")[0] || "\xC9tudiant").trim();
           const cleanCountry = country || "C\xF4te d'Ivoire";
@@ -49030,7 +50586,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: newUserId, email: cleanEmail, name: cleanName });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId(), newUserId, tokenHash, sessionExpiresAt).run().catch(() => {
+          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), newUserId, tokenHash, sessionExpiresAt).run().catch(() => {
           });
           return jsonResponse({
             success: true,
@@ -49055,7 +50611,7 @@ a:hover{transform:translateY(-2px)}
         const folderTitle = folder.title || "Partages re\xE7us";
         let matiere = await env.DB.prepare("SELECT id FROM matieres WHERE user_id = ? AND name = ?").bind(userId, folderTitle).first();
         if (!matiere) {
-          const matiereId = "mat-" + generateId().substring(0, 8);
+          const matiereId = "mat-" + generateId2().substring(0, 8);
           await env.DB.prepare(`
             INSERT INTO matieres (id, user_id, name, color, icon, updated_at)
             VALUES (?, ?, ?, '#2563eb', 'Folder', CURRENT_TIMESTAMP)
@@ -49064,7 +50620,7 @@ a:hover{transform:translateY(-2px)}
         }
         let copiedCount = 0;
         for (const sf of sharedFiles) {
-          const newFileId = "file-" + generateId();
+          const newFileId = "file-" + generateId2();
           const ext = sf.name && sf.name.includes(".") ? sf.name.split(".").pop() || "" : "";
           await env.DB.prepare(`
             INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
@@ -49097,7 +50653,7 @@ a:hover{transform:translateY(-2px)}
         const shareId = path.split("/")[3];
         await env.DB.prepare("UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ? OR share_code = ?").bind(shareId, shareId).run();
         try {
-          const dlId = "dl-" + generateId();
+          const dlId = "dl-" + generateId2();
           const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
           await env.DB.prepare(`
             INSERT INTO shared_folder_downloads (id, shared_folder_id, ip_address, created_at)
@@ -55664,6 +57220,42 @@ Lien vers le produit : ${productShareUrl}`;
                 gradebooks: 0,
                 students: 0,
                 classAverages: 0
+              }
+            };
+          })(),
+          maintProStorage: (() => {
+            const mp = telemetryData?.maintProStorage;
+            const r2Bytes = Number(mp?.r2Bytes || 0);
+            const d1Bytes = Number(mp?.d1EstimatedBytes || 0);
+            const totalMpBytes = r2Bytes + d1Bytes;
+            return {
+              r2FilesCount: Number(mp?.r2FilesCount || 0),
+              r2Bytes,
+              r2Formatted: formatSize(r2Bytes),
+              taskPhotosCount: Number(mp?.taskPhotosCount || 0),
+              taskPhotosBytes: Number(mp?.taskPhotosBytes || 0),
+              voucherMediaCount: Number(mp?.voucherMediaCount || 0),
+              voucherMediaBytes: Number(mp?.voucherMediaBytes || 0),
+              voiceNotesCount: Number(mp?.voiceNotesCount || 0),
+              voiceNotesBytes: Number(mp?.voiceNotesBytes || 0),
+              d1RowsCount: Number(mp?.d1RowsCount || 0),
+              d1Bytes,
+              d1Formatted: formatSize(d1Bytes),
+              totalBytes: totalMpBytes,
+              totalFormatted: formatSize(totalMpBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round(totalMpBytes / totalAllowedBytes * 100)) : 0,
+              entities: mp?.entities || {
+                workshops: 0,
+                teamMembers: 0,
+                assets: 0,
+                tasks: 0,
+                taskPhotos: 0,
+                vouchers: 0,
+                voucherLines: 0,
+                missingParts: 0,
+                stockParts: 0,
+                billingDocs: 0,
+                billingLines: 0
               }
             };
           })(),

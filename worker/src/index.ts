@@ -8,6 +8,10 @@ import {
   sanitizeSegment as sanitizeTeacherSegment,
 } from './teacherGradebook';
 import {
+  handleMaintProRoutes,
+  computeMaintProStorageUsage,
+} from './maintPro';
+import {
   handlePaystackBillingRoutes,
   ensurePaystackBillingTables,
   normalizeBillingMode,
@@ -4718,7 +4722,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       aiReactionStats,
       dkdStudioStorage,
       teacherStorage,
-      studyMarketStorage
+      studyMarketStorage,
+      maintProStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -4797,13 +4802,18 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
 
       // 12. Module StudyMarket, Seller Center, Publicités & ClipTok (41 tables D1 + 100 % des objets R2 réels dédupliqués)
-      computeStudyMarketStorageUsage(db, userId, rawEnv)
+      computeStudyMarketStorageUsage(db, userId, rawEnv),
+
+      // 13. Module MaintPro (11 tables D1 + photos pannes, scans bons, signatures & vocaux R2 dédupliqués)
+      computeMaintProStorageUsage(db, userId, rawEnv)
     ]);
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
     const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
     const studioR2Bytes = Number(dkdStudioStorage?.r2Bytes || 0);
     const studioR2FilesCount = Number(dkdStudioStorage?.r2FilesCount || 0);
+    const mpR2Bytes = Number(maintProStorage?.r2Bytes || 0);
+    const mpR2FilesCount = Number(maintProStorage?.r2FilesCount || 0);
     const smProductMediaBytes =
       Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
       Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
@@ -4816,7 +4826,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount;
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -4828,7 +4838,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes;
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes;
 
     const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
@@ -4847,9 +4857,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
                              Number(dkdStudioStorage?.d1TextBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
-                             Number(studyMarketStorage?.d1TextBytes || 0);
+                             Number(studyMarketStorage?.d1TextBytes || 0) +
+                             Number(maintProStorage?.d1TextBytes || 0);
 
-    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount) + Number(folderCount?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -4866,7 +4877,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) +
                         Number(dkdStudioStorage?.d1RowsCount || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
-                        Number(studyMarketStorage?.d1RowsCount || 0);
+                        Number(studyMarketStorage?.d1RowsCount || 0) +
+                        Number(maintProStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -4918,7 +4930,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
@@ -4978,6 +4990,15 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           bytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
           originalBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0),
           compressedBytes: Number(dkdStudioStorage?.publishedSitesR2Bytes || 0)
+        },
+        maintpro_media: {
+          count: mpR2FilesCount,
+          bytes: mpR2Bytes,
+          originalBytes: mpR2Bytes,
+          compressedBytes: mpR2Bytes,
+          taskPhotosCount: Number(maintProStorage?.taskPhotosCount || 0),
+          voucherMediaCount: Number(maintProStorage?.voucherMediaCount || 0),
+          voiceNotesCount: Number(maintProStorage?.voiceNotesCount || 0),
         }
       },
       boutique: {
@@ -5042,6 +5063,15 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           bytes: Number(dkdStudioStorage?.d1EstimatedBytes || 0),
           textBytes: Number(dkdStudioStorage?.d1TextBytes || 0),
           totalBytes: Number(dkdStudioStorage?.totalBytes || 0)
+        },
+        maintpro_all: {
+          count: Number(maintProStorage?.d1RowsCount || 0),
+          r2FilesCount: mpR2FilesCount,
+          r2Bytes: mpR2Bytes,
+          bytes: Number(maintProStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(maintProStorage?.d1TextBytes || 0),
+          totalBytes: Number(maintProStorage?.totalBytes || 0),
+          entities: maintProStorage?.entities || {}
         }
       }
     };
@@ -5092,6 +5122,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       teacherStorage,
       studyMarketStorage,
       creationStudioStorage,
+      maintProStorage,
       dkdStudioStorage: {
         workspacesCount: Number(dkdStudioStorage?.projectsCount || 0),
         blueprintsCount: Number(dkdStudioStorage?.agentJobsCount || 0),
@@ -6814,6 +6845,27 @@ a:hover{transform:translateY(-2px)}
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
         if (teacherRes) return teacherRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE MAINTPRO (MAINTENANCE INDUSTRIELLE & ATELIER) — /api/maintpro/*
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/maintpro/')) {
+        const mpRes = await handleMaintProRoutes(request, url, path, method, {
+          db: env.DB,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+        if (mpRes) return mpRes;
       }
 
       // ----------------------------------------------------------------------
@@ -23833,6 +23885,42 @@ a:hover{transform:translateY(-2px)}
                 gradebooks: 0,
                 students: 0,
                 classAverages: 0,
+              },
+            };
+          })(),
+          maintProStorage: (() => {
+            const mp = telemetryData?.maintProStorage;
+            const r2Bytes = Number(mp?.r2Bytes || 0);
+            const d1Bytes = Number(mp?.d1EstimatedBytes || 0);
+            const totalMpBytes = r2Bytes + d1Bytes;
+            return {
+              r2FilesCount: Number(mp?.r2FilesCount || 0),
+              r2Bytes,
+              r2Formatted: formatSize(r2Bytes),
+              taskPhotosCount: Number(mp?.taskPhotosCount || 0),
+              taskPhotosBytes: Number(mp?.taskPhotosBytes || 0),
+              voucherMediaCount: Number(mp?.voucherMediaCount || 0),
+              voucherMediaBytes: Number(mp?.voucherMediaBytes || 0),
+              voiceNotesCount: Number(mp?.voiceNotesCount || 0),
+              voiceNotesBytes: Number(mp?.voiceNotesBytes || 0),
+              d1RowsCount: Number(mp?.d1RowsCount || 0),
+              d1Bytes,
+              d1Formatted: formatSize(d1Bytes),
+              totalBytes: totalMpBytes,
+              totalFormatted: formatSize(totalMpBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round((totalMpBytes / totalAllowedBytes) * 100)) : 0,
+              entities: mp?.entities || {
+                workshops: 0,
+                teamMembers: 0,
+                assets: 0,
+                tasks: 0,
+                taskPhotos: 0,
+                vouchers: 0,
+                voucherLines: 0,
+                missingParts: 0,
+                stockParts: 0,
+                billingDocs: 0,
+                billingLines: 0,
               },
             };
           })(),

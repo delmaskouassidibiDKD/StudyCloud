@@ -44,6 +44,10 @@ interface DailyScheduleViewProps {
   onToggleTaskResolved: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
   onClearDayTasks: (dateIso: string, mode: 'RESOLVED_ONLY' | 'ALL_FOR_DAY') => void;
+  onUploadTaskPhoto: (taskId: string, label: 'Avant' | 'Après' | 'Constat', dataUrl: string) => Promise<boolean>;
+  onDeleteTaskPhoto: (taskId: string, photoId: string) => Promise<void>;
+  onUploadTaskVoice: (taskId: string, dataUrl: string, durationSec: number) => Promise<boolean>;
+  onDeleteTaskVoice: (taskId: string) => Promise<void>;
   activeDetailTaskId: string | null;
   onSelectDetailTaskId: (id: string | null) => void;
   onToast: (msg: string) => void;
@@ -90,6 +94,10 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
   onToggleTaskResolved,
   onDeleteTask,
   onClearDayTasks,
+  onUploadTaskPhoto,
+  onDeleteTaskPhoto,
+  onUploadTaskVoice,
+  onDeleteTaskVoice,
   activeDetailTaskId,
   onSelectDetailTaskId,
   onToast,
@@ -306,20 +314,16 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
 
   const handleAddPhoto = async (task: MaintTask, label: 'Avant' | 'Après', file?: File) => {
     if (!file) return;
+    if (task.photos.length >= 5) {
+      onToast('Maximum 5 photos par intervention.');
+      return;
+    }
     try {
       const dataUrl = await compressImageFile(file);
-      onUpdateTask(task.id, {
-        photos: [
-          ...task.photos,
-          {
-            id: `ph-${Date.now()}`,
-            label,
-            dataUrl,
-            createdAt: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-          },
-        ],
-      });
-      onToast(`Photo "${label}" enregistrée.`);
+      const ok = await onUploadTaskPhoto(task.id, label, dataUrl);
+      if (ok) {
+        onToast(`Photo "${label}" enregistrée dans le Cloud R2.`);
+      }
     } catch {
       onToast('Impossible de charger cette image.');
     }
@@ -334,19 +338,19 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
+      let capturedSec = 1;
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((tr) => tr.stop());
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const reader = new FileReader();
-        reader.onloadend = () => {
-          onUpdateTask(task.id, {
-            voiceNoteDataUrl: String(reader.result),
-            voiceNoteDurationSec: recordSeconds || 1,
-          });
-          onToast('Note vocale enregistrée.');
+        reader.onloadend = async () => {
+          const ok = await onUploadTaskVoice(task.id, String(reader.result), Math.max(1, capturedSec));
+          if (ok) {
+            onToast('Note vocale enregistrée dans le Cloud R2.');
+          }
         };
         reader.readAsDataURL(blob);
       };
@@ -354,7 +358,10 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
       recorder.start();
       setRecordSeconds(0);
       setIsRecording(true);
-      recordTimerRef.current = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+      recordTimerRef.current = window.setInterval(() => {
+        capturedSec += 1;
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
     } catch {
       onToast('Autorisation microphone refusée.');
     }
@@ -1088,11 +1095,7 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
                           <span>{ph.label} · {ph.createdAt}</span>
                           <button
                             type="button"
-                            onClick={() =>
-                              onUpdateTask(activeTask.id, {
-                                photos: activeTask.photos.filter((p) => p.id !== ph.id),
-                              })
-                            }
+                            onClick={() => onDeleteTaskPhoto(activeTask.id, ph.id)}
                             className="text-red-600 cursor-pointer"
                             title="Retirer photo"
                           >
@@ -1141,12 +1144,7 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
                     <audio controls src={activeTask.voiceNoteDataUrl} className="w-full h-9" />
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateTask(activeTask.id, {
-                          voiceNoteDataUrl: undefined,
-                          voiceNoteDurationSec: undefined,
-                        })
-                      }
+                      onClick={() => onDeleteTaskVoice(activeTask.id)}
                       className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded cursor-pointer"
                       title="Supprimer note vocale"
                     >

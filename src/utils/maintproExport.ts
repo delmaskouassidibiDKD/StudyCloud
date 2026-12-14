@@ -44,6 +44,26 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
+async function loadImageBytesForPdf(src: string): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
+  try {
+    let bytes: Uint8Array;
+    if (src.startsWith('data:')) {
+      bytes = dataUrlToUint8Array(src);
+    } else if (/^https?:\/\//i.test(src)) {
+      const res = await fetch(src);
+      if (!res.ok) return null;
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else {
+      return null;
+    }
+    if (bytes.length < 8) return null;
+    const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    return { bytes, isPng };
+  } catch {
+    return null;
+  }
+}
+
 function wrapText(text: string, maxChars: number): string[] {
   const cleaned = cleanPdfText(text);
   if (!cleaned) return [''];
@@ -331,14 +351,16 @@ export async function exportVoucherPdf(voucher: MaintVoucher, settings: Workshop
     y -= 20;
   }
 
-  // Photo du bon papier si présente
+  // Photo du bon papier si présente (supporte data URL et URL signée R2)
   if (voucher.photoDataUrl) {
     try {
-      const bytes = dataUrlToUint8Array(voucher.photoDataUrl);
-      const img = voucher.photoDataUrl.includes('image/png') ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
-      const dims = img.scaleToFit(240, 210);
-      page.drawText('Scan / Photo du bon papier original :', { x: 40, y: y - 8, size: 8.5, font: fontBold, color: rgb(0.25, 0.3, 0.4) });
-      page.drawImage(img, { x: 40, y: y - 20 - dims.height, width: dims.width, height: dims.height });
+      const loaded = await loadImageBytesForPdf(voucher.photoDataUrl);
+      if (loaded) {
+        const img = loaded.isPng ? await pdf.embedPng(loaded.bytes) : await pdf.embedJpg(loaded.bytes);
+        const dims = img.scaleToFit(240, 210);
+        page.drawText('Scan / Photo du bon papier original :', { x: 40, y: y - 8, size: 8.5, font: fontBold, color: rgb(0.25, 0.3, 0.4) });
+        page.drawImage(img, { x: 40, y: y - 20 - dims.height, width: dims.width, height: dims.height });
+      }
     } catch {
       // ignore invalid image
     }
@@ -352,9 +374,12 @@ export async function exportVoucherPdf(voucher: MaintVoucher, settings: Workshop
   }
   if (voucher.signatureDataUrl) {
     try {
-      const sigImg = await pdf.embedPng(dataUrlToUint8Array(voucher.signatureDataUrl));
-      const dims = sigImg.scaleToFit(200, 68);
-      page.drawImage(sigImg, { x: 340, y: 128, width: dims.width, height: dims.height });
+      const loadedSig = await loadImageBytesForPdf(voucher.signatureDataUrl);
+      if (loadedSig) {
+        const sigImg = loadedSig.isPng ? await pdf.embedPng(loadedSig.bytes) : await pdf.embedJpg(loadedSig.bytes);
+        const dims = sigImg.scaleToFit(200, 68);
+        page.drawImage(sigImg, { x: 340, y: 128, width: dims.width, height: dims.height });
+      }
     } catch {
       // ignore
     }
