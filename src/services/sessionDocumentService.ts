@@ -46,9 +46,35 @@ export interface SessionDocumentsSnapshot {
 type Listener = (snapshot: SessionDocumentsSnapshot) => void;
 
 const storeByConv = new Map<string, ClientSessionDocument[]>();
+const extractedTextByKey = new Map<string, string>();
+const extractedImagesByKey = new Map<string, Array<{ base64: string; mimeType: string; name?: string }>>();
 const listeners = new Set<Listener>();
 const inFlightIngest = new Map<string, Promise<ClientSessionDocument | null>>();
 let activeConvId = '';
+
+export function getCachedSessionExtractedText(conversationId: string, fileId: string): string {
+  return extractedTextByKey.get(`${conversationId}::${fileId}`) || '';
+}
+
+export function getCachedSessionExtractedImages(
+  conversationId: string,
+  fileId: string
+): Array<{ base64: string; mimeType: string; name?: string }> {
+  return extractedImagesByKey.get(`${conversationId}::${fileId}`) || [];
+}
+
+export function clearSessionDocumentsForConversation(conversationId: string): void {
+  const clean = String(conversationId || '').trim();
+  if (!clean) return;
+  storeByConv.delete(clean);
+  for (const k of Array.from(extractedTextByKey.keys())) {
+    if (k.startsWith(`${clean}::`)) extractedTextByKey.delete(k);
+  }
+  for (const k of Array.from(extractedImagesByKey.keys())) {
+    if (k.startsWith(`${clean}::`)) extractedImagesByKey.delete(k);
+  }
+  notify(clean);
+}
 
 function normalizeServerDoc(raw: any, fallbackConvId: string): ClientSessionDocument {
   const statusRaw = String(raw?.status || 'ready');
@@ -115,6 +141,13 @@ function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument): voi
 
 export function setActiveSessionConversationId(conversationId: string): void {
   const clean = String(conversationId || '').trim();
+  if (clean) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('studycloud_active_conv_id', clean);
+      }
+    } catch {}
+  }
   if (clean && clean !== activeConvId) {
     activeConvId = clean;
     notify(clean);
@@ -247,8 +280,9 @@ export async function ingestFileIntoSession(params: {
   const fileName = String(item.name || item.title || item.fileName || 'Document').trim();
   if (!fileId || !fileName) return null;
 
-  // Ne pas ingérer un fichier encore en train de s'uploader (on attend studycloud_file_uploaded)
-  if (item.isUploading) return null;
+  // Extraction immédiate dès que le Blob local ou l'URL existe — ne plus bloquer en attendant la fin de l'upload R2 !
+  const hasLocalBinary = Boolean(item.url || item.blob || item.file || item.id);
+  if (item.isUploading && !hasLocalBinary) return null;
 
   const existing = getDocumentStatusInSession(cleanConv, item);
   if (!force && existing && existing.status === 'ready') {
@@ -282,6 +316,7 @@ export async function ingestFileIntoSession(params: {
     });
 
     try {
+      // Extraction texte rapide par défaut (pas de rendu Canvas inutile sur les PDF textuels !)
       const details = await extractDocumentDetails(item);
       let imageBase64 = details.imageBase64 || item.imageBase64 || '';
       if (details.fileType === 'image' && !imageBase64) {
@@ -295,6 +330,13 @@ export async function ingestFileIntoSession(params: {
         ? details.documentImages.slice(0, 6)
         : [];
       const audioBase64 = details.audioBase64 || item.audioBase64 || '';
+
+      if (rawText) {
+        extractedTextByKey.set(`${cleanConv}::${fileId}`, rawText);
+      }
+      if (documentImages.length > 0) {
+        extractedImagesByKey.set(`${cleanConv}::${fileId}`, documentImages);
+      }
 
       const hasExtractableSignal = Boolean(
         rawText.length >= 20 ||

@@ -796,9 +796,15 @@ class UploadQueueManager {
       if (uploadUrl && isStudyOrCreationImport) {
         const currentUserId = getCurrentUserId() || localStorage.getItem('unifolder_user_id') || 'default-user';
         const extVal = (task.fileItem as any)?.extension || (fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() : 'FICHIER');
+        const convId =
+          (task.fileItem as any)?.conversationId ||
+          (task.fileItem as any)?.conversation_id ||
+          (typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_active_conv_id') : null) ||
+          null;
         StudyCloudAPI.registerStudyFile({
           id: serverFileId || id,
           userId: currentUserId,
+          conversationId: convId,
           name: fileName,
           size: task.fileItem?.sizeBytes || file.size,
           type: file.type || 'application/octet-stream',

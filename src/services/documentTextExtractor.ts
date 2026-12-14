@@ -508,19 +508,20 @@ export async function extractDocumentText(item: any): Promise<string> {
         })
       );
       fullText = pageResults.map((r) => r.text).join('');
+      const cleanResultPreview = fullText.trim();
 
-      // 1. Rendu visuel Canvas haute netteté AUTOMATIQUE :
-      //    - Toutes les pages scannées / sans texte / peu de texte (< 150 car.)
-      //    - Toutes les pages contenant une image, photo, tableau scanné ou schéma intégré
-      //    - Ou les premières pages si _needsCanvas est explicitement demandé
+      // 1. Rendu visuel Canvas intelligent (RAPIDE) :
+      //    - Uniquement sur les pages scannées / pauvres en texte, ou si explicitCanvasRequested ET peu de texte
+      //    - Plafonné à 4 pages max (~1100px) pour diviser par 4 le temps d'analyse tout en gardant les schémas lisibles
       const explicitCanvasRequested = (item as any)._needsCanvas === true;
+      const isTextRichPdf = cleanResultPreview.length >= 600;
       const priorityVisualPages: number[] = [];
       for (const r of pageResults) {
-        if (r.isLowTextOrScanned || r.hasEmbeddedImage) {
+        if (r.isLowTextOrScanned || (!isTextRichPdf && r.hasEmbeddedImage)) {
           priorityVisualPages.push(r.pageNum);
         }
       }
-      if (explicitCanvasRequested && priorityVisualPages.length < 3) {
+      if (explicitCanvasRequested && !isTextRichPdf && priorityVisualPages.length < 3) {
         for (let pNum = 1; pNum <= Math.min(pdf.numPages, 3); pNum++) {
           if (!priorityVisualPages.includes(pNum)) {
             priorityVisualPages.push(pNum);
@@ -528,7 +529,7 @@ export async function extractDocumentText(item: any): Promise<string> {
         }
       }
 
-      const maxVisualPages = Math.min(10, priorityVisualPages.length);
+      const maxVisualPages = Math.min(4, priorityVisualPages.length);
       const selectedVisualPages = priorityVisualPages.slice(0, maxVisualPages).sort((a, b) => a - b);
       const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
 
@@ -538,19 +539,17 @@ export async function extractDocumentText(item: any): Promise<string> {
             const p = await pdf.getPage(pNum);
             const baseViewport = p.getViewport({ scale: 1 });
             const maxNaturalSide = Math.max(baseViewport.width || 1, baseViewport.height || 1);
-            // Rendu net (~1400px max sur le grand côté) pour une lecture OCR / Vision parfaite sans saturer la RAM
-            const renderScale = Math.min(1.8, Math.max(1.0, 1400 / maxNaturalSide));
+            const renderScale = Math.min(1.4, Math.max(0.9, 1100 / maxNaturalSide));
             const viewport = p.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.round(viewport.width));
             canvas.height = Math.max(1, Math.round(viewport.height));
             const ctx = canvas.getContext('2d');
             if (ctx) {
-              // Fond blanc indispensable pour éviter un fond noir sur les PDF transparents convertis en JPEG
               ctx.fillStyle = '#ffffff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               await p.render({ canvasContext: ctx, viewport }).promise;
-              const pageDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+              const pageDataUrl = canvas.toDataURL('image/jpeg', 0.78);
               if (pageDataUrl && pageDataUrl.length > 100) {
                 docImages.push({
                   base64: pageDataUrl,
@@ -583,11 +582,10 @@ export async function extractDocumentText(item: any): Promise<string> {
         });
       }
 
-      const cleanResult = fullText.trim();
+      const cleanResult = cleanResultPreview;
 
-      // 2. Encodage Base64 direct du PDF UNIQUEMENT si le PDF est visuel/scanné ou pauvre en texte (et <= 10 Mo)
-      // Évite de surcharger la RAM et les payloads réseau de 28 Mo sur les PDF purement textuels déjà extraits proprement !
-      if ((cleanResult.length < 250 || docImages.length > 0) && arrayBuffer.byteLength <= 10 * 1024 * 1024) {
+      // 2. Encodage Base64 direct du PDF UNIQUEMENT si le PDF est réellement scanné / pauvre en texte (<= 6 Mo)
+      if (cleanResult.length < 250 && arrayBuffer.byteLength <= 6 * 1024 * 1024) {
         try {
           const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
           const b64 = await blobToBase64(blob);

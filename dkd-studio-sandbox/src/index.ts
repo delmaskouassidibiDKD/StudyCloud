@@ -37,10 +37,12 @@ import { routeAgentRequest } from "agents";
 import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
+import { CreationAgent } from "./creationAgent";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
 export { StudioAgent };
+export { CreationAgent };
 
 function json(data: any, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -178,6 +180,126 @@ export default {
       });
       if (agentRes) return agentRes;
       return json({ success: false, error: "Route StudioAgent introuvable." }, 404, cors);
+    }
+
+    // ------------------------------------------------------------------------
+    // 1C. Cœur Natif Cloudflare Agents SDK — MENU DE CRÉATION :
+    //     /(api/)?agents/creation-agent/:conversationId/*
+    //     + REST rapide /api/creation-agent/:conversationId(/files)?
+    //     SÉCURITÉ : JWT StudyCloud obligatoire + clé DO scopée par (userId, convId)
+    // ------------------------------------------------------------------------
+    const creationAgentMatch = url.pathname.match(/^\/(api\/)?agents\/creation-agent\/([^/]+)(\/.*)?$/);
+    if (creationAgentMatch) {
+      const hasApiPrefix = Boolean(creationAgentMatch[1]);
+      const rawConvId = decodeURIComponent(creationAgentMatch[2] || "").trim();
+      const safeConvId = rawConvId.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 96);
+      if (!safeConvId) {
+        return json({ success: false, error: "Identifiant de conversation invalide." }, 400, cors);
+      }
+
+      const queryToken = (url.searchParams.get("token") || "").trim();
+      const authRequest =
+        !request.headers.get("Authorization") && !request.headers.get("X-StudyCloud-Token") && queryToken
+          ? new Request(url.origin + url.pathname, {
+              headers: { Authorization: `Bearer ${queryToken}` },
+            })
+          : request;
+
+      const auth = await resolveVerifiedStudyCloudUser(authRequest, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      // Isolation cryptographique par utilisateur dans le nom d'instance DO :
+      // Même si deux utilisateurs devinaient le même convId, ils n'accèdent jamais au même DO !
+      const scopedDoName = `${auth.userId}__${safeConvId}`;
+      const cleanUrl = new URL(request.url);
+      if (queryToken) cleanUrl.searchParams.delete("token");
+      cleanUrl.pathname = cleanUrl.pathname.replace(
+        /^\/(api\/)?agents\/creation-agent\/[^/]+/,
+        `/${hasApiPrefix ? "api/" : ""}agents/creation-agent/${encodeURIComponent(scopedDoName)}`
+      );
+      const forwardedRequest = new Request(cleanUrl.toString(), request);
+
+      const agentRes = await routeAgentRequest(forwardedRequest, env, {
+        prefix: hasApiPrefix ? "api/agents" : "agents",
+        cors,
+        props: {
+          userId: auth.userId,
+          conversationId: safeConvId,
+          workerOrigin: url.origin,
+        },
+      });
+      if (agentRes) return agentRes;
+      return json({ success: false, error: "Route CreationAgent introuvable." }, 404, cors);
+    }
+
+    const creationRestMatch = url.pathname.match(/^\/api\/creation-agent\/([^/]+)(\/.*)?$/);
+    if (creationRestMatch) {
+      const safeConvId = decodeURIComponent(creationRestMatch[1] || "")
+        .trim()
+        .replace(/[^a-zA-Z0-9._:-]/g, "")
+        .slice(0, 96);
+      const subPath = creationRestMatch[2] || "";
+      if (!safeConvId) {
+        return json({ success: false, error: "Identifiant de conversation invalide." }, 400, cors);
+      }
+
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const scopedDoName = `${auth.userId}__${safeConvId}`;
+      const doId = env.CREATION_AGENT.idFromName(scopedDoName);
+      const stub = env.CREATION_AGENT.get(doId);
+
+      // DELETE /api/creation-agent/:conversationId -> purge complète de la mémoire DO
+      if (subPath === "" && request.method === "DELETE") {
+        await stub.purgeConversation();
+        return json({ success: true, conversationId: safeConvId, purged: true }, 200, cors);
+      }
+
+      // GET /api/creation-agent/:conversationId/files -> liste ordonnée (fichier prioritaire en tête)
+      if (subPath === "/files" && request.method === "GET") {
+        const files = await stub.listFiles();
+        return json({ success: true, conversationId: safeConvId, files }, 200, cors);
+      }
+
+      // POST /api/creation-agent/:conversationId/files -> indexation instantanée dans SQLite DO
+      if (subPath === "/files" && request.method === "POST") {
+        const body: any = await request.json().catch(() => ({}));
+        const res = await stub.upsertFile({
+          fileId: String(body.fileId || body.id || ""),
+          fileName: String(body.fileName || body.name || "Document"),
+          mimeType: String(body.mimeType || body.type || ""),
+          extractedText: String(body.extractedText || body.text || ""),
+          pageCount: Number(body.pageCount || 0),
+          setAsPriority: body.setAsPriority !== false,
+        });
+        return json({ success: res.ok, ...res }, 200, cors);
+      }
+
+      // POST /api/creation-agent/:conversationId/priority -> épingler un fichier en tête
+      if (subPath === "/priority" && request.method === "POST") {
+        const body: any = await request.json().catch(() => ({}));
+        const res = await stub.setPriorityFile({ fileId: String(body.fileId || "") });
+        return json({ success: res.ok, ...res }, 200, cors);
+      }
+
+      // DELETE /api/creation-agent/:conversationId/files/:fileId -> retirer un fichier individuel
+      const delFileMatch = subPath.match(/^\/files\/([^/]+)$/);
+      if (delFileMatch && request.method === "DELETE") {
+        const fileId = decodeURIComponent(delFileMatch[1] || "").trim();
+        const res = await stub.removeFile({ fileId });
+        return json({ success: res.ok, ...res }, 200, cors);
+      }
+
+      return json({ success: false, error: "Action CreationAgent inconnue." }, 404, cors);
     }
 
     // ------------------------------------------------------------------------

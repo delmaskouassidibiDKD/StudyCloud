@@ -1,0 +1,1225 @@
+/**
+ * ============================================================================
+ * STUDYCLOUD — CREATIONAGENT (CERVEAU NATIF CLOUDFLARE AGENTS SDK)
+ * ============================================================================
+ * Même architecture officielle Cloudflare que DKD Studio (`StudioAgent`),
+ * dédiée au Menu de Création pédagogique StudyCloud :
+ *  - `AIChatAgent` (`@cloudflare/ai-chat` + `agents`) sur Durable Objects SQLite
+ *  - Streaming WebSocket temps réel & résumable (premiers mots en ~1-2 s)
+ *  - Base documentaire SQLite par conversation :
+ *      * Conscience de TOUS les fichiers du menu/conversation (catalogue léger)
+ *      * Priorité automatique au fichier en tête (`is_priority = 1`)
+ *      * Outils `read_file_content` & `search_conversation_files` (< 5 ms)
+ *        pour rappeler n'importe quel fichier passé invoqué par l'étudiant
+ *      * Zéro réanalyse répétée (texte extrait une seule fois)
+ *  - Vrais outils typés Zod pour toutes les créations étudiantes (QCM, Vrai/Faux,
+ *    Flashcards, Carte Mentale, Fiche Résumé, Exercices/Devoir, Infographie, PDF)
+ *  - Facturation atomique StudyCloud (`credits.ts`) & isolation stricte par userId
+ * ============================================================================
+ */
+
+import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
+import { callable } from "agents";
+import {
+  convertToModelMessages,
+  createUIMessageStream,
+  createUIMessageStreamResponse,
+  pruneMessages,
+  stepCountIs,
+  streamText,
+  tool,
+  type GenerateTextOnFinishCallback,
+  type ToolSet,
+} from "ai";
+import { z } from "zod";
+import { Env } from "./types";
+import {
+  getUserCreditsSnapshot,
+  refundCreditReservation,
+  reserveCreditsAtomically,
+  settleCreditReservation,
+  type CreditReservation,
+} from "./credits";
+import { resolveStudioLanguageModel } from "./studioModelFactory";
+import {
+  computeStudioTurnCredits,
+  extractLatestUserPromptFromMessages,
+} from "./studioAgentPolicy";
+
+export interface CreationAgentProps {
+  userId?: string;
+  conversationId?: string;
+  workerOrigin?: string;
+}
+
+export interface CreationFileSummary {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  charCount: number;
+  pageCount: number;
+  isPriority: boolean;
+  summary: string;
+  keywords: string[];
+  addedAt: number;
+  lastUsedAt: number;
+}
+
+export interface CreationArtifactPayload {
+  id: string;
+  conversationId: string;
+  toolType: string;
+  title: string;
+  sourceFileName: string;
+  content: any;
+  createdAt: string;
+}
+
+export interface CreationAgentState {
+  conversationId: string;
+  status: "idle" | "streaming" | "error";
+  activeModelId: string;
+  activeModelName: string;
+  language: string;
+  files: CreationFileSummary[];
+  priorityFileId: string | null;
+  creationsCount: number;
+  latestCreation: CreationArtifactPayload | null;
+  creditsSpentSession: number;
+  creditsRemaining: number | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+const DEFAULT_CREATION_STATE: CreationAgentState = {
+  conversationId: "",
+  status: "idle",
+  activeModelId: "auto",
+  activeModelName: "Agent Delmas",
+  language: "fr",
+  files: [],
+  priorityFileId: null,
+  creationsCount: 0,
+  latestCreation: null,
+  creditsSpentSession: 0,
+  creditsRemaining: null,
+  lastError: null,
+  updatedAt: new Date(0).toISOString(),
+};
+
+function buildStaticTextStreamResponse(text: string): Response {
+  const stream = createUIMessageStream({
+    execute: ({ writer }) => {
+      const id = `txt_${Date.now()}`;
+      writer.write({ type: "text-start", id });
+      writer.write({ type: "text-delta", id, delta: text });
+      writer.write({ type: "text-end", id });
+    },
+  });
+  return createUIMessageStreamResponse({ stream });
+}
+
+function extractCompactKeywords(text: string, fileName: string): string[] {
+  const stop = new Set([
+    "dans", "pour", "avec", "sans", "plus", "moins", "comme", "cette", "cet", "sont",
+    "être", "avoir", "faire", "fait", "tout", "tous", "toute", "toutes", "elle", "elles",
+    "nous", "vous", "leur", "leurs", "entre", "ainsi", "donc", "mais", "aussi", "alors",
+    "chapitre", "cours", "page", "pages", "document", "fichier", "partie", "section",
+  ]);
+  const counts = new Map<string, number>();
+  const sample = `${fileName} ${text.slice(0, 12000)}`
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  const tokens = sample.match(/[a-z0-9]{4,24}/g) || [];
+  for (const tok of tokens) {
+    if (stop.has(tok) || /^\d+$/.test(tok)) continue;
+    counts.set(tok, (counts.get(tok) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([w]) => w);
+}
+
+function buildAutoSummary(text: string, fileName: string): string {
+  const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return `Document « ${fileName} » (média visuel ou audio).`;
+  return cleaned.slice(0, 260) + (cleaned.length > 260 ? "…" : "");
+}
+
+function normalizeForMatch(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function detectInvokedOlderFiles(
+  prompt: string,
+  files: Array<{ fileId: string; fileName: string; isPriority: boolean; keywords: string[] }>
+): string[] {
+  const normPrompt = normalizeForMatch(prompt);
+  if (!normPrompt || files.length <= 1) return [];
+  const matched: string[] = [];
+
+  // Détection explicite d'une comparaison ou référence multi-fichiers
+  const wantsAll = /\b(tous les fichiers|tous mes fichiers|tous les documents|tous mes documents|compare|comparer|comparaison|synthese globale|ensemble des fichiers)\b/.test(
+    normPrompt
+  );
+  if (wantsAll) {
+    return files.filter((f) => !f.isPriority).slice(0, 3).map((f) => f.fileId);
+  }
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (f.isPriority) continue;
+    const baseName = normalizeForMatch(f.fileName.replace(/\.[a-z0-9]{1,6}$/i, ""));
+    const nameWords = baseName.split(" ").filter((w) => w.length >= 3);
+    const directNameHit =
+      (baseName.length >= 4 && normPrompt.includes(baseName)) ||
+      (nameWords.length >= 2 && nameWords.filter((w) => normPrompt.includes(w)).length >= 2) ||
+      (nameWords.length === 1 && nameWords[0].length >= 4 && normPrompt.includes(nameWords[0]));
+
+    const ordinalHit =
+      (i === 1 && /\b(2e|2eme|deuxieme|second|precedent|ancien fichier|fichier precedent)\b/.test(normPrompt)) ||
+      (i === 2 && /\b(3e|3eme|troisieme)\b/.test(normPrompt)) ||
+      (i === files.length - 1 && /\b(premier fichier|1er fichier|tout premier)\b/.test(normPrompt));
+
+    if (directNameHit || ordinalHit) {
+      matched.push(f.fileId);
+    }
+  }
+  return matched.slice(0, 2);
+}
+
+const MindMapNodeSchema: z.ZodType<any> = z.lazy(() =>
+  z.object({
+    id: z.string().optional(),
+    label: z.string().min(1),
+    title: z.string().optional(),
+    details: z.string().optional(),
+    notes: z.string().optional(),
+    color: z.string().optional(),
+    children: z.array(MindMapNodeSchema).optional(),
+  })
+);
+
+export class CreationAgent extends AIChatAgent<Env, CreationAgentState, CreationAgentProps> {
+  initialState: CreationAgentState = { ...DEFAULT_CREATION_STATE };
+
+  /** Watchdog officiel : libère proprement un stream bloqué > 60 s. */
+  chatStreamStallTimeoutMs = 60_000;
+
+  /** Historique fluide et rapide au réveil DO SQLite. */
+  maxPersistedMessages = 60;
+
+  private ensureTables(): void {
+    this.sql`CREATE TABLE IF NOT EXISTS creation_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+    this.sql`
+      CREATE TABLE IF NOT EXISTS creation_files (
+        file_id TEXT PRIMARY KEY,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        full_text TEXT NOT NULL DEFAULT '',
+        char_count INTEGER NOT NULL DEFAULT 0,
+        page_count INTEGER NOT NULL DEFAULT 0,
+        is_priority INTEGER NOT NULL DEFAULT 0,
+        added_at INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER NOT NULL DEFAULT 0
+      )
+    `;
+    this.sql`
+      CREATE TABLE IF NOT EXISTS creation_artifacts (
+        id TEXT PRIMARY KEY,
+        tool_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        source_file_name TEXT NOT NULL DEFAULT '',
+        data_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `;
+  }
+
+  private getMeta(key: string): string {
+    try {
+      this.ensureTables();
+      const rows = this.sql<{ value: string }>`SELECT value FROM creation_meta WHERE key = ${key} LIMIT 1`;
+      return rows[0]?.value ? String(rows[0].value) : "";
+    } catch {
+      return "";
+    }
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.ensureTables();
+    this.sql`INSERT INTO creation_meta (key, value) VALUES (${key}, ${value}) ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+  }
+
+  private patchState(patch: Partial<CreationAgentState>): void {
+    const current = this.state || DEFAULT_CREATION_STATE;
+    this.setState({
+      ...DEFAULT_CREATION_STATE,
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  private loadFileSummaries(): CreationFileSummary[] {
+    this.ensureTables();
+    const rows = this.sql<{
+      file_id: string;
+      file_name: string;
+      mime_type: string;
+      summary: string;
+      keywords_json: string;
+      char_count: number;
+      page_count: number;
+      is_priority: number;
+      added_at: number;
+      last_used_at: number;
+    }>`
+      SELECT file_id, file_name, mime_type, summary, keywords_json, char_count, page_count, is_priority, added_at, last_used_at
+      FROM creation_files
+      ORDER BY is_priority DESC, last_used_at DESC, added_at DESC
+    `;
+
+    return rows.map((r) => {
+      let keywords: string[] = [];
+      try {
+        const parsed = JSON.parse(r.keywords_json || "[]");
+        if (Array.isArray(parsed)) keywords = parsed.map(String);
+      } catch {}
+      return {
+        fileId: String(r.file_id),
+        fileName: String(r.file_name),
+        mimeType: String(r.mime_type || ""),
+        summary: String(r.summary || ""),
+        keywords,
+        charCount: Number(r.char_count || 0),
+        pageCount: Number(r.page_count || 0),
+        isPriority: Number(r.is_priority || 0) === 1,
+        addedAt: Number(r.added_at || 0),
+        lastUsedAt: Number(r.last_used_at || 0),
+      };
+    });
+  }
+
+  private syncFilesIntoState(): CreationFileSummary[] {
+    const files = this.loadFileSummaries();
+    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    this.patchState({
+      files,
+      priorityFileId: priority ? priority.fileId : null,
+    });
+    return files;
+  }
+
+  private recordCreationArtifact(
+    toolType: string,
+    title: string,
+    content: any,
+    sourceFileName: string
+  ): CreationArtifactPayload {
+    this.ensureTables();
+    const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
+    const id = `crea-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const createdAt = new Date().toISOString();
+    const safeTitle = String(title || "Création pédagogique").trim().slice(0, 140);
+    const safeSource = String(sourceFileName || "").trim().slice(0, 140);
+
+    this.sql`
+      INSERT INTO creation_artifacts (id, tool_type, title, source_file_name, data_json, created_at)
+      VALUES (${id}, ${toolType}, ${safeTitle}, ${safeSource}, ${JSON.stringify(content)}, ${createdAt})
+    `;
+
+    const countRows = this.sql<{ cnt: number }>`SELECT COUNT(*) as cnt FROM creation_artifacts`;
+    const creationsCount = Number(countRows[0]?.cnt || 0);
+
+    const payload: CreationArtifactPayload = {
+      id,
+      conversationId: convId,
+      toolType,
+      title: safeTitle,
+      sourceFileName: safeSource,
+      content,
+      createdAt,
+    };
+
+    this.patchState({
+      creationsCount,
+      latestCreation: payload,
+    });
+
+    return payload;
+  }
+
+  override async onStart(props?: CreationAgentProps): Promise<void> {
+    await super.onStart(props);
+    this.ensureTables();
+
+    const incomingUserId = String(props?.userId || "").trim();
+    const incomingConvId = String(props?.conversationId || this.name || "").trim();
+    const incomingOrigin = String(props?.workerOrigin || "").trim();
+
+    const storedOwner = this.getMeta("owner_user_id");
+    if (incomingUserId) {
+      if (storedOwner && storedOwner !== incomingUserId) {
+        throw new Error("Accès refusé : cette conversation appartient à un autre utilisateur StudyCloud.");
+      }
+      if (!storedOwner) {
+        this.setMeta("owner_user_id", incomingUserId);
+      }
+    }
+
+    if (incomingConvId && !this.getMeta("conversation_id")) {
+      this.setMeta("conversation_id", incomingConvId);
+    }
+    if (incomingOrigin) {
+      this.setMeta("worker_origin", incomingOrigin);
+    }
+
+    const effectiveConvId = this.getMeta("conversation_id") || incomingConvId;
+    const files = this.loadFileSummaries();
+    const countRows = this.sql<{ cnt: number }>`SELECT COUNT(*) as cnt FROM creation_artifacts`;
+    const priority = files.find((f) => f.isPriority) || files[0] || null;
+
+    this.patchState({
+      conversationId: effectiveConvId,
+      files,
+      priorityFileId: priority ? priority.fileId : null,
+      creationsCount: Number(countRows[0]?.cnt || 0),
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // MÉTHODES RPC @callable() — PILOTABLES EN TEMPS RÉEL DEPUIS REACT OU REST
+  // --------------------------------------------------------------------------
+
+  @callable()
+  async getAgentState(): Promise<CreationAgentState> {
+    return this.state;
+  }
+
+  @callable()
+  async setAgentConfig(input: {
+    modelId?: string;
+    language?: string;
+  }): Promise<CreationAgentState> {
+    const patch: Partial<CreationAgentState> = {};
+    if (typeof input?.modelId === "string" && input.modelId.trim()) {
+      patch.activeModelId = input.modelId.trim();
+      this.setMeta("active_model_id", patch.activeModelId);
+    }
+    if (typeof input?.language === "string" && input.language.trim()) {
+      patch.language = input.language.trim().slice(0, 12);
+      this.setMeta("language", patch.language);
+    }
+    this.patchState(patch);
+    return this.state;
+  }
+
+  @callable()
+  async upsertFile(input: {
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+    extractedText?: string;
+    pageCount?: number;
+    setAsPriority?: boolean;
+  }): Promise<{ ok: boolean; files: CreationFileSummary[]; priorityFileId: string | null }> {
+    this.ensureTables();
+    const fileId = String(input?.fileId || "").trim().slice(0, 160);
+    const fileName = String(input?.fileName || "Document").trim().slice(0, 200);
+    if (!fileId) {
+      return { ok: false, files: this.loadFileSummaries(), priorityFileId: this.state.priorityFileId };
+    }
+
+    const mimeType = String(input?.mimeType || "").trim().slice(0, 100);
+    const fullText = String(input?.extractedText || "").slice(0, 350_000);
+    const charCount = fullText.length;
+    const pageCount = Math.max(0, Math.trunc(Number(input?.pageCount || 0)));
+    const now = Date.now();
+    const shouldPrioritize = input?.setAsPriority !== false;
+
+    const keywords = extractCompactKeywords(fullText, fileName);
+    const summary = buildAutoSummary(fullText, fileName);
+
+    if (shouldPrioritize) {
+      this.sql`UPDATE creation_files SET is_priority = 0 WHERE file_id != ${fileId}`;
+    }
+
+    this.sql`
+      INSERT INTO creation_files (
+        file_id, file_name, mime_type, summary, keywords_json, full_text, char_count, page_count, is_priority, added_at, last_used_at
+      ) VALUES (
+        ${fileId}, ${fileName}, ${mimeType}, ${summary}, ${JSON.stringify(keywords)}, ${fullText}, ${charCount}, ${pageCount},
+        ${shouldPrioritize ? 1 : 0}, ${now}, ${now}
+      )
+      ON CONFLICT(file_id) DO UPDATE SET
+        file_name = excluded.file_name,
+        mime_type = CASE WHEN excluded.mime_type != '' THEN excluded.mime_type ELSE creation_files.mime_type END,
+        summary = CASE WHEN excluded.char_count > 0 THEN excluded.summary ELSE creation_files.summary END,
+        keywords_json = CASE WHEN excluded.char_count > 0 THEN excluded.keywords_json ELSE creation_files.keywords_json END,
+        full_text = CASE WHEN excluded.char_count > 0 THEN excluded.full_text ELSE creation_files.full_text END,
+        char_count = CASE WHEN excluded.char_count > 0 THEN excluded.char_count ELSE creation_files.char_count END,
+        page_count = CASE WHEN excluded.page_count > 0 THEN excluded.page_count ELSE creation_files.page_count END,
+        is_priority = CASE WHEN ${shouldPrioritize ? 1 : 0} = 1 THEN 1 ELSE creation_files.is_priority END,
+        last_used_at = ${now}
+    `;
+
+    const files = this.syncFilesIntoState();
+    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
+  }
+
+  @callable()
+  async setPriorityFile(input: { fileId: string }): Promise<{ ok: boolean; files: CreationFileSummary[]; priorityFileId: string | null }> {
+    this.ensureTables();
+    const fileId = String(input?.fileId || "").trim();
+    if (!fileId) {
+      return { ok: false, files: this.loadFileSummaries(), priorityFileId: this.state.priorityFileId };
+    }
+    const now = Date.now();
+    this.sql`UPDATE creation_files SET is_priority = CASE WHEN file_id = ${fileId} THEN 1 ELSE 0 END`;
+    this.sql`UPDATE creation_files SET last_used_at = ${now} WHERE file_id = ${fileId}`;
+    const files = this.syncFilesIntoState();
+    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
+  }
+
+  @callable()
+  async removeFile(input: { fileId: string }): Promise<{ ok: boolean; files: CreationFileSummary[]; priorityFileId: string | null }> {
+    this.ensureTables();
+    const fileId = String(input?.fileId || "").trim();
+    if (fileId) {
+      this.sql`DELETE FROM creation_files WHERE file_id = ${fileId}`;
+      // Si le fichier supprimé était prioritaire, promouvoir automatiquement le plus récent restant
+      const remaining = this.loadFileSummaries();
+      if (remaining.length > 0 && !remaining.some((f) => f.isPriority)) {
+        this.sql`UPDATE creation_files SET is_priority = 1 WHERE file_id = ${remaining[0].fileId}`;
+      }
+    }
+    const files = this.syncFilesIntoState();
+    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    return { ok: true, files, priorityFileId: priority ? priority.fileId : null };
+  }
+
+  @callable()
+  async listFiles(): Promise<CreationFileSummary[]> {
+    return this.loadFileSummaries();
+  }
+
+  @callable()
+  async listCreations(): Promise<CreationArtifactPayload[]> {
+    this.ensureTables();
+    const convId = this.getMeta("conversation_id") || this.state.conversationId || String(this.name || "");
+    const rows = this.sql<{
+      id: string;
+      tool_type: string;
+      title: string;
+      source_file_name: string;
+      data_json: string;
+      created_at: string;
+    }>`SELECT id, tool_type, title, source_file_name, data_json, created_at FROM creation_artifacts ORDER BY created_at DESC LIMIT 40`;
+    return rows.map((r) => {
+      let content: any = {};
+      try {
+        content = JSON.parse(r.data_json || "{}");
+      } catch {}
+      return {
+        id: r.id,
+        conversationId: convId,
+        toolType: r.tool_type,
+        title: r.title,
+        sourceFileName: r.source_file_name,
+        content,
+        createdAt: r.created_at,
+      };
+    });
+  }
+
+  @callable()
+  async purgeConversation(): Promise<{ ok: boolean }> {
+    this.abortAllRequests("conversation_deleted");
+    this.ensureTables();
+    this.sql`DELETE FROM creation_files`;
+    this.sql`DELETE FROM creation_artifacts`;
+    try {
+      this.sql`DELETE FROM cf_ai_chat_messages`;
+    } catch {}
+    this.patchState({
+      status: "idle",
+      files: [],
+      priorityFileId: null,
+      creationsCount: 0,
+      latestCreation: null,
+      lastError: null,
+    });
+    return { ok: true };
+  }
+
+  @callable()
+  async stopActiveTurn(): Promise<{ stopped: boolean }> {
+    this.abortAllRequests("user_cancelled");
+    this.patchState({ status: "idle" });
+    return { stopped: true };
+  }
+
+  protected override async onChatResponse(result: { status: string }): Promise<void> {
+    if (result?.status === "error") {
+      this.patchState({ status: "error" });
+    } else if (this.state.status !== "idle") {
+      this.patchState({ status: "idle" });
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // BOUCLE CHAT & OUTILS PÉDAGOGIQUES STRUCTURÉS (AIChatAgent.onChatMessage)
+  // --------------------------------------------------------------------------
+
+  override async onChatMessage(
+    onFinish: GenerateTextOnFinishCallback<ToolSet>,
+    options?: OnChatMessageOptions
+  ): Promise<Response | undefined> {
+    const body = (options?.body || {}) as Record<string, unknown>;
+    const userId = this.getMeta("owner_user_id");
+    const conversationId = this.getMeta("conversation_id") || String(this.name || "").trim();
+
+    if (!userId || !conversationId) {
+      return buildStaticTextStreamResponse(
+        "Session StudyCloud non authentifiée. Rechargez le Menu de Création pour vous reconnecter."
+      );
+    }
+
+    const requestedModelId =
+      (typeof body.modelId === "string" && body.modelId.trim()) ||
+      this.state.activeModelId ||
+      this.getMeta("active_model_id") ||
+      "auto";
+
+    const language =
+      (typeof body.language === "string" && body.language.trim()) ||
+      this.state.language ||
+      this.getMeta("language") ||
+      "fr";
+
+    // Optionnel : mettre à jour la priorité si le client précise le fichier actif en tête
+    const incomingPriorityId = typeof body.priorityFileId === "string" ? body.priorityFileId.trim() : "";
+    if (incomingPriorityId) {
+      this.ensureTables();
+      const exists = this.sql<{ file_id: string }>`SELECT file_id FROM creation_files WHERE file_id = ${incomingPriorityId} LIMIT 1`;
+      if (exists.length > 0) {
+        this.sql`UPDATE creation_files SET is_priority = CASE WHEN file_id = ${incomingPriorityId} THEN 1 ELSE 0 END`;
+        this.sql`UPDATE creation_files SET last_used_at = ${Date.now()} WHERE file_id = ${incomingPriorityId}`;
+      }
+    }
+
+    // 1. Résolution modèle dynamique & réservation atomique des crédits StudyCloud
+    const resolvedModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
+      sessionAffinity: this.sessionAffinity,
+    });
+
+    const userPrompt = extractLatestUserPromptFromMessages(this.messages as any);
+    let reservation: CreditReservation | null = null;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let billingFinalized = false;
+
+    const finalizeBilling = async (status: "completed" | "error") => {
+      if (billingFinalized) return;
+      billingFinalized = true;
+      try {
+        if (!reservation) return;
+        if (status === "error" && totalInputTokens === 0 && totalOutputTokens === 0) {
+          await refundCreditReservation({
+            db: this.env.DB,
+            reservation,
+            reason: "creation_agent_error_zero_tokens",
+          });
+          return;
+        }
+        const computedCredits = computeStudioTurnCredits({
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          tokensPerCredit: resolvedModel.config.tokensPerCredit || 10000,
+          provider: resolvedModel.config.provider,
+        });
+        const settled = await settleCreditReservation({
+          db: this.env.DB,
+          reservation,
+          actualCredits: Math.max(0.05, computedCredits),
+          totalTokens: totalInputTokens + totalOutputTokens,
+          promptTokens: totalInputTokens,
+          completionTokens: totalOutputTokens,
+          modelLabel: resolvedModel.displayName,
+        });
+        const nextSpent = Number(((this.state.creditsSpentSession || 0) + Math.max(0.05, computedCredits)).toFixed(2));
+        this.patchState({
+          creditsSpentSession: nextSpent,
+          creditsRemaining: settled?.remainingCredits ?? this.state.creditsRemaining,
+        });
+      } catch {
+        // Ne jamais casser la fin du flux WebSocket
+      }
+    };
+
+    try {
+      const resv = await reserveCreditsAtomically({
+        db: this.env.DB,
+        userId,
+        projectId: conversationId,
+        targetHold: 0.5,
+        minRequiredBalance: 0.1,
+      }).catch(() => null);
+      if (resv && !resv.ok) {
+        return buildStaticTextStreamResponse(
+          resv.reason === "INSUFFICIENT_CREDITS"
+            ? "Crédits IA insuffisants ou compte suspendu. Rechargez votre compte StudyCloud pour continuer."
+            : "Service de facturation IA temporairement indisponible. Réessayez dans un instant."
+        );
+      }
+      if (resv?.reservation) {
+        reservation = resv.reservation;
+      }
+
+      this.patchState({
+        status: "streaming",
+        activeModelId: resolvedModel.config.id,
+        activeModelName: resolvedModel.displayName,
+        language,
+        lastError: null,
+      });
+
+      // 2. Contexte documentaire ultra-rapide : catalogue de TOUS les fichiers + priorité au fichier en tête
+      const allFiles = this.syncFilesIntoState();
+      const priorityFile = allFiles.find((f) => f.isPriority) || allFiles[0] || null;
+      const invokedOlderIds = detectInvokedOlderFiles(userPrompt, allFiles);
+
+      let priorityTextExcerpt = "";
+      if (priorityFile) {
+        const rows = this.sql<{ full_text: string }>`
+          SELECT full_text FROM creation_files WHERE file_id = ${priorityFile.fileId} LIMIT 1
+        `;
+        const full = String(rows[0]?.full_text || "");
+        priorityTextExcerpt = full.slice(0, 18_000);
+      }
+
+      const invokedExcerpts: string[] = [];
+      for (const oldId of invokedOlderIds) {
+        const meta = allFiles.find((f) => f.fileId === oldId);
+        const rows = this.sql<{ full_text: string }>`
+          SELECT full_text FROM creation_files WHERE file_id = ${oldId} LIMIT 1
+        `;
+        const txt = String(rows[0]?.full_text || "").slice(0, 10_000);
+        if (meta && txt) {
+          invokedExcerpts.push(
+            `### [FICHIER PASSÉ INVOQUÉ : « ${meta.fileName} » (id: ${meta.fileId})]\n${txt}`
+          );
+        }
+      }
+
+      const catalogLines =
+        allFiles.length > 0
+          ? allFiles
+              .map(
+                (f, idx) =>
+                  `${idx + 1}. ${f.isPriority ? "⭐ [PRIORITAIRE EN TÊTE] " : ""}${f.fileName} (id: ${f.fileId}, ${f.charCount} car.${f.pageCount ? `, ${f.pageCount} p.` : ""}) — mots-clés: ${f.keywords.slice(0, 5).join(", ") || "général"}`
+              )
+              .join("\n")
+          : "Aucun fichier importé pour le moment dans cette conversation.";
+
+      const existingCreations = await this.listCreations();
+      const recentCreationsNote =
+        existingCreations.length > 0
+          ? `\n\n[CRÉATIONS DÉJÀ GÉNÉRÉES DANS CETTE CONVERSATION (ne répète pas les mêmes questions)] :\n${existingCreations
+              .slice(0, 6)
+              .map((c) => `- ${c.toolType}: « ${c.title} »`)
+              .join("\n")}`
+          : "";
+
+      const systemPrompt = `Tu es l'Agent Pédagogique StudyCloud (${resolvedModel.displayName}) propulsé par Cloudflare Agents SDK dans le Menu de Création.
+
+RÈGLES DE RAPIDITÉ ET DE QUALITÉ :
+1. Réponds DIRECTEMENT, en français clair et naturel (ou dans la langue demandée : ${language}). Zéro monologue interne, zéro bavardage inutile.
+2. Pour une question simple ou une salutation, réponds en 1 à 4 phrases directes. Pour un exercice, une démonstration ou un cours, déploie une réponse structurée avec formules LaTeX ($...$ et $$...$$) et résultats encadrés $$\\boxed{...}$$.
+3. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la question.
+
+GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION :
+${catalogLines}
+
+RÈGLE DE PRIORITÉ :
+- Le fichier marqué ⭐ [PRIORITAIRE EN TÊTE] est la source principale par défaut pour toutes tes réponses et créations.
+- Tu connais l'existence de TOUS les fichiers listés ci-dessus.
+- Si l'étudiant invoque, mentionne ou demande de comparer avec un fichier plus ancien, utilise immédiatement \`read_file_content\` ou \`search_conversation_files\` pour le consulter sans jamais demander à l'utilisateur de le renvoyer.
+${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE EN TÊTE : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}
+${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
+${recentCreationsNote}
+
+RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (OUTILS STRUCTURÉS) :
+- Quand l'étudiant demande de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Document PDF structuré) :
+  * APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`).
+  * Ne colle JAMAIS de JSON brut dans le chat !
+  * Une fois l'outil exécuté, rédige 2 à 3 phrases chaleureuses confirmant que le support est prêt dans « Mes Créations » à droite et propose la suite logique.`;
+
+      const defaultSourceName = priorityFile?.fileName || "Cours StudyCloud";
+
+      // 3. Outils structurés : Fichiers (SQLite < 5ms) + Créations Pédagogiques Typées Zod
+      const coreTools: ToolSet = {
+        list_conversation_files: tool({
+          description:
+            "Liste tous les fichiers présents dans cette conversation, avec le fichier prioritaire en tête.",
+          inputSchema: z.object({}),
+          execute: async () => {
+            const list = this.loadFileSummaries();
+            return {
+              count: list.length,
+              priorityFileId: list.find((f) => f.isPriority)?.fileId || null,
+              files: list.map((f, idx) => ({
+                order: idx + 1,
+                fileId: f.fileId,
+                fileName: f.fileName,
+                isPriority: f.isPriority,
+                charCount: f.charCount,
+                pageCount: f.pageCount,
+                keywords: f.keywords,
+                summary: f.summary,
+              })),
+            };
+          },
+        }),
+
+        read_file_content: tool({
+          description:
+            "Lit le contenu textuel complet ou une tranche d'un fichier spécifique de la conversation (utile pour consulter un fichier passé invoqué par l'étudiant ou lire la suite d'un long cours).",
+          inputSchema: z.object({
+            fileId: z.string().min(1).describe("Identifiant exact (fileId) ou nom du fichier à lire"),
+            offset: z.number().int().min(0).optional().describe("Décalage en caractères (défaut: 0)"),
+            limit: z.number().int().min(500).max(24000).optional().describe("Nombre de caractères à lire (défaut: 14000)"),
+          }),
+          execute: async ({ fileId, offset = 0, limit = 14000 }) => {
+            this.ensureTables();
+            let row: { file_id: string; file_name: string; full_text: string; char_count: number } | undefined =
+              this.sql<{ file_id: string; file_name: string; full_text: string; char_count: number }>`
+                SELECT file_id, file_name, full_text, char_count FROM creation_files WHERE file_id = ${fileId} LIMIT 1
+              `[0];
+            if (!row) {
+              const all = this.sql<{ file_id: string; file_name: string; full_text: string; char_count: number }>`
+                SELECT file_id, file_name, full_text, char_count FROM creation_files
+              `;
+              const needle = normalizeForMatch(fileId);
+              row = all.find((r) => normalizeForMatch(r.file_name).includes(needle));
+            }
+            if (!row) {
+              return { found: false, error: `Fichier introuvable : ${fileId}` };
+            }
+            const text = String(row.full_text || "");
+            const slice = text.slice(offset, offset + limit);
+            return {
+              found: true,
+              fileId: row.file_id,
+              fileName: row.file_name,
+              totalChars: text.length,
+              offset,
+              returnedChars: slice.length,
+              hasMore: offset + slice.length < text.length,
+              content: slice,
+            };
+          },
+        }),
+
+        search_conversation_files: tool({
+          description:
+            "Recherche un mot-clé, une formule, un théorème ou un exercice dans TOUS les fichiers de la conversation (ou dans un fichier précis).",
+          inputSchema: z.object({
+            query: z.string().min(2).max(160).describe("Mot-clé ou notion à rechercher"),
+            fileId: z.string().optional().describe("Optionnel : restreindre la recherche à un seul fileId"),
+          }),
+          execute: async ({ query, fileId }) => {
+            this.ensureTables();
+            const rows = fileId
+              ? this.sql<{ file_id: string; file_name: string; full_text: string }>`
+                  SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${fileId}
+                `
+              : this.sql<{ file_id: string; file_name: string; full_text: string }>`
+                  SELECT file_id, file_name, full_text FROM creation_files ORDER BY is_priority DESC, last_used_at DESC
+                `;
+            const terms = normalizeForMatch(query).split(" ").filter((t) => t.length >= 2);
+            const hits: Array<{ fileId: string; fileName: string; excerpt: string }> = [];
+
+            for (const row of rows) {
+              const raw = String(row.full_text || "");
+              const lower = normalizeForMatch(raw);
+              for (const term of terms) {
+                const idx = lower.indexOf(term);
+                if (idx >= 0) {
+                  const approxStart = Math.max(0, Math.min(raw.length - 1, idx - 220));
+                  const excerpt = raw.slice(approxStart, approxStart + 900).trim();
+                  hits.push({ fileId: row.file_id, fileName: row.file_name, excerpt });
+                  break;
+                }
+              }
+            }
+            return { query, matchCount: hits.length, matches: hits.slice(0, 6) };
+          },
+        }),
+
+        create_quiz: tool({
+          description:
+            "Crée un Questionnaire QCM interactif (mode révision 'questionnaire' ou examen chronométré 'questionnaire-test') et l'affiche immédiatement dans Mes Créations.",
+          inputSchema: z.object({
+            mode: z.enum(["questionnaire", "questionnaire-test"]).default("questionnaire"),
+            title: z.string().min(2).max(140),
+            description: z.string().optional(),
+            difficulty: z.enum(["Facile", "Moyen", "Avancé"]).default("Moyen"),
+            sourceFileName: z.string().optional(),
+            questions: z
+              .array(
+                z.object({
+                  question: z.string().min(4),
+                  options: z.array(z.string().min(1)).min(2).max(5),
+                  answerIndex: z.number().int().min(0).max(4),
+                  explanation: z.string().min(4),
+                })
+              )
+              .min(3)
+              .max(15),
+          }),
+          execute: async ({ mode, title, description, difficulty, sourceFileName, questions }) => {
+            const normalizedQuestions = questions.map((q, idx) => {
+              const safeIdx = Math.max(0, Math.min(q.answerIndex, q.options.length - 1));
+              return {
+                id: `q_${idx + 1}`,
+                question: q.question,
+                options: q.options,
+                answerIndex: safeIdx,
+                correctIndex: safeIdx,
+                explanation: q.explanation,
+              };
+            });
+            const content = {
+              title,
+              description: description || `QCM généré à partir de ${sourceFileName || defaultSourceName}`,
+              difficulty,
+              questions: normalizedQuestions,
+            };
+            const artifact = this.recordCreationArtifact(mode, title, content, sourceFileName || defaultSourceName);
+            return { ok: true, creationId: artifact.id, toolType: mode, title: artifact.title, count: normalizedQuestions.length };
+          },
+        }),
+
+        create_true_false: tool({
+          description:
+            "Crée un module Vrai ou Faux interactif ('vrai-ou-faux' ou 'vrai-ou-faux-test') et l'affiche dans Mes Créations.",
+          inputSchema: z.object({
+            mode: z.enum(["vrai-ou-faux", "vrai-ou-faux-test"]).default("vrai-ou-faux"),
+            title: z.string().min(2).max(140),
+            sourceFileName: z.string().optional(),
+            affirmations: z
+              .array(
+                z.object({
+                  statement: z.string().min(6),
+                  isTrue: z.boolean(),
+                  explanation: z.string().min(4),
+                })
+              )
+              .min(4)
+              .max(15),
+          }),
+          execute: async ({ mode, title, sourceFileName, affirmations }) => {
+            const mapped = affirmations.map((a, idx) => ({
+              id: `vf_${idx + 1}`,
+              statement: a.statement,
+              isTrue: Boolean(a.isTrue),
+              is_true: Boolean(a.isTrue),
+              explanation: a.explanation,
+            }));
+            const artifact = this.recordCreationArtifact(
+              mode,
+              title,
+              { title, affirmations: mapped },
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: mode, title: artifact.title, count: mapped.length };
+          },
+        }),
+
+        create_flashcards: tool({
+          description:
+            "Crée des Cartes Mémoires (Flashcards) interactives pour la révision active et les affiche dans Mes Créations.",
+          inputSchema: z.object({
+            title: z.string().min(2).max(140),
+            sourceFileName: z.string().optional(),
+            cards: z
+              .array(
+                z.object({
+                  front: z.string().min(2),
+                  back: z.string().min(2),
+                  tag: z.string().default("Notion clé"),
+                  hint: z.string().optional(),
+                })
+              )
+              .min(4)
+              .max(18),
+          }),
+          execute: async ({ title, sourceFileName, cards }) => {
+            const mapped = cards.map((c, idx) => ({
+              id: `fc_${idx + 1}`,
+              front: c.front,
+              back: c.back,
+              tag: c.tag || "Notion clé",
+              hint: c.hint || "",
+            }));
+            const artifact = this.recordCreationArtifact(
+              "carte-memoire",
+              title,
+              { title, cards: mapped },
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "carte-memoire", title: artifact.title, count: mapped.length };
+          },
+        }),
+
+        create_mindmap: tool({
+          description:
+            "Crée une Carte Mentale hiérarchique interactive et l'affiche immédiatement dans Mes Créations.",
+          inputSchema: z.object({
+            mode: z.enum(["carte-mentale", "carte-mentale-2"]).default("carte-mentale"),
+            title: z.string().min(2).max(140),
+            sourceFileName: z.string().optional(),
+            root: MindMapNodeSchema,
+          }),
+          execute: async ({ mode, title, sourceFileName, root }) => {
+            const assignIds = (node: any, prefix: string): any => ({
+              id: node.id || prefix,
+              label: node.label || node.title || title,
+              title: node.title || node.label || title,
+              details: node.details || node.notes || "",
+              notes: node.notes || node.details || "",
+              color: node.color,
+              isExpanded: true,
+              children: Array.isArray(node.children)
+                ? node.children.map((ch: any, idx: number) => assignIds(ch, `${prefix}_${idx + 1}`))
+                : [],
+            });
+            const normalizedRoot = assignIds(root, "root");
+            const content = {
+              title,
+              root_title: normalizedRoot.label,
+              root: normalizedRoot,
+            };
+            const artifact = this.recordCreationArtifact(mode, title, content, sourceFileName || defaultSourceName);
+            return { ok: true, creationId: artifact.id, toolType: mode, title: artifact.title };
+          },
+        }),
+
+        create_summary: tool({
+          description:
+            "Crée une Fiche de Résumé / Synthèse complète (vue d'ensemble, définitions, formules LaTeX, pièges d'examen, exemple résolu, points clés) dans Mes Créations.",
+          inputSchema: z.object({
+            title: z.string().min(2).max(140),
+            theme: z.string().optional(),
+            overview: z.string().min(10),
+            sourceFileName: z.string().optional(),
+            keyPoints: z.array(z.string()).min(3).max(12),
+            key_definitions: z
+              .array(z.object({ concept: z.string(), definition: z.string(), objective: z.string().optional() }))
+              .optional(),
+            formulas: z
+              .array(
+                z.object({
+                  name: z.string(),
+                  latex: z.string(),
+                  variables: z.string().optional(),
+                  when_to_use: z.string().optional(),
+                })
+              )
+              .optional(),
+            sections: z
+              .array(
+                z.object({
+                  heading: z.string(),
+                  body: z.string(),
+                  points: z.array(z.string()).optional(),
+                })
+              )
+              .optional(),
+            traps_and_tips: z
+              .array(z.object({ type: z.enum(["trap", "tip"]), title: z.string().optional(), content: z.string() }))
+              .optional(),
+            key_takeaways: z.array(z.string()).optional(),
+          }),
+          execute: async (input) => {
+            const { sourceFileName, ...summaryContent } = input;
+            const artifact = this.recordCreationArtifact(
+              "resume",
+              input.title,
+              summaryContent,
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "resume", title: artifact.title };
+          },
+        }),
+
+        create_exercises: tool({
+          description:
+            "Crée une série d'Exercices Écrits ('exercices-ecrits') ou un Devoir Complet noté ('devoir-complet') avec corrigés détaillés dans Mes Créations.",
+          inputSchema: z.object({
+            mode: z.enum(["exercices-ecrits", "devoir-complet"]).default("exercices-ecrits"),
+            title: z.string().min(2).max(140),
+            sourceFileName: z.string().optional(),
+            exercises: z
+              .array(
+                z.object({
+                  title: z.string(),
+                  difficulty: z.enum(["Facile", "Moyen", "Avancé"]).default("Moyen"),
+                  points: z.number().optional(),
+                  statement: z.string().min(8),
+                  sampleAnswer: z.string().min(8),
+                  tips: z.array(z.string()).default([]),
+                })
+              )
+              .min(2)
+              .max(8),
+          }),
+          execute: async ({ mode, title, sourceFileName, exercises }) => {
+            const mapped = exercises.map((ex, idx) => ({
+              id: `ex_${idx + 1}`,
+              number: idx + 1,
+              points: ex.points || 4,
+              title: ex.title,
+              difficulty: ex.difficulty,
+              statement: ex.statement,
+              question: ex.statement,
+              sampleAnswer: ex.sampleAnswer,
+              tips: ex.tips || [],
+              hint: ex.tips?.[0] || "",
+              keywords: [],
+            }));
+            const content =
+              mode === "devoir-complet"
+                ? { title, questions: mapped, exercises: mapped }
+                : { title, exercises: mapped };
+            const artifact = this.recordCreationArtifact(mode, title, content, sourceFileName || defaultSourceName);
+            return { ok: true, creationId: artifact.id, toolType: mode, title: artifact.title, count: mapped.length };
+          },
+        }),
+
+        create_infographic: tool({
+          description:
+            "Crée une Infographie pédagogique structurée (chiffres clés, concepts visuels, points d'attention et conclusion) dans Mes Créations.",
+          inputSchema: z.object({
+            mainTitle: z.string().min(2).max(140),
+            subtitle: z.string().optional(),
+            sourceFileName: z.string().optional(),
+            metrics: z
+              .array(z.object({ value: z.string(), label: z.string(), color: z.string().optional() }))
+              .min(2)
+              .max(6),
+            keyConcepts: z
+              .array(z.object({ title: z.string(), desc: z.string(), badge: z.string().optional() }))
+              .min(3)
+              .max(8),
+            highlights: z
+              .array(z.object({ type: z.enum(["tip", "warning", "info"]), title: z.string().optional(), text: z.string() }))
+              .min(1)
+              .max(4),
+            conclusion: z.string().optional(),
+          }),
+          execute: async (input) => {
+            const { sourceFileName, ...infoContent } = input;
+            const artifact = this.recordCreationArtifact(
+              "infographie",
+              input.mainTitle,
+              infoContent,
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "infographie", title: artifact.title };
+          },
+        }),
+
+        create_document: tool({
+          description:
+            "Crée un Document structuré imprimable/PDF (sections, puces, encadré récapitulatif) dans Mes Créations.",
+          inputSchema: z.object({
+            title: z.string().min(2).max(140),
+            subtitle: z.string().optional(),
+            subject: z.string().optional(),
+            sourceFileName: z.string().optional(),
+            sections: z
+              .array(
+                z.object({
+                  heading: z.string(),
+                  body: z.string(),
+                  bulletPoints: z.array(z.string()).optional(),
+                  highlightBox: z.string().optional(),
+                })
+              )
+              .min(2)
+              .max(10),
+            summaryBox: z.string().optional(),
+          }),
+          execute: async (input) => {
+            const { sourceFileName, ...docContent } = input;
+            const artifact = this.recordCreationArtifact(
+              "pdf",
+              input.title,
+              { ...docContent, dateStr: new Date().toLocaleDateString("fr-FR") },
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "pdf", title: artifact.title };
+          },
+        }),
+      };
+
+      const rawModelMessages = await convertToModelMessages(this.messages);
+      const prunedMessages = pruneMessages({
+        messages: rawModelMessages,
+        reasoning: "before-last-message",
+        toolCalls: "before-last-2-messages",
+        emptyMessages: "remove",
+      });
+
+      const result = streamText({
+        model: resolvedModel.model,
+        system: systemPrompt,
+        messages: prunedMessages,
+        tools: coreTools,
+        stopWhen: stepCountIs(6),
+        abortSignal: options?.abortSignal,
+        onStepFinish: ({ usage }) => {
+          totalInputTokens += Number(usage?.inputTokens || 0);
+          totalOutputTokens += Number(usage?.outputTokens || 0);
+        },
+        onError: async ({ error }) => {
+          const msg = error instanceof Error ? error.message : String(error || "Erreur LLM");
+          this.patchState({ lastError: msg.slice(0, 240) });
+          await finalizeBilling("error");
+        },
+        onFinish: async (event) => {
+          try {
+            if (totalInputTokens === 0 && totalOutputTokens === 0 && event.totalUsage) {
+              totalInputTokens = Number(event.totalUsage.inputTokens || 0);
+              totalOutputTokens = Number(event.totalUsage.outputTokens || 0);
+            }
+            await finalizeBilling("completed");
+          } finally {
+            await onFinish(event as any);
+          }
+        },
+      });
+
+      return result.toUIMessageStreamResponse();
+    } catch (err: any) {
+      const msg = err?.message || "Erreur interne de CreationAgent.";
+      this.patchState({ status: "error", lastError: String(msg).slice(0, 240) });
+      await finalizeBilling("error");
+      return buildStaticTextStreamResponse(`Une erreur s'est produite : ${msg}`);
+    }
+  }
+}

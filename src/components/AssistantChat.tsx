@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin } from 'lucide-react';
+import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
@@ -18,8 +18,20 @@ import {
   setActiveSessionConversationId,
   isDocumentReadyInSession,
   resolveItemStableFileId,
+  getCachedSessionExtractedText,
+  clearSessionDocumentsForConversation,
   type ClientSessionDocument,
 } from '../services/sessionDocumentService';
+import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
+import {
+  syncFileToCreationAgent,
+  setPriorityFileInCreationAgent,
+  removeFileFromCreationAgent,
+  purgeCreationAgentConversation,
+  downloadStudyFileFast,
+  type CreationAgentArtifact,
+  type CreationAgentFileSummary,
+} from '../services/creationAgentClient';
 import { useStudyLanguage, tStudy } from '../utils/studyTranslations';
 
 // Helpers robustes et infaillibles de stockage local pour l'AssistantChat (garantis sans ReferenceError)
@@ -3832,13 +3844,33 @@ export interface AssistantChatProps {
   activePreviewItem?: any;
   attachedResources?: any[];
   setAttachedResources?: any;
+  onPreviewFile?: (file: any) => void;
+  onDeleteStudyFile?: (fileId: string) => void;
+  studyMenuFiles?: any[];
   key?: React.Key;
 }
 
-export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem, attachedResources = [], setAttachedResources }: AssistantChatProps) {
+export function AssistantChat({
+  onClose,
+  onHasMessagesChange,
+  activePreviewItem,
+  attachedResources = [],
+  setAttachedResources,
+  onPreviewFile,
+  onDeleteStudyFile,
+  studyMenuFiles = [],
+}: AssistantChatProps) {
   // Document actif à l'écran (Orange) : prop direct uniquement (ZÉRO restauration locale pour éviter toute rémanence)
   const resolvedActiveItem = activePreviewItem || null;
   const resolvedActiveName = resolvedActiveItem?.name || resolvedActiveItem?.title || resolvedActiveItem?.fileName || undefined;
+
+  // Cerveau natif Cloudflare Agents SDK (`CreationAgent`) pour le Menu de Création
+  const creationAgentCtrlRef = useRef<CreationAgentController | null>(null);
+  const [creationAgentConnected, setCreationAgentConnected] = useState(false);
+  const [agentPriorityFileId, setAgentPriorityFileId] = useState<string | null>(null);
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const syncedAgentFilesRef = useRef<Set<string>>(new Set());
+  const activeAgentStreamRef = useRef<{ convId: string; aiMsgId: string; userText: string } | null>(null);
 
   // Traitement / Optimisation Canvas en cours pour les images (Méthode Robot Rouge)
   const [isPreparingAttachment, setIsPreparingAttachment] = useState(false);
@@ -4222,12 +4254,12 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     };
 
     const itemsToProcess: any[] = [];
-    if (resolvedActiveItem && resolvedActiveName && !resolvedActiveItem.isUploading) {
+    if (resolvedActiveItem && resolvedActiveName) {
       itemsToProcess.push(resolvedActiveItem);
     }
     if (Array.isArray(attachedResources)) {
       for (const r of attachedResources) {
-        if (!r || r.isUploading) continue;
+        if (!r) continue;
         const rId = resolveItemStableFileId(r);
         if (!itemsToProcess.some((x) => resolveItemStableFileId(x) === rId)) {
           itemsToProcess.push(r);
@@ -4239,6 +4271,16 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     if (currentConversationId) {
       const selectedIds = itemsToProcess.map(resolveItemStableFileId).filter(Boolean);
       syncSelectionToServer(currentConversationId, currentUserId, selectedIds).catch(() => {});
+      // Promouvoir immédiatement le document actif en tête de priorité dans CreationAgent
+      const headId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : (selectedIds[0] || '');
+      if (headId) {
+        setAgentPriorityFileId(headId);
+        if (creationAgentCtrlRef.current?.isConnected()) {
+          creationAgentCtrlRef.current.setPriorityFile(headId).catch(() => {});
+        } else if (currentUserId && currentUserId !== 'default-user') {
+          setPriorityFileInCreationAgent(currentConversationId, headId).catch(() => {});
+        }
+      }
     }
 
     if (itemsToProcess.length === 0) {
@@ -4246,11 +4288,40 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
       return;
     }
 
+    const syncOneToCreationAgent = async (it: any, isHead: boolean) => {
+      if (!currentConversationId || !currentUserId || currentUserId === 'default-user') return;
+      const stableId = resolveItemStableFileId(it);
+      if (!stableId) return;
+      const syncKey = `${currentConversationId}::${stableId}`;
+      const text =
+        getCachedSessionExtractedText(currentConversationId, stableId) ||
+        String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
+      if (!text || syncedAgentFilesRef.current.has(syncKey)) return;
+      syncedAgentFilesRef.current.add(syncKey);
+      const payload = {
+        fileId: stableId,
+        fileName: String(it.name || it.title || it.fileName || 'Document'),
+        mimeType: String(it.type || it.mimeType || ''),
+        extractedText: text,
+        pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || 0),
+        setAsPriority: isHead,
+      };
+      if (creationAgentCtrlRef.current?.isConnected()) {
+        await creationAgentCtrlRef.current.upsertFile(payload).catch(() => {
+          syncedAgentFilesRef.current.delete(syncKey);
+        });
+      } else {
+        const ok = await syncFileToCreationAgent(currentConversationId, payload);
+        if (!ok.success) syncedAgentFilesRef.current.delete(syncKey);
+      }
+    };
+
     // Détermine si au moins un document sélectionné a besoin d'être extrait/indexé
     const needsWork = itemsToProcess.some(
       (it) =>
         (isImgItem(it) && !(it as any)._preparedImage) ||
-        !isDocumentReadyInSession(currentConversationId, it)
+        !isDocumentReadyInSession(currentConversationId, it) ||
+        !syncedAgentFilesRef.current.has(`${currentConversationId}::${resolveItemStableFileId(it)}`)
     );
     if (!needsWork) {
       setIsPreparingAttachment(false);
@@ -4260,7 +4331,9 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     setIsPreparingAttachment(true);
     const prepareAndIngestAll = async () => {
       try {
-        for (const it of itemsToProcess) {
+        for (let idx = 0; idx < itemsToProcess.length; idx++) {
+          const it = itemsToProcess[idx];
+          const isHead = idx === 0;
           if (!active) break;
           if (isImgItem(it) && !(it as any)._preparedImage) {
             await extractImageBase64FromItem(it);
@@ -4274,6 +4347,8 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
               isSelected: true,
             });
           }
+          if (!active) break;
+          await syncOneToCreationAgent(it, isHead);
         }
       } catch (err) {
         console.warn("[AssistantChat] Document ingestion/prep error:", err);
@@ -4285,7 +4360,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     };
     prepareAndIngestAll();
     return () => { active = false; };
-  }, [activeSelectionSignature, attachedSelectionSignature, currentConversationId, currentUserId]);
+  }, [activeSelectionSignature, attachedSelectionSignature, currentConversationId, currentUserId, creationAgentConnected]);
   // Barre de propositions collée au clavier
   const [showProposalBar, setShowProposalBar] = useState(true);
 
@@ -4591,6 +4666,10 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
         activeControllersByConvRef.current[targetId].abort();
       } catch { }
       delete activeControllersByConvRef.current[targetId];
+    }
+    if (activeAgentStreamRef.current?.convId === targetId) {
+      activeAgentStreamRef.current = null;
+      creationAgentCtrlRef.current?.stop().catch(() => {});
     }
     delete inFlightConvsRef.current[targetId];
     setConversationWaiting(targetId, false);
@@ -5159,7 +5238,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     }
   };
 
-  // Suppression d'une session (mise à jour immédiate + suppression en base D1)
+  // Suppression TOTALE d'une conversation + cascade complète sur tous ses fichiers (D1 + R2 + DO CreationAgent + perceptions)
   const handleDeleteConversation = async (convId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
@@ -5167,8 +5246,25 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
         try { activeControllersByConvRef.current[convId].abort(); } catch { }
         delete activeControllersByConvRef.current[convId];
       }
+      if (activeAgentStreamRef.current?.convId === convId) {
+        activeAgentStreamRef.current = null;
+        creationAgentCtrlRef.current?.stop().catch(() => {});
+      }
 
-      // Retrait immédiat côté UI pour réactivité optimale sur mobile
+      // Collecter tous les identifiants de fichiers liés à cette conversation (sessionDocs + studyMenuFiles)
+      const linkedFileIds = new Set<string>();
+      const convSnap = getSessionDocumentsSnapshot(convId);
+      convSnap.documents.forEach((d) => {
+        if (d.fileId) linkedFileIds.add(d.fileId);
+        if (d.id) linkedFileIds.add(d.id);
+      });
+      (studyMenuFiles || []).forEach((f: any) => {
+        if (f?.id && (f.conversationId === convId || f.conversation_id === convId)) {
+          linkedFileIds.add(String(f.id));
+        }
+      });
+
+      // Retrait immédiat côté UI pour réactivité optimale
       setConversations(prev => {
         const updated = prev.filter(c => c.id !== convId);
         safeSetItem('studycloud_conversations_cache', JSON.stringify(updated));
@@ -5178,11 +5274,29 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
       safeLocalStorageRemove(`studycloud_conv_creations_${convId}`);
       safeLocalStorageRemove(`studycloud_analyzed_media_${currentUserId}_${convId}`);
       delete analyzedMediaPerConvRef.current[`${currentUserId}_${convId}`];
+      clearSessionDocumentsForConversation(convId);
+      for (const k of Array.from(syncedAgentFilesRef.current)) {
+        if (k.startsWith(`${convId}::`)) syncedAgentFilesRef.current.delete(k);
+      }
+
+      // Notifier immédiatement LeftMenu pour effacer les fichiers liés de l'interface, IndexedDB & localStorage
+      window.dispatchEvent(
+        new CustomEvent('studycloud-conversation-files-deleted', {
+          detail: { conversationId: convId, deletedIds: Array.from(linkedFileIds) },
+        })
+      );
+
       if (currentConversationId === convId) {
         handleStartNewConversation(true);
       }
 
-      await StudyCloudAPI.deleteAiConversation(convId);
+      // Suppression en cascade côté serveurs (Conversation D1 + Fichiers R2/D1 + Perceptions + Mémoire DO CreationAgent)
+      await Promise.allSettled([
+        StudyCloudAPI.deleteAiConversation(convId),
+        StudyCloudAPI.deleteStudyFilesForConversation(convId, Array.from(linkedFileIds)),
+        StudyCloudAPI.clearAiFilePerceptions(currentUserId, { conversationId: convId }),
+        purgeCreationAgentConversation(convId),
+      ]);
     } catch (err) {
       console.warn('[AssistantChat] Erreur suppression session:', err);
     }
@@ -5208,6 +5322,11 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
 
   const handleRemoveAttachment = async (res: any) => {
     setAttachedResources?.((prev: any[]) => prev.filter((r: any) => r.id !== res.id));
+    const stableId = resolveItemStableFileId(res);
+    if (currentConversationId && stableId) {
+      syncedAgentFilesRef.current.delete(`${currentConversationId}::${stableId}`);
+      removeFileFromCreationAgent(currentConversationId, stableId).catch(() => {});
+    }
     if (currentUserId && res.id) {
       await removeAiAttachment({
         userId: currentUserId,
@@ -5220,12 +5339,238 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
   const handleRemoveSessionDoc = async (doc: ClientSessionDocument) => {
     if (!currentConversationId) return;
     const targetId = doc.fileId || doc.id;
-    await removeSessionDocumentFromMemory(currentConversationId, targetId, currentUserId);
+    syncedAgentFilesRef.current.delete(`${currentConversationId}::${targetId}`);
+    await Promise.allSettled([
+      removeSessionDocumentFromMemory(currentConversationId, targetId, currentUserId),
+      removeFileFromCreationAgent(currentConversationId, targetId),
+    ]);
     // Si ce document était aussi dans attachedResources, le détacher proprement
     setAttachedResources?.((prev: any[]) =>
       prev.filter((r: any) => resolveItemStableFileId(r) !== targetId && r?.id !== doc.fileId)
     );
   };
+
+  const handleInspectIndividualFile = (fileLike: any) => {
+    if (!fileLike) return;
+    const targetId = resolveItemStableFileId(fileLike);
+    const targetName = String(fileLike.name || fileLike.fileName || fileLike.title || '').toLowerCase();
+    // Résoudre l'objet fichier complet depuis studyMenuFiles ou attachedResources si on clique sur une pastille mémoire
+    const resolvedFullFile =
+      (resolvedActiveItem && resolveItemStableFileId(resolvedActiveItem) === targetId ? resolvedActiveItem : null) ||
+      (attachedResources || []).find((r: any) => resolveItemStableFileId(r) === targetId) ||
+      (studyMenuFiles || []).find(
+        (f: any) =>
+          (targetId && (String(f.id) === targetId || resolveItemStableFileId(f) === targetId)) ||
+          (targetName && String(f.name || '').toLowerCase() === targetName)
+      ) ||
+      fileLike;
+
+    if (onPreviewFile && resolvedFullFile) {
+      onPreviewFile(resolvedFullFile);
+    }
+    if (currentConversationId && targetId) {
+      setAgentPriorityFileId(targetId);
+      if (creationAgentCtrlRef.current?.isConnected()) {
+        creationAgentCtrlRef.current.setPriorityFile(targetId).catch(() => {});
+      } else {
+        setPriorityFileInCreationAgent(currentConversationId, targetId).catch(() => {});
+      }
+    }
+  };
+
+  const handleFastDownloadIndividualFile = async (fileLike: any, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const targetId = resolveItemStableFileId(fileLike);
+    const targetName = String(fileLike?.name || fileLike?.fileName || fileLike?.title || 'document');
+    const resolvedFull =
+      (studyMenuFiles || []).find(
+        (f: any) =>
+          (targetId && (String(f.id) === targetId || resolveItemStableFileId(f) === targetId)) ||
+          String(f.name || '').toLowerCase() === targetName.toLowerCase()
+      ) || fileLike;
+    setDownloadingFileId(targetId || targetName);
+    try {
+      await downloadStudyFileFast({
+        id: resolvedFull?.id || targetId,
+        fileId: targetId,
+        name: targetName,
+        url: resolvedFull?.url || resolvedFull?.file_url,
+        downloadUrl: resolvedFull?.downloadUrl || resolvedFull?.download_url,
+        type: resolvedFull?.type || resolvedFull?.mimeType,
+        size: resolvedFull?.size || resolvedFull?.sizeBytes,
+      });
+    } finally {
+      setDownloadingFileId(null);
+    }
+  };
+
+  // Callbacks temps réel du cerveau Cloudflare Agents SDK (`CreationAgentBridge`)
+  const handleCreationAgentController = useCallback((ctrl: CreationAgentController | null) => {
+    creationAgentCtrlRef.current = ctrl;
+  }, []);
+
+  const handleCreationAgentArtifact = useCallback((artifact: CreationAgentArtifact) => {
+    if (!artifact || !artifact.id) return;
+    const convId = artifact.conversationId || currentConversationIdRef.current;
+    const newCreation: AiCreation = {
+      id: artifact.id,
+      userId: currentUserId,
+      fileId: activePreviewItem?.id,
+      conversationId: convId,
+      toolType: artifact.toolType as AiCreationType,
+      title: artifact.title || 'Création StudyCloud',
+      content: artifact.content,
+      sourceFileName: artifact.sourceFileName || resolvedActiveName || undefined,
+      createdAt: artifact.createdAt || new Date().toISOString(),
+      version: 1,
+      status: 'ready',
+    };
+
+    try {
+      const localConvRaw = safeGetItem(`studycloud_conv_creations_${convId}`);
+      const localConvCreas: AiCreation[] = localConvRaw ? JSON.parse(localConvRaw) || [] : [];
+      const updatedConvCreas = [newCreation, ...localConvCreas.filter((c) => c.id !== newCreation.id)];
+      safeSetItem(`studycloud_conv_creations_${convId}`, JSON.stringify(updatedConvCreas));
+
+      const cachedRaw = localStorage.getItem('studycloud_saved_creations_cache');
+      const currentList = cachedRaw ? JSON.parse(cachedRaw) : [];
+      const updatedList = [newCreation, ...(Array.isArray(currentList) ? currentList.filter((c: any) => c.id !== newCreation.id) : [])].slice(0, 50);
+      localStorage.setItem('studycloud_saved_creations_cache', JSON.stringify(updatedList));
+      localStorage.setItem('unifolder_ai_history', JSON.stringify(updatedList));
+      localStorage.setItem('studycloud_active_creation', JSON.stringify(newCreation));
+
+      if (currentConversationIdRef.current === convId) {
+        setActiveCreation(newCreation);
+        setSessionCreations(updatedConvCreas);
+      }
+    } catch {}
+
+    const creationWithCloudFlag = { ...newCreation, persistedToCloud: true };
+    StudyCloudAPI.saveAiCreationRecord({
+      id: newCreation.id,
+      conversationId: convId,
+      type: newCreation.toolType,
+      title: newCreation.title,
+      content: newCreation.content,
+    }).catch(() => {});
+
+    if (currentUserId && currentUserId !== 'default-user') {
+      StudyCloudAPI.saveAiContent({
+        id: newCreation.id,
+        userId: currentUserId,
+        fileId: activePreviewItem?.id || null,
+        conversationId: convId,
+        toolType: newCreation.toolType,
+        title: newCreation.title,
+        contentJson: newCreation.content,
+        sourceFileName: newCreation.sourceFileName,
+        isPinned: false,
+      })
+        .then(() => {
+          window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: newCreation.id, creation: creationWithCloudFlag } }));
+        })
+        .catch(() => {});
+    }
+
+    window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: newCreation.id, status: 'ready', creation: creationWithCloudFlag } }));
+    window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: creationWithCloudFlag } }));
+    window.dispatchEvent(new CustomEvent('ai-creation-status-update', { detail: { phase: 'idle', isLoading: false } }));
+  }, [currentUserId, activePreviewItem, resolvedActiveName]);
+
+  const handleCreationAgentStreamUpdate = useCallback((update: {
+    conversationId: string;
+    text: string;
+    toolLabel: string;
+    isStreaming: boolean;
+    modelName: string;
+  }) => {
+    const active = activeAgentStreamRef.current;
+    if (!active || active.convId !== update.conversationId) return;
+    if (update.toolLabel) {
+      setAiActivityText(update.toolLabel);
+    }
+    const cleanedText = stripAiReasoningScratchpad(update.text || '');
+    if (cleanedText && currentConversationIdRef.current === update.conversationId) {
+      setConversationWaiting(update.conversationId, false);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === active.aiMsgId
+            ? { ...m, text: cleanedText, isStreaming: update.isStreaming, model: update.modelName || m.model }
+            : m
+        )
+      );
+    }
+  }, []);
+
+  const handleCreationAgentTurnFinished = useCallback((payload: {
+    conversationId: string;
+    outcome: string;
+    finalText: string;
+    modelName: string;
+  }) => {
+    const active = activeAgentStreamRef.current;
+    if (!active || active.convId !== payload.conversationId) return;
+    activeAgentStreamRef.current = null;
+    delete inFlightConvsRef.current[payload.conversationId];
+    setConversationWaiting(payload.conversationId, false);
+    setConversationTyping(payload.conversationId, false);
+    setRetryingMessageId(null);
+
+    const finalClean = stripAiReasoningScratchpad(payload.finalText || '').trim() || "✨ C'est fait !";
+    if (currentConversationIdRef.current === payload.conversationId) {
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === active.aiMsgId
+            ? { ...m, text: finalClean, isStreaming: false, model: payload.modelName || m.model }
+            : m
+        );
+        messagesRef.current = next;
+        safeSetItem(`studycloud_conv_msgs_${payload.conversationId}`, JSON.stringify(next));
+        return next;
+      });
+    }
+
+    StudyCloudAPI.saveAiMessage({
+      id: active.aiMsgId,
+      conversationId: payload.conversationId,
+      role: 'assistant',
+      content: finalClean,
+      created_at: new Date().toISOString(),
+    }).catch(() => {});
+
+    if (currentUserId && currentUserId !== 'default-user') {
+      getUserAiCreditsLive(currentUserId).catch(() => {});
+    }
+  }, [currentUserId]);
+
+  const handleCreationAgentFilesState = useCallback((_files: CreationAgentFileSummary[], priorityId: string | null) => {
+    if (priorityId) setAgentPriorityFileId(priorityId);
+  }, []);
+
+  const handleCreationAgentError = useCallback((errMsg: string) => {
+    const active = activeAgentStreamRef.current;
+    if (!active) return;
+    activeAgentStreamRef.current = null;
+    delete inFlightConvsRef.current[active.convId];
+    setConversationWaiting(active.convId, false);
+    setConversationTyping(active.convId, false);
+    if (currentConversationIdRef.current === active.convId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === active.aiMsgId
+            ? {
+                ...m,
+                text: errMsg || "Erreur de connexion avec l'agent. Réessayez.",
+                isStreaming: false,
+                isError: true,
+                retryPrompt: active.userText,
+              }
+            : m
+        )
+      );
+    }
+  }, []);
 
   /**
    * Exécuteur de tâche de création en arrière-plan
@@ -6105,30 +6450,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       const convCacheKey = `${currentUserId}_${currentConversationId}`;
       const sessionMediaSig = analyzedMediaPerConvRef.current[convCacheKey];
 
-      // Détection si l'utilisateur demande explicitement une réanalyse, un réexamen, ou une nouvelle inspection
-      const isExplicitReanalysisRequested = /(?:r[ée]-?analyse|r[ée]examine|re-?regarde|regarde\s+[àa]\s*nouveau|revois|refais\s+(?:l'|une\s+)?analyse|nouvelle\s+analyse|analyse\s+encore|inspecte\s+[àa]\s*nouveau|relis\s+attentivement|zoom\s+sur|v[ée]rifie\s+[àa]\s*nouveau|autre\s+analyse|analyse\s+compl[èe]te|scanne\s+[àa]\s*nouveau|re-?v[ée]rifie)/i.test(userText);
+      // Détection si l'utilisateur demande EXPLICITEMENT une réanalyse visuelle ou un réexamen complet
+      const isExplicitReanalysisRequested = /(?:r[ée]-?analyse|r[ée]examine|re-?regarde|regarde\s+[àa]\s*nouveau|refais\s+(?:l'|une\s+)?analyse|nouvelle\s+analyse|analyse\s+encore|inspecte\s+[àa]\s*nouveau|scanne\s+[àa]\s*nouveau|re-?v[ée]rifie)/i.test(userText);
 
-      // Détection si la demande porte spécifiquement sur des détails visuels nécessitant une observation directe
-      const isVisualSpecificDetailRequested = /(?:sch[ée]ma|diagramme|circuit|figure|graphique|dessin|illustration|courbe|tableau\s+visuel|photo|planche|image|fichier|document)/i.test(userText) &&
-        /(?:d[ée]tail|zoom|pr[ée]cis|regarde|observe|montre|identifie|lis|d[ée]crit|explique\s+le\s+sch[ée]ma|r[ée]sous\s+avec|d'apr[èe]s\s+le\s+sch[ée]ma|dans\s+l'image|sur\s+la\s+photo|as[- ]tu\s+vu|tu\s+as\s+vu|tu\s+vois|mon\s+image|ma\s+photo|mon\s+fichier|mon\s+document)/i.test(userText);
+      // Uniquement pour de vrais éléments graphiques/photos (NE PLUS déclencher sur les mots banals "fichier" ou "document" !)
+      const isVisualSpecificDetailRequested = /(?:sch[ée]ma|diagramme|circuit|figure|graphique|dessin|courbe|photo|planche)/i.test(userText) &&
+        /(?:zoom|d[ée]tail\s+visuel|regarde\s+la\s+photo|dans\s+l'image|sur\s+la\s+photo|lis\s+le\s+sch[ée]ma)/i.test(userText);
 
       // Si la situation ou la question nécessite une nouvelle analyse approfondie
       const requiresFreshAnalysis = Boolean(
         options?.forceReanalysis ||
         isExplicitReanalysisRequested ||
-        isVisualSpecificDetailRequested ||
-        isFileChangedInConversation
+        isVisualSpecificDetailRequested
       );
 
-      if (isFileChangedInConversation) {
-        cachedPerceptionReportsRef.current = {};
-        cachedDocumentTextRef.current = {};
-      }
+      // NE JAMAIS effacer tout le cache des anciens fichiers lors d'un changement de fichier :
+      // chaque fichier garde son cache par signature afin de pouvoir y revenir en 0 ms !
+      let existingPerception = (currentMediaSignature ? cachedPerceptionReportsRef.current[currentMediaSignature] : '') ||
+        (currentMediaSignature ? cachedDocumentTextRef.current[currentMediaSignature] : '');
 
-      let existingPerception = (currentMediaSignature && !isFileChangedInConversation ? cachedPerceptionReportsRef.current[currentMediaSignature] : '') ||
-        (currentMediaSignature && !isFileChangedInConversation ? cachedDocumentTextRef.current[currentMediaSignature] : '');
-
-      // Récupération asynchrone sécurisée depuis la base D1 (expire après 30 min) si non présente en mémoire vive
+      // Récupération asynchrone sécurisée depuis la base D1 (cache durable 30 jours) si non présente en mémoire vive
       if (!existingPerception && currentMediaSignature && currentUserId && currentUserId !== 'default-user' && !requiresFreshAnalysis) {
         try {
           const d1Perception = await StudyCloudAPI.getAiFilePerception(currentUserId, currentMediaSignature);
@@ -6157,12 +6498,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         }
       }
 
-      // Le média est considéré comme déjà analysé UNIQUEMENT pour les documents texte/PDF non-images si signature strictement identique
-      const isMediaAlreadyAnalyzed = Boolean(!requiresFreshAnalysis && !isImageFile && currentMediaSignature && sessionMediaSig === currentMediaSignature && existingPerception);
+      // Le média est considéré comme déjà analysé si texte déjà en cache/session (évite toute double extraction !)
+      const isMediaAlreadyAnalyzed = Boolean(!requiresFreshAnalysis && !isImageFile && currentMediaSignature && (sessionMediaSig === currentMediaSignature || Boolean(existingPerception)));
 
       const hasAttachedDoc = allDocs.length > 0;
 
-      // Pré-extraction universelle des médias pour l'Orchestrateur et les sous-agents
+      // Pré-extraction RAPIDE : lit d'abord le cache instantané de sessionDocumentService (0 ms) sans jamais forcer Canvas !
       let activeVideoInfo: {
         videoBase64?: string;
         videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>;
@@ -6183,16 +6524,23 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
 
       const extractedMultiDocParts: Array<{ name: string; text: string }> = [];
       if (hasAttachedDoc) {
-        // Extraction prioritaire depuis le document principal
         if (primaryDoc) {
+          const pStableId = resolveItemStableFileId(primaryDoc);
+          const cachedSessionText = pStableId ? getCachedSessionExtractedText(targetConvId, pStableId) : '';
           if (isVideoItem(primaryDoc)) {
             activeVideoInfo = await extractVideoContentFromItem(primaryDoc);
           } else if (isAudioItem(primaryDoc)) {
             activeAudioInfo = await extractAudioContentFromItem(primaryDoc);
           } else if (isDocumentItem(primaryDoc)) {
-            // Détection visuelle automatique sur tous les PDF (pages scannées, images intégrées, schémas, tableaux)
-            (primaryDoc as any)._needsCanvas = true;
-            activeDocumentInfo = await extractDocumentDetails(primaryDoc);
+            if (cachedSessionText && !requiresFreshAnalysis) {
+              activeDocumentInfo = {
+                textContent: cachedSessionText,
+                fileName: primaryDoc.name || primaryDoc.title || primaryDoc.fileName || 'Document principal',
+              };
+            } else {
+              (primaryDoc as any)._needsCanvas = Boolean(requiresFreshAnalysis);
+              activeDocumentInfo = await extractDocumentDetails(primaryDoc);
+            }
             if (activeDocumentInfo?.textContent && !isPlaceholderExtractedText(activeDocumentInfo.textContent)) {
               extractedMultiDocParts.push({
                 name: primaryDoc.name || primaryDoc.title || primaryDoc.fileName || 'Document principal',
@@ -6204,6 +6552,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
           }
         }
         for (const doc of allDocs.slice(1)) {
+          const dStableId = resolveItemStableFileId(doc);
+          const cachedText = dStableId ? getCachedSessionExtractedText(targetConvId, dStableId) : '';
           if (!activeVideoInfo && isVideoItem(doc)) {
             const foundVid = await extractVideoContentFromItem(doc);
             if (foundVid) activeVideoInfo = foundVid;
@@ -6211,8 +6561,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             const foundAud = await extractAudioContentFromItem(doc);
             if (foundAud) activeAudioInfo = foundAud;
           } else if (isDocumentItem(doc)) {
-            (doc as any)._needsCanvas = true;
-            const foundDoc = await extractDocumentDetails(doc);
+            const foundDoc = cachedText && !requiresFreshAnalysis
+              ? { textContent: cachedText, fileName: doc.name || doc.title || doc.fileName }
+              : await (() => {
+                  (doc as any)._needsCanvas = Boolean(requiresFreshAnalysis);
+                  return extractDocumentDetails(doc);
+                })();
             if (foundDoc?.textContent && !isPlaceholderExtractedText(foundDoc.textContent)) {
               const docLabel = doc.name || doc.title || doc.fileName || 'Document joint';
               if (!extractedMultiDocParts.some((p) => p.text.slice(0, 180) === foundDoc.textContent.trim().slice(0, 180))) {
@@ -6221,13 +6575,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             }
             if (!activeDocumentInfo && foundDoc) {
               activeDocumentInfo = foundDoc;
-            } else if (activeDocumentInfo && foundDoc?.documentImages?.length) {
+            } else if (activeDocumentInfo && (foundDoc as any)?.documentImages?.length) {
               activeDocumentInfo = {
                 ...activeDocumentInfo,
                 documentImages: [
                   ...(activeDocumentInfo.documentImages || []),
-                  ...foundDoc.documentImages,
-                ].slice(0, 8),
+                  ...(foundDoc as any).documentImages,
+                ].slice(0, 4),
               };
             }
           } else if (!activeImageInfo && (isImageItem(doc) || (!isVideoItem(doc) && !isAudioItem(doc) && !isDocumentItem(doc)))) {
@@ -6835,8 +7189,68 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       const shouldSendRawDocBase64 = Boolean(
         hasAttachedDoc &&
         activeDocumentInfo?.documentBase64 &&
-        (!primaryAlreadyIndexed || isOpenRouterModelId(effectiveModelToSend) || requiresFreshAnalysis)
+        (!primaryAlreadyIndexed || requiresFreshAnalysis)
       );
+
+      // ══════════════════════════════════════════════════════════════════════════
+      // VOIE RAPIDE NATIVE CLOUDFLARE AGENTS SDK (`CreationAgent`) :
+      // Streaming WebSocket temps réel + outils structurés Zod + mémoire SQLite
+      // multi-fichiers (priorité fichier en tête + rappel à la demande des anciens).
+      // Utilisé automatiquement dès que connecté et hors média binaire brut (image/audio/vidéo).
+      // ══════════════════════════════════════════════════════════════════════════
+      const hasRawBinaryMediaNeedingVision = Boolean(
+        activeImageInfo?.base64 ||
+        activeVideoInfo?.videoBase64 ||
+        (activeVideoInfo && activeVideoInfo.videoFrames.length > 0) ||
+        activeAudioInfo?.audioBase64 ||
+        shouldSendRawDocBase64
+      );
+      const agentCtrl = creationAgentCtrlRef.current;
+      const canUseNativeCreationAgent = Boolean(
+        agentCtrl &&
+        agentCtrl.conversationId === targetConvId &&
+        agentCtrl.isConnected() &&
+        !hasRawBinaryMediaNeedingVision &&
+        !hasDispatchedAgents &&
+        !isExplicitOverride
+      );
+
+      if (canUseNativeCreationAgent && agentCtrl) {
+        try {
+          // S'assurer que le fichier prioritaire en tête est bien synchronisé dans SQLite DO (0 ms si déjà fait)
+          if (primaryDoc && primaryDocStableId && resolvedAttachedText) {
+            const syncKey = `${targetConvId}::${primaryDocStableId}`;
+            if (!syncedAgentFilesRef.current.has(syncKey)) {
+              syncedAgentFilesRef.current.add(syncKey);
+              await agentCtrl.upsertFile({
+                fileId: primaryDocStableId,
+                fileName: mainDocName || 'Document',
+                mimeType: String(primaryDoc.type || primaryDoc.mimeType || ''),
+                extractedText: resolvedAttachedText,
+                pageCount: Number((primaryDoc as any)?.pageCount || (primaryDoc as any)?.totalPages || 0),
+                setAsPriority: true,
+              });
+            }
+          }
+
+          activeAgentStreamRef.current = {
+            convId: targetConvId,
+            aiMsgId,
+            userText,
+          };
+          setAiActivityText("Connexion instantanée à l'Agent...");
+          await agentCtrl.sendPrompt({
+            prompt: userText,
+            modelId: effectiveModelToSend,
+            language: chatLanguage || 'fr',
+            priorityFileId: primaryDocStableId || agentPriorityFileId || undefined,
+          });
+          return;
+        } catch (agentErr) {
+          console.warn('[AssistantChat] Repli fluide sur API standard après erreur CreationAgent:', agentErr);
+          activeAgentStreamRef.current = null;
+        }
+      }
 
       const aiResult = await sendChatMessageToAi({
         messages: chatHistory,
@@ -6895,12 +7309,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         return;
       }
 
-      // Enregistrement de la perception dans Cloudflare D1 avec TTL 30 min (Zéro localStorage)
+      // Enregistrement durable (30 jours) de la perception dans Cloudflare D1 liée à la conversation
       if (currentMediaSignature && hasAttachedDoc) {
         if (aiResult?.perceptionReport) {
           cachedPerceptionReportsRef.current[currentMediaSignature] = aiResult.perceptionReport;
           StudyCloudAPI.saveAiFilePerception({
             userId: currentUserId,
+            conversationId: targetConvId,
             fileSignature: currentMediaSignature,
             fileName: mainDocName || 'Document d\'étude',
             perceptionReport: aiResult.perceptionReport
@@ -8621,21 +9036,19 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           activeDocState?.status === 'indexing';
                         const isDocReady = activeDocState?.status === 'ready';
                         const isDocError = activeDocState?.status === 'error';
+                        const isDownloadingThis = downloadingFileId === activeStableId;
                         return (
                           <div
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[200px] sm:max-w-[250px] shrink-0 border ${
+                            onClick={() => handleInspectIndividualFile(resolvedActiveItem)}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[230px] sm:max-w-[290px] shrink-0 border cursor-pointer transition-colors ${
                               isDocError
-                                ? 'bg-rose-500/10 border-rose-500/40'
-                                : 'bg-orange-500/10 border-orange-500/40'
+                                ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
+                                : 'bg-orange-500/10 border-orange-500/40 hover:bg-orange-500/20'
                             }`}
                             title={
                               isDocError
                                 ? (activeDocState?.errorMessage || "Erreur d'analyse du document")
-                                : isDocProcessing
-                                ? "Analyse et indexation du document en cours pour l'IA..."
-                                : isDocReady
-                                ? `${desc.labelCap} analysé et mémorisé (${activeDocState?.charCount || 0} car.)`
-                                : `${desc.labelCap} actif à l'écran`
+                                : `Fichier prioritaire en tête — cliquez pour consulter individuellement`
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
@@ -8664,9 +9077,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                 : isDocError
                                 ? 'Illisible'
                                 : isDocReady
-                                ? 'Prêt ✓'
-                                : `${desc.labelCap} Actif`}
+                                ? 'Prioritaire ✓'
+                                : 'En tête'}
                             </span>
+                            <button
+                              type="button"
+                              onClick={(e) => handleFastDownloadIndividualFile(resolvedActiveItem, e)}
+                              className="text-orange-300/80 hover:text-white p-0.5 rounded hover:bg-orange-600/40 transition-colors cursor-pointer shrink-0"
+                              title="Télécharger rapidement ce fichier"
+                            >
+                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                            </button>
                             {isDocError && resolvedActiveItem && (
                               <button
                                 type="button"
@@ -8704,11 +9125,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           resState?.status === 'extracting' ||
                           resState?.status === 'indexing';
                         const isResReady = resState?.status === 'ready';
+                        const isDownloadingThis = downloadingFileId === resId;
                         return (
                           <div
                             key={res.id || res.name}
-                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[190px] sm:max-w-[235px] shrink-0 border bg-blue-500/10 border-blue-500/40"
-                            title={isResReady ? `${desc.labelCap} mémorisé dans la session` : `${desc.labelCap} joint`}
+                            onClick={() => handleInspectIndividualFile(res)}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[220px] sm:max-w-[270px] shrink-0 border bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20 cursor-pointer transition-colors"
+                            title="Cliquer pour voir ce fichier individuellement et le placer en tête"
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               {isResProcessing ? (
@@ -8731,13 +9154,21 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             </span>
                             <button
                               type="button"
+                              onClick={(e) => handleFastDownloadIndividualFile(res, e)}
+                              className="text-blue-300/80 hover:text-white p-0.5 rounded hover:bg-blue-700/50 transition-colors cursor-pointer shrink-0"
+                              title="Télécharger rapidement ce fichier"
+                            >
+                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                            </button>
+                            <button
+                              type="button"
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
                                 handleRemoveAttachment(res);
                               }}
                               className="ml-0.5 text-blue-400 hover:text-white p-0.5 rounded-full hover:bg-blue-700/50 transition-colors cursor-pointer"
-                              title={`Détacher ${desc.article} (reste mémorisé sauf suppression)`}
+                              title={`Retirer ${desc.article}`}
                             >
                               <X className="w-3 h-3" />
                             </button>
@@ -8748,24 +9179,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       {memorizedOnlyDocs.map((memDoc) => {
                         const isMemProcessing = memDoc.status === 'extracting' || memDoc.status === 'indexing';
                         const isMemError = memDoc.status === 'error';
+                        const isDownloadingThis = downloadingFileId === (memDoc.fileId || memDoc.id);
                         return (
                           <div
                             key={memDoc.id || memDoc.fileId}
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg max-w-[180px] sm:max-w-[220px] shrink-0 border ${
+                            onClick={() => handleInspectIndividualFile(memDoc)}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg max-w-[215px] sm:max-w-[260px] shrink-0 border cursor-pointer transition-colors ${
                               isMemError
-                                ? 'bg-rose-950/30 border-rose-500/30 text-rose-300'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                                ? 'bg-rose-950/30 border-rose-500/30 text-rose-300 hover:bg-rose-950/50'
+                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/20'
                             }`}
                             title={
                               isMemError
                                 ? (memDoc.errorMessage || "Document non indexé")
-                                : `En mémoire dans cette conversation (${memDoc.charCount} car.) — l'IA peut toujours y répondre`
+                                : `Fichier connu par l'IA — cliquez pour l'ouvrir individuellement ou le remettre en priorité`
                             }
                           >
                             {isMemProcessing ? (
                               <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
                             ) : (
-                              <Brain className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
                             )}
                             <span className="text-[10px] font-semibold truncate">
                               {memDoc.fileName}
@@ -8775,13 +9208,24 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             </span>
                             <button
                               type="button"
+                              onClick={(e) => handleFastDownloadIndividualFile(memDoc, e)}
+                              className="text-emerald-300/80 hover:text-white p-0.5 rounded hover:bg-emerald-700/40 transition-colors cursor-pointer shrink-0"
+                              title="Télécharger rapidement ce fichier"
+                            >
+                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                            </button>
+                            <button
+                              type="button"
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
                                 handleRemoveSessionDoc(memDoc);
+                                if (onDeleteStudyFile && memDoc.fileId) {
+                                  onDeleteStudyFile(memDoc.fileId);
+                                }
                               }}
                               className="ml-0.5 text-emerald-300/80 hover:text-white p-0.5 rounded-full hover:bg-emerald-700/40 transition-colors cursor-pointer"
-                              title="Oublier ce document de la mémoire de session"
+                              title="Supprimer ce fichier de la conversation"
                             >
                               <X className="w-3 h-3" />
                             </button>
@@ -8928,6 +9372,23 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             </button>
           </div>
         </div>
+      )}
+
+      {/* Cerveau Cloudflare Agents SDK (`CreationAgent`) — WebSocket temps réel & outils structurés */}
+      {currentConversationId && currentUserId && currentUserId !== 'default-user' && (
+        <CreationAgentBridge
+          key={currentConversationId}
+          conversationId={currentConversationId}
+          selectedModel={selectedModel}
+          language={chatLanguage || 'fr'}
+          onControllerChange={handleCreationAgentController}
+          onConnectionChange={setCreationAgentConnected}
+          onStreamUpdate={handleCreationAgentStreamUpdate}
+          onTurnFinished={handleCreationAgentTurnFinished}
+          onCreationArtifact={handleCreationAgentArtifact}
+          onFilesState={handleCreationAgentFilesState}
+          onError={handleCreationAgentError}
+        />
       )}
 
     </div>

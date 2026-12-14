@@ -1,0 +1,227 @@
+/**
+ * ============================================================================
+ * STUDYCLOUD — CLIENT CREATIONAGENT (CLOUDFLARE AGENTS SDK + TÉLÉCHARGEMENT RAPIDE)
+ * ============================================================================
+ * Communique avec le Durable Object `CreationAgent` (hébergé sur le même
+ * Worker Cloudflare Agents SDK que DKD Studio) pour :
+ *  - Indexer une seule fois les fichiers dans la mémoire SQLite de la conversation
+ *  - Gérer la priorité (fichier en tête + catalogue complet des fichiers passés)
+ *  - Purger intégralement la mémoire DO lors de la suppression d'une conversation
+ *  - Télécharger un fichier individuel en 0 ms depuis IndexedDB ou stream R2 direct
+ * ============================================================================
+ */
+
+import { SANDBOX_WORKER_URL, getStudyCloudSessionToken } from '../components/dkd-studio/sandboxClient';
+import { getAuthHeaders } from './cloudStorageService';
+import { getFileBlob } from './localFileStorage';
+import { StudyCloudAPI } from './api';
+import { recordDownloadedFile } from './downloadsManager';
+
+export interface CreationAgentFileSummary {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  charCount: number;
+  pageCount: number;
+  isPriority: boolean;
+  summary: string;
+  keywords: string[];
+  addedAt: number;
+  lastUsedAt: number;
+}
+
+export interface CreationAgentArtifact {
+  id: string;
+  conversationId: string;
+  toolType: string;
+  title: string;
+  sourceFileName: string;
+  content: any;
+  createdAt: string;
+}
+
+function buildAgentHeaders(includeJson = true): Record<string, string> {
+  const base = getAuthHeaders() as Record<string, string>;
+  const token = getStudyCloudSessionToken();
+  const out: Record<string, string> = {};
+  if (includeJson) out['Content-Type'] = 'application/json';
+  if (token) {
+    out['Authorization'] = `Bearer ${token}`;
+  } else if (base['Authorization'] || base['authorization']) {
+    out['Authorization'] = base['Authorization'] || base['authorization'];
+  }
+  return out;
+}
+
+export async function syncFileToCreationAgent(
+  conversationId: string,
+  file: {
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+    extractedText: string;
+    pageCount?: number;
+    setAsPriority?: boolean;
+  }
+): Promise<{ success: boolean; files?: CreationAgentFileSummary[]; priorityFileId?: string | null }> {
+  const convId = String(conversationId || '').trim();
+  if (!convId || !file.fileId) return { success: false };
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/files`,
+      {
+        method: 'POST',
+        headers: buildAgentHeaders(true),
+        body: JSON.stringify(file),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) return { success: false };
+    return {
+      success: true,
+      files: Array.isArray(data.files) ? data.files : [],
+      priorityFileId: data.priorityFileId || null,
+    };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function setPriorityFileInCreationAgent(
+  conversationId: string,
+  fileId: string
+): Promise<boolean> {
+  const convId = String(conversationId || '').trim();
+  if (!convId || !fileId) return false;
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/priority`,
+      {
+        method: 'POST',
+        headers: buildAgentHeaders(true),
+        body: JSON.stringify({ fileId }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function removeFileFromCreationAgent(
+  conversationId: string,
+  fileId: string
+): Promise<boolean> {
+  const convId = String(conversationId || '').trim();
+  if (!convId || !fileId) return false;
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/files/${encodeURIComponent(fileId)}`,
+      {
+        method: 'DELETE',
+        headers: buildAgentHeaders(false),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function purgeCreationAgentConversation(conversationId: string): Promise<boolean> {
+  const convId = String(conversationId || '').trim();
+  if (!convId) return false;
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}`,
+      {
+        method: 'DELETE',
+        headers: buildAgentHeaders(false),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Téléchargement instantané d'un fichier d'étude :
+ * 1. Lit d'abord le Blob local en cache IndexedDB (0 ms, zéro latence réseau).
+ * 2. Sinon télécharge en flux direct authentifié depuis Cloudflare R2 (`/api/study-files/:id/download`).
+ */
+export async function downloadStudyFileFast(file: {
+  id?: string;
+  fileId?: string;
+  name?: string;
+  fileName?: string;
+  url?: string;
+  downloadUrl?: string;
+  type?: string;
+  size?: number;
+}): Promise<boolean> {
+  const fileId = String(file?.id || file?.fileId || '').trim();
+  const fileName = String(file?.name || file?.fileName || 'document').trim();
+
+  const triggerBlobDownload = (blob: Blob) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = fileName;
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+    recordDownloadedFile({
+      name: fileName,
+      sizeBytes: blob.size || file?.size || 0,
+      type: blob.type || file?.type,
+    });
+  };
+
+  try {
+    // 1. Cache local IndexedDB : téléchargement quasi instantané
+    if (fileId) {
+      const localBlob = await getFileBlob(fileId).catch(() => null);
+      if (localBlob && localBlob.size > 0) {
+        triggerBlobDownload(localBlob);
+        return true;
+      }
+    }
+
+    // 2. Flux direct Cloudflare R2 authentifié
+    const candidateUrls: string[] = [];
+    if (fileId) {
+      candidateUrls.push(StudyCloudAPI.getStudyFileDownloadUrl(fileId, false));
+    }
+    if (file?.downloadUrl && /^https?:\/\//i.test(file.downloadUrl)) {
+      candidateUrls.push(file.downloadUrl);
+    }
+    if (file?.url && /^(?:https?:\/\/|blob:)/i.test(file.url)) {
+      candidateUrls.push(file.url);
+    }
+
+    const authHeaders = getAuthHeaders() as Record<string, string>;
+    for (const targetUrl of candidateUrls) {
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'GET',
+          headers: targetUrl.startsWith('blob:') ? undefined : authHeaders,
+          credentials: targetUrl.startsWith('blob:') ? 'omit' : 'include',
+        });
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (blob && blob.size > 0) {
+          triggerBlobDownload(blob);
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}

@@ -9111,7 +9111,7 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
-      // 3.1 FICHIERS DU MENU DE CRÉATION / ÉTUDE (Study Files)
+      // 3.1 FICHIERS DU MENU DE CRÉATION / ÉTUDE (Study Files + Cascade Conversation)
       // ----------------------------------------------------------------------
       if (path === '/api/study-files') {
         if (env.DB) {
@@ -9119,6 +9119,7 @@ a:hover{transform:translateY(-2px)}
             CREATE TABLE IF NOT EXISTS study_imported_files (
               id TEXT PRIMARY KEY,
               user_id TEXT NOT NULL,
+              conversation_id TEXT,
               name TEXT NOT NULL,
               size INTEGER NOT NULL DEFAULT 0,
               type TEXT NOT NULL,
@@ -9131,37 +9132,59 @@ a:hover{transform:translateY(-2px)}
               updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
           `).run().catch(() => {});
+          await env.DB.prepare(`ALTER TABLE study_imported_files ADD COLUMN conversation_id TEXT`).run().catch(() => {});
           await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user ON study_imported_files(user_id)`).run().catch(() => {});
+          await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user_conv ON study_imported_files(user_id, conversation_id)`).run().catch(() => {});
         }
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
         if (method === 'GET') {
-          const { results: rawStudyRows } = await env.DB.prepare(`
-            SELECT * FROM study_imported_files 
-            WHERE user_id = ?
-            ORDER BY imported_at DESC, created_at DESC
-          `).bind(reqUserId).all();
-          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
-            table: 'study_imported_files',
-            rows: rawStudyRows || [],
-            category: 'study',
-            userId: reqUserId,
-          });
+          const filterConvId = (url.searchParams.get('conversationId') || url.searchParams.get('conversation_id') || '').trim();
+          const shouldReconcile = url.searchParams.get('reconcile') === '1';
+
+          const queryRes = filterConvId
+            ? await env.DB.prepare(`
+                SELECT * FROM study_imported_files
+                WHERE user_id = ? AND conversation_id = ?
+                ORDER BY imported_at DESC, created_at DESC
+              `).bind(reqUserId, filterConvId).all()
+            : await env.DB.prepare(`
+                SELECT * FROM study_imported_files
+                WHERE user_id = ?
+                ORDER BY imported_at DESC, created_at DESC
+              `).bind(reqUserId).all();
+
+          const rawStudyRows = queryRes.results || [];
+          const results = shouldReconcile
+            ? (
+                await reconcileD1RowsWithR2(env, rawEnv, {
+                  table: 'study_imported_files',
+                  rows: rawStudyRows,
+                  category: 'study',
+                  userId: reqUserId,
+                })
+              ).validRows
+            : rawStudyRows;
 
           const formatted = (results || []).map((row: any) => {
             let finalUrl = row.file_url || '';
             if (!finalUrl || finalUrl.startsWith('blob:')) {
               finalUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(row.id)}`;
             }
+            const downloadUrl = `${url.origin}/api/study-files/${encodeURIComponent(row.id)}/download`;
             return {
               id: row.id,
+              conversationId: row.conversation_id || null,
+              conversation_id: row.conversation_id || null,
               name: row.name,
               size: row.size || 0,
               type: row.type || 'file',
               extension: row.extension || '',
               url: finalUrl,
               file_url: finalUrl,
+              download_url: downloadUrl,
+              downloadUrl,
               r2Key: row.r2_key,
               r2_key: row.r2_key,
               is_favorite: !!row.is_favorite,
@@ -9185,6 +9208,7 @@ a:hover{transform:translateY(-2px)}
         if (method === 'POST') {
           const body: any = await request.json().catch(() => ({}));
           const { id, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
+          const convId = String(body.conversationId || body.conversation_id || '').trim() || null;
           if (!id || !name) {
             return errorResponse('id et name requis', 400, origin);
           }
@@ -9205,9 +9229,10 @@ a:hover{transform:translateY(-2px)}
           }
 
           await env.DB.prepare(`
-            INSERT INTO study_imported_files (id, user_id, name, size, type, extension, r2_key, file_url, is_favorite, imported_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            INSERT INTO study_imported_files (id, user_id, conversation_id, name, size, type, extension, r2_key, file_url, is_favorite, imported_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
+              conversation_id = COALESCE(excluded.conversation_id, study_imported_files.conversation_id),
               name = excluded.name,
               size = excluded.size,
               type = excluded.type,
@@ -9226,6 +9251,7 @@ a:hover{transform:translateY(-2px)}
           `).bind(
             id,
             reqUserId,
+            convId,
             name,
             size || 0,
             type || 'application/octet-stream',
@@ -9237,15 +9263,137 @@ a:hover{transform:translateY(-2px)}
           ).run();
           recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
 
-          return jsonResponse({ success: true, data: { id, name } }, 201, origin);
+          return jsonResponse({ success: true, data: { id, name, conversationId: convId } }, 201, origin);
         }
       }
 
-      if (path.startsWith('/api/study-files/') && method === 'DELETE') {
-        const id = path.split('/')[3];
+      // Suppression en cascade de TOUS les fichiers d'étude + R2 + perceptions liés à une conversation
+      if (path.startsWith('/api/study-files/conversation/') && method === 'DELETE') {
+        const rawConvId = path.slice('/api/study-files/conversation/'.length).split('/')[0] || '';
+        const convId = decodeURIComponent(rawConvId).trim();
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
-        const row: any = await env.DB.prepare('SELECT r2_key, user_id FROM study_imported_files WHERE id = ?').bind(id).first().catch(() => null);
+        if (!convId) return errorResponse('conversationId requis', 400, origin);
+
+        const body: any = await request.json().catch(() => ({}));
+        const extraFileIds: string[] = Array.isArray(body?.fileIds)
+          ? body.fileIds.map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, 100)
+          : [];
+
+        await env.DB.prepare(`ALTER TABLE study_imported_files ADD COLUMN conversation_id TEXT`).run().catch(() => {});
+
+        const { results: convRows } = await env.DB.prepare(
+          'SELECT id, r2_key FROM study_imported_files WHERE user_id = ? AND conversation_id = ?'
+        ).bind(reqUserId, convId).all().catch(() => ({ results: [] as any[] }));
+
+        const rowsToDeleteMap = new Map<string, { id: string; r2_key?: string | null }>();
+        for (const r of (convRows || []) as any[]) {
+          if (r?.id) rowsToDeleteMap.set(String(r.id), { id: String(r.id), r2_key: r.r2_key });
+        }
+
+        for (const fid of extraFileIds) {
+          if (rowsToDeleteMap.has(fid)) continue;
+          const row: any = await env.DB.prepare(
+            'SELECT id, r2_key FROM study_imported_files WHERE id = ? AND user_id = ?'
+          ).bind(fid, reqUserId).first().catch(() => null);
+          if (row?.id) rowsToDeleteMap.set(String(row.id), { id: String(row.id), r2_key: row.r2_key });
+        }
+
+        const candidateBuckets = Array.from(new Set([
+          getBucketForCategory(rawEnv, 'study'),
+          rawEnv.BUCKET_STUDY,
+          rawEnv.BUCKET_DOCUMENTS,
+          rawEnv.MON_R2_DOCUMENTS,
+          env.BUCKET,
+          rawEnv.MON_R2_STUDYCLOUD,
+        ].filter(Boolean)));
+
+        const deletedIds: string[] = [];
+        for (const item of rowsToDeleteMap.values()) {
+          deletedIds.push(item.id);
+          if (item.r2_key) {
+            await Promise.all(candidateBuckets.map((b: any) => b.delete(item.r2_key).catch(() => {})));
+          }
+          await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ? AND user_id = ?').bind(item.id, reqUserId).run().catch(() => {});
+        }
+
+        // Purge également les perceptions liées à cette conversation
+        await env.DB.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {});
+        await env.DB.prepare(
+          'DELETE FROM ai_document_perceptions WHERE user_id = ? AND conversation_id = ?'
+        ).bind(reqUserId, convId).run().catch(() => {});
+
+        recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+        return jsonResponse({
+          success: true,
+          conversationId: convId,
+          deletedCount: deletedIds.length,
+          deletedIds,
+        }, 200, origin);
+      }
+
+      // Téléchargement direct haute vitesse depuis Cloudflare R2 (stream direct sans ré-encodage)
+      if (path.startsWith('/api/study-files/') && path.endsWith('/download') && method === 'GET') {
+        const segments = path.split('/');
+        const id = decodeURIComponent(segments[3] || '').trim();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        if (!id) return errorResponse('Identifiant fichier requis', 400, origin);
+
+        const row: any = await env.DB.prepare(
+          'SELECT id, user_id, name, type, r2_key FROM study_imported_files WHERE id = ? AND user_id = ? LIMIT 1'
+        ).bind(id, reqUserId).first().catch(() => null);
+
+        if (!row) return errorResponse('Fichier introuvable ou non autorisé', 404, origin);
+
+        const candidateBuckets = Array.from(new Set([
+          getBucketForCategory(rawEnv, 'study'),
+          rawEnv.BUCKET_STUDY,
+          rawEnv.BUCKET_DOCUMENTS,
+          rawEnv.MON_R2_DOCUMENTS,
+          env.BUCKET,
+          rawEnv.MON_R2_STUDYCLOUD,
+        ].filter(Boolean)));
+
+        let r2Obj: any = null;
+        if (row.r2_key) {
+          for (const bucket of candidateBuckets) {
+            try {
+              const obj = await (bucket as any).get(row.r2_key);
+              if (obj) {
+                r2Obj = obj;
+                break;
+              }
+            } catch {}
+          }
+        }
+
+        if (!r2Obj) {
+          return errorResponse('Contenu du fichier indisponible sur le stockage cloud', 404, origin);
+        }
+
+        const safeFileName = String(row.name || 'document').replace(/[\r\n"\\]/g, '_');
+        const contentType = String(r2Obj.httpMetadata?.contentType || row.type || 'application/octet-stream');
+        const isActiveContent = /(?:html|svg|javascript|ecmascript|xml)/i.test(contentType) || /\.(?:html?|svg|js|mjs|xhtml)$/i.test(safeFileName);
+        const isInline = url.searchParams.get('inline') === '1' && !isActiveContent;
+        const headers = new Headers({
+          ...corsHeaders(origin),
+          'Content-Type': isActiveContent ? 'application/octet-stream' : contentType,
+          'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${safeFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=3600',
+        });
+        if (typeof r2Obj.size === 'number') {
+          headers.set('Content-Length', String(r2Obj.size));
+        }
+        return new Response(r2Obj.body, { status: 200, headers });
+      }
+
+      if (path.startsWith('/api/study-files/') && method === 'DELETE') {
+        const id = decodeURIComponent(path.split('/')[3] || '').trim();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        const row: any = await env.DB.prepare('SELECT r2_key, user_id, name FROM study_imported_files WHERE id = ?').bind(id).first().catch(() => null);
         if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse('Non autorisé', 403, origin);
         }
@@ -9261,6 +9409,9 @@ a:hover{transform:translateY(-2px)}
           await Promise.all(candidateBuckets.map((b: any) => b.delete(row.r2_key).catch(() => {})));
         }
         await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ? AND user_id = ?').bind(id, reqUserId).run().catch(() => {});
+        if (row?.name) {
+          await env.DB.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_name = ?').bind(reqUserId, row.name).run().catch(() => {});
+        }
         recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
         return jsonResponse({ success: true, message: 'Fichier d\'étude supprimé' }, 200, origin);
       }
@@ -23181,6 +23332,7 @@ a:hover{transform:translateY(-2px)}
               CREATE TABLE IF NOT EXISTS ai_document_perceptions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
+                conversation_id TEXT,
                 file_signature TEXT NOT NULL,
                 file_name TEXT,
                 perception_report TEXT NOT NULL,
@@ -23189,13 +23341,17 @@ a:hover{transform:translateY(-2px)}
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
               )
             `).run();
+            await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {});
             const nowMs = Date.now();
             await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE expires_at < ?').bind(nowMs).run().catch(() => {});
-            const row: any = await targetDb.prepare('SELECT * FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? AND expires_at > ?').bind(userId, fileSignature, nowMs).first();
+            const row: any = await targetDb.prepare(
+              'SELECT * FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? AND expires_at > ? ORDER BY updated_at DESC LIMIT 1'
+            ).bind(userId, fileSignature, nowMs).first();
             return jsonResponse({
               success: true,
               perception: row ? row.perception_report : null,
               fileName: row ? row.file_name : null,
+              conversationId: row ? (row.conversation_id || null) : null,
               createdAt: row ? row.created_at : null
             }, 200, origin);
           } catch (e) {
@@ -23215,9 +23371,10 @@ a:hover{transform:translateY(-2px)}
           }
           const body: any = await request.json().catch(() => ({}));
           const userId = authUserId;
-          const fileSignature = body.fileSignature || body.file_signature || '';
-          const fileName = body.fileName || body.file_name || '';
-          const perceptionReport = body.perceptionReport || body.perception_report || '';
+          const fileSignature = String(body.fileSignature || body.file_signature || '').trim();
+          const fileName = String(body.fileName || body.file_name || '').trim();
+          const conversationId = String(body.conversationId || body.conversation_id || '').trim() || null;
+          const perceptionReport = String(body.perceptionReport || body.perception_report || '');
 
           if (!userId || !fileSignature || !perceptionReport) {
             return errorResponse('Paramètres manquants pour perception', 400, origin);
@@ -23228,6 +23385,7 @@ a:hover{transform:translateY(-2px)}
               CREATE TABLE IF NOT EXISTS ai_document_perceptions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
+                conversation_id TEXT,
                 file_signature TEXT NOT NULL,
                 file_name TEXT,
                 perception_report TEXT NOT NULL,
@@ -23236,18 +23394,28 @@ a:hover{transform:translateY(-2px)}
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
               )
             `).run();
+            await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {});
 
             const nowMs = Date.now();
-            const expiresAt = nowMs + 30 * 60 * 1000;
-            const perceptionId = `percep_${userId}_${Date.now()}`;
-
-            // Règle stricte : si l'utilisateur choisit un nouveau fichier, l'ancien est effacé pour son user_id
-            await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_signature != ?').bind(userId, fileSignature).run().catch(() => {});
+            // Cache durable 30 jours (ne jamais supprimer les analyses des autres fichiers de l'utilisateur !)
+            const expiresAt = nowMs + 30 * 24 * 60 * 60 * 1000;
+            const existingRow: any = await targetDb.prepare(
+              'SELECT id FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? LIMIT 1'
+            ).bind(userId, fileSignature).first().catch(() => null);
+            const perceptionId = existingRow?.id || `percep_${userId}_${Date.now()}`;
 
             await targetDb.prepare(`
-              INSERT OR REPLACE INTO ai_document_perceptions (id, user_id, file_signature, file_name, perception_report, expires_at, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-            `).bind(perceptionId, userId, fileSignature, fileName, perceptionReport, expiresAt).run();
+              INSERT OR REPLACE INTO ai_document_perceptions (id, user_id, conversation_id, file_signature, file_name, perception_report, expires_at, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            `).bind(perceptionId, userId, conversationId, fileSignature, fileName, perceptionReport, expiresAt).run();
+
+            // Garde au maximum les 50 perceptions les plus récentes par utilisateur pour maîtriser le quota D1
+            await targetDb.prepare(`
+              DELETE FROM ai_document_perceptions
+              WHERE user_id = ? AND id NOT IN (
+                SELECT id FROM ai_document_perceptions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50
+              )
+            `).bind(userId, userId).run().catch(() => {});
 
             recalculateAndSaveUserStorage(targetDb, userId).catch(() => {});
             return jsonResponse({ success: true, id: perceptionId, expiresAt }, 200, origin);
@@ -23258,9 +23426,18 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'DELETE') {
           const userId = authUserId;
+          const convId = (url.searchParams.get('conversationId') || '').trim();
+          const fileSig = (url.searchParams.get('fileSignature') || '').trim();
           if (userId) {
             try {
-              await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ?').bind(userId).run();
+              await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {});
+              if (convId) {
+                await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ? AND conversation_id = ?').bind(userId, convId).run();
+              } else if (fileSig) {
+                await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ?').bind(userId, fileSig).run();
+              } else {
+                await targetDb.prepare('DELETE FROM ai_document_perceptions WHERE user_id = ?').bind(userId).run();
+              }
               recalculateAndSaveUserStorage(targetDb, userId).catch(() => {});
             } catch (e) {}
           }

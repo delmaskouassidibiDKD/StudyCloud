@@ -30,6 +30,7 @@ import {
 import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFormatModal';
 import { sanitizeItemForStorage } from '../utils/safeStorage';
 import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
+import { getActiveSessionConversationId, ingestFileIntoSession } from '../services/sessionDocumentService';
 
 
 interface LeftMenuProps {
@@ -143,11 +144,51 @@ export function LeftMenu({
         });
       }
     };
+    const handleConversationFilesDeleted = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const convId = String(detail.conversationId || '').trim();
+      const deletedIds = new Set<string>(
+        Array.isArray(detail.deletedIds) ? detail.deletedIds.map((x: any) => String(x || '')) : []
+      );
+      if (!convId && deletedIds.size === 0) return;
+
+      const isTarget = (f: any) =>
+        Boolean(f && ((convId && (f.conversationId === convId || f.conversation_id === convId)) || (f.id && deletedIds.has(String(f.id)))));
+
+      setMenuFiles((prev) => {
+        prev.filter(isTarget).forEach((f) => {
+          if (f?.id) deleteFileBlob(f.id);
+        });
+        return prev.filter((f) => !isTarget(f));
+      });
+      setSessionImportedIds((prev) => prev.filter((id) => !deletedIds.has(String(id))));
+      setAttachedResources((prev) => prev.filter((r) => !isTarget(r)));
+      if (activePreviewItem && isTarget(activePreviewItem) && setActivePreviewItem) {
+        setActivePreviewItem(null);
+      }
+
+      try {
+        const keys = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports'];
+        keys.forEach((k) => {
+          const raw = localStorage.getItem(k);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const cleaned = parsed.filter((f: any) => !isTarget(f));
+            if (cleaned.length !== parsed.length) {
+              localStorage.setItem(k, JSON.stringify(cleaned));
+            }
+          }
+        });
+      } catch {}
+    };
     window.addEventListener('studycloud_upload_cancelled', handleCancelled);
     window.addEventListener('studycloud_file_uploaded', handleUploaded);
+    window.addEventListener('studycloud-conversation-files-deleted', handleConversationFilesDeleted);
     return () => {
       window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       window.removeEventListener('studycloud_file_uploaded', handleUploaded);
+      window.removeEventListener('studycloud-conversation-files-deleted', handleConversationFilesDeleted);
     };
   }, [activePreviewItem, setActivePreviewItem]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -518,11 +559,14 @@ export function LeftMenu({
               .map(async (row: any) => {
                 return {
                   id: row.id,
+                  conversationId: row.conversationId || row.conversation_id || null,
+                  conversation_id: row.conversationId || row.conversation_id || null,
                   name: row.name,
                   size: row.size || 0,
                   type: row.type || 'file',
                   extension: row.extension || (row.name?.includes('.') ? row.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
                   url: row.file_url || '',
+                  downloadUrl: row.downloadUrl || row.download_url || StudyCloudAPI.getStudyFileDownloadUrl(row.id),
                   r2Key: row.r2_key,
                   isFavorite: !!row.is_favorite,
                   isLeftMenuImport: true,
@@ -785,8 +829,15 @@ export function LeftMenu({
         } catch {}
       }
 
+      const activeStudyConvId =
+        getActiveSessionConversationId() ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_active_conv_id') : '') ||
+        null;
+
       const newFile: any = {
         id,
+        conversationId: activeStudyConvId,
+        conversation_id: activeStudyConvId,
         name: file.name,
         title: audioTitle || file.name,
         type: file.type || 'file',
@@ -796,6 +847,7 @@ export function LeftMenu({
         extension: extVal,
         isImage: file.type.startsWith('image/'),
         url: localUrl,
+        downloadUrl: StudyCloudAPI.getStudyFileDownloadUrl(id),
         matiere: '',
         folderName: 'Fichiers importés',
         isLeftMenuImport: true,
@@ -814,6 +866,16 @@ export function LeftMenu({
         audioUrl: isAudio ? localUrl : undefined,
         isUploading: true,
       };
+
+      // Pré-indexation instantanée en arrière-plan depuis le Blob local (sans attendre la fin de l'upload R2 !)
+      if (activeStudyConvId) {
+        ingestFileIntoSession({
+          conversationId: activeStudyConvId,
+          userId: userId || 'default-user',
+          item: { ...newFile, file: fileToStore, blob: fileToStore },
+          isSelected: false,
+        }).catch(() => {});
+      }
 
       // NOTE : L'enregistrement D1 study_imported_files est effectué par UploadQueue uniquement
       // une fois le transfert Cloudflare R2 validé (évite tout fichier orphelin en base si annulé).
@@ -1921,7 +1983,16 @@ export function LeftMenu({
 
       {/* Main Content: Assistant Chat - Persistant et actif tant qu'on est dans l'Espace d'étude */}
       <div className={`flex-1 w-full max-w-full min-w-0 overflow-hidden bg-[#1e2024] flex-col min-h-0 relative ${isAssistantOpen ? 'flex' : 'hidden'}`}>
-        <AssistantChat onClose={() => setIsAssistantOpen(false)} onHasMessagesChange={setHasChatMessages} activePreviewItem={activePreviewItem} attachedResources={attachedResources} setAttachedResources={setAttachedResources} />
+        <AssistantChat
+          onClose={() => setIsAssistantOpen(false)}
+          onHasMessagesChange={setHasChatMessages}
+          activePreviewItem={activePreviewItem}
+          attachedResources={attachedResources}
+          setAttachedResources={setAttachedResources}
+          onPreviewFile={(file) => handleOpenPreviewFile(file, Boolean(file?.isStudyImport || file?.isLeftMenuImport))}
+          onDeleteStudyFile={handleDeleteImportedFile}
+          studyMenuFiles={menuFiles}
+        />
       </div>
       
       {/* Drag Handle Right of Col 1 with Fluid Resize & Visual Indicator */}

@@ -1,9 +1,11 @@
 import type { ProjectSandbox } from "./sandboxDo";
 import type { StudioAgent } from "./studioAgent";
+import type { CreationAgent } from "./creationAgent";
 
 export interface Env {
   PROJECT_SANDBOX: DurableObjectNamespace<ProjectSandbox>;
   STUDIO_AGENT: DurableObjectNamespace<StudioAgent>;
+  CREATION_AGENT: DurableObjectNamespace<CreationAgent>;
   DB: D1Database;
   BUCKET: R2Bucket;
   AI: any;

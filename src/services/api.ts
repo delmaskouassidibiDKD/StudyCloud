@@ -2059,13 +2059,15 @@ export const StudyCloudAPI = {
   },
 
   // Fichiers d'étude (Fichiers Importés lors du travail/bosse - Indépendants de Mes dossiers)
-  async getStudyFiles(userId: string) {
-    return request<{ success: boolean; data: any[] }>(`/api/study-files?userId=${encodeURIComponent(userId)}`);
+  async getStudyFiles(userId: string, conversationId?: string) {
+    const convParam = conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : '';
+    return request<{ success: boolean; data: any[] }>(`/api/study-files?userId=${encodeURIComponent(userId)}${convParam}`);
   },
 
   async registerStudyFile(fileData: {
     id: string;
     userId: string;
+    conversationId?: string | null;
     name: string;
     size: number;
     type: string;
@@ -2082,6 +2084,21 @@ export const StudyCloudAPI = {
 
   async deleteStudyFile(id: string) {
     return request(`/api/study-files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async deleteStudyFilesForConversation(conversationId: string, extraFileIds?: string[]) {
+    return request<{ success: boolean; conversationId: string; deletedCount: number; deletedIds: string[] }>(
+      `/api/study-files/conversation/${encodeURIComponent(conversationId)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ fileIds: Array.isArray(extraFileIds) ? extraFileIds : [] }),
+      }
+    );
+  },
+
+  getStudyFileDownloadUrl(id: string, inline = false): string {
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    return `${base}/api/study-files/${encodeURIComponent(id)}/download${inline ? '?inline=1' : ''}`;
   },
 
   // --------------------------------------------------------------------------
@@ -3156,6 +3173,7 @@ export const StudyCloudAPI = {
 
   async saveAiFilePerception(data: {
     userId: string;
+    conversationId?: string;
     fileSignature: string;
     fileName?: string;
     perceptionReport: string;
@@ -3173,10 +3191,13 @@ export const StudyCloudAPI = {
     }
   },
 
-  async clearAiFilePerceptions(userId: string): Promise<boolean> {
+  async clearAiFilePerceptions(userId: string, options?: { conversationId?: string; fileSignature?: string }): Promise<boolean> {
     if (!userId || userId === 'default-user') return false;
     try {
-      const res = await request<{ success: boolean }>(`/api/ai/file-perception?userId=${encodeURIComponent(userId)}`, {
+      const qs = new URLSearchParams({ userId });
+      if (options?.conversationId) qs.set('conversationId', options.conversationId);
+      if (options?.fileSignature) qs.set('fileSignature', options.fileSignature);
+      const res = await request<{ success: boolean }>(`/api/ai/file-perception?${qs.toString()}`, {
         method: 'DELETE',
       });
       return Boolean(res && res.success);

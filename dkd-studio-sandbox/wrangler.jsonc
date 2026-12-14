@@ -25,6 +25,10 @@
       {
         "name": "STUDIO_AGENT",
         "class_name": "StudioAgent"
+      },
+      {
+        "name": "CREATION_AGENT",
+        "class_name": "CreationAgent"
       }
     ]
   },
@@ -36,6 +40,10 @@
     {
       "tag": "v2",
       "new_sqlite_classes": ["StudioAgent"]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["CreationAgent"]
     }
   ],
   "d1_databases": [
