@@ -14,9 +14,12 @@ import {
   AlertCircle,
   Loader2,
   Square,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import {
   StreamingVoiceSpeaker,
+  cleanTextForOralSpeech,
   getAvailableSpeechVoices,
   loadLiveVoicePreferences,
   saveLiveVoicePreferences,
@@ -64,6 +67,46 @@ const PITCH_PRESETS = [
   { label: 'Claire', value: 1.12 },
 ];
 
+function normalizeSpeechCompare(input: string): string {
+  return String(input || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Filtre anti-écho : vérifie si le texte capté par le micro pendant que l'IA parle
+ * provient simplement du haut-parleur (écho de la phrase IA) ou bien d'une vraie
+ * interruption humaine.
+ */
+function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): boolean {
+  const normHeard = normalizeSpeechCompare(heard);
+  if (!normHeard || normHeard.length < 2) return true;
+  const normAi = normalizeSpeechCompare(aiSpokenWindow);
+  if (!normAi) return false;
+
+  // Mots d'interruption explicites : toujours traités comme une vraie interruption humaine !
+  if (/^(stop|attends|attend|arrete|silence|non|oui|ok|eh|hey|excuse|pardon|minute|attendez)\b/.test(normHeard)) {
+    return false;
+  }
+
+  if (normHeard.length >= 4 && normAi.includes(normHeard)) {
+    return true;
+  }
+
+  const heardWords = normHeard.split(' ').filter((w) => w.length >= 3);
+  if (heardWords.length === 0) return false;
+  const aiWordsSet = new Set(normAi.split(' ').filter((w) => w.length >= 3));
+  let matched = 0;
+  for (const w of heardWords) {
+    if (aiWordsSet.has(w)) matched++;
+  }
+  return matched / heardWords.length >= 0.65;
+}
+
 export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   isOpen,
   onClose,
@@ -80,6 +123,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const [voices, setVoices] = useState<VoiceOptionInfo[]>([]);
   const [showSettings, setShowSettings] = useState(false);
   const [showTranscriptLog, setShowTranscriptLog] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [autoBargeIn, setAutoBargeIn] = useState(true);
 
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -92,7 +137,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   const nativeSttSupported = isNativeSpeechRecognitionSupported();
 
-  // Refs pour éviter les closures obsolètes dans les événements audio/speech
+  // Refs synchronisées pour éviter les closures obsolètes dans les callbacks audio/STT
   const prefsRef = useRef<LiveVoicePreferences>(prefs);
   prefsRef.current = prefs;
   const isOpenRef = useRef<boolean>(isOpen);
@@ -101,29 +146,39 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   phaseRef.current = phase;
   const isAiBusyRef = useRef<boolean>(isAiBusy);
   isAiBusyRef.current = isAiBusy;
+  const autoBargeInRef = useRef<boolean>(autoBargeIn);
+  autoBargeInRef.current = autoBargeIn;
 
   const speakerRef = useRef<StreamingVoiceSpeaker | null>(null);
   const recognitionRef = useRef<any>(null);
+  const isRecRunningRef = useRef<boolean>(false);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bufferedTranscriptRef = useRef<string>('');
   const isSubmittingTurnRef = useRef<boolean>(false);
 
-  // Refs pour le niveau sonore micro réel (AudioContext)
+  // Refs anti-écho & détection vocale instantanée (barge-in)
+  const speechStartedAtRef = useRef<number>(0);
+  const currentSpokenPhraseRef = useRef<string>('');
+  const latestAiCleanTextRef = useRef<string>('');
+  const vadSpeechStartMsRef = useRef<number>(0);
+  const lastBargeInAtRef = useRef<number>(0);
+
+  // Refs pour l'analyseur micro temps réel (AudioContext + echoCancellation)
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRafRef = useRef<number | null>(null);
 
-  // Refs pour le secours MediaRecorder -> Cloudflare Whisper
+  // Refs secours MediaRecorder -> Cloudflare Whisper
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // Suivi du tour IA actif lancé depuis le Mode Vocal
+  // Suivi du tour IA actif
   const trackedAiMsgIdRef = useRef<string | null>(null);
   const baselineMsgCountRef = useRef<number>(messages.length);
   const waitingForAiReplyRef = useRef<boolean>(false);
   const hasFlushedTrackedMsgRef = useRef<boolean>(false);
 
-  // Charger les voix système/naturelles du navigateur
+  // Charger les voix système/naturelles disponibles
   const refreshVoices = useCallback(() => {
     const list = getAvailableSpeechVoices(language || 'fr', prefsRef.current.showAllLanguages);
     setVoices(list);
@@ -148,17 +203,52 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     return undefined;
   }, [refreshVoices, prefs.showAllLanguages]);
 
-  const updatePrefs = useCallback((patch: Partial<LiveVoicePreferences>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      prefsRef.current = next;
-      saveLiveVoicePreferences(next);
-      speakerRef.current?.updateConfig(next, language || 'fr');
-      return next;
-    });
-  }, [language]);
+  const updatePrefs = useCallback(
+    (patch: Partial<LiveVoicePreferences>) => {
+      setPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        prefsRef.current = next;
+        saveLiveVoicePreferences(next);
+        speakerRef.current?.updateConfig(next, language || 'fr');
+        return next;
+      });
+    },
+    [language]
+  );
 
-  // Arrêt propre de l'analyseur micro et du flux audio
+  // Interruption vocale immédiate (« Barge-in ») : coupe l'IA instantanément pour écouter l'utilisateur
+  const triggerBargeIn = useCallback(
+    (initialSpokenText?: string) => {
+      const now = Date.now();
+      if (now - lastBargeInAtRef.current < 350) return;
+      lastBargeInAtRef.current = now;
+
+      speakerRef.current?.stop(false);
+      waitingForAiReplyRef.current = false;
+      trackedAiMsgIdRef.current = null;
+      hasFlushedTrackedMsgRef.current = true;
+      currentSpokenPhraseRef.current = '';
+      setCurrentSpokenPhrase('');
+
+      if (isAiBusyRef.current) {
+        onInterruptAi();
+      }
+
+      setPhase('listening');
+      phaseRef.current = 'listening';
+
+      if (initialSpokenText && initialSpokenText.trim()) {
+        const cleanStart = initialSpokenText.trim();
+        bufferedTranscriptRef.current = cleanStart;
+        setInterimTranscript(cleanStart);
+      } else {
+        bufferedTranscriptRef.current = '';
+        setInterimTranscript('');
+      }
+    },
+    [onInterruptAi]
+  );
+
   const stopAudioMeter = useCallback(() => {
     if (analyserRafRef.current !== null) {
       cancelAnimationFrame(analyserRafRef.current);
@@ -176,15 +266,21 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       } catch {}
       mediaStreamRef.current = null;
     }
+    vadSpeechStartMsRef.current = 0;
     setMicLevel(0);
   }, []);
 
+  // Flux micro avec annulation d'écho + détection d'énergie vocale humaine (barge-in ultra-rapide)
   const startAudioMeter = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
     if (mediaStreamRef.current) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
       if (!isOpenRef.current) {
         stream.getTracks().forEach((t) => t.stop());
@@ -198,33 +294,69 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.6;
       source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const timeData = new Uint8Array(analyser.frequencyBinCount);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
 
       const tick = () => {
         if (!isOpenRef.current || !audioCtxRef.current) return;
-        analyser.getByteTimeDomainData(data);
+        analyser.getByteTimeDomainData(timeData);
         let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
+        for (let i = 0; i < timeData.length; i++) {
+          const v = (timeData[i] - 128) / 128;
           sum += v * v;
         }
-        const rms = Math.sqrt(sum / data.length);
+        const rms = Math.sqrt(sum / timeData.length);
         const normalized = Math.min(1, rms * 4.5);
         setMicLevel(normalized);
+
+        // Détection vocale humaine directe (bande 300Hz–3200Hz) pour interrompre l'IA dès que l'utilisateur parle
+        if (
+          autoBargeInRef.current &&
+          prefsRef.current.handsFree &&
+          phaseRef.current === 'speaking' &&
+          Date.now() - speechStartedAtRef.current > 500
+        ) {
+          analyser.getByteFrequencyData(freqData);
+          // Avec sampleRate ~48kHz et fftSize 256 -> ~187Hz par bin ; bins 2..17 ≈ 370Hz..3200Hz
+          let voiceSum = 0;
+          const startBin = 2;
+          const endBin = Math.min(18, freqData.length - 1);
+          for (let b = startBin; b <= endBin; b++) {
+            voiceSum += freqData[b];
+          }
+          const avgVoiceBand = voiceSum / Math.max(1, endBin - startBin + 1) / 255;
+
+          if (rms > 0.065 && avgVoiceBand > 0.22) {
+            if (vadSpeechStartMsRef.current === 0) {
+              vadSpeechStartMsRef.current = performance.now();
+            } else if (performance.now() - vadSpeechStartMsRef.current > 240) {
+              vadSpeechStartMsRef.current = 0;
+              triggerBargeIn();
+            }
+          } else {
+            vadSpeechStartMsRef.current = 0;
+          }
+        } else {
+          vadSpeechStartMsRef.current = 0;
+        }
+
         analyserRafRef.current = requestAnimationFrame(tick);
       };
       analyserRafRef.current = requestAnimationFrame(tick);
     } catch {
-      // Si l'utilisateur refuse ou que l'AudioContext est indisponible, on reste sur l'animation douce
+      // Silencieux si l'AudioContext ou le flux est indisponible
     }
-  }, []);
+  }, [triggerBargeIn]);
 
-  const stopListening = useCallback(() => {
+  const stopSpeechRecognitionOnly = useCallback(() => {
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    isRecRunningRef.current = false;
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -234,8 +366,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       } catch {}
       recognitionRef.current = null;
     }
+  }, []);
+
+  const stopAllMic = useCallback(() => {
+    stopSpeechRecognitionOnly();
     stopAudioMeter();
-  }, [stopAudioMeter]);
+  }, [stopAudioMeter, stopSpeechRecognitionOnly]);
 
   // Envoi d'une phrase vocale captée vers le cerveau CreationAgent
   const submitSpokenPrompt = useCallback(
@@ -243,12 +379,23 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       const cleaned = String(rawTranscript || '').trim();
       if (!cleaned || isSubmittingTurnRef.current) return;
       isSubmittingTurnRef.current = true;
-      stopListening();
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      bufferedTranscriptRef.current = '';
       setInterimTranscript('');
       setLastUserUtterance(cleaned);
       setLatestAiDisplayText('');
       setCurrentSpokenPhrase('');
+      currentSpokenPhraseRef.current = '';
+      latestAiCleanTextRef.current = '';
       setVoiceError(null);
+
+      // Si on n'est pas en mode interruption continue, on coupe STT pendant la réponse
+      if (!autoBargeInRef.current || !prefsRef.current.handsFree) {
+        stopSpeechRecognitionOnly();
+      }
 
       baselineMsgCountRef.current = messages.length;
       trackedAiMsgIdRef.current = null;
@@ -257,131 +404,187 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       speakerRef.current?.resetForNewTurn();
 
       setPhase('thinking');
+      phaseRef.current = 'thinking';
       onSendVoiceMessage(cleaned);
       setTimeout(() => {
         isSubmittingTurnRef.current = false;
-      }, 350);
+      }, 300);
     },
-    [messages.length, onSendVoiceMessage, stopListening]
+    [messages.length, onSendVoiceMessage, stopSpeechRecognitionOnly]
   );
 
-  // Démarrer l'écoute micro native (Web Speech API)
-  const startListening = useCallback(() => {
-    if (!isOpenRef.current) return;
-    setVoiceError(null);
+  // Démarre (ou maintient active) la reconnaissance vocale continue avec barge-in anti-écho
+  const ensureListeningActive = useCallback(
+    (forceSwitchToListeningPhase = true) => {
+      if (!isOpenRef.current) return;
+      setVoiceError(null);
 
-    // Si Web Speech Recognition n'est pas supporté, on passe au mode Enregistrement -> Whisper
-    if (!nativeSttSupported) {
-      setPhase('idle');
-      return;
-    }
+      if (!nativeSttSupported) {
+        if (forceSwitchToListeningPhase) setPhase('idle');
+        return;
+      }
 
-    stopListening();
-    speakerRef.current?.stop(false);
-    bufferedTranscriptRef.current = '';
-    setInterimTranscript('');
+      void startAudioMeter();
 
-    const w = window as any;
-    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechRec) return;
-
-    try {
-      const rec = new SpeechRec();
-      rec.lang = (language || 'fr').startsWith('en') ? 'en-US' : 'fr-FR';
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-
-      rec.onstart = () => {
-        if (!isOpenRef.current) return;
+      if (forceSwitchToListeningPhase) {
+        speakerRef.current?.stop(false);
         setPhase('listening');
-        setVoiceError(null);
-        void startAudioMeter();
-      };
+        phaseRef.current = 'listening';
+      }
 
-      rec.onresult = (event: any) => {
-        if (!isOpenRef.current) return;
-        let finalChunk = '';
-        let interimChunk = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const res = event.results[i];
-          const text = String(res?.[0]?.transcript || '');
-          if (res.isFinal) {
-            finalChunk += text + ' ';
-          } else {
-            interimChunk += text;
-          }
-        }
-        if (finalChunk.trim()) {
-          bufferedTranscriptRef.current = `${bufferedTranscriptRef.current} ${finalChunk}`.trim();
-        }
-        const combined = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
-        setInterimTranscript(combined);
+      if (isRecRunningRef.current && recognitionRef.current) {
+        return;
+      }
 
-        // Détection naturelle de fin de phrase (1.35s de pause après la dernière syllabe)
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        if (combined.length >= 2) {
-          silenceTimerRef.current = setTimeout(() => {
-            const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
-            bufferedTranscriptRef.current = '';
-            if (toSend.length >= 2) {
-              submitSpokenPrompt(toSend);
+      stopSpeechRecognitionOnly();
+      bufferedTranscriptRef.current = '';
+
+      const w = window as any;
+      const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+      if (!SpeechRec) return;
+
+      try {
+        const rec = new SpeechRec();
+        rec.lang = (language || 'fr').startsWith('en') ? 'en-US' : 'fr-FR';
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+
+        rec.onstart = () => {
+          if (!isOpenRef.current) return;
+          isRecRunningRef.current = true;
+          setVoiceError(null);
+        };
+
+        rec.onresult = (event: any) => {
+          if (!isOpenRef.current) return;
+
+          let finalChunk = '';
+          let interimChunk = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const res = event.results[i];
+            const text = String(res?.[0]?.transcript || '');
+            if (res.isFinal) {
+              finalChunk += text + ' ';
+            } else {
+              interimChunk += text;
             }
-          }, 1350);
-        }
-      };
+          }
 
-      rec.onerror = (ev: any) => {
-        const code = String(ev?.error || '');
-        if (code === 'aborted') return;
-        if (code === 'no-speech') {
-          return;
-        }
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setVoiceError("Accès au microphone refusé. Autorisez le micro dans votre navigateur pour parler.");
-          stopListening();
-          setPhase('idle');
-          return;
-        }
-        setVoiceError("Micro temporairement indisponible. Cliquez sur le micro pour réessayer.");
-        stopListening();
-        setPhase('idle');
-      };
+          const freshlyHeard = `${finalChunk} ${interimChunk}`.trim();
+          if (!freshlyHeard) return;
 
-      rec.onend = () => {
-        if (!isOpenRef.current) return;
-        const leftover = bufferedTranscriptRef.current.trim();
-        if (leftover.length >= 2 && !waitingForAiReplyRef.current) {
-          bufferedTranscriptRef.current = '';
-          submitSpokenPrompt(leftover);
-          return;
-        }
-        // Si on est toujours en mode écoute mains libres sans requête en cours, relancer doucement
-        if (phaseRef.current === 'listening' && !waitingForAiReplyRef.current && prefsRef.current.handsFree) {
-          setTimeout(() => {
-            if (isOpenRef.current && phaseRef.current === 'listening' && !waitingForAiReplyRef.current) {
+          // CAS 1 : L'IA est en train de parler ou de réfléchir -> vérifier si c'est une VRAIE interruption humaine !
+          if (phaseRef.current === 'speaking' || phaseRef.current === 'thinking') {
+            if (!autoBargeInRef.current || !prefsRef.current.handsFree) {
+              return;
+            }
+            if (phaseRef.current === 'speaking' && Date.now() - speechStartedAtRef.current < 380) {
+              return;
+            }
+            const aiEchoWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current.slice(-220)}`;
+            if (phaseRef.current === 'speaking' && isLikelyAiSpeakerEcho(freshlyHeard, aiEchoWindow)) {
+              return;
+            }
+            // Vraie voix humaine détectée : couper l'IA immédiatement et garder ce que l'utilisateur vient de dire !
+            triggerBargeIn(freshlyHeard);
+
+            if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = setTimeout(() => {
+              const toSend = bufferedTranscriptRef.current.trim();
+              if (toSend.length >= 2 && phaseRef.current === 'listening') {
+                submitSpokenPrompt(toSend);
+              }
+            }, 950);
+            return;
+          }
+
+          // CAS 2 : En attente / pause -> ne pas déclencher d'envoi fantôme
+          if (phaseRef.current !== 'listening') {
+            return;
+          }
+
+          if (finalChunk.trim()) {
+            bufferedTranscriptRef.current = `${bufferedTranscriptRef.current} ${finalChunk}`.trim();
+          }
+          const combined = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+          setInterimTranscript(combined);
+
+          // Pause naturelle courte (950 ms) : fluide comme une vraie conversation orale
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          if (combined.length >= 2) {
+            silenceTimerRef.current = setTimeout(() => {
+              const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+              bufferedTranscriptRef.current = '';
+              if (toSend.length >= 2 && phaseRef.current === 'listening') {
+                submitSpokenPrompt(toSend);
+              }
+            }, 950);
+          }
+        };
+
+        rec.onerror = (ev: any) => {
+          const code = String(ev?.error || '');
+          if (code === 'aborted' || code === 'no-speech') return;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            setVoiceError("Accès au microphone refusé. Autorisez le micro dans votre navigateur pour parler.");
+            stopAllMic();
+            setPhase('idle');
+            return;
+          }
+          isRecRunningRef.current = false;
+        };
+
+        rec.onend = () => {
+          isRecRunningRef.current = false;
+          if (!isOpenRef.current) return;
+
+          const leftover = bufferedTranscriptRef.current.trim();
+          if (leftover.length >= 2 && phaseRef.current === 'listening' && !waitingForAiReplyRef.current) {
+            bufferedTranscriptRef.current = '';
+            submitSpokenPrompt(leftover);
+            return;
+          }
+
+          // Maintenir l'écoute continue en mode mains libres (y compris pour le barge-in pendant speaking)
+          const shouldStayAlive =
+            phaseRef.current === 'listening' ||
+            (prefsRef.current.handsFree &&
+              autoBargeInRef.current &&
+              (phaseRef.current === 'speaking' || phaseRef.current === 'thinking'));
+
+          if (shouldStayAlive) {
+            setTimeout(() => {
+              if (!isOpenRef.current || isRecRunningRef.current) return;
               try {
                 rec.start();
+                isRecRunningRef.current = true;
               } catch {
-                setPhase('idle');
+                // Re-création propre au prochain cycle si le navigateur refuse le restart direct
               }
-            }
-          }, 250);
-        } else if (phaseRef.current === 'listening') {
-          stopAudioMeter();
-          setPhase('idle');
-        }
-      };
+            }, 200);
+          }
+        };
 
-      recognitionRef.current = rec;
-      rec.start();
-    } catch {
-      setVoiceError("Impossible de démarrer la reconnaissance vocale. Vérifiez les permissions micro.");
-      setPhase('idle');
-    }
-  }, [language, nativeSttSupported, startAudioMeter, stopAudioMeter, stopListening, submitSpokenPrompt]);
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {
+        setVoiceError("Impossible de démarrer le micro. Vérifiez les permissions du navigateur.");
+        setPhase('idle');
+      }
+    },
+    [
+      language,
+      nativeSttSupported,
+      startAudioMeter,
+      stopAllMic,
+      stopSpeechRecognitionOnly,
+      submitSpokenPrompt,
+      triggerBargeIn,
+    ]
+  );
 
-  // Mode secours universel (Firefox / navigateurs sans Web Speech Recognition) : MediaRecorder -> Whisper
+  // Mode secours universel (Firefox / navigateurs sans SpeechRecognition) : MediaRecorder -> Whisper
   const toggleFallbackRecording = useCallback(async () => {
     if (isFallbackRecording && mediaRecorderRef.current) {
       try {
@@ -395,7 +598,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     speakerRef.current?.stop(false);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
       mediaStreamRef.current = stream;
       audioChunksRef.current = [];
       const recorder = new MediaRecorder(stream);
@@ -438,10 +643,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     }
   }, [isFallbackRecording, startAudioMeter, stopAudioMeter, submitSpokenPrompt]);
 
-  // Initialiser le moteur de synthèse vocale en streaming à l'ouverture de l'overlay
+  // Initialiser le moteur vocal à l'ouverture et nettoyer intégralement à la fermeture
   useEffect(() => {
     if (!isOpen) {
-      stopListening();
+      stopAllMic();
       if (mediaRecorderRef.current && isFallbackRecording) {
         try {
           mediaRecorderRef.current.stop();
@@ -455,10 +660,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       setPhase('idle');
       setInterimTranscript('');
       setVoiceError(null);
+      setShowSettings(false);
+      setShowTranscriptLog(false);
       return;
     }
 
-    // Mettre en pause la lecture audio d'un document si elle était active pour éviter la superposition
     try {
       documentSpeechService.pause();
     } catch {}
@@ -469,47 +675,57 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       onSpeakingChange: (speaking, phrase) => {
         if (!isOpenRef.current) return;
         if (speaking) {
+          if (phaseRef.current !== 'speaking') {
+            speechStartedAtRef.current = Date.now();
+          }
           setPhase('speaking');
-          if (phrase) setCurrentSpokenPhrase(phrase);
+          phaseRef.current = 'speaking';
+          if (phrase) {
+            currentSpokenPhraseRef.current = phrase;
+            setCurrentSpokenPhrase(phrase);
+          }
+          // Garder l'écoute anti-écho active pendant la parole IA pour permettre l'interruption naturelle !
+          if (prefsRef.current.handsFree && autoBargeInRef.current && nativeSttSupported) {
+            ensureListeningActive(false);
+          }
         }
       },
       onAllFinished: () => {
         if (!isOpenRef.current) return;
         waitingForAiReplyRef.current = false;
+        currentSpokenPhraseRef.current = '';
         setCurrentSpokenPhrase('');
-        // En mode mains libres, relance automatiquement le micro après que l'IA ait fini de parler !
         if (prefsRef.current.handsFree && nativeSttSupported && !isAiBusyRef.current) {
           setTimeout(() => {
             if (isOpenRef.current && !waitingForAiReplyRef.current) {
-              startListening();
+              ensureListeningActive(true);
             }
-          }, 450);
+          }, 260);
         } else {
           setPhase('idle');
+          phaseRef.current = 'idle';
         }
       },
     });
     speakerRef.current = speaker;
 
-    // Démarrer directement l'écoute à l'ouverture si le navigateur supporte SpeechRecognition
     const openTimer = setTimeout(() => {
       if (isOpenRef.current && nativeSttSupported) {
-        startListening();
+        ensureListeningActive(true);
       }
-    }, 280);
+    }, 220);
 
     return () => {
       clearTimeout(openTimer);
-      stopListening();
+      stopAllMic();
       speaker.stop(false);
     };
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Observer en temps réel le streaming de la réponse IA et la lire phrase par phrase !
+  // Lire en streaming phrase par phrase dès que l'IA commence à répondre
   useEffect(() => {
     if (!isOpen || !waitingForAiReplyRef.current) return;
 
-    // Trouver le dernier message IA apparu depuis l'envoi de la question vocale
     let targetAiMsg: LiveVoiceMessageSnapshot | undefined;
     if (trackedAiMsgIdRef.current) {
       targetAiMsg = messages.find((m) => m.id === trackedAiMsgIdRef.current);
@@ -526,6 +742,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     const text = String(targetAiMsg.text || '');
     if (text) {
       setLatestAiDisplayText(text);
+      latestAiCleanTextRef.current = cleanTextForOralSpeech(text);
     }
 
     const stillStreaming = Boolean(targetAiMsg.isStreaming) || isAiBusy;
@@ -545,18 +762,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     }
   }, [isOpen, messages, isAiBusy]);
 
-  // Action du bouton central : Parler / Arrêter l'écoute / Interrompre l'IA
+  // Bouton central : Parler / Envoyer / Interrompre immédiatement
   const handlePrimaryMicAction = () => {
     if (phase === 'speaking' || phase === 'thinking' || phase === 'paused') {
-      // Interruption instantanée (« Barge-in » façon Jarvis)
-      speakerRef.current?.stop(false);
-      waitingForAiReplyRef.current = false;
-      trackedAiMsgIdRef.current = null;
-      if (isAiBusy) {
-        onInterruptAi();
-      }
+      triggerBargeIn();
       if (nativeSttSupported) {
-        startListening();
+        ensureListeningActive(true);
       } else {
         void toggleFallbackRecording();
       }
@@ -573,15 +784,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       if (pendingText.length >= 2) {
         submitSpokenPrompt(pendingText);
       } else {
-        stopListening();
+        stopSpeechRecognitionOnly();
         setPhase('idle');
+        phaseRef.current = 'idle';
       }
       return;
     }
 
-    // phase === 'idle'
     if (nativeSttSupported) {
-      startListening();
+      ensureListeningActive(true);
     } else {
       void toggleFallbackRecording();
     }
@@ -591,9 +802,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     if (phase === 'speaking') {
       speakerRef.current?.pause();
       setPhase('paused');
+      phaseRef.current = 'paused';
     } else if (phase === 'paused') {
       speakerRef.current?.resume();
       setPhase('speaking');
+      phaseRef.current = 'speaking';
     }
   };
 
@@ -603,13 +816,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     if (nextMuted && (phase === 'speaking' || phase === 'paused')) {
       speakerRef.current?.stop(false);
       setPhase('idle');
+      phaseRef.current = 'idle';
     }
   };
 
   const handleHangUp = () => {
-    stopListening();
+    stopAllMic();
     speakerRef.current?.stop(false);
     waitingForAiReplyRef.current = false;
+    setIsFullscreen(false);
     onClose();
   };
 
@@ -618,9 +833,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const activeVoiceObj = voices.find((v) => v.voiceURI === prefs.voiceURI) || voices[0] || null;
   const orbScale =
     phase === 'listening'
-      ? 1 + Math.min(0.28, micLevel * 0.35)
+      ? 1 + Math.min(0.24, micLevel * 0.32)
       : phase === 'speaking'
-      ? 1.07
+      ? 1.06
       : phase === 'thinking'
       ? 1.03
       : 1;
@@ -629,40 +844,42 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     idle: {
       title: 'Prêt à discuter',
       subtitle: nativeSttSupported
-        ? 'Appuyez sur le micro pour poser votre question à voix haute.'
-        : 'Appuyez sur le micro, parlez, puis appuyez à nouveau pour envoyer.',
+        ? 'Appuyez sur le micro pour parler librement.'
+        : 'Appuyez sur le micro, parlez, puis appuyez pour envoyer.',
       ringColor: 'border-slate-600/80',
       textColor: 'text-slate-300',
     },
     listening: {
-      title: 'À l’écoute',
+      title: 'Je vous écoute',
       subtitle: nativeSttSupported
-        ? 'Parlez naturellement — j’envoie dès que vous marquez une courte pause.'
-        : 'Enregistrement en cours… Appuyez sur Arrêter quand vous avez fini.',
+        ? 'Parlez naturellement, j’envoie dès que vous marquez une courte pause.'
+        : 'Enregistrement en cours… Appuyez pour envoyer.',
       ringColor: 'border-sky-400/90',
       textColor: 'text-sky-300',
     },
     transcribing: {
-      title: 'Transcription de votre voix',
-      subtitle: 'Analyse audio rapide en cours…',
+      title: 'Écoute de votre voix',
+      subtitle: 'Transcription rapide en cours…',
       ringColor: 'border-amber-400/80',
       textColor: 'text-amber-300',
     },
     thinking: {
-      title: 'Préparation de la réponse',
-      subtitle: aiActivityText || 'Consultation de votre cours et formulation…',
+      title: 'Un instant…',
+      subtitle: aiActivityText || 'Je prépare ma réponse…',
       ringColor: 'border-amber-400/90',
       textColor: 'text-amber-300',
     },
     speaking: {
-      title: `${assistantName} vous explique`,
-      subtitle: 'Appuyez sur le micro à tout moment pour interrompre et poser une question.',
+      title: `${assistantName} parle`,
+      subtitle: autoBargeIn
+        ? 'Parlez simplement pour l’interrompre à tout moment.'
+        : 'Appuyez sur le micro pour reprendre la parole.',
       ringColor: 'border-emerald-400/90',
       textColor: 'text-emerald-300',
     },
     paused: {
-      title: 'Lecture en pause',
-      subtitle: 'Appuyez sur Reprendre pour continuer ou sur le micro pour parler.',
+      title: 'En pause',
+      subtitle: 'Reprenez la lecture ou parlez directement.',
       ringColor: 'border-slate-500',
       textColor: 'text-slate-300',
     },
@@ -673,37 +890,39 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[1300] bg-[#0B1120]/98 backdrop-blur-md text-slate-100 flex flex-col justify-between overflow-hidden"
+      className={`${
+        isFullscreen ? 'fixed inset-0 z-[1300]' : 'absolute inset-0 z-[90]'
+      } bg-[#0B1120]/98 backdrop-blur-md text-slate-100 flex flex-col justify-between overflow-hidden transition-all duration-200`}
       role="dialog"
-      aria-modal="true"
+      aria-modal={isFullscreen}
       aria-label="Discussion vocale en direct"
     >
-      {/* Barre supérieure épurée (3 zones) */}
-      <header className="flex items-center justify-between gap-4 px-5 sm:px-8 py-4 border-b border-slate-800/80 shrink-0">
-        <div className="min-w-0 flex items-center gap-2.5 text-sm">
+      {/* Barre supérieure compacte et claire */}
+      <header className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-800/80 shrink-0">
+        <div className="min-w-0 flex items-center gap-2 text-xs sm:text-sm">
           <span className="font-semibold text-white whitespace-nowrap shrink-0">{assistantName}</span>
           <span className="text-slate-600" aria-hidden="true">·</span>
           <span className="text-slate-400 truncate">
-            {activeDocumentName ? `Cours actif : ${activeDocumentName}` : 'Discussion vocale en direct'}
+            {activeDocumentName ? activeDocumentName : 'Mode vocal'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => {
               setShowTranscriptLog((v) => !v);
               setShowSettings(false);
             }}
-            className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               showTranscriptLog
                 ? 'bg-slate-800 text-white border border-slate-700'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-transparent'
             }`}
             title="Voir la transcription écrite"
           >
-            <MessageSquareText className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Transcription</span>
+            <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+            <span className={isFullscreen ? 'inline' : 'hidden xl:inline'}>Texte</span>
           </button>
 
           <button
@@ -713,21 +932,32 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               setShowTranscriptLog(false);
               refreshVoices();
             }}
-            className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               showSettings
                 ? 'bg-sky-500/15 text-sky-300 border border-sky-500/40'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-slate-800'
             }`}
             title="Choisir la voix et régler la vitesse"
           >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             <span>Voix</span>
+          </button>
+
+          {/* Bouton Zoom Plein écran / Réduire dans le chat */}
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
+            title={isFullscreen ? 'Revenir dans le cadre du chat' : 'Agrandir en plein écran'}
+            aria-label={isFullscreen ? 'Réduire dans le chat' : 'Agrandir en plein écran'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
           <button
             type="button"
             onClick={handleHangUp}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
             aria-label="Fermer la discussion vocale"
             title="Fermer"
           >
@@ -736,103 +966,107 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </div>
       </header>
 
-      {/* Scène centrale acoustique + panneau latéral optionnel */}
+      {/* Scène centrale acoustique + tiroirs internes */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
-        <main className="flex-1 flex flex-col items-center justify-center px-6 py-6 text-center overflow-y-auto">
-          {/* Orbe acoustique géométrique réactif */}
-          <div className="relative flex items-center justify-center w-52 h-52 sm:w-60 sm:h-60 mb-6 select-none">
+        <main className="flex-1 flex flex-col items-center justify-center px-5 py-4 text-center overflow-y-auto">
+          {/* Orbe acoustique proportionné (compact dans le chat, plus ample en plein écran) */}
+          <div
+            className={`relative flex items-center justify-center ${
+              isFullscreen ? 'w-52 h-52 sm:w-60 sm:h-60 mb-6' : 'w-36 h-36 sm:w-44 sm:h-44 mb-4'
+            } select-none`}
+          >
             <div
               className={`absolute inset-0 rounded-full border ${currentStatus.ringColor} opacity-25 transition-transform duration-150 ease-out`}
               style={{ transform: `scale(${orbScale * 1.12})` }}
             />
             <div
-              className={`absolute inset-4 rounded-full border ${currentStatus.ringColor} opacity-45 transition-transform duration-150 ease-out`}
+              className={`absolute inset-3 rounded-full border ${currentStatus.ringColor} opacity-45 transition-transform duration-150 ease-out`}
               style={{ transform: `scale(${orbScale * 1.04})` }}
             />
             <button
               type="button"
               onClick={handlePrimaryMicAction}
-              className={`relative w-36 h-36 sm:w-40 sm:h-40 rounded-full bg-[#131B2E] border-2 ${currentStatus.ringColor} shadow-[0_0_50px_rgba(14,165,233,0.12)] flex flex-col items-center justify-center gap-2 transition-transform duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
+              className={`relative ${
+                isFullscreen ? 'w-36 h-36 sm:w-40 sm:h-40' : 'w-26 h-26 sm:w-32 sm:h-32'
+              } rounded-full bg-[#131B2E] border-2 ${currentStatus.ringColor} shadow-[0_0_40px_rgba(14,165,233,0.12)] flex flex-col items-center justify-center gap-2 transition-transform duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
               style={{ transform: `scale(${orbScale})` }}
               aria-label={phase === 'listening' ? 'Envoyer ou arrêter le micro' : 'Parler maintenant'}
             >
               {phase === 'thinking' || phase === 'transcribing' ? (
-                <Loader2 className="w-10 h-10 text-amber-300 animate-spin" />
+                <Loader2 className="w-8 h-8 text-amber-300 animate-spin" />
               ) : phase === 'speaking' ? (
-                <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
+                <div className="flex items-end gap-1.5 h-9" aria-hidden="true">
                   {[0.55, 0.95, 0.7, 1, 0.6].map((h, idx) => (
                     <span
                       key={idx}
                       className="w-1.5 rounded-full bg-emerald-400 animate-pulse"
                       style={{
-                        height: `${Math.round(h * 36)}px`,
+                        height: `${Math.round(h * 32)}px`,
                         animationDelay: `${idx * 120}ms`,
                       }}
                     />
                   ))}
                 </div>
               ) : phase === 'listening' ? (
-                <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
+                <div className="flex items-end gap-1.5 h-9" aria-hidden="true">
                   {[0.4, 0.85, 1, 0.75, 0.45].map((weight, idx) => {
                     const barScale = Math.max(0.25, Math.min(1, 0.28 + micLevel * weight * 1.1));
                     return (
                       <span
                         key={idx}
-                        className="w-1.5 h-10 rounded-full bg-sky-400 origin-bottom transition-transform duration-75"
+                        className="w-1.5 h-9 rounded-full bg-sky-400 origin-bottom transition-transform duration-75"
                         style={{ transform: `scaleY(${barScale})` }}
                       />
                     );
                   })}
                 </div>
               ) : (
-                <Mic className="w-10 h-10 text-slate-300" />
+                <Mic className="w-8 h-8 text-slate-300" />
               )}
             </button>
           </div>
 
-          {/* État explicite en texte clair (jamais de couleur seule) */}
-          <h2 className={`text-xl sm:text-2xl font-semibold tracking-tight ${currentStatus.textColor}`}>
+          <h2 className={`${isFullscreen ? 'text-xl sm:text-2xl' : 'text-lg sm:text-xl'} font-semibold tracking-tight ${currentStatus.textColor}`}>
             {currentStatus.title}
           </h2>
-          <p className="mt-1.5 text-sm text-slate-400 max-w-md leading-relaxed">
+          <p className="mt-1 text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
             {currentStatus.subtitle}
           </p>
 
-          {/* Voix active affichée en métadonnée discrète */}
-          <div className="mt-3 flex items-center justify-center gap-2 text-xs text-slate-500">
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
             <span>Voix : {activeVoiceObj ? activeVoiceObj.name : 'Automatique'}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{prefs.rate.toFixed(2).replace(/\.00$/, '')}×</span>
             <span aria-hidden="true">·</span>
-            <span>{prefs.handsFree ? 'Mains libres' : 'Manuel'}</span>
+            <span>{autoBargeIn ? 'Interruption vocale active' : 'Interruption manuelle'}</span>
           </div>
 
-          {/* Zone de sous-titres en direct (propre, lisible, sans encombrement) */}
-          <div className="mt-6 w-full max-w-2xl min-h-[96px] flex flex-col items-center justify-start gap-3">
+          {/* Zone de sous-titres en direct */}
+          <div className="mt-4 w-full max-w-xl min-h-[84px] flex flex-col items-center justify-start gap-2.5">
             {voiceError && (
-              <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs sm:text-sm">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
                 <span>{voiceError}</span>
               </div>
             )}
 
             {(interimTranscript || lastUserUtterance) && (
-              <div className="w-full px-4 py-3 rounded-xl bg-slate-900/70 border border-slate-800 text-left">
-                <div className="text-[11px] font-medium text-sky-400 mb-1">
-                  {interimTranscript ? 'Vous dites…' : 'Votre question'}
+              <div className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-left">
+                <div className="text-[11px] font-medium text-sky-400 mb-0.5">
+                  {interimTranscript ? 'Vous dites…' : 'Vous'}
                 </div>
-                <p className="text-sm sm:text-[15px] text-slate-100 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-3">
                   {interimTranscript || lastUserUtterance}
                 </p>
               </div>
             )}
 
             {(currentSpokenPhrase || latestAiDisplayText) && (
-              <div className="w-full px-4 py-3.5 rounded-xl bg-[#131B2E] border border-slate-800 text-left">
-                <div className="text-[11px] font-medium text-emerald-400 mb-1">
+              <div className="w-full px-3.5 py-2.5 rounded-xl bg-[#131B2E] border border-slate-800 text-left">
+                <div className="text-[11px] font-medium text-emerald-400 mb-0.5">
                   {assistantName}
                 </div>
-                <p className="text-sm sm:text-[15px] text-slate-100 leading-relaxed line-clamp-4">
+                <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-3">
                   {currentSpokenPhrase || latestAiDisplayText}
                 </p>
               </div>
@@ -840,9 +1074,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           </div>
         </main>
 
-        {/* Tiroir de choix de voix & réglages audio */}
+        {/* Tiroir de choix de voix & réglages */}
         {showSettings && (
-          <aside className="w-full sm:w-[360px] bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-5 absolute sm:relative inset-0 sm:inset-auto z-20">
+          <aside
+            className={`${
+              isFullscreen ? 'w-full sm:w-[360px] absolute sm:relative inset-0 sm:inset-auto' : 'absolute inset-0'
+            } bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-4 z-20`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">Réglages de la voix</h3>
               <button
@@ -855,8 +1093,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </button>
             </div>
 
-            {/* Sélecteur de voix */}
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label htmlFor="live-voice-select" className="text-xs font-medium text-slate-300">
                   Choisir une voix ({voices.length})
@@ -876,7 +1113,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                     id="live-voice-select"
                     value={prefs.voiceURI || voices[0]?.voiceURI || ''}
                     onChange={(e) => updatePrefs({ voiceURI: e.target.value })}
-                    className="w-full px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-400"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-400"
                   >
                     {voices.map((v) => (
                       <option key={v.voiceURI} value={v.voiceURI}>
@@ -908,7 +1145,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               )}
             </div>
 
-            {/* Vitesse de parole */}
             <div className="space-y-2">
               <div className="text-xs font-medium text-slate-300">Vitesse de parole</div>
               <div className="grid grid-cols-4 gap-1.5 p-1 bg-slate-900 rounded-lg border border-slate-800">
@@ -919,10 +1155,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                       key={preset.label}
                       type="button"
                       onClick={() => updatePrefs({ rate: preset.value })}
-                      className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                        active
-                          ? 'bg-sky-500 text-slate-950 font-semibold'
-                          : 'text-slate-400 hover:text-white'
+                      className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                        active ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
                       }`}
                     >
                       {preset.label}
@@ -932,7 +1166,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </div>
             </div>
 
-            {/* Tonalité */}
             <div className="space-y-2">
               <div className="text-xs font-medium text-slate-300">Tonalité</div>
               <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-900 rounded-lg border border-slate-800">
@@ -943,10 +1176,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                       key={preset.label}
                       type="button"
                       onClick={() => updatePrefs({ pitch: preset.value })}
-                      className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-sky-500 text-slate-950 font-semibold'
-                          : 'text-slate-400 hover:text-white'
+                      className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                        active ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-white'
                       }`}
                     >
                       {preset.label}
@@ -956,12 +1187,35 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </div>
             </div>
 
-            {/* Mode mains libres */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-200">Interruption vocale automatique</div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  L’IA s’arrête immédiatement dès que vous commencez à parler.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoBargeIn}
+                onClick={() => setAutoBargeIn((v) => !v)}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  autoBargeIn ? 'bg-sky-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                    autoBargeIn ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
               <div>
                 <div className="text-xs font-medium text-slate-200">Conversation mains libres</div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Réactive le micro automatiquement après chaque réponse de l’IA.
+                  Enchaîne automatiquement l’écoute après chaque réponse.
                 </p>
               </div>
               <button
@@ -981,19 +1235,22 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </button>
             </div>
 
-            {/* Info évolutive Option 1 -> Option 2 */}
-            <div className="mt-auto pt-4 border-t border-slate-800 text-xs text-slate-400 leading-relaxed flex items-start gap-2">
+            <div className="mt-auto pt-3 border-t border-slate-800 text-xs text-slate-400 leading-relaxed flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
               <span>
-                Mode Vocal Standard gratuit activé (voix de votre appareil). Les voix IA Studio Premium seront bientôt proposées en option.
+                Mode Vocal Standard gratuit (voix de votre appareil). Les voix IA Studio Premium seront bientôt proposées en option.
               </span>
             </div>
           </aside>
         )}
 
-        {/* Tiroir historique écrit des derniers échanges */}
+        {/* Tiroir historique écrit */}
         {showTranscriptLog && (
-          <aside className="w-full sm:w-[380px] bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-3 absolute sm:relative inset-0 sm:inset-auto z-20">
+          <aside
+            className={`${
+              isFullscreen ? 'w-full sm:w-[380px] absolute sm:relative inset-0 sm:inset-auto' : 'absolute inset-0'
+            } bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-3 z-20`}
+          >
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <h3 className="text-sm font-semibold text-white">Échanges récents</h3>
               <button
@@ -1008,7 +1265,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
             {recentExchanges.length === 0 ? (
               <p className="text-xs text-slate-400 py-6 text-center">
-                Vos échanges vocaux apparaîtront ici et resteront sauvegardés dans votre conversation.
+                Vos échanges vocaux apparaîtront ici et resteront enregistrés dans la discussion.
               </p>
             ) : (
               recentExchanges.map((msg) => (
@@ -1031,14 +1288,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         )}
       </div>
 
-      {/* Barre de contrôles principale (grandes cibles tactiles >= 48px) */}
-      <footer className="px-5 py-5 border-t border-slate-800/80 bg-[#0B1120] shrink-0">
-        <div className="max-w-lg mx-auto flex items-center justify-center gap-4 sm:gap-6">
-          {/* Muet / Volume */}
+      {/* Barre de contrôles principale */}
+      <footer className="px-4 py-4 border-t border-slate-800/80 bg-[#0B1120] shrink-0">
+        <div className="max-w-md mx-auto flex items-center justify-center gap-3 sm:gap-5">
           <button
             type="button"
             onClick={handleToggleMute}
-            className={`w-12 h-12 rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
+            className={`w-11 h-11 rounded-full flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
               prefs.muted
                 ? 'bg-slate-800 border-slate-700 text-slate-400'
                 : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
@@ -1046,29 +1302,27 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             title={prefs.muted ? 'Réactiver la voix de l’IA' : 'Couper la voix de l’IA'}
             aria-label={prefs.muted ? 'Réactiver la voix' : 'Couper la voix'}
           >
-            {prefs.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+            {prefs.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
 
-          {/* Pause / Reprendre pendant que l'IA parle */}
           {(phase === 'speaking' || phase === 'paused') && (
             <button
               type="button"
               onClick={handleTogglePauseSpeech}
-              className="w-12 h-12 rounded-full flex items-center justify-center bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
-              title={phase === 'paused' ? 'Reprendre l’explication' : 'Mettre en pause'}
+              className="w-11 h-11 rounded-full flex items-center justify-center bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              title={phase === 'paused' ? 'Reprendre' : 'Mettre en pause'}
               aria-label={phase === 'paused' ? 'Reprendre' : 'Pause'}
             >
-              {phase === 'paused' ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+              {phase === 'paused' ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
             </button>
           )}
 
-          {/* Bouton principal : Parler / Arrêter / Interrompre */}
           <button
             type="button"
             onClick={handlePrimaryMicAction}
-            className={`h-14 px-6 rounded-full flex items-center justify-center gap-2.5 font-semibold text-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`h-12 px-5 rounded-full flex items-center justify-center gap-2 font-semibold text-xs sm:text-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
               phase === 'listening'
-                ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow-[0_0_24px_rgba(56,189,248,0.35)]'
+                ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.3)]'
                 : phase === 'speaking' || phase === 'thinking'
                 ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                 : 'bg-white hover:bg-slate-100 text-slate-950'
@@ -1076,31 +1330,30 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           >
             {phase === 'listening' ? (
               <>
-                {nativeSttSupported ? <Mic className="w-5 h-5" /> : <Square className="w-4 h-4 fill-current" />}
-                <span>{nativeSttSupported ? 'Envoyer maintenant' : 'Terminer et envoyer'}</span>
+                {nativeSttSupported ? <Mic className="w-4 h-4" /> : <Square className="w-3.5 h-3.5 fill-current" />}
+                <span>{nativeSttSupported ? 'Envoyer' : 'Terminer'}</span>
               </>
             ) : phase === 'speaking' || phase === 'thinking' ? (
               <>
-                <Mic className="w-5 h-5" />
-                <span>Interrompre et parler</span>
+                <Mic className="w-4 h-4" />
+                <span>Interrompre</span>
               </>
             ) : (
               <>
-                <MicOff className="w-5 h-5" />
+                <MicOff className="w-4 h-4" />
                 <span>Parler</span>
               </>
             )}
           </button>
 
-          {/* Raccrocher / Quitter le mode vocal */}
           <button
             type="button"
             onClick={handleHangUp}
-            className="w-12 h-12 rounded-full flex items-center justify-center bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+            className="w-11 h-11 rounded-full flex items-center justify-center bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer shrink-0"
             title="Quitter la discussion vocale"
             aria-label="Raccrocher"
           >
-            <PhoneOff className="w-5 h-5" />
+            <PhoneOff className="w-4 h-4" />
           </button>
         </div>
       </footer>

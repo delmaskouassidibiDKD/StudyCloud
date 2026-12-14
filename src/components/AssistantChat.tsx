@@ -7248,6 +7248,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             modelId: effectiveModelToSend,
             language: chatLanguage || 'fr',
             priorityFileId: primaryDocStableId || agentPriorityFileId || undefined,
+            voiceMode: options?.source === 'live-voice',
           });
           return;
         } catch (agentErr) {
@@ -7277,7 +7278,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         requested_type: undefined,
         isOrchestratorChat: Boolean(orchestratorMode),
         orchestratorMode: orchestratorMode || undefined,
-        orchestratorInstruction: orchestratorInstruction || undefined,
+        orchestratorInstruction:
+          orchestratorInstruction ||
+          (options?.source === 'live-voice'
+            ? "Discussion vocale en direct : réponds sur un ton naturel, léger, détendu et chaleureux en 2 à 4 phrases fluides faites pour être écoutées. Ne force jamais l'utilisateur vers les cours ou les exercices s'il veut juste discuter librement."
+            : undefined),
         attachedFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
         attachedFileName: hasAttachedDoc ? mainDocName : undefined,
         attachedFileContent: hasAttachedDoc ? resolvedAttachedText : undefined,

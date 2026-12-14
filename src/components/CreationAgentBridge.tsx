@@ -46,6 +46,7 @@ export interface CreationAgentController {
     modelId?: string;
     language?: string;
     priorityFileId?: string;
+    voiceMode?: boolean;
   }) => Promise<void>;
   stop: () => Promise<void>;
   upsertFile: (input: {
@@ -281,6 +282,7 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
           modelId: payload.modelId || selectedModel || 'auto',
           language: payload.language || language || 'fr',
           ...(payload.priorityFileId ? { priorityFileId: payload.priorityFileId } : {}),
+          ...(payload.voiceMode ? { voiceMode: true } : {}),
         };
         await sendMessageRef.current(
           { text: String(payload.prompt || '').trim() },
