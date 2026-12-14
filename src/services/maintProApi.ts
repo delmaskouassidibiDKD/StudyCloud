@@ -53,7 +53,8 @@ export function getMaintProAuthToken(): string | null {
     return (
       localStorage.getItem('sc_auth_token') ||
       localStorage.getItem('unifolder_auth_token') ||
-      localStorage.getItem('auth_token')
+      localStorage.getItem('auth_token') ||
+      localStorage.getItem('studycloud_token')
     );
   } catch {
     return null;
@@ -88,23 +89,18 @@ async function mpRequest<T = any>(
   } = {}
 ): Promise<T> {
   const token = getMaintProAuthToken();
-  if (!token) {
-    throw new MaintProApiError(
-      'Session StudyCloud introuvable. Veuillez vous connecter pour accéder à MaintPro.',
-      401
-    );
-  }
-
   const method = options.method || 'GET';
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
   const res = await fetch(`${getBaseUrl()}${path}`, {
     method,
+    credentials: 'include',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });

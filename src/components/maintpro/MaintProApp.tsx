@@ -49,7 +49,6 @@ import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import {
   MaintProAPI,
   MaintProApiError,
-  getMaintProAuthToken,
 } from '../../services/maintProApi';
 
 interface MaintProAppProps {
@@ -131,15 +130,9 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     [showToast]
   );
 
-  // Chargement exclusif depuis Cloudflare D1 + R2 lié au compte authentifié
+  // Chargement exclusif depuis Cloudflare D1 + R2 lié au compte StudyCloud déjà connecté (Bearer ou Cookie session)
   const loadFromCloud = useCallback(
     async (silent = false) => {
-      const token = getMaintProAuthToken();
-      if (!token) {
-        setAuthRequired(true);
-        setIsLoading(false);
-        return;
-      }
       if (!silent) {
         setIsLoading(true);
         setLoadError(null);

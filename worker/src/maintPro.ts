@@ -677,13 +677,24 @@ const DEFAULT_HSE = [
   'Équipements de protection (EPI) portés',
 ];
 
-async function getOrCreateWorkshop(db: any, user: any): Promise<any> {
-  let row = await db.prepare('SELECT * FROM mp_workshops WHERE user_id = ?').bind(user.id).first();
+async function getOrCreateWorkshop(db: any, userId: string, user: any): Promise<any> {
+  let row = await db.prepare('SELECT * FROM mp_workshops WHERE user_id = ?').bind(userId).first();
   if (row) return row;
 
   const now = Date.now();
   const id = generateId('mpw');
-  const chiefName = String(user.name || user.username || '').trim() || 'Chef Maintenancier';
+  let chiefName = String(user?.name || user?.username || '').trim();
+  if (!chiefName) {
+    try {
+      const uRow: any = await db
+        .prepare('SELECT name, full_name FROM users WHERE id = ? LIMIT 1')
+        .bind(userId)
+        .first();
+      chiefName = String(uRow?.full_name || uRow?.name || '').trim();
+    } catch {
+      // ignore if column differs
+    }
+  }
 
   await db
     .prepare(
@@ -694,8 +705,8 @@ async function getOrCreateWorkshop(db: any, user: any): Promise<any> {
     )
     .bind(
       id,
-      user.id,
-      'Atelier Maintenance',
+      userId,
+      'Mon Atelier Maintenance',
       chiefName,
       '',
       '',
@@ -709,7 +720,7 @@ async function getOrCreateWorkshop(db: any, user: any): Promise<any> {
     )
     .run();
 
-  row = await db.prepare('SELECT * FROM mp_workshops WHERE user_id = ?').bind(user.id).first();
+  row = await db.prepare('SELECT * FROM mp_workshops WHERE user_id = ?').bind(userId).first();
   return row;
 }
 
@@ -745,7 +756,8 @@ export async function handleMaintProRoutes(
     }
     if (!authorized) {
       const authUser = await getAuthUser(request);
-      if (authUser && isSafeUserR2Key(key, authUser.id)) {
+      const authUid = String(authUser?.userId || authUser?.id || '').trim();
+      if (authUid && isSafeUserR2Key(key, authUid)) {
         authorized = true;
       }
     }
@@ -769,13 +781,13 @@ export async function handleMaintProRoutes(
   // B. AUTHENTIFICATION STRICTE POUR TOUTES LES AUTRES ROUTES /api/maintpro/*
   // --------------------------------------------------------------------------
   const user = await getAuthUser(request);
-  if (!user || !user.id) {
+  const userId = String(user?.userId || user?.id || '').trim();
+  if (!user || !userId) {
     return errorResponse('Connexion StudyCloud requise pour accéder à MaintPro.', 401, origin);
   }
-  const userId = String(user.id);
 
   await ensureMaintProTables(db);
-  const workshop = await getOrCreateWorkshop(db, user);
+  const workshop = await getOrCreateWorkshop(db, userId, user);
   const workshopId = String(workshop.id);
 
   const enforceQuota = async (incomingBytes: number): Promise<Response | null> => {

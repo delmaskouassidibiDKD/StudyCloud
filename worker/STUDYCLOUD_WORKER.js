@@ -20076,12 +20076,19 @@ var DEFAULT_HSE = [
   "Zone balis\xE9e et s\xE9curis\xE9e",
   "\xC9quipements de protection (EPI) port\xE9s"
 ];
-async function getOrCreateWorkshop(db, user) {
-  let row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(user.id).first();
+async function getOrCreateWorkshop(db, userId, user) {
+  let row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(userId).first();
   if (row) return row;
   const now = Date.now();
   const id = generateId("mpw");
-  const chiefName = String(user.name || user.username || "").trim() || "Chef Maintenancier";
+  let chiefName = String(user?.name || user?.username || "").trim();
+  if (!chiefName) {
+    try {
+      const uRow = await db.prepare("SELECT name, full_name FROM users WHERE id = ? LIMIT 1").bind(userId).first();
+      chiefName = String(uRow?.full_name || uRow?.name || "").trim();
+    } catch {
+    }
+  }
   await db.prepare(
     `INSERT INTO mp_workshops (
         id, user_id, workshop_name, chief_name, company_name, phone, address,
@@ -20089,8 +20096,8 @@ async function getOrCreateWorkshop(db, user) {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id,
-    user.id,
-    "Atelier Maintenance",
+    userId,
+    "Mon Atelier Maintenance",
     chiefName,
     "",
     "",
@@ -20102,7 +20109,7 @@ async function getOrCreateWorkshop(db, user) {
     now,
     now
   ).run();
-  row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(user.id).first();
+  row = await db.prepare("SELECT * FROM mp_workshops WHERE user_id = ?").bind(userId).first();
   return row;
 }
 async function handleMaintProRoutes(request, url, path, method, deps) {
@@ -20121,7 +20128,8 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     }
     if (!authorized) {
       const authUser = await getAuthUser(request);
-      if (authUser && isSafeUserR2Key(key, authUser.id)) {
+      const authUid = String(authUser?.userId || authUser?.id || "").trim();
+      if (authUid && isSafeUserR2Key(key, authUid)) {
         authorized = true;
       }
     }
@@ -20138,12 +20146,12 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     return new Response(obj.body, { status: 200, headers });
   }
   const user = await getAuthUser(request);
-  if (!user || !user.id) {
+  const userId = String(user?.userId || user?.id || "").trim();
+  if (!user || !userId) {
     return errorResponse2("Connexion StudyCloud requise pour acc\xE9der \xE0 MaintPro.", 401, origin);
   }
-  const userId = String(user.id);
   await ensureMaintProTables(db);
-  const workshop = await getOrCreateWorkshop(db, user);
+  const workshop = await getOrCreateWorkshop(db, userId, user);
   const workshopId = String(workshop.id);
   const enforceQuota = async (incomingBytes) => {
     if (!deps.checkStorageQuota) return null;
