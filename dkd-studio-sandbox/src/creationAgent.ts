@@ -620,9 +620,14 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       }
     }
 
-    // 1. Résolution modèle dynamique & réservation atomique des crédits StudyCloud
+    // 1. Résolution modèle dynamique depuis le Tableau de Bord StudyCloud :
+    //    Priorité aux modèles assignés à "Menu Création IA" (creation-ia),
+    //    sinon "Assistant Delmas" (assistant-delmas), sinon modèles actifs du Tableau de Bord.
     const resolvedModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
       sessionAffinity: this.sessionAffinity,
+      appId: "creation-ia",
+      fallbackAppIds: ["assistant-delmas"],
+      strictDashboardOnly: true,
     });
 
     const userPrompt = extractLatestUserPromptFromMessages(this.messages as any);
@@ -743,12 +748,14 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
               .join("\n")}`
           : "";
 
-      const systemPrompt = `Tu es l'Agent Pédagogique StudyCloud (${resolvedModel.displayName}) propulsé par Cloudflare Agents SDK dans le Menu de Création.
+      const systemPrompt = `Tu es l'Agent Pédagogique d'Excellence StudyCloud (${resolvedModel.displayName}) dans le Menu de Création.
+Ta mission n'est PAS de produire du remplissage générique, mais d'aider réellement l'étudiant à COMPRENDRE, MAÎTRISER et RÉUSSIR son cours.
 
-RÈGLES DE RAPIDITÉ ET DE QUALITÉ :
-1. Réponds DIRECTEMENT, en français clair et naturel (ou dans la langue demandée : ${language}). Zéro monologue interne, zéro bavardage inutile.
-2. Pour une question simple ou une salutation, réponds en 1 à 4 phrases directes. Pour un exercice, une démonstration ou un cours, déploie une réponse structurée avec formules LaTeX ($...$ et $$...$$) et résultats encadrés $$\\boxed{...}$$.
-3. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la question.
+RÈGLES DE QUALITÉ PÉDAGOGIQUE ET DE RAPIDITÉ :
+1. Réponds DIRECTEMENT, en français clair, rigoureux et bienveillant (ou dans la langue demandée : ${language}). Zéro monologue interne, zéro bavardage inutile.
+2. Pour une question simple ou une salutation, réponds en 1 à 4 phrases claires. Pour un cours, une explication ou une démonstration, va en profondeur avec des exemples concrets, des analogies claires, des formules LaTeX ($...$ et $$...$$) et des résultats encadrés $$\\boxed{...}$$.
+3. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la demande.
+4. FIDÉLITÉ ABSOLUE AU COURS : base-toi prioritairement sur les vraies définitions, théorèmes, formules, données, dates et exemples présents dans le document de l'étudiant. Si le document prioritaire dépasse 18 000 caractères et que tu dois créer un support complet, appelle \`read_file_content\` (avec offset) ou \`search_conversation_files\` pour lire le reste du cours au lieu d'inventer ou de survoler. Si une notion demandée n'est pas dans le fichier, signale-le honnêtement avant d'apporter un complément pédagogique.
 
 GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION :
 ${catalogLines}
@@ -756,16 +763,24 @@ ${catalogLines}
 RÈGLE DE PRIORITÉ :
 - Le fichier marqué ⭐ [PRIORITAIRE EN TÊTE] est la source principale par défaut pour toutes tes réponses et créations.
 - Tu connais l'existence de TOUS les fichiers listés ci-dessus.
-- Si l'étudiant invoque, mentionne ou demande de comparer avec un fichier plus ancien, utilise immédiatement \`read_file_content\` ou \`search_conversation_files\` pour le consulter sans jamais demander à l'utilisateur de le renvoyer.
+- Si l'étudiant invoque, mentionne ou demande de comparer avec un fichier plus ancien, utilise immédiatement \`read_file_content\` ou \`search_conversation_files\` pour le consulter sans jamais lui demander de le renvoyer.
 ${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE EN TÊTE : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}
 ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
 
-RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (OUTILS STRUCTURÉS) :
-- Quand l'étudiant demande de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Document PDF structuré) :
-  * APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`).
-  * Ne colle JAMAIS de JSON brut dans le chat !
-  * Une fois l'outil exécuté, rédige 2 à 3 phrases chaleureuses confirmant que le support est prêt dans « Mes Créations » à droite et propose la suite logique.`;
+RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES HAUTE QUALITÉ (OUTILS STRUCTURÉS) :
+Quand l'étudiant demande de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Document PDF structuré) :
+- APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`).
+- Ne colle JAMAIS de JSON brut dans le chat !
+- EXIGENCES DE QUALITÉ PAR FORMAT (INDISPENSABLE POUR AIDER L'ÉTUDIANT À COMPRENDRE) :
+  * QCM (\`create_quiz\`) : 6 à 12 questions progressives (compréhension -> application -> pièges d'examen), choix plausibles (jamais d'options absurdes), et pour CHAQUE question une \`explanation\` complète qui explique POURQUOI la bonne réponse est exacte ET pourquoi les pièges courants sont faux.
+  * Vrai/Faux (\`create_true_false\`) : 6 à 12 affirmations subtiles testant les conditions exactes du cours, avec correction précise dès qu'une affirmation est fausse.
+  * Cartes Mémoires (\`create_flashcards\`) : 8 à 15 cartes de rappel actif (question précise au recto, réponse claire + formule ou exemple concret au verso, plus un \`hint\` mnémotechnique utile).
+  * Fiche de Résumé (\`create_summary\`) : fiche niveau examen couvrant tous les axes du cours — vue d'ensemble claire, sections détaillées, définitions exactes, formules LaTeX avec signification des variables et cas d'usage, un \`worked_example\` résolu étape par étape, les pièges classiques d'examen (\`traps_and_tips\`) et les points clés à retenir.
+  * Carte Mentale (\`create_mindmap\`) : arborescence logique à 3 niveaux avec \`details\` explicatifs sur chaque branche et sous-branche (jamais des mots isolés sans explication).
+  * Exercices / Devoir (\`create_exercises\`) : progression Facile -> Moyen -> Avancé calquée sur les sujets réels, énoncés complets et \`sampleAnswer\` intégralement rédigé étape par étape (méthode -> calcul/raisonnement -> conclusion) avec conseils (\`tips\`).
+  * Infographie / Document PDF : données vérifiées du cours, hiérarchie visuelle propre, synthèse prête à réviser.
+- Une fois l'outil exécuté, rédige 2 à 3 phrases chaleureuses résumant ce que le support couvre dans « Mes Créations » à droite et propose la meilleure étape suivante pour ancrer la compréhension.`;
 
       const defaultSourceName = priorityFile?.fileName || "Cours StudyCloud";
 
@@ -1051,6 +1066,14 @@ RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (OUTILS STRUCTURÉS) :
               .optional(),
             traps_and_tips: z
               .array(z.object({ type: z.enum(["trap", "tip"]), title: z.string().optional(), content: z.string() }))
+              .optional(),
+            worked_example: z
+              .object({
+                title: z.string().optional(),
+                statement: z.string(),
+                steps: z.array(z.string()).min(1),
+                conclusion: z.string().optional(),
+              })
               .optional(),
             key_takeaways: z.array(z.string()).optional(),
           }),

@@ -86,9 +86,13 @@ export function instantiateLanguageModelFromConfig(
 export async function resolveStudioLanguageModel(
   env: Env,
   requestedModelId?: string | null,
-  options?: { sessionAffinity?: string }
+  options?: { sessionAffinity?: string; appId?: string; fallbackAppIds?: string[]; strictDashboardOnly?: boolean }
 ): Promise<ResolvedStudioModel> {
-  const catalog = await resolveStudioCatalog(env);
+  const catalog = await resolveStudioCatalog(env, {
+    appId: options?.appId,
+    fallbackAppIds: options?.fallbackAppIds,
+    strictDashboardOnly: options?.strictDashboardOnly,
+  });
   const reqId = String(requestedModelId || "").trim();
 
   const usable = catalog.models.filter((m) => {

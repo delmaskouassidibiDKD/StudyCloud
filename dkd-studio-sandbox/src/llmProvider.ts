@@ -27,14 +27,17 @@ export const WORKERS_AI_MODELS = {
 } as const;
 
 let cachedDashboard: { fetchedAt: number; data: any } | null = null;
-let cachedD1Catalog: {
-  fetchedAt: number;
-  data: { models: StudioModelConfig[]; maintenance: boolean; hasExplicitAssignments: boolean };
-} | null = null;
+const cachedD1CatalogByApp = new Map<
+  string,
+  {
+    fetchedAt: number;
+    data: { models: StudioModelConfig[]; maintenance: boolean; hasExplicitAssignments: boolean };
+  }
+>();
 
 export function clearStudioCatalogCache(): void {
   cachedDashboard = null;
-  cachedD1Catalog = null;
+  cachedD1CatalogByApp.clear();
 }
 
 export async function fetchDashboardConfig(): Promise<any | null> {
@@ -229,28 +232,47 @@ function formatProviderBadge(provider: StudioModelConfig["provider"]): string {
  * - `openrouter_models_config` + `openrouter_global_config` (modèles OpenRouter + clé directe D1)
  * - `ai_app_model_assignments` pour `app_id = 'dkd-studio'` (affectations, surnoms et tarifs dédiés)
  */
-async function loadStudioCatalogFromD1(env: Env): Promise<{
+async function loadStudioCatalogFromD1(
+  env: Env,
+  appIds: string[] = ["dkd-studio"]
+): Promise<{
   models: StudioModelConfig[];
   maintenance: boolean;
   hasExplicitAssignments: boolean;
 } | null> {
   if (!env?.DB || typeof env.DB.prepare !== "function") return null;
-  if (cachedD1Catalog && Date.now() - cachedD1Catalog.fetchedAt < 15_000) {
-    return cachedD1Catalog.data;
+  const cleanAppIds = appIds.map((id) => String(id || "").trim()).filter(Boolean);
+  const cacheKey = cleanAppIds.join(",") || "dkd-studio";
+  const cachedEntry = cachedD1CatalogByApp.get(cacheKey);
+  if (cachedEntry && Date.now() - cachedEntry.fetchedAt < 15_000) {
+    return cachedEntry.data;
   }
 
   try {
-    const [rrCfg, rrModelsRes, orCfg, orModelsRes, assignRes] = await Promise.all([
+    const [rrCfg, rrModelsRes, orCfg, orModelsRes, ...assignResults] = await Promise.all([
       env.DB.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1").first<any>().catch(() => null),
       env.DB.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all<any>().catch(() => ({ results: [] })),
       env.DB.prepare("SELECT * FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first<any>().catch(() => null),
       env.DB.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all<any>().catch(() => ({ results: [] })),
-      env.DB.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = 'dkd-studio' ORDER BY is_default DESC, sort_order ASC").all<any>().catch(() => ({ results: [] })),
+      ...(cleanAppIds.length > 0 ? cleanAppIds : ["dkd-studio"]).map((appId) =>
+        env.DB.prepare("SELECT * FROM ai_app_model_assignments WHERE app_id = ? ORDER BY is_default DESC, sort_order ASC")
+          .bind(appId)
+          .all<any>()
+          .catch(() => ({ results: [] }))
+      ),
     ]);
 
     const rrRows = Array.isArray(rrModelsRes?.results) ? rrModelsRes.results : [];
     const orRows = Array.isArray(orModelsRes?.results) ? orModelsRes.results : [];
-    const assignRows = Array.isArray(assignRes?.results) ? assignRes.results : [];
+    // Prend le premier appId qui possède des affectations explicites dans le Tableau de Bord
+    let assignRows: any[] = [];
+    for (const res of assignResults) {
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      if (rows.length > 0) {
+        assignRows = rows;
+        break;
+      }
+    }
     const defaultAccountId = String(rrCfg?.cf_account_id || env.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
 
     if (rrRows.length === 0 && orRows.length === 0 && !rrCfg && !orCfg) {
@@ -373,7 +395,7 @@ async function loadStudioCatalogFromD1(env: Env): Promise<{
       maintenance: Boolean(rrCfg?.is_maintenance === 1 || rrCfg?.is_maintenance === true),
       hasExplicitAssignments,
     };
-    cachedD1Catalog = { fetchedAt: Date.now(), data: result };
+    cachedD1CatalogByApp.set(cacheKey, { fetchedAt: Date.now(), data: result });
     return result;
   } catch {
     return null;
@@ -382,13 +404,20 @@ async function loadStudioCatalogFromD1(env: Env): Promise<{
 
 /**
  * Construit le catalogue unifié des moteurs IA actifs (lecture directe D1 `d1-studycloud`,
- * affectations `Applications IA -> dkd-studio`, surnoms admin, clés externes + Workers AI).
+ * affectations `Applications IA -> appId`, surnoms admin, clés externes + Workers AI).
  */
-export async function resolveStudioCatalog(env: Env): Promise<{
+export async function resolveStudioCatalog(
+  env: Env,
+  options?: { appId?: string; fallbackAppIds?: string[]; strictDashboardOnly?: boolean }
+): Promise<{
   models: StudioModelConfig[];
   maintenance: boolean;
 }> {
-  const d1Data = await loadStudioCatalogFromD1(env);
+  const appIds = [
+    options?.appId || "dkd-studio",
+    ...(Array.isArray(options?.fallbackAppIds) ? options!.fallbackAppIds : []),
+  ].filter(Boolean);
+  const d1Data = await loadStudioCatalogFromD1(env, appIds);
   const remote = d1Data ? null : await fetchDashboardConfig();
   const remoteCfg = remote?.config || {};
   const defaultAccountId = String(remoteCfg.cf_account_id || env.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
@@ -438,7 +467,10 @@ export async function resolveStudioCatalog(env: Env): Promise<{
     }
   }
 
-  const respectExplicitSelection = Boolean(d1Data?.hasExplicitAssignments && models.length > 0);
+  const respectExplicitSelection = Boolean(
+    (d1Data?.hasExplicitAssignments && models.length > 0) ||
+    (options?.strictDashboardOnly && models.length > 0)
+  );
 
   if (!respectExplicitSelection && env.OPENROUTER_API_KEY) {
     pushUnique({
