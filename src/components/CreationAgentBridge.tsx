@@ -100,26 +100,36 @@ const TOOL_LABELS: Record<string, string> = {
   create_document: 'Structuration du Document PDF...',
 };
 
-function extractAssistantTextAndTool(messages: UIMessage[]): { text: string; toolLabel: string } {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m.role !== 'assistant') continue;
-    let text = '';
-    let toolLabel = '';
-    const parts: any[] = Array.isArray((m as any).parts) ? (m as any).parts : [];
-    for (const p of parts) {
-      if (p?.type === 'text' && typeof p.text === 'string') {
-        text += p.text;
-      } else if (typeof p?.type === 'string' && p.type.startsWith('tool-')) {
-        const rawToolName = p.type.slice(5);
-        if (p.state === 'input-streaming' || p.state === 'input-available') {
-          toolLabel = TOOL_LABELS[rawToolName] || 'Exécution d’un outil pédagogique...';
-        }
+function extractNewTurnAssistantTextAndTool(
+  messages: UIMessage[],
+  baselineAssistantId: string | null,
+  baselineAssistantCount: number
+): { text: string; toolLabel: string; messageId: string } | null {
+  const assistantMsgs = messages.filter((m) => m.role === 'assistant');
+  if (assistantMsgs.length === 0) return null;
+  const latest = assistantMsgs[assistantMsgs.length - 1];
+  // Tant que le nouveau message assistant de CE tour n'a pas encore été créé, ne rien émettre !
+  if (assistantMsgs.length <= baselineAssistantCount && latest.id === baselineAssistantId) {
+    return null;
+  }
+  if (latest.id === baselineAssistantId) {
+    return null;
+  }
+
+  let text = '';
+  let toolLabel = '';
+  const parts: any[] = Array.isArray((latest as any).parts) ? (latest as any).parts : [];
+  for (const p of parts) {
+    if (p?.type === 'text' && typeof p.text === 'string') {
+      text += p.text;
+    } else if (typeof p?.type === 'string' && p.type.startsWith('tool-')) {
+      const rawToolName = p.type.slice(5);
+      if (p.state === 'input-streaming' || p.state === 'input-available') {
+        toolLabel = TOOL_LABELS[rawToolName] || 'Exécution d’un outil pédagogique...';
       }
     }
-    return { text, toolLabel };
   }
-  return { text: '', toolLabel: '' };
+  return { text, toolLabel, messageId: latest.id };
 }
 
 export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
@@ -140,6 +150,8 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
   const remoteStateRef = useRef<CreationAgentRemoteState | null>(null);
   const lastCreationIdRef = useRef<string>('');
   const activeTurnRef = useRef<boolean>(false);
+  const baselineAssistantIdRef = useRef<string | null>(null);
+  const baselineAssistantCountRef = useRef<number>(0);
 
   const pendingBodyRef = useRef<Record<string, unknown>>({
     modelId: selectedModel || 'auto',
@@ -233,12 +245,16 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
     onTurnEnd: (ev) => {
       if (!activeTurnRef.current) return;
       activeTurnRef.current = false;
-      const { text } = extractAssistantTextAndTool(messagesRef.current);
+      const extracted = extractNewTurnAssistantTextAndTool(
+        messagesRef.current,
+        baselineAssistantIdRef.current,
+        baselineAssistantCountRef.current
+      );
       const modelName = remoteStateRef.current?.activeModelName || 'Agent Delmas';
       onTurnEndRef.current?.({
         conversationId,
         outcome: ev?.outcome || 'completed',
-        finalText: text,
+        finalText: extracted?.text || '',
         modelName,
       });
     },
@@ -251,15 +267,20 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
 
   messagesRef.current = messages;
 
-  // Propager le streaming mot-à-mot vers AssistantChat pendant un tour actif
+  // Propager UNIQUEMENT le nouveau message assistant de ce tour (zéro répétition du tour précédent)
   useEffect(() => {
     if (!activeTurnRef.current) return;
-    const { text, toolLabel } = extractAssistantTextAndTool(messages);
+    const extracted = extractNewTurnAssistantTextAndTool(
+      messages,
+      baselineAssistantIdRef.current,
+      baselineAssistantCountRef.current
+    );
+    if (!extracted) return;
     const modelName = remoteStateRef.current?.activeModelName || 'Agent Delmas';
     onStreamRef.current?.({
       conversationId,
-      text,
-      toolLabel,
+      text: extracted.text,
+      toolLabel: extracted.toolLabel,
       isStreaming,
       modelName,
     });
@@ -277,6 +298,12 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
       conversationId,
       isConnected: () => wsConnectedRef.current,
       sendPrompt: async (payload) => {
+        // Capturer l'état exact avant ce nouveau tour pour ignorer les anciennes réponses
+        const existingAssistants = messagesRef.current.filter((m) => m.role === 'assistant');
+        baselineAssistantCountRef.current = existingAssistants.length;
+        baselineAssistantIdRef.current =
+          existingAssistants.length > 0 ? existingAssistants[existingAssistants.length - 1].id : null;
+
         activeTurnRef.current = true;
         pendingBodyRef.current = {
           modelId: payload.modelId || selectedModel || 'auto',

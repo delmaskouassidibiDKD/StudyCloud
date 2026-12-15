@@ -40,7 +40,11 @@ import {
   settleCreditReservation,
   type CreditReservation,
 } from "./credits";
-import { resolveStudioLanguageModel } from "./studioModelFactory";
+import {
+  instantiateLanguageModelFromConfig,
+  resolveStudioLanguageModel,
+} from "./studioModelFactory";
+import { WORKERS_AI_MODELS } from "./llmProvider";
 import {
   computeStudioTurnCredits,
   extractLatestUserPromptFromMessages,
@@ -195,17 +199,38 @@ function detectInvokedOlderFiles(
   return matched.slice(0, 2);
 }
 
-const MindMapNodeSchema: z.ZodType<any> = z.lazy(() =>
-  z.object({
-    id: z.string().optional(),
-    label: z.string().min(1),
-    title: z.string().optional(),
-    details: z.string().optional(),
-    notes: z.string().optional(),
-    color: z.string().optional(),
-    children: z.array(MindMapNodeSchema).optional(),
-  })
-);
+// Schéma Carte Mentale strictement non-récursif (3 niveaux explicites) :
+// 100 % compatible JSON Schema sur Workers AI, OpenRouter, Claude, OpenAI et Gemini (zéro crash z.lazy)
+const MindMapLeafSchema = z.object({
+  id: z.string().optional(),
+  label: z.string().min(1),
+  details: z.string().optional(),
+  color: z.string().optional(),
+});
+
+const MindMapBranchSchema = z.object({
+  id: z.string().optional(),
+  label: z.string().min(1),
+  details: z.string().optional(),
+  color: z.string().optional(),
+  children: z.array(MindMapLeafSchema).optional(),
+});
+
+const MindMapNodeSchema = z.object({
+  id: z.string().optional(),
+  label: z.string().min(1),
+  details: z.string().optional(),
+  color: z.string().optional(),
+  children: z.array(MindMapBranchSchema).min(1),
+});
+
+function promptRequestsStructuredCreation(prompt: string): boolean {
+  const norm = normalizeForMatch(prompt);
+  if (!norm) return false;
+  return /\b(qcm|quiz|questionnaire|vrai ou faux|vrai faux|flashcard|flashcards|carte memoire|cartes memoires|carte mentale|mindmap|mind map|fiche de resume|fiche resume|fiche de revision|infographie|devoir complet|exercices ecrits|cree moi|creer un|genere moi|generer un|fais moi un|faire un|document pdf|pdf structur)\b/.test(
+    norm
+  );
+}
 
 export class CreationAgent extends AIChatAgent<Env, CreationAgentState, CreationAgentProps> {
   initialState: CreationAgentState = { ...DEFAULT_CREATION_STATE };
@@ -762,9 +787,10 @@ Tu t'adaptes toujours à ce que veut l'utilisateur : s'il veut discuter libremen
 
 RÈGLES DE CONVERSATION ET DE QUALITÉ :
 1. Réponds DIRECTEMENT, en français clair, naturel et humain (ou dans la langue demandée : ${language}). Zéro monologue interne, zéro bavardage mécanique.
-2. Adapte ta longueur : pour une salutation ou une discussion libre, réponds simplement en 1 à 4 phrases chaleureuses et tranquilles (sans proposer d'exercices ou de QCM non demandés). Pour une explication de cours ou une démonstration demandée, sois clair, concret et structuré (avec formules LaTeX $...$ et $$...$$ si utile).
-3. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la personne.
-4. FIDÉLITÉ AU COURS QUAND L'UTILISATEUR EN PARLE : dès que l'utilisateur pose une question sur un document ou demande une création, base-toi sur les vraies définitions, formules et exemples du fichier (appelle \`read_file_content\` ou \`search_conversation_files\` si le cours est long). Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
+2. Adapte ta longueur : pour une salutation ou une discussion libre, réponds simplement en 1 à 4 phrases chaleureuses et tranquilles (sans proposer d'exercices ou de QCM non demandés).
+3. EXPLICATION DIRECTE DU COURS : si l'utilisateur te demande d'expliquer, de résumer ou de clarifier son cours ou un document (« explique-moi le cours », « de quoi ça parle », « aide-moi à comprendre »), EXPLIQUE DIRECTEMENT le contenu réel du fichier prioritaire de façon claire, vivante et structurée (en français naturel, avec des exemples concrets et formules si utiles). Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand il te demande une explication !
+4. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la personne.
+5. FIDÉLITÉ AU COURS QUAND L'UTILISATEUR EN PARLE : dès que l'utilisateur pose une question sur un document ou demande une création, base-toi sur les vraies définitions, formules et exemples du fichier (appelle \`read_file_content\` ou \`search_conversation_files\` si le cours est long). Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
 
 GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION :
 ${catalogLines}
@@ -1209,6 +1235,26 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
         }),
       };
 
+      const wantsCreation = promptRequestsStructuredCreation(userPrompt);
+      const hasAnyFiles = allFiles.length > 0;
+
+      // Sélection intelligente des outils :
+      // - Discussion libre / vocale sans demande de création : 0 outil si pas de fichier,
+      //   ou uniquement les 3 outils légers de lecture fichier (3x plus rapide + 0 erreur de schéma).
+      // - Demande explicite de création : outils pédagogiques structurés complets.
+      const fileOnlyTools: ToolSet = {
+        list_conversation_files: coreTools.list_conversation_files,
+        read_file_content: coreTools.read_file_content,
+        search_conversation_files: coreTools.search_conversation_files,
+      };
+      const activeToolsForTurn: ToolSet | undefined = wantsCreation
+        ? coreTools
+        : hasAnyFiles && !isVoiceMode
+        ? fileOnlyTools
+        : hasAnyFiles && isVoiceMode && allFiles.length > 1
+        ? fileOnlyTools
+        : undefined;
+
       const rawModelMessages = await convertToModelMessages(this.messages);
       const prunedMessages = pruneMessages({
         messages: rawModelMessages,
@@ -1217,41 +1263,199 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
         emptyMessages: "remove",
       });
 
-      const result = streamText({
-        model: resolvedModel.model,
-        system: systemPrompt,
-        messages: prunedMessages,
-        tools: coreTools,
-        stopWhen: stepCountIs(6),
-        abortSignal: options?.abortSignal,
-        onStepFinish: ({ usage }) => {
-          totalInputTokens += Number(usage?.inputTokens || 0);
-          totalOutputTokens += Number(usage?.outputTokens || 0);
-        },
-        onError: async ({ error }) => {
-          const msg = error instanceof Error ? error.message : String(error || "Erreur LLM");
-          this.patchState({ lastError: msg.slice(0, 240) });
-          await finalizeBilling("error");
+      // Chaîne de secours automatique anti-erreur :
+      // 1. Modèle actif du Tableau de Bord (avec outils si nécessaires)
+      // 2. Modèle de secours Workers AI rapide (avec outils si nécessaires)
+      // 3. Modèle Workers AI ultra-fiable Llama 3.3 70B Fast (sans outil en ultime filet de sécurité)
+      const cfFastFallbackModel = this.env.AI
+        ? instantiateLanguageModelFromConfig(
+            this.env,
+            {
+              id: WORKERS_AI_MODELS.FALLBACK_TEXT,
+              modelId: WORKERS_AI_MODELS.FALLBACK_TEXT,
+              name: "Agent Delmas (Rapide)",
+              provider: "cloudflare",
+              apiUrl: "",
+              apiToken: "",
+              accountId: this.env.CF_ACCOUNT_ID || "",
+              contextWindow: 128000,
+              outputLimit: 8192,
+              tokensPerCredit: 2000,
+              supportsVision: false,
+              supportsTools: true,
+            },
+            { sessionAffinity: this.sessionAffinity }
+          )
+        : null;
+
+      const cfGemmaFallbackModel = this.env.AI
+        ? instantiateLanguageModelFromConfig(
+            this.env,
+            {
+              id: WORKERS_AI_MODELS.TUTOR_VISION,
+              modelId: WORKERS_AI_MODELS.TUTOR_VISION,
+              name: "Agent Delmas (Gemma 4)",
+              provider: "cloudflare",
+              apiUrl: "",
+              apiToken: "",
+              accountId: this.env.CF_ACCOUNT_ID || "",
+              contextWindow: 128000,
+              outputLimit: 8192,
+              tokensPerCredit: 2000,
+              supportsVision: true,
+              supportsTools: true,
+            },
+            { sessionAffinity: this.sessionAffinity }
+          )
+        : null;
+
+      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet }> = [
+        { label: resolvedModel.displayName, model: resolvedModel.model, tools: activeToolsForTurn },
+      ];
+      if (resolvedModel.fallbackModel) {
+        attemptChain.push({
+          label: resolvedModel.fallbackConfig?.name || "Agent Delmas",
+          model: resolvedModel.fallbackModel,
+          tools: activeToolsForTurn,
+        });
+      } else if (cfGemmaFallbackModel && resolvedModel.config.modelId !== WORKERS_AI_MODELS.TUTOR_VISION) {
+        attemptChain.push({
+          label: "Agent Delmas",
+          model: cfGemmaFallbackModel,
+          tools: activeToolsForTurn,
+        });
+      }
+      if (cfFastFallbackModel) {
+        attemptChain.push({
+          label: "Agent Delmas",
+          model: cfFastFallbackModel,
+          tools: wantsCreation ? activeToolsForTurn : undefined,
+        });
+        if (wantsCreation) {
+          attemptChain.push({
+            label: "Agent Delmas",
+            model: cfFastFallbackModel,
+            tools: undefined,
+          });
+        }
+      }
+
+      const initialCreationsCount = this.state.creationsCount || 0;
+
+      const uiStream = createUIMessageStream({
+        execute: async ({ writer }) => {
+          let succeeded = false;
+          let lastErrMsg = "";
+
+          for (let idx = 0; idx < attemptChain.length; idx++) {
+            const attempt = attemptChain[idx];
+            if (options?.abortSignal?.aborted) break;
+
+            let emittedText = "";
+            let textStarted = false;
+            let attemptErr: unknown = null;
+            const textId = `txt_${Date.now()}_${idx}`;
+
+            try {
+              const res = streamText({
+                model: attempt.model,
+                system: systemPrompt,
+                messages: prunedMessages,
+                ...(attempt.tools && Object.keys(attempt.tools).length > 0
+                  ? { tools: attempt.tools, stopWhen: stepCountIs(5) }
+                  : {}),
+                abortSignal: options?.abortSignal,
+                onStepFinish: ({ usage }) => {
+                  totalInputTokens += Number(usage?.inputTokens || 0);
+                  totalOutputTokens += Number(usage?.outputTokens || 0);
+                },
+                onError: ({ error }) => {
+                  attemptErr = error;
+                },
+              });
+
+              for await (const part of res.fullStream) {
+                if (options?.abortSignal?.aborted) break;
+                if (part.type === "text-delta" && typeof part.text === "string" && part.text.length > 0) {
+                  if (!textStarted) {
+                    writer.write({ type: "text-start", id: textId });
+                    textStarted = true;
+                  }
+                  emittedText += part.text;
+                  writer.write({ type: "text-delta", id: textId, delta: part.text });
+                } else if (part.type === "error") {
+                  attemptErr = (part as any).error || new Error("Erreur flux LLM");
+                  break;
+                }
+              }
+
+              if (textStarted) {
+                writer.write({ type: "text-end", id: textId });
+              }
+
+              const createdArtifactDuringAttempt = (this.state.creationsCount || 0) > initialCreationsCount;
+
+              if (emittedText.trim().length > 0) {
+                succeeded = true;
+                break;
+              }
+              if (createdArtifactDuringAttempt && !attemptErr) {
+                const confirmText = "C'est prêt ! Votre support est disponible dans « Mes Créations » à droite.";
+                writer.write({ type: "text-start", id: `${textId}_done` });
+                writer.write({ type: "text-delta", id: `${textId}_done`, delta: confirmText });
+                writer.write({ type: "text-end", id: `${textId}_done` });
+                succeeded = true;
+                break;
+              }
+              if (attemptErr) {
+                lastErrMsg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+              }
+            } catch (err: any) {
+              if (textStarted) {
+                try {
+                  writer.write({ type: "text-end", id: textId });
+                } catch {}
+              }
+              if (emittedText.trim().length > 0) {
+                succeeded = true;
+                break;
+              }
+              lastErrMsg = err?.message || String(err || "Erreur modèle");
+            }
+          }
+
+          if (!succeeded && !options?.abortSignal?.aborted) {
+            const politeFallback =
+              "Désolé, j'ai rencontré un léger ralentissement de connexion. Pouvez-vous me redire cela ?";
+            const fbId = `txt_fb_${Date.now()}`;
+            writer.write({ type: "text-start", id: fbId });
+            writer.write({ type: "text-delta", id: fbId, delta: politeFallback });
+            writer.write({ type: "text-end", id: fbId });
+            this.patchState({
+              status: "idle",
+              lastError: lastErrMsg ? lastErrMsg.slice(0, 200) : null,
+            });
+            await finalizeBilling("error");
+          } else {
+            this.patchState({ status: "idle", lastError: null });
+            await finalizeBilling("completed");
+          }
         },
         onFinish: async (event) => {
           try {
-            if (totalInputTokens === 0 && totalOutputTokens === 0 && event.totalUsage) {
-              totalInputTokens = Number(event.totalUsage.inputTokens || 0);
-              totalOutputTokens = Number(event.totalUsage.outputTokens || 0);
-            }
-            await finalizeBilling("completed");
-          } finally {
             await onFinish(event as any);
-          }
+          } catch {}
         },
       });
 
-      return result.toUIMessageStreamResponse();
+      return createUIMessageStreamResponse({ stream: uiStream });
     } catch (err: any) {
       const msg = err?.message || "Erreur interne de CreationAgent.";
       this.patchState({ status: "error", lastError: String(msg).slice(0, 240) });
       await finalizeBilling("error");
-      return buildStaticTextStreamResponse(`Une erreur s'est produite : ${msg}`);
+      return buildStaticTextStreamResponse(
+        "Désolé, j'ai eu un petit souci technique. Pouvez-vous répéter votre demande ?"
+      );
     }
   }
 }

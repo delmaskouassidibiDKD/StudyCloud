@@ -172,11 +172,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // Suivi du tour IA actif
+  // Suivi strict du tour IA actif par ID (impossible de relire la réponse du tour précédent)
   const trackedAiMsgIdRef = useRef<string | null>(null);
-  const baselineMsgCountRef = useRef<number>(messages.length);
+  const baselineLastAiIdRef = useRef<string | null>(null);
   const waitingForAiReplyRef = useRef<boolean>(false);
   const hasFlushedTrackedMsgRef = useRef<boolean>(false);
+  const lastSubmittedTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   // Charger les voix système/naturelles disponibles
   const refreshVoices = useCallback(() => {
@@ -329,10 +330,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           }
           const avgVoiceBand = voiceSum / Math.max(1, endBin - startBin + 1) / 255;
 
-          if (rms > 0.065 && avgVoiceBand > 0.22) {
+          if (rms > 0.13 && avgVoiceBand > 0.28) {
             if (vadSpeechStartMsRef.current === 0) {
               vadSpeechStartMsRef.current = performance.now();
-            } else if (performance.now() - vadSpeechStartMsRef.current > 240) {
+            } else if (performance.now() - vadSpeechStartMsRef.current > 320) {
               vadSpeechStartMsRef.current = 0;
               triggerBargeIn();
             }
@@ -373,12 +374,23 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     stopAudioMeter();
   }, [stopAudioMeter, stopSpeechRecognitionOnly]);
 
-  // Envoi d'une phrase vocale captée vers le cerveau CreationAgent
+  // Envoi d'une phrase vocale captée vers le cerveau CreationAgent (sans doublon ni chevauchement)
   const submitSpokenPrompt = useCallback(
     (rawTranscript: string) => {
       const cleaned = String(rawTranscript || '').trim();
-      if (!cleaned || isSubmittingTurnRef.current) return;
+      if (cleaned.length < 2 || isSubmittingTurnRef.current) return;
+
+      // Anti-doublon strict si SpeechRecognition réémet la même phrase finale
+      const now = Date.now();
+      if (
+        normalizeSpeechCompare(cleaned) === normalizeSpeechCompare(lastSubmittedTranscriptRef.current.text) &&
+        now - lastSubmittedTranscriptRef.current.at < 2500
+      ) {
+        return;
+      }
+      lastSubmittedTranscriptRef.current = { text: cleaned, at: now };
       isSubmittingTurnRef.current = true;
+
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
@@ -397,7 +409,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         stopSpeechRecognitionOnly();
       }
 
-      baselineMsgCountRef.current = messages.length;
+      // Capturer l'ID exact du dernier message IA AVANT cet envoi
+      const prevAiMsgs = messages.filter((m) => m.sender === 'ai');
+      baselineLastAiIdRef.current = prevAiMsgs.length > 0 ? prevAiMsgs[prevAiMsgs.length - 1].id : null;
       trackedAiMsgIdRef.current = null;
       waitingForAiReplyRef.current = true;
       hasFlushedTrackedMsgRef.current = false;
@@ -405,12 +419,23 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
       setPhase('thinking');
       phaseRef.current = 'thinking';
-      onSendVoiceMessage(cleaned);
-      setTimeout(() => {
-        isSubmittingTurnRef.current = false;
-      }, 300);
+
+      const dispatchNow = () => {
+        onSendVoiceMessage(cleaned);
+        setTimeout(() => {
+          isSubmittingTurnRef.current = false;
+        }, 400);
+      };
+
+      // Si une requête précédente tournait encore, l'annuler proprement puis envoyer sans collision
+      if (isAiBusyRef.current) {
+        onInterruptAi();
+        setTimeout(dispatchNow, 150);
+      } else {
+        dispatchNow();
+      }
     },
-    [messages.length, onSendVoiceMessage, stopSpeechRecognitionOnly]
+    [messages, onInterruptAi, onSendVoiceMessage, stopSpeechRecognitionOnly]
   );
 
   // Démarre (ou maintient active) la reconnaissance vocale continue avec barge-in anti-écho
@@ -722,7 +747,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     };
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Lire en streaming phrase par phrase dès que l'IA commence à répondre
+  // Lire en streaming phrase par phrase UNIQUEMENT le nouveau message IA créé pour CE tour
   useEffect(() => {
     if (!isOpen || !waitingForAiReplyRef.current) return;
 
@@ -730,14 +755,26 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     if (trackedAiMsgIdRef.current) {
       targetAiMsg = messages.find((m) => m.id === trackedAiMsgIdRef.current);
     } else {
-      const recent = messages.slice(Math.max(0, baselineMsgCountRef.current));
-      targetAiMsg = [...recent].reverse().find((m) => m.sender === 'ai');
-      if (targetAiMsg) {
-        trackedAiMsgIdRef.current = targetAiMsg.id;
+      const lastAi = [...messages].reverse().find((m) => m.sender === 'ai');
+      if (lastAi && lastAi.id !== baselineLastAiIdRef.current) {
+        targetAiMsg = lastAi;
+        trackedAiMsgIdRef.current = lastAi.id;
       }
     }
 
     if (!targetAiMsg) return;
+
+    // Ne jamais lire un message d'erreur technique brut à voix haute
+    if (targetAiMsg.isError) {
+      if (!hasFlushedTrackedMsgRef.current) {
+        hasFlushedTrackedMsgRef.current = true;
+        waitingForAiReplyRef.current = false;
+        setVoiceError("Connexion momentanément lente. Reprenez la parole quand vous voulez.");
+        setPhase('idle');
+        phaseRef.current = 'idle';
+      }
+      return;
+    }
 
     const text = String(targetAiMsg.text || '');
     if (text) {

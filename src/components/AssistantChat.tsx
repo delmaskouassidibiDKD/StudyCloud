@@ -5497,13 +5497,15 @@ export function AssistantChat({
     const cleanedText = stripAiReasoningScratchpad(update.text || '');
     if (cleanedText && currentConversationIdRef.current === update.conversationId) {
       setConversationWaiting(update.conversationId, false);
-      setMessages((prev) =>
-        prev.map((m) =>
+      setMessages((prev) => {
+        const next = prev.map((m) =>
           m.id === active.aiMsgId
             ? { ...m, text: cleanedText, isStreaming: update.isStreaming, model: update.modelName || m.model }
             : m
-        )
-      );
+        );
+        messagesRef.current = next;
+        return next;
+      });
     }
   }, []);
 
@@ -5521,27 +5523,32 @@ export function AssistantChat({
     setConversationTyping(payload.conversationId, false);
     setRetryingMessageId(null);
 
-    const finalClean = stripAiReasoningScratchpad(payload.finalText || '').trim() || "✨ C'est fait !";
+    const incomingClean = stripAiReasoningScratchpad(payload.finalText || '').trim();
+    let persistedFinal = incomingClean;
+
     if (currentConversationIdRef.current === payload.conversationId) {
       setMessages((prev) => {
-        const next = prev.map((m) =>
-          m.id === active.aiMsgId
-            ? { ...m, text: finalClean, isStreaming: false, model: payload.modelName || m.model }
-            : m
-        );
+        const next = prev.map((m) => {
+          if (m.id !== active.aiMsgId) return m;
+          const resolvedText = incomingClean || (m.text || '').trim() || "Je vous écoute.";
+          persistedFinal = resolvedText;
+          return { ...m, text: resolvedText, isStreaming: false, isError: false, model: payload.modelName || m.model };
+        });
         messagesRef.current = next;
         safeSetItem(`studycloud_conv_msgs_${payload.conversationId}`, JSON.stringify(next));
         return next;
       });
     }
 
-    StudyCloudAPI.saveAiMessage({
-      id: active.aiMsgId,
-      conversationId: payload.conversationId,
-      role: 'assistant',
-      content: finalClean,
-      created_at: new Date().toISOString(),
-    }).catch(() => {});
+    if (persistedFinal) {
+      StudyCloudAPI.saveAiMessage({
+        id: active.aiMsgId,
+        conversationId: payload.conversationId,
+        role: 'assistant',
+        content: persistedFinal,
+        created_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
 
     if (currentUserId && currentUserId !== 'default-user') {
       getUserAiCreditsLive(currentUserId).catch(() => {});
@@ -5560,8 +5567,8 @@ export function AssistantChat({
     setConversationWaiting(active.convId, false);
     setConversationTyping(active.convId, false);
     if (currentConversationIdRef.current === active.convId) {
-      setMessages((prev) =>
-        prev.map((m) =>
+      setMessages((prev) => {
+        const next = prev.map((m) =>
           m.id === active.aiMsgId
             ? {
                 ...m,
@@ -5571,8 +5578,11 @@ export function AssistantChat({
                 retryPrompt: active.userText,
               }
             : m
-        )
-      );
+        );
+        messagesRef.current = next;
+        safeSetItem(`studycloud_conv_msgs_${active.convId}`, JSON.stringify(next));
+        return next;
+      });
     }
   }, []);
 
@@ -7221,7 +7231,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
       if (canUseNativeCreationAgent && agentCtrl) {
         try {
-          // S'assurer que le fichier prioritaire en tête est bien synchronisé dans SQLite DO (0 ms si déjà fait)
+          // 1. Synchroniser le fichier actif (orange) OU les fichiers en mémoire (émeraude) dans SQLite DO
+          let effectivePriorityId = primaryDocStableId || agentPriorityFileId || '';
+
           if (primaryDoc && primaryDocStableId && resolvedAttachedText) {
             const syncKey = `${targetConvId}::${primaryDocStableId}`;
             if (!syncedAgentFilesRef.current.has(syncKey)) {
@@ -7235,6 +7247,61 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                 setAsPriority: true,
               });
             }
+            effectivePriorityId = primaryDocStableId;
+          } else if (sessionDocs.length > 0) {
+            // Aucun fichier orange actif : synchroniser les fichiers en MÉMOIRE (émeraude) pour que l'IA puisse expliquer le cours !
+            const topMemDoc = sessionDocs.find((d) => d.status === 'ready') || sessionDocs[0];
+            if (topMemDoc?.fileId) {
+              const syncKey = `${targetConvId}::${topMemDoc.fileId}`;
+              effectivePriorityId = topMemDoc.fileId;
+              if (!syncedAgentFilesRef.current.has(syncKey)) {
+                let memText = getCachedSessionExtractedText(targetConvId, topMemDoc.fileId);
+
+                // Si le cache RAM est froid (après rechargement F5), relire le fichier depuis IndexedDB/R2 ou perception D1
+                if (!memText || memText.length < 40) {
+                  const matchedStudyFile = (studyMenuFiles || []).find(
+                    (f: any) =>
+                      String(f?.id || '') === topMemDoc.fileId ||
+                      String(f?.name || '').toLowerCase() === String(topMemDoc.fileName || '').toLowerCase()
+                  );
+                  const extractTarget = matchedStudyFile || {
+                    id: topMemDoc.fileId,
+                    name: topMemDoc.fileName,
+                    mimeType: topMemDoc.mimeType,
+                    type: topMemDoc.mimeType,
+                    r2Key: (topMemDoc as any).r2Key,
+                    url: (topMemDoc as any).url,
+                  };
+                  try {
+                    const extracted = await extractDocumentDetails(extractTarget);
+                    if (extracted?.textContent && !isPlaceholderExtractedText(extracted.textContent)) {
+                      memText = extracted.textContent.trim();
+                    }
+                  } catch {}
+
+                  if ((!memText || memText.length < 40) && targetUserId && targetUserId !== 'default-user') {
+                    try {
+                      const pText = await StudyCloudAPI.getAiFilePerception(targetUserId, topMemDoc.fileName);
+                      if (typeof pText === 'string' && pText.trim().length > 40) {
+                        memText = pText.trim();
+                      }
+                    } catch {}
+                  }
+                }
+
+                if (memText && memText.trim().length > 20) {
+                  syncedAgentFilesRef.current.add(syncKey);
+                  await agentCtrl.upsertFile({
+                    fileId: topMemDoc.fileId,
+                    fileName: topMemDoc.fileName || 'Document',
+                    mimeType: topMemDoc.mimeType || 'application/pdf',
+                    extractedText: memText,
+                    pageCount: Number(topMemDoc.pageCount || 0),
+                    setAsPriority: true,
+                  });
+                }
+              }
+            }
           }
 
           activeAgentStreamRef.current = {
@@ -7247,7 +7314,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             prompt: userText,
             modelId: effectiveModelToSend,
             language: chatLanguage || 'fr',
-            priorityFileId: primaryDocStableId || agentPriorityFileId || undefined,
+            priorityFileId: effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
           });
           return;
@@ -9405,9 +9472,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       {/* Mode Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
       <LiveVoiceOverlay
         isOpen={isLiveVoiceOpen}
-        onClose={() => setIsLiveVoiceOpen(false)}
+        onClose={() => {
+          setIsLiveVoiceOpen(false);
+          // Faire défiler le chat vers le bas pour afficher directement toute la conversation vocale enregistrée
+          setTimeout(() => {
+            if (scrollContainerRef.current) {
+              scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+            }
+          }, 120);
+        }}
         assistantName={currentModelDisplay || 'Agent Delmas'}
-        activeDocumentName={resolvedActiveName || null}
+        activeDocumentName={resolvedActiveName || sessionDocs[0]?.fileName || null}
         language={chatLanguage || 'fr'}
         messages={messages.map((m) => ({
           id: m.id,
