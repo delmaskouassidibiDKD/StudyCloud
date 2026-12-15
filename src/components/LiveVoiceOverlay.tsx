@@ -16,19 +16,31 @@ import {
   Square,
   Maximize2,
   Minimize2,
+  Globe,
 } from 'lucide-react';
 import {
   StreamingVoiceSpeaker,
+  VOICE_LANGUAGE_CATALOG,
   cleanTextForOralSpeech,
+  detectSpokenLanguage,
   getAvailableSpeechVoices,
-  loadLiveVoicePreferences,
-  saveLiveVoicePreferences,
-  previewSpeechVoice,
+  getBcp47ForLanguage,
+  getVoiceLanguageMeta,
+  isLikelyAiSpeakerEcho,
   isNativeSpeechRecognitionSupported,
+  loadLiveVoicePreferences,
+  normalizeSpeechCompare,
+  normalizeVoiceLanguageCode,
+  previewSpeechVoice,
+  saveLiveVoicePreferences,
   transcribeAudioBlobWithCloudflare,
   type LiveVoicePreferences,
   type VoiceOptionInfo,
 } from '../services/liveVoiceEngine';
+import {
+  createSileroVadSession,
+  type SileroVadSession,
+} from '../services/sileroVadService';
 import { documentSpeechService } from '../services/documentSpeechService';
 
 export interface LiveVoiceMessageSnapshot {
@@ -48,7 +60,7 @@ interface LiveVoiceOverlayProps {
   messages: LiveVoiceMessageSnapshot[];
   isAiBusy: boolean;
   aiActivityText?: string;
-  onSendVoiceMessage: (transcript: string) => void;
+  onSendVoiceMessage: (transcript: string, detectedLanguage?: string) => void;
   onInterruptAi: () => void;
 }
 
@@ -66,46 +78,6 @@ const PITCH_PRESETS = [
   { label: 'Normale', value: 1.0 },
   { label: 'Claire', value: 1.12 },
 ];
-
-function normalizeSpeechCompare(input: string): string {
-  return String(input || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Filtre anti-écho : vérifie si le texte capté par le micro pendant que l'IA parle
- * provient simplement du haut-parleur (écho de la phrase IA) ou bien d'une vraie
- * interruption humaine.
- */
-function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): boolean {
-  const normHeard = normalizeSpeechCompare(heard);
-  if (!normHeard || normHeard.length < 2) return true;
-  const normAi = normalizeSpeechCompare(aiSpokenWindow);
-  if (!normAi) return false;
-
-  // Mots d'interruption explicites : toujours traités comme une vraie interruption humaine !
-  if (/^(stop|attends|attend|arrete|silence|non|oui|ok|eh|hey|excuse|pardon|minute|attendez)\b/.test(normHeard)) {
-    return false;
-  }
-
-  if (normHeard.length >= 4 && normAi.includes(normHeard)) {
-    return true;
-  }
-
-  const heardWords = normHeard.split(' ').filter((w) => w.length >= 3);
-  if (heardWords.length === 0) return false;
-  const aiWordsSet = new Set(normAi.split(' ').filter((w) => w.length >= 3));
-  let matched = 0;
-  for (const w of heardWords) {
-    if (aiWordsSet.has(w)) matched++;
-  }
-  return matched / heardWords.length >= 0.65;
-}
 
 export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   isOpen,
@@ -126,18 +98,29 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoBargeIn, setAutoBargeIn] = useState(true);
 
+  const menuLangCode = normalizeVoiceLanguageCode(language || 'fr');
+  const [activeSpokenLang, setActiveSpokenLang] = useState<string>(() => {
+    const saved = loadLiveVoicePreferences().voiceLanguage;
+    if (saved && saved !== 'auto') return normalizeVoiceLanguageCode(saved);
+    return menuLangCode === 'auto' ? 'fr' : menuLangCode;
+  });
+
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [lastUserUtterance, setLastUserUtterance] = useState('');
   const [currentSpokenPhrase, setCurrentSpokenPhrase] = useState('');
   const [latestAiDisplayText, setLatestAiDisplayText] = useState('');
   const [micLevel, setMicLevel] = useState(0);
+  const [sileroReady, setSileroReady] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isFallbackRecording, setIsFallbackRecording] = useState(false);
 
   const nativeSttSupported = isNativeSpeechRecognitionSupported();
+  // Mode Hybride Whisper 99 langues : utilisé si le navigateur n'a pas Web Speech API (ex: Firefox)
+  // OU si l'utilisateur sélectionne explicitement "auto" (écoute 99 langues sans présélection).
+  const isWhisperHandsFreeMode = !nativeSttSupported || prefs.voiceLanguage === 'auto';
 
-  // Refs synchronisées pour éviter les closures obsolètes dans les callbacks audio/STT
+  // Refs synchronisées pour éviter les closures obsolètes dans les callbacks audio/VAD/STT
   const prefsRef = useRef<LiveVoicePreferences>(prefs);
   prefsRef.current = prefs;
   const isOpenRef = useRef<boolean>(isOpen);
@@ -148,16 +131,27 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   isAiBusyRef.current = isAiBusy;
   const autoBargeInRef = useRef<boolean>(autoBargeIn);
   autoBargeInRef.current = autoBargeIn;
+  const activeSpokenLangRef = useRef<string>(activeSpokenLang);
+  activeSpokenLangRef.current = activeSpokenLang;
+  const isWhisperModeRef = useRef<boolean>(isWhisperHandsFreeMode);
+  isWhisperModeRef.current = isWhisperHandsFreeMode;
 
   const speakerRef = useRef<StreamingVoiceSpeaker | null>(null);
   const recognitionRef = useRef<any>(null);
+  const recognitionLangRef = useRef<string>('');
   const isRecRunningRef = useRef<boolean>(false);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bufferedTranscriptRef = useRef<string>('');
   const isSubmittingTurnRef = useRef<boolean>(false);
 
-  // Refs anti-écho & détection vocale instantanée (barge-in)
+  // Refs Silero VAD v5 + anti-écho & détection vocale instantanée (barge-in)
+  const sileroSessionRef = useRef<SileroVadSession | null>(null);
+  const sileroLoadingRef = useRef<boolean>(false);
+  const sileroReadyRef = useRef<boolean>(false);
+  const isTranscribingWhisperRef = useRef<boolean>(false);
+  const sttFailedFallbackRef = useRef<boolean>(false);
   const speechStartedAtRef = useRef<number>(0);
+  const thinkingStartedAtRef = useRef<number>(0);
   const currentSpokenPhraseRef = useRef<string>('');
   const latestAiCleanTextRef = useRef<string>('');
   const vadSpeechStartMsRef = useRef<number>(0);
@@ -168,7 +162,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRafRef = useRef<number | null>(null);
 
-  // Refs secours MediaRecorder -> Cloudflare Whisper
+  // Refs secours manuel MediaRecorder -> Cloudflare Whisper (si Silero VAD indisponible)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
@@ -179,16 +173,35 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const hasFlushedTrackedMsgRef = useRef<boolean>(false);
   const lastSubmittedTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
-  // Charger les voix système/naturelles disponibles
+  // Synchroniser automatiquement avec la langue du menu StudyCloud si l'utilisateur n'a pas fixé une langue vocale spécifique
+  useEffect(() => {
+    if (!prefsRef.current.voiceLanguage) {
+      const nextCode = menuLangCode === 'auto' ? 'fr' : menuLangCode;
+      setActiveSpokenLang(nextCode);
+      activeSpokenLangRef.current = nextCode;
+      speakerRef.current?.setActiveLanguage(nextCode);
+    }
+  }, [menuLangCode]);
+
+  // Charger les voix système/naturelles disponibles pour la langue parlée active
   const refreshVoices = useCallback(() => {
-    const list = getAvailableSpeechVoices(language || 'fr', prefsRef.current.showAllLanguages);
+    const targetLang = activeSpokenLangRef.current || menuLangCode || 'fr';
+    const list = getAvailableSpeechVoices(targetLang, prefsRef.current.showAllLanguages);
     setVoices(list);
-    if (list.length > 0 && !prefsRef.current.voiceURI) {
-      const next = { ...prefsRef.current, voiceURI: list[0].voiceURI };
+    const savedForLang = prefsRef.current.voiceURIsByLang?.[targetLang];
+    if (list.length > 0 && !savedForLang && !prefsRef.current.voiceURI) {
+      const next: LiveVoicePreferences = {
+        ...prefsRef.current,
+        voiceURI: list[0].voiceURI,
+        voiceURIsByLang: {
+          ...prefsRef.current.voiceURIsByLang,
+          [targetLang]: list[0].voiceURI,
+        },
+      };
       setPrefs(next);
       saveLiveVoicePreferences(next);
     }
-  }, [language]);
+  }, [menuLangCode]);
 
   useEffect(() => {
     refreshVoices();
@@ -202,19 +215,45 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       };
     }
     return undefined;
-  }, [refreshVoices, prefs.showAllLanguages]);
+  }, [refreshVoices, prefs.showAllLanguages, activeSpokenLang]);
 
   const updatePrefs = useCallback(
     (patch: Partial<LiveVoicePreferences>) => {
       setPrefs((prev) => {
-        const next = { ...prev, ...patch };
+        const next: LiveVoicePreferences = {
+          ...prev,
+          ...patch,
+          voiceURIsByLang: {
+            ...(prev.voiceURIsByLang || {}),
+            ...(patch.voiceURIsByLang || {}),
+          },
+        };
         prefsRef.current = next;
         saveLiveVoicePreferences(next);
-        speakerRef.current?.updateConfig(next, language || 'fr');
+        speakerRef.current?.updateConfig(next, activeSpokenLangRef.current || menuLangCode || 'fr');
         return next;
       });
     },
-    [language]
+    [menuLangCode]
+  );
+
+  // Applique une langue nouvellement détectée ou choisie (met à jour TTS + STT + voix)
+  const applyActiveLanguage = useCallback(
+    (nextLangCode: string, restartSttIfRunning = false) => {
+      const normalized = normalizeVoiceLanguageCode(nextLangCode);
+      if (!normalized || normalized === 'auto') return;
+      if (normalized !== activeSpokenLangRef.current) {
+        activeSpokenLangRef.current = normalized;
+        setActiveSpokenLang(normalized);
+        speakerRef.current?.setActiveLanguage(normalized);
+        if (restartSttIfRunning && recognitionRef.current && isRecRunningRef.current) {
+          try {
+            recognitionRef.current.stop();
+          } catch {}
+        }
+      }
+    },
+    []
   );
 
   // Interruption vocale immédiate (« Barge-in ») : coupe l'IA instantanément pour écouter l'utilisateur
@@ -250,7 +289,128 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     [onInterruptAi]
   );
 
+  const stopSpeechRecognitionOnly = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    isRecRunningRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  // Envoi d'une phrase vocale captée vers CreationAgent avec adaptation automatique de la langue
+  const submitSpokenPrompt = useCallback(
+    (rawTranscript: string, whisperDetectedLang?: string | null) => {
+      const cleaned = String(rawTranscript || '').trim();
+      if (cleaned.length < 2 || isSubmittingTurnRef.current) return;
+
+      // Anti-doublon strict si SpeechRecognition réémet la même phrase finale
+      const now = Date.now();
+      if (
+        normalizeSpeechCompare(cleaned) === normalizeSpeechCompare(lastSubmittedTranscriptRef.current.text) &&
+        now - lastSubmittedTranscriptRef.current.at < 2500
+      ) {
+        return;
+      }
+      lastSubmittedTranscriptRef.current = { text: cleaned, at: now };
+      isSubmittingTurnRef.current = true;
+
+      // Adaptation automatique de la langue si l'utilisateur commence à parler dans une autre langue
+      let turnLanguage = activeSpokenLangRef.current || menuLangCode || 'fr';
+      if (prefsRef.current.autoDetectLanguage) {
+        const textDetection = detectSpokenLanguage(cleaned, turnLanguage);
+        if (textDetection.explicitRequest) {
+          turnLanguage = textDetection.code;
+          applyActiveLanguage(turnLanguage, false);
+        } else if (whisperDetectedLang && whisperDetectedLang !== 'auto') {
+          const wLang = normalizeVoiceLanguageCode(whisperDetectedLang);
+          if (wLang && wLang !== 'auto') {
+            turnLanguage = wLang;
+            applyActiveLanguage(turnLanguage, false);
+          }
+        } else if (
+          (textDetection.confidence === 'high' || textDetection.confidence === 'medium') &&
+          textDetection.code !== turnLanguage
+        ) {
+          turnLanguage = textDetection.code;
+          applyActiveLanguage(turnLanguage, false);
+        }
+      }
+
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      bufferedTranscriptRef.current = '';
+      setInterimTranscript('');
+      setLastUserUtterance(cleaned);
+      setLatestAiDisplayText('');
+      setCurrentSpokenPhrase('');
+      currentSpokenPhraseRef.current = '';
+      latestAiCleanTextRef.current = '';
+      setVoiceError(null);
+
+      // Si on n'est pas en mode interruption continue, on coupe STT pendant la réponse
+      if (!autoBargeInRef.current || !prefsRef.current.handsFree) {
+        stopSpeechRecognitionOnly();
+      }
+
+      // Capturer l'ID exact du dernier message IA AVANT cet envoi
+      const prevAiMsgs = messages.filter((m) => m.sender === 'ai');
+      baselineLastAiIdRef.current = prevAiMsgs.length > 0 ? prevAiMsgs[prevAiMsgs.length - 1].id : null;
+      trackedAiMsgIdRef.current = null;
+      waitingForAiReplyRef.current = true;
+      hasFlushedTrackedMsgRef.current = false;
+      speakerRef.current?.setActiveLanguage(turnLanguage);
+      speakerRef.current?.resetForNewTurn();
+
+      thinkingStartedAtRef.current = Date.now();
+      setPhase('thinking');
+      phaseRef.current = 'thinking';
+
+      const dispatchNow = () => {
+        onSendVoiceMessage(cleaned, turnLanguage);
+        setTimeout(() => {
+          isSubmittingTurnRef.current = false;
+        }, 400);
+      };
+
+      // Si une requête précédente tournait encore, l'annuler proprement puis envoyer sans collision
+      if (isAiBusyRef.current) {
+        onInterruptAi();
+        setTimeout(dispatchNow, 150);
+      } else {
+        dispatchNow();
+      }
+    },
+    [applyActiveLanguage, menuLangCode, messages, onInterruptAi, onSendVoiceMessage, stopSpeechRecognitionOnly]
+  );
+
+  // Ref toujours à jour pour le callback Silero VAD `onSpeechEnd`
+  const submitSpokenPromptRef = useRef(submitSpokenPrompt);
+  submitSpokenPromptRef.current = submitSpokenPrompt;
+
+  const stopSileroVad = useCallback(() => {
+    sileroReadyRef.current = false;
+    setSileroReady(false);
+    sileroLoadingRef.current = false;
+    if (sileroSessionRef.current) {
+      const sess = sileroSessionRef.current;
+      sileroSessionRef.current = null;
+      void sess.destroy();
+    }
+  }, []);
+
   const stopAudioMeter = useCallback(() => {
+    stopSileroVad();
     if (analyserRafRef.current !== null) {
       cancelAnimationFrame(analyserRafRef.current);
       analyserRafRef.current = null;
@@ -269,15 +429,110 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     }
     vadSpeechStartMsRef.current = 0;
     setMicLevel(0);
-  }, []);
+  }, [stopSileroVad]);
 
-  // Flux micro avec annulation d'écho + détection d'énergie vocale humaine (barge-in ultra-rapide)
+  // Flux micro avec annulation d'écho + Silero VAD v5 neural local (barge-in + segmentation Whisper 99 langues)
   const startAudioMeter = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
-    if (mediaStreamRef.current) return;
+
+    const ensureSileroOnStream = async (stream: MediaStream) => {
+      if (!prefsRef.current.useSileroVad || sileroSessionRef.current || sileroLoadingRef.current) {
+        return;
+      }
+      sileroLoadingRef.current = true;
+      const session = await createSileroVadSession({
+        stream,
+        positiveSpeechThreshold: 0.62,
+        negativeSpeechThreshold: 0.35,
+        redemptionMs: 760,
+        minSpeechMs: 260,
+        onProbability: (prob) => {
+          if (!isOpenRef.current) return;
+          if (prob > 0.2) {
+            setMicLevel((prev) => Math.max(prev, Math.min(1, prob)));
+          }
+        },
+        onSpeechRealStart: () => {
+          if (!isOpenRef.current) return;
+          // Barge-in neuronal Silero VAD : coupe l'IA uniquement sur vraie voix humaine confirmée,
+          // jamais sur la fin de phrase / respiration immédiatement après l'envoi (`thinking`) !
+          const nowMs = Date.now();
+          const canBargeSpeaking =
+            phaseRef.current === 'speaking' && nowMs - speechStartedAtRef.current > 550;
+          const canBargeThinking =
+            phaseRef.current === 'thinking' && nowMs - thinkingStartedAtRef.current > 2400;
+          if (
+            autoBargeInRef.current &&
+            prefsRef.current.handsFree &&
+            (canBargeSpeaking || canBargeThinking)
+          ) {
+            triggerBargeIn();
+          }
+        },
+        onSpeechEnd: async (wavBlob, durationMs) => {
+          if (!isOpenRef.current) return;
+          // En mode Whisper mains libres (Firefox, Auto 99 langues, OU secours auto si SpeechRecognition échoue),
+          // Silero VAD découpe et envoie automatiquement vers Cloudflare Whisper !
+          if (!isWhisperModeRef.current && !sttFailedFallbackRef.current) return;
+          if (phaseRef.current !== 'listening' || isTranscribingWhisperRef.current || durationMs < 260) {
+            return;
+          }
+          isTranscribingWhisperRef.current = true;
+          setPhase('transcribing');
+          phaseRef.current = 'transcribing';
+          setVoiceError(null);
+          try {
+            const hint = prefsRef.current.voiceLanguage === 'auto' ? null : activeSpokenLangRef.current;
+            const result = await transcribeAudioBlobWithCloudflare(wavBlob, hint);
+            if (!isOpenRef.current) return;
+            if (result.text && result.text.length >= 2) {
+              // Filtre anti-écho au cas où un écho résiduel aurait été capté juste après la parole IA
+              const aiWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current.slice(-220)}`;
+              if (
+                Date.now() - speechStartedAtRef.current < 1500 &&
+                isLikelyAiSpeakerEcho(result.text, aiWindow)
+              ) {
+                setPhase('listening');
+                phaseRef.current = 'listening';
+              } else {
+                submitSpokenPromptRef.current(result.text, result.detectedLanguage);
+              }
+            } else {
+              setPhase('listening');
+              phaseRef.current = 'listening';
+            }
+          } catch (err: any) {
+            if (isOpenRef.current) {
+              setVoiceError(err?.message || "Je n'ai pas bien entendu. Reprenez la parole.");
+              setPhase('listening');
+              phaseRef.current = 'listening';
+            }
+          } finally {
+            isTranscribingWhisperRef.current = false;
+          }
+        },
+      });
+      sileroLoadingRef.current = false;
+      if (!isOpenRef.current) {
+        await session?.destroy();
+        return;
+      }
+      if (session) {
+        sileroSessionRef.current = session;
+        sileroReadyRef.current = true;
+        setSileroReady(true);
+      }
+    };
+
+    if (mediaStreamRef.current) {
+      void ensureSileroOnStream(mediaStreamRef.current);
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -288,6 +543,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         return;
       }
       mediaStreamRef.current = stream;
+
+      // Démarrer Silero VAD v5 en parallèle sur le même flux micro
+      void ensureSileroOnStream(stream);
+
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
@@ -313,15 +572,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         const normalized = Math.min(1, rms * 4.5);
         setMicLevel(normalized);
 
-        // Détection vocale humaine directe (bande 300Hz–3200Hz) pour interrompre l'IA dès que l'utilisateur parle
+        // Secours spectral Web Audio uniquement si Silero VAD v5 n'est pas actif
         if (
+          !sileroReadyRef.current &&
           autoBargeInRef.current &&
           prefsRef.current.handsFree &&
           phaseRef.current === 'speaking' &&
           Date.now() - speechStartedAtRef.current > 500
         ) {
           analyser.getByteFrequencyData(freqData);
-          // Avec sampleRate ~48kHz et fftSize 256 -> ~187Hz par bin ; bins 2..17 ≈ 370Hz..3200Hz
           let voiceSum = 0;
           const startBin = 2;
           const endBin = Math.min(18, freqData.length - 1);
@@ -352,102 +611,16 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     }
   }, [triggerBargeIn]);
 
-  const stopSpeechRecognitionOnly = useCallback(() => {
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-    isRecRunningRef.current = false;
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {}
-      recognitionRef.current = null;
-    }
-  }, []);
-
   const stopAllMic = useCallback(() => {
     stopSpeechRecognitionOnly();
     stopAudioMeter();
   }, [stopAudioMeter, stopSpeechRecognitionOnly]);
 
-  // Envoi d'une phrase vocale captée vers le cerveau CreationAgent (sans doublon ni chevauchement)
-  const submitSpokenPrompt = useCallback(
-    (rawTranscript: string) => {
-      const cleaned = String(rawTranscript || '').trim();
-      if (cleaned.length < 2 || isSubmittingTurnRef.current) return;
-
-      // Anti-doublon strict si SpeechRecognition réémet la même phrase finale
-      const now = Date.now();
-      if (
-        normalizeSpeechCompare(cleaned) === normalizeSpeechCompare(lastSubmittedTranscriptRef.current.text) &&
-        now - lastSubmittedTranscriptRef.current.at < 2500
-      ) {
-        return;
-      }
-      lastSubmittedTranscriptRef.current = { text: cleaned, at: now };
-      isSubmittingTurnRef.current = true;
-
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-      bufferedTranscriptRef.current = '';
-      setInterimTranscript('');
-      setLastUserUtterance(cleaned);
-      setLatestAiDisplayText('');
-      setCurrentSpokenPhrase('');
-      currentSpokenPhraseRef.current = '';
-      latestAiCleanTextRef.current = '';
-      setVoiceError(null);
-
-      // Si on n'est pas en mode interruption continue, on coupe STT pendant la réponse
-      if (!autoBargeInRef.current || !prefsRef.current.handsFree) {
-        stopSpeechRecognitionOnly();
-      }
-
-      // Capturer l'ID exact du dernier message IA AVANT cet envoi
-      const prevAiMsgs = messages.filter((m) => m.sender === 'ai');
-      baselineLastAiIdRef.current = prevAiMsgs.length > 0 ? prevAiMsgs[prevAiMsgs.length - 1].id : null;
-      trackedAiMsgIdRef.current = null;
-      waitingForAiReplyRef.current = true;
-      hasFlushedTrackedMsgRef.current = false;
-      speakerRef.current?.resetForNewTurn();
-
-      setPhase('thinking');
-      phaseRef.current = 'thinking';
-
-      const dispatchNow = () => {
-        onSendVoiceMessage(cleaned);
-        setTimeout(() => {
-          isSubmittingTurnRef.current = false;
-        }, 400);
-      };
-
-      // Si une requête précédente tournait encore, l'annuler proprement puis envoyer sans collision
-      if (isAiBusyRef.current) {
-        onInterruptAi();
-        setTimeout(dispatchNow, 150);
-      } else {
-        dispatchNow();
-      }
-    },
-    [messages, onInterruptAi, onSendVoiceMessage, stopSpeechRecognitionOnly]
-  );
-
-  // Démarre (ou maintient active) la reconnaissance vocale continue avec barge-in anti-écho
+  // Démarre (ou maintient active) l'écoute continue (Web Speech API 60+ langues OU Silero VAD + Whisper 99 langues)
   const ensureListeningActive = useCallback(
     (forceSwitchToListeningPhase = true) => {
       if (!isOpenRef.current) return;
       setVoiceError(null);
-
-      if (!nativeSttSupported) {
-        if (forceSwitchToListeningPhase) setPhase('idle');
-        return;
-      }
 
       void startAudioMeter();
 
@@ -457,7 +630,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         phaseRef.current = 'listening';
       }
 
-      if (isRecRunningRef.current && recognitionRef.current) {
+      // En mode Whisper mains libres (Auto 99 langues ou navigateur sans SpeechRecognition),
+      // Silero VAD segmente automatiquement la parole sans lancer SpeechRecognition.
+      if (isWhisperModeRef.current) {
+        stopSpeechRecognitionOnly();
+        return;
+      }
+
+      const desiredBcp47 = getBcp47ForLanguage(activeSpokenLangRef.current || menuLangCode || 'fr');
+      if (isRecRunningRef.current && recognitionRef.current && recognitionLangRef.current === desiredBcp47) {
         return;
       }
 
@@ -470,7 +651,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
       try {
         const rec = new SpeechRec();
-        rec.lang = (language || 'fr').startsWith('en') ? 'en-US' : 'fr-FR';
+        rec.lang = desiredBcp47;
+        recognitionLangRef.current = desiredBcp47;
         rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
@@ -482,7 +664,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         };
 
         rec.onresult = (event: any) => {
-          if (!isOpenRef.current) return;
+          if (!isOpenRef.current || isWhisperModeRef.current) return;
 
           let finalChunk = '';
           let interimChunk = '';
@@ -504,14 +686,34 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             if (!autoBargeInRef.current || !prefsRef.current.handsFree) {
               return;
             }
-            if (phaseRef.current === 'speaking' && Date.now() - speechStartedAtRef.current < 380) {
+            const nowMs = Date.now();
+            if (phaseRef.current === 'thinking') {
+              // Ignorer la ré-émission tardive (isFinal) de la phrase que l'utilisateur vient juste d'envoyer
+              // ainsi que tout bruit résiduel pendant les 2 premières secondes de réflexion IA.
+              if (nowMs - thinkingStartedAtRef.current < 2000) {
+                return;
+              }
+              const normHeard = normalizeSpeechCompare(freshlyHeard);
+              const normLastSent = normalizeSpeechCompare(lastSubmittedTranscriptRef.current.text);
+              if (
+                normHeard &&
+                normLastSent &&
+                nowMs - lastSubmittedTranscriptRef.current.at < 5000 &&
+                (normLastSent.includes(normHeard) || normHeard.includes(normLastSent))
+              ) {
+                return;
+              }
+            }
+            if (phaseRef.current === 'speaking' && nowMs - speechStartedAtRef.current < 480) {
               return;
             }
             const aiEchoWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current.slice(-220)}`;
             if (phaseRef.current === 'speaking' && isLikelyAiSpeakerEcho(freshlyHeard, aiEchoWindow)) {
               return;
             }
-            // Vraie voix humaine détectée : couper l'IA immédiatement et garder ce que l'utilisateur vient de dire !
+            if (freshlyHeard.length < 3) {
+              return;
+            }
             triggerBargeIn(freshlyHeard);
 
             if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
@@ -520,7 +722,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               if (toSend.length >= 2 && phaseRef.current === 'listening') {
                 submitSpokenPrompt(toSend);
               }
-            }, 950);
+            }, 900);
             return;
           }
 
@@ -535,7 +737,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           const combined = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
           setInterimTranscript(combined);
 
-          // Pause naturelle courte (950 ms) : fluide comme une vraie conversation orale
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           if (combined.length >= 2) {
             silenceTimerRef.current = setTimeout(() => {
@@ -544,7 +745,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               if (toSend.length >= 2 && phaseRef.current === 'listening') {
                 submitSpokenPrompt(toSend);
               }
-            }, 950);
+            }, 900);
           }
         };
 
@@ -558,11 +759,17 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             return;
           }
           isRecRunningRef.current = false;
+          // Si Web Speech API échoue (ex: conflit micro Android/mobile ou coupure réseau Google STT),
+          // basculer automatiquement sur Silero VAD + Cloudflare Whisper pour ne jamais rester muet !
+          if (code === 'audio-capture' || code === 'network' || code === 'language-not-supported') {
+            sttFailedFallbackRef.current = true;
+            stopSpeechRecognitionOnly();
+          }
         };
 
         rec.onend = () => {
           isRecRunningRef.current = false;
-          if (!isOpenRef.current) return;
+          if (!isOpenRef.current || isWhisperModeRef.current) return;
 
           const leftover = bufferedTranscriptRef.current.trim();
           if (leftover.length >= 2 && phaseRef.current === 'listening' && !waitingForAiReplyRef.current) {
@@ -571,7 +778,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             return;
           }
 
-          // Maintenir l'écoute continue en mode mains libres (y compris pour le barge-in pendant speaking)
           const shouldStayAlive =
             phaseRef.current === 'listening' ||
             (prefsRef.current.handsFree &&
@@ -580,7 +786,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
           if (shouldStayAlive) {
             setTimeout(() => {
-              if (!isOpenRef.current || isRecRunningRef.current) return;
+              if (!isOpenRef.current || isRecRunningRef.current || isWhisperModeRef.current) return;
+              const nextBcp = getBcp47ForLanguage(activeSpokenLangRef.current || menuLangCode || 'fr');
+              if (nextBcp !== recognitionLangRef.current) {
+                ensureListeningActive(phaseRef.current === 'listening');
+                return;
+              }
               try {
                 rec.start();
                 isRecRunningRef.current = true;
@@ -599,8 +810,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       }
     },
     [
-      language,
-      nativeSttSupported,
+      menuLangCode,
       startAudioMeter,
       stopAllMic,
       stopSpeechRecognitionOnly,
@@ -609,8 +819,26 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     ]
   );
 
-  // Mode secours universel (Firefox / navigateurs sans SpeechRecognition) : MediaRecorder -> Whisper
-  const toggleFallbackRecording = useCallback(async () => {
+  // Re-synchroniser le mode d'écoute si l'utilisateur change de langue vocale (ex: passer en "Auto 99 langues" ou "Allemand")
+  useEffect(() => {
+    if (!isOpen) return;
+    if (phaseRef.current === 'listening') {
+      ensureListeningActive(true);
+    }
+  }, [isOpen, prefs.voiceLanguage, activeSpokenLang, ensureListeningActive]);
+
+  // Activer / désactiver Silero VAD à chaud si l'utilisateur bascule l'interrupteur dans les réglages
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!prefs.useSileroVad) {
+      stopSileroVad();
+    } else if (mediaStreamRef.current && !sileroSessionRef.current) {
+      void startAudioMeter();
+    }
+  }, [isOpen, prefs.useSileroVad, startAudioMeter, stopSileroVad]);
+
+  // Secours manuel (uniquement si ni Web Speech API ni Silero VAD ne sont disponibles sur l'appareil)
+  const toggleManualFallbackRecording = useCallback(async () => {
     if (isFallbackRecording && mediaRecorderRef.current) {
       try {
         mediaRecorderRef.current.stop();
@@ -623,9 +851,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     speakerRef.current?.stop(false);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const stream =
+        mediaStreamRef.current ||
+        (await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        }));
       mediaStreamRef.current = stream;
       audioChunksRef.current = [];
       const recorder = new MediaRecorder(stream);
@@ -636,7 +866,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       };
 
       recorder.onstop = async () => {
-        stopAudioMeter();
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         audioChunksRef.current = [];
         if (blob.size < 800) {
@@ -645,9 +874,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         }
         setPhase('transcribing');
         try {
-          const text = await transcribeAudioBlobWithCloudflare(blob);
-          if (text) {
-            submitSpokenPrompt(text);
+          const hint = prefsRef.current.voiceLanguage === 'auto' ? null : activeSpokenLangRef.current;
+          const result = await transcribeAudioBlobWithCloudflare(blob, hint);
+          if (result.text) {
+            submitSpokenPrompt(result.text, result.detectedLanguage);
           } else {
             setVoiceError("Je n'ai pas entendu clairement. Essayez à nouveau.");
             setPhase('idle');
@@ -666,7 +896,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       setVoiceError("Autorisez le microphone pour discuter à voix haute.");
       setPhase('idle');
     }
-  }, [isFallbackRecording, startAudioMeter, stopAudioMeter, submitSpokenPrompt]);
+  }, [isFallbackRecording, startAudioMeter, submitSpokenPrompt]);
 
   // Initialiser le moteur vocal à l'ouverture et nettoyer intégralement à la fermeture
   useEffect(() => {
@@ -694,9 +924,18 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       documentSpeechService.pause();
     } catch {}
 
+    const initialLang =
+      prefsRef.current.voiceLanguage && prefsRef.current.voiceLanguage !== 'auto'
+        ? normalizeVoiceLanguageCode(prefsRef.current.voiceLanguage)
+        : menuLangCode === 'auto'
+        ? 'fr'
+        : menuLangCode;
+    activeSpokenLangRef.current = initialLang;
+    setActiveSpokenLang(initialLang);
+
     const speaker = new StreamingVoiceSpeaker({
       prefs: prefsRef.current,
-      language: language || 'fr',
+      language: initialLang,
       onSpeakingChange: (speaking, phrase) => {
         if (!isOpenRef.current) return;
         if (speaking) {
@@ -709,8 +948,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             currentSpokenPhraseRef.current = phrase;
             setCurrentSpokenPhrase(phrase);
           }
-          // Garder l'écoute anti-écho active pendant la parole IA pour permettre l'interruption naturelle !
-          if (prefsRef.current.handsFree && autoBargeInRef.current && nativeSttSupported) {
+          if (prefsRef.current.handsFree && autoBargeInRef.current) {
             ensureListeningActive(false);
           }
         }
@@ -720,7 +958,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         waitingForAiReplyRef.current = false;
         currentSpokenPhraseRef.current = '';
         setCurrentSpokenPhrase('');
-        if (prefsRef.current.handsFree && nativeSttSupported && !isAiBusyRef.current) {
+        if (prefsRef.current.handsFree && !isAiBusyRef.current) {
           setTimeout(() => {
             if (isOpenRef.current && !waitingForAiReplyRef.current) {
               ensureListeningActive(true);
@@ -735,7 +973,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     speakerRef.current = speaker;
 
     const openTimer = setTimeout(() => {
-      if (isOpenRef.current && nativeSttSupported) {
+      if (isOpenRef.current) {
         ensureListeningActive(true);
       }
     }, 220);
@@ -764,7 +1002,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
     if (!targetAiMsg) return;
 
-    // Ne jamais lire un message d'erreur technique brut à voix haute
     if (targetAiMsg.isError) {
       if (!hasFlushedTrackedMsgRef.current) {
         hasFlushedTrackedMsgRef.current = true;
@@ -779,7 +1016,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     const text = String(targetAiMsg.text || '');
     if (text) {
       setLatestAiDisplayText(text);
-      latestAiCleanTextRef.current = cleanTextForOralSpeech(text);
+      latestAiCleanTextRef.current = cleanTextForOralSpeech(text, activeSpokenLangRef.current);
+
+      // Si l'IA a adapté sa réponse vers une autre langue, synchroniser immédiatement l'indicateur et la voix active
+      if (prefsRef.current.autoDetectLanguage && text.length >= 20) {
+        const aiLang = detectSpokenLanguage(text.slice(0, 220), activeSpokenLangRef.current);
+        if (aiLang.confidence === 'high' && aiLang.code !== activeSpokenLangRef.current) {
+          applyActiveLanguage(aiLang.code, false);
+        }
+      }
     }
 
     const stillStreaming = Boolean(targetAiMsg.isStreaming) || isAiBusy;
@@ -797,23 +1042,23 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         setPhase('idle');
       }
     }
-  }, [isOpen, messages, isAiBusy]);
+  }, [isOpen, messages, isAiBusy, applyActiveLanguage]);
 
   // Bouton central : Parler / Envoyer / Interrompre immédiatement
   const handlePrimaryMicAction = () => {
     if (phase === 'speaking' || phase === 'thinking' || phase === 'paused') {
       triggerBargeIn();
-      if (nativeSttSupported) {
+      if (!isWhisperModeRef.current || sileroReadyRef.current) {
         ensureListeningActive(true);
       } else {
-        void toggleFallbackRecording();
+        void toggleManualFallbackRecording();
       }
       return;
     }
 
     if (phase === 'listening') {
-      if (!nativeSttSupported) {
-        void toggleFallbackRecording();
+      if (isWhisperModeRef.current && !sileroReadyRef.current) {
+        void toggleManualFallbackRecording();
         return;
       }
       const pendingText = (interimTranscript || bufferedTranscriptRef.current || '').trim();
@@ -828,10 +1073,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       return;
     }
 
-    if (nativeSttSupported) {
+    if (!isWhisperModeRef.current || sileroReadyRef.current) {
       ensureListeningActive(true);
     } else {
-      void toggleFallbackRecording();
+      void toggleManualFallbackRecording();
     }
   };
 
@@ -865,9 +1110,42 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     onClose();
   };
 
+  const handleVoiceLanguageSelect = (val: string) => {
+    if (val === 'auto') {
+      updatePrefs({ voiceLanguage: 'auto', autoDetectLanguage: true });
+      return;
+    }
+    if (val === '') {
+      const target = menuLangCode === 'auto' ? 'fr' : menuLangCode;
+      updatePrefs({ voiceLanguage: '' });
+      applyActiveLanguage(target, true);
+      return;
+    }
+    const normalized = normalizeVoiceLanguageCode(val);
+    updatePrefs({ voiceLanguage: normalized });
+    applyActiveLanguage(normalized, true);
+  };
+
+  const handleSelectVoiceUri = (uri: string) => {
+    const langKey = activeSpokenLangRef.current || 'fr';
+    updatePrefs({
+      voiceURI: uri,
+      voiceURIsByLang: {
+        ...prefsRef.current.voiceURIsByLang,
+        [langKey]: uri,
+      },
+    });
+  };
+
   if (!isOpen) return null;
 
-  const activeVoiceObj = voices.find((v) => v.voiceURI === prefs.voiceURI) || voices[0] || null;
+  const activeLangMeta = getVoiceLanguageMeta(activeSpokenLang);
+  const menuLangMeta = getVoiceLanguageMeta(menuLangCode);
+  const preferredUriForActiveLang = prefs.voiceURIsByLang?.[activeSpokenLang] || prefs.voiceURI;
+  const activeVoiceObj =
+    voices.find((v) => v.voiceURI === preferredUriForActiveLang) || voices[0] || null;
+  const usingManualFallback = isWhisperHandsFreeMode && !sileroReady;
+
   const orbScale =
     phase === 'listening'
       ? 1 + Math.min(0.24, micLevel * 0.32)
@@ -880,23 +1158,25 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const statusMeta: Record<VoicePhase, { title: string; subtitle: string; ringColor: string; textColor: string }> = {
     idle: {
       title: 'Prêt à discuter',
-      subtitle: nativeSttSupported
-        ? 'Appuyez sur le micro pour parler librement.'
-        : 'Appuyez sur le micro, parlez, puis appuyez pour envoyer.',
+      subtitle: usingManualFallback
+        ? 'Appuyez sur le micro, parlez, puis appuyez pour envoyer.'
+        : 'Appuyez sur le micro pour parler librement dans votre langue.',
       ringColor: 'border-slate-600/80',
       textColor: 'text-slate-300',
     },
     listening: {
       title: 'Je vous écoute',
-      subtitle: nativeSttSupported
-        ? 'Parlez naturellement, j’envoie dès que vous marquez une courte pause.'
-        : 'Enregistrement en cours… Appuyez pour envoyer.',
+      subtitle: usingManualFallback
+        ? 'Enregistrement en cours… Appuyez pour envoyer.'
+        : prefs.voiceLanguage === 'auto'
+        ? 'Mode 99 langues actif — parlez dans n’importe quelle langue.'
+        : 'Parlez naturellement, j’envoie dès que vous marquez une courte pause.',
       ringColor: 'border-sky-400/90',
       textColor: 'text-sky-300',
     },
     transcribing: {
       title: 'Écoute de votre voix',
-      subtitle: 'Transcription rapide en cours…',
+      subtitle: 'Transcription multilingue en cours…',
       ringColor: 'border-amber-400/80',
       textColor: 'text-amber-300',
     },
@@ -974,7 +1254,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 ? 'bg-sky-500/15 text-sky-300 border border-sky-500/40'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 border border-slate-800'
             }`}
-            title="Choisir la voix et régler la vitesse"
+            title="Choisir la langue, la voix et régler la vitesse"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             <span>Voix</span>
@@ -1070,12 +1350,34 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             {currentStatus.subtitle}
           </p>
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
-            <span>Voix : {activeVoiceObj ? activeVoiceObj.name : 'Automatique'}</span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{prefs.rate.toFixed(2).replace(/\.00$/, '')}×</span>
-            <span aria-hidden="true">·</span>
-            <span>{autoBargeIn ? 'Interruption vocale active' : 'Interruption manuelle'}</span>
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings(true);
+                setShowTranscriptLog(false);
+                refreshVoices();
+              }}
+              className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 cursor-pointer"
+              title="Changer la langue ou la voix"
+            >
+              <Globe className="w-3 h-3 shrink-0" />
+              <span>
+                {prefs.voiceLanguage === 'auto'
+                  ? `Auto (${activeLangMeta.nativeName})`
+                  : activeLangMeta.nativeName}
+              </span>
+            </button>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-slate-500">Voix : {activeVoiceObj ? activeVoiceObj.name : 'Automatique'}</span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-slate-500 tabular-nums">{prefs.rate.toFixed(2).replace(/\.00$/, '')}×</span>
+            {sileroReady && (
+              <>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-emerald-400/90">Silero VAD actif</span>
+              </>
+            )}
           </div>
 
           {/* Zone de sous-titres en direct */}
@@ -1111,7 +1413,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           </div>
         </main>
 
-        {/* Tiroir de choix de voix & réglages */}
+        {/* Tiroir de choix de langue, voix & réglages */}
         {showSettings && (
           <aside
             className={`${
@@ -1119,7 +1421,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             } bg-[#111827] border-l border-slate-800 p-5 overflow-y-auto shrink-0 flex flex-col gap-4 z-20`}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">Réglages de la voix</h3>
+              <h3 className="text-sm font-semibold text-white">Langue et voix</h3>
               <button
                 type="button"
                 onClick={() => setShowSettings(false)}
@@ -1130,17 +1432,43 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2">
+            {/* Sélecteur multilingue (Suivre le menu / Auto 99 langues / 23+ langues) */}
+            <div className="space-y-1.5">
+              <label htmlFor="live-voice-lang-select" className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-sky-400" />
+                <span>Langue d’écoute et de réponse</span>
+              </label>
+              <select
+                id="live-voice-lang-select"
+                value={prefs.voiceLanguage}
+                onChange={(e) => handleVoiceLanguageSelect(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-400"
+              >
+                <option value="">Suivre le menu ({menuLangMeta.name})</option>
+                <option value="auto">Automatique — 99 langues (Silero VAD + Whisper)</option>
+                {VOICE_LANGUAGE_CATALOG.map((langItem) => (
+                  <option key={langItem.code} value={langItem.code}>
+                    {langItem.name} ({langItem.nativeName})
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                En mode Automatique, parlez librement en français, anglais, allemand, chinois, japonais, arabe ou espagnol sans rien régler.
+              </p>
+            </div>
+
+            {/* Voix de synthèse pour la langue active */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
               <div className="flex items-center justify-between">
                 <label htmlFor="live-voice-select" className="text-xs font-medium text-slate-300">
-                  Choisir une voix ({voices.length})
+                  Voix ({activeLangMeta.name} · {voices.length})
                 </label>
                 <button
                   type="button"
                   onClick={() => updatePrefs({ showAllLanguages: !prefs.showAllLanguages })}
                   className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer"
                 >
-                  {prefs.showAllLanguages ? 'Français uniquement' : 'Toutes les langues'}
+                  {prefs.showAllLanguages ? `${activeLangMeta.name} uniquement` : 'Toutes les voix'}
                 </button>
               </div>
 
@@ -1148,8 +1476,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 <>
                   <select
                     id="live-voice-select"
-                    value={prefs.voiceURI || voices[0]?.voiceURI || ''}
-                    onChange={(e) => updatePrefs({ voiceURI: e.target.value })}
+                    value={activeVoiceObj?.voiceURI || ''}
+                    onChange={(e) => handleSelectVoiceUri(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-400"
                   >
                     {voices.map((v) => (
@@ -1163,21 +1491,22 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                     type="button"
                     onClick={() =>
                       previewSpeechVoice(
-                        prefs.voiceURI || voices[0]?.voiceURI || '',
+                        activeVoiceObj?.voiceURI || '',
                         prefs.rate,
                         prefs.pitch,
-                        language || 'fr'
+                        activeSpokenLang,
+                        prefs.voiceURIsByLang
                       )
                     }
                     className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Écouter un aperçu de cette voix</span>
+                    <span>Écouter un aperçu ({activeLangMeta.nativeName})</span>
                   </button>
                 </>
               ) : (
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Votre navigateur utilisera sa voix française par défaut.
+                  Votre appareil utilisera sa voix {activeLangMeta.name.toLowerCase()} par défaut.
                 </p>
               )}
             </div>
@@ -1222,6 +1551,56 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Adaptation automatique de la langue */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-200">Adaptation auto de la langue</div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Bascule la voix et l’IA si vous commencez à parler une autre langue.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.autoDetectLanguage}
+                onClick={() => updatePrefs({ autoDetectLanguage: !prefs.autoDetectLanguage })}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  prefs.autoDetectLanguage ? 'bg-sky-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                    prefs.autoDetectLanguage ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Silero VAD neuronal local */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-200">Détection vocale Silero VAD</div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Filtre les bruits ambiants localement (0 €) dans toutes les langues.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.useSileroVad}
+                onClick={() => updatePrefs({ useSileroVad: !prefs.useSileroVad })}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  prefs.useSileroVad ? 'bg-sky-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                    prefs.useSileroVad ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
@@ -1275,7 +1654,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             <div className="mt-auto pt-3 border-t border-slate-800 text-xs text-slate-400 leading-relaxed flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
               <span>
-                Mode Vocal Standard gratuit (voix de votre appareil). Les voix IA Studio Premium seront bientôt proposées en option.
+                Option 1 gratuite (60+ langues natives + Silero VAD local + secours Whisper Cloudflare 99 langues).
               </span>
             </div>
           </aside>
@@ -1367,8 +1746,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           >
             {phase === 'listening' ? (
               <>
-                {nativeSttSupported ? <Mic className="w-4 h-4" /> : <Square className="w-3.5 h-3.5 fill-current" />}
-                <span>{nativeSttSupported ? 'Envoyer' : 'Terminer'}</span>
+                {usingManualFallback ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
+                <span>{usingManualFallback ? 'Terminer' : 'Envoyer'}</span>
               </>
             ) : phase === 'speaking' || phase === 'thinking' ? (
               <>

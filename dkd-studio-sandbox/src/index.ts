@@ -117,6 +117,128 @@ export default {
     }
 
     // ------------------------------------------------------------------------
+    // 1A. Transcription vocale multilingue (99 langues) via Workers AI Whisper
+    //     SÉCURITÉ : Session StudyCloud JWT obligatoire + quota anti-abus + taille max 10 Mo
+    // ------------------------------------------------------------------------
+    if (url.pathname === "/api/voice/transcribe" && request.method === "POST") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const rate = checkRateLimit(`voice_transcribe:${auth.userId}`, 40, 60_000);
+      if (!rate.allowed) {
+        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, cors);
+      }
+
+      if (!env.AI) {
+        return json({ success: false, error: "Service audio Cloudflare Workers AI indisponible." }, 503, cors);
+      }
+
+      const contentType = String(request.headers.get("Content-Type") || "").toLowerCase();
+      if (!contentType.includes("multipart/form-data")) {
+        return json({ success: false, error: "Format multipart/form-data requis." }, 400, cors);
+      }
+
+      let formData: FormData;
+      try {
+        formData = await request.formData();
+      } catch {
+        return json({ success: false, error: "Impossible de lire les données audio." }, 400, cors);
+      }
+
+      const audioEntry = formData.get("audio");
+      if (!audioEntry || typeof audioEntry === "string") {
+        return json({ success: false, error: "Fichier audio manquant." }, 400, cors);
+      }
+
+      const audioBlob = audioEntry as Blob;
+      const maxAudioBytes = 10 * 1024 * 1024; // 10 Mo max
+      if (audioBlob.size < 200) {
+        return json({ success: false, error: "Enregistrement audio trop court." }, 400, cors);
+      }
+      if (audioBlob.size > maxAudioBytes) {
+        return json({ success: false, error: "Fichier audio trop volumineux (max 10 Mo)." }, 413, cors);
+      }
+
+      const mime = String(audioBlob.type || "").toLowerCase();
+      if (mime && !mime.startsWith("audio/") && mime !== "application/octet-stream" && !mime.startsWith("video/webm")) {
+        return json({ success: false, error: "Type MIME audio non pris en charge." }, 415, cors);
+      }
+
+      const rawLangHint = String(formData.get("language") || "").trim().toLowerCase();
+      const langHint = /^[a-z]{2}$/.test(rawLangHint) ? rawLangHint : undefined;
+
+      const bytes = new Uint8Array(await audioBlob.arrayBuffer());
+
+      // Encodage base64 par blocs (sans débordement de pile) pour @cf/openai/whisper-large-v3-turbo
+      let binStr = "";
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+        binStr += String.fromCharCode(...slice);
+      }
+      const audioBase64 = btoa(binStr);
+
+      try {
+        const turboInput: Record<string, any> = {
+          audio: audioBase64,
+          task: "transcribe",
+        };
+        if (langHint) turboInput.language = langHint;
+
+        const turboRes: any = await (env.AI as any).run("@cf/openai/whisper-large-v3-turbo", turboInput);
+        const text = String(turboRes?.text || "").trim();
+        const detectedLanguage =
+          typeof turboRes?.transcription_info?.language === "string"
+            ? turboRes.transcription_info.language.trim().toLowerCase()
+            : typeof turboRes?.language === "string"
+            ? turboRes.language.trim().toLowerCase()
+            : langHint || null;
+
+        if (text) {
+          return json(
+            {
+              success: true,
+              text,
+              detectedLanguage,
+              model: "@cf/openai/whisper-large-v3-turbo",
+            },
+            200,
+            cors
+          );
+        }
+      } catch {
+        // Repli sur @cf/openai/whisper classique si turbo est momentanément indisponible
+      }
+
+      try {
+        const whisperRes: any = await (env.AI as any).run("@cf/openai/whisper", {
+          audio: Array.from(bytes),
+        });
+        const text = String(whisperRes?.text || "").trim();
+        if (text) {
+          return json(
+            {
+              success: true,
+              text,
+              detectedLanguage: langHint || null,
+              model: "@cf/openai/whisper",
+            },
+            200,
+            cors
+          );
+        }
+        return json({ success: false, error: "Aucune parole détectée dans l'audio." }, 422, cors);
+      } catch {
+        return json({ success: false, error: "Erreur lors de la transcription audio." }, 502, cors);
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // 1B. Cœur Natif Cloudflare Agents SDK : /(api/)?agents/studio-agent/:projectId/*
     //     WebSocket résumable + persistance SQLite + HITL natif (needsApproval) + MCP
     //     SÉCURITÉ : Authentification StudyCloud JWT (Bearer ou ?token= pour WebSocket)

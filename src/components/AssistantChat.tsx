@@ -6266,7 +6266,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
     return { response: "Création terminée", creation: creationWithMeta };
   };
 
-  const sendMessage = async (textToSend: string, requestedTypeOverride?: string, options?: { isContinuation?: boolean; forceReanalysis?: boolean; source?: string }) => {
+  const sendMessage = async (textToSend: string, requestedTypeOverride?: string, options?: { isContinuation?: boolean; forceReanalysis?: boolean; source?: string; voiceLanguage?: string }) => {
     const userText = (textToSend || '').trim();
     if (!userText) return;
 
@@ -7313,7 +7313,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           await agentCtrl.sendPrompt({
             prompt: userText,
             modelId: effectiveModelToSend,
-            language: chatLanguage || 'fr',
+            language: options?.voiceLanguage || chatLanguage || 'fr',
             priorityFileId: effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
           });
@@ -7348,7 +7348,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         orchestratorInstruction:
           orchestratorInstruction ||
           (options?.source === 'live-voice'
-            ? "Discussion vocale en direct : réponds sur un ton naturel, léger, détendu et chaleureux en 2 à 4 phrases fluides faites pour être écoutées. Ne force jamais l'utilisateur vers les cours ou les exercices s'il veut juste discuter librement."
+            ? `Discussion vocale en direct (langue active : ${options?.voiceLanguage || chatLanguage || 'fr'}) : réponds immédiatement et naturellement dans la langue utilisée par l'utilisateur dans son message (adapte-toi automatiquement s'il change de langue), sur un ton léger, détendu et chaleureux en 2 à 4 phrases fluides faites pour être écoutées. Ne force jamais l'utilisateur vers les cours ou les exercices s'il veut juste discuter librement.`
             : undefined),
         attachedFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
         attachedFileName: hasAttachedDoc ? mainDocName : undefined,
@@ -9493,8 +9493,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         }))}
         isAiBusy={Boolean(isWaitingServer || isTyping)}
         aiActivityText={aiActivityText}
-        onSendVoiceMessage={(transcript) => {
-          void sendMessage(transcript, undefined, { source: 'live-voice' });
+        onSendVoiceMessage={(transcript, detectedLanguage) => {
+          void sendMessage(transcript, undefined, {
+            source: 'live-voice',
+            voiceLanguage: detectedLanguage || chatLanguage || 'fr',
+          });
         }}
         onInterruptAi={() => {
           handleCancelTask();

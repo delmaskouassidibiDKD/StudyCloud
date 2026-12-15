@@ -2437,6 +2437,111 @@ test('Refonte Native Cloudflare Phase 4 — Grand Nettoyage (zéro plomberie leg
   );
 });
 
+test('Voice Option 1 — detectSpokenLanguage & getBcp47ForLanguage détectent et adaptent 60+ langues automatiquement', async () => {
+  const {
+    detectSpokenLanguage,
+    getBcp47ForLanguage,
+    normalizeVoiceLanguageCode,
+    cleanTextForOralSpeech,
+  } = await import('../src/services/liveVoiceEngine');
+
+  // Mapping BCP-47 complet (plus limité à fr/en)
+  assert.equal(getBcp47ForLanguage('fr'), 'fr-FR');
+  assert.equal(getBcp47ForLanguage('en'), 'en-US');
+  assert.equal(getBcp47ForLanguage('de'), 'de-DE');
+  assert.equal(getBcp47ForLanguage('zh'), 'zh-CN');
+  assert.equal(getBcp47ForLanguage('ja'), 'ja-JP');
+  assert.equal(getBcp47ForLanguage('es'), 'es-ES');
+  assert.equal(getBcp47ForLanguage('ar'), 'ar-SA');
+  assert.equal(getBcp47ForLanguage('ru'), 'ru-RU');
+  assert.equal(getBcp47ForLanguage('ko'), 'ko-KR');
+  assert.equal(normalizeVoiceLanguageCode('german'), 'de');
+  assert.equal(normalizeVoiceLanguageCode('mandarin'), 'zh');
+
+  // Détection automatique multi-scripts (fiabilité immédiate)
+  assert.equal(detectSpokenLanguage('你好，请问今天天气怎么样？', 'fr').code, 'zh');
+  assert.equal(detectSpokenLanguage('こんにちは、この問題を説明してください。', 'fr').code, 'ja');
+  assert.equal(detectSpokenLanguage('مرحبا، هل يمكنك شرح هذا الدرس؟', 'fr').code, 'ar');
+  assert.equal(detectSpokenLanguage('Привет, объясни мне эту тему пожалуйста', 'fr').code, 'ru');
+  assert.equal(detectSpokenLanguage('안녕하세요 오늘 공부 도와주세요', 'fr').code, 'ko');
+
+  // Détection automatique langues latines (allemand, anglais, espagnol, français)
+  assert.equal(detectSpokenLanguage('Hallo, kannst du mir das bitte auf Deutsch erklären?', 'fr').code, 'de');
+  assert.equal(detectSpokenLanguage('Hello, could you please explain how this works today?', 'fr').code, 'en');
+  assert.equal(detectSpokenLanguage('Hola, ¿puedes explicarme cómo funciona esto por favor?', 'fr').code, 'es');
+  assert.equal(detectSpokenLanguage('Bonjour, comment fonctionne cette équation ?', 'en').code, 'fr');
+
+  // Demandes explicites de changement de langue
+  const explicitDe = detectSpokenLanguage('Parle-moi en allemand maintenant', 'fr');
+  assert.equal(explicitDe.code, 'de');
+  assert.equal(explicitDe.explicitRequest, true);
+  assert.equal(detectSpokenLanguage('Switch to English please', 'fr').code, 'en');
+  assert.equal(detectSpokenLanguage('日本語で話してください', 'fr').code, 'ja');
+
+  // Nettoyage oral localisé
+  assert.ok(cleanTextForOralSpeech('```js\nconst x=1;\n```', 'en').includes('Here is an example'));
+  assert.ok(cleanTextForOralSpeech('```js\nconst x=1;\n```', 'de').includes('Hier ist ein Beispiel'));
+});
+
+test('Voice Option 1 — isLikelyAiSpeakerEcho préserve Unicode (CJK/Arabe/Allemand) et reconnaît les mots d’interruption multilingues', async () => {
+  const { isLikelyAiSpeakerEcho, normalizeSpeechCompare } = await import('../src/services/liveVoiceEngine');
+
+  assert.equal(normalizeSpeechCompare('こんにちは世界！'), 'こんにちは世界');
+  assert.equal(normalizeSpeechCompare('مرحبا بالعالم'), 'مرحبا بالعالم');
+
+  // Écho réel du haut-parleur en chinois / japonais / français -> filtré
+  assert.equal(isLikelyAiSpeakerEcho('今天天气很好', '你好，今天天气很好，我们可以开始学习'), true);
+  assert.equal(isLikelyAiSpeakerEcho('explication du chapitre', 'Voici une explication du chapitre principal'), true);
+
+  // Vraies interruptions humaines multilingues -> JAMAIS bloquées
+  assert.equal(isLikelyAiSpeakerEcho('Stop', 'Stop et regarde cette formule'), false);
+  assert.equal(isLikelyAiSpeakerEcho('Warte bitte', 'Warte bitte ich erkläre das gleich'), false);
+  assert.equal(isLikelyAiSpeakerEcho('待って', '少し待ってください'), false);
+  assert.equal(isLikelyAiSpeakerEcho('توقف', 'سأشرح لك توقف الحركة'), false);
+});
+
+test('Voice Option 1 — Silero VAD WAV encoder, assets locaux /public/vad (<25 Mo) et route authentifiée /api/voice/transcribe', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { encodeFloat32ToWavBlob } = await import('../src/services/sileroVadService');
+
+  // 1. Encodage WAV 16-bit PCM valide pour Cloudflare Whisper
+  const samples = new Float32Array(1600); // 100ms à 16 kHz
+  samples[0] = 0.5;
+  samples[1] = -0.5;
+  const wav = encodeFloat32ToWavBlob(samples, 16000);
+  assert.equal(wav.type, 'audio/wav');
+  assert.equal(wav.size, 44 + 1600 * 2);
+  const header = new TextDecoder().decode(new Uint8Array(await wav.arrayBuffer()).slice(0, 12));
+  assert.equal(header.slice(0, 4), 'RIFF');
+  assert.equal(header.slice(8, 12), 'WAVE');
+
+  // 2. Présence & taille Cloudflare-safe (< 25 MiB) des 4 assets locaux Silero VAD v5
+  const vadDir = path.resolve(process.cwd(), 'public/vad');
+  for (const fname of [
+    'silero_vad_v5.onnx',
+    'vad.worklet.bundle.min.js',
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+  ]) {
+    const fpath = path.join(vadDir, fname);
+    assert.ok(fs.existsSync(fpath), `Asset Silero VAD manquant : public/vad/${fname}`);
+    const sz = fs.statSync(fpath).size;
+    assert.ok(sz > 500 && sz < 25 * 1024 * 1024, `Asset public/vad/${fname} doit rester sous la limite 25 MiB Cloudflare`);
+  }
+
+  // 3. Vérification sécurité structurelle de POST /api/voice/transcribe & adaptation langue CreationAgent
+  const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(indexSrc.includes('url.pathname === "/api/voice/transcribe"'), 'Route /api/voice/transcribe requise');
+  assert.ok(indexSrc.includes('resolveVerifiedStudyCloudUser(request, env.DB)'), 'Auth JWT obligatoire sur /api/voice/transcribe');
+  assert.ok(indexSrc.includes('checkRateLimit(`voice_transcribe:${auth.userId}`, 40, 60_000)'), 'Rate limiting obligatoire sur /api/voice/transcribe');
+  assert.ok(indexSrc.includes('@cf/openai/whisper-large-v3-turbo'), 'Whisper Large v3 Turbo requis');
+
+  const creationSrc = fs.readFileSync('dkd-studio-sandbox/src/creationAgent.ts', 'utf8');
+  assert.ok(creationSrc.includes('ADAPTATION MULTILINGUE AUTOMATIQUE'), 'CreationAgent doit adapter automatiquement sa langue à l’utilisateur');
+});
+
+
 
 
 
