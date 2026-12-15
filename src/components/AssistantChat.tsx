@@ -26,6 +26,7 @@ import { CreationAgentBridge, type CreationAgentController } from './CreationAge
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
 import { generateStudyImage, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
 import { registerImageCreation } from '../services/imageCreationStore';
+import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from './dkd-studio/sandboxClient';
 import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
@@ -5433,6 +5434,17 @@ export function AssistantChat({
 
   const handleCreationAgentArtifact = useCallback((artifact: CreationAgentArtifact) => {
     if (!artifact || !artifact.id) return;
+    if (
+      (artifact as any)?.content?.imageUrl &&
+      typeof (artifact as any).content.imageUrl === 'string' &&
+      (artifact as any).content.imageUrl.startsWith('/api/images/')
+    ) {
+      const imgTok = getStudyCloudSessionToken();
+      (artifact as any).content = {
+        ...(artifact as any).content,
+        imageUrl: `${SANDBOX_WORKER_URL}${(artifact as any).content.imageUrl}?token=${encodeURIComponent(imgTok || '')}`,
+      };
+    }
     const convId = artifact.conversationId || currentConversationIdRef.current;
     const newCreation: AiCreation = {
       id: artifact.id,
@@ -6473,30 +6485,25 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
                 : "Avec plaisir ! Qu'est-ce que vous voulez comme image ? Décrivez-moi le sujet, le style ou l'idée (par exemple : un schéma du cœur humain, un paysage de montagne, un personnage…).";
             setPendingImageMode(activeImageMode);
           } else {
-            finalUrl = await generateStudyImage({
-              prompt: strippedPrompt || String(primaryAttached?.name || ''),
-              kind: activeImageMode === 'infographie-image' ? 'infographic' : 'image',
-              context: activeImageMode === 'infographie-image' && docContext ? docContext : undefined,
-            });
-            registerImageCreation({
-              id: `img-${Date.now()}`,
-              userId: targetUserId || currentUserId || '',
-              conversationId: targetConvId,
+            // Sujet précis et/ou document présent : on lance l'agent de
+            // création comme pour les autres formats (analyse du fichier par
+            // l'agent, progression dans le menu Création, résultat enregistré
+            // dans Mes Créations) au lieu de générer directement dans le chat.
+            const agentPrompt =
+              activeImageMode === 'infographie-image'
+                ? `Crée une infographie EN IMAGE (grande affiche) : analyse d'abord le document${docContextName ? ` « ${docContextName} »` : ''} en entier avec tes outils de lecture, pense les sections à partir de son contenu réel uniquement, puis appelle create_infographic_image. Sujet : ${strippedPrompt}`
+                : `Crée une image fidèle au sujet suivant : ${strippedPrompt}. Analyse d'abord le document lié s'il existe, puis génère l'image dans Mes Créations avec create_image.`;
+            launchDirectCardRef.current({
+              prompt: agentPrompt,
               toolType: activeImageMode,
-              title:
-                activeImageMode === 'infographie-image'
-                  ? `Infographie : ${docContextName || strippedPrompt}`
-                  : `Image : ${strippedPrompt}`,
-              imageUrl: finalUrl,
-              prompt: strippedPrompt,
-              kind: activeImageMode === 'infographie-image' ? 'infographic' : 'image',
-              sourceFileName: docContextName || undefined,
-              fileId: primaryAttached?.id || sessionPrimaryDoc?.fileId || null,
+              docName: docContextName || strippedPrompt,
+              cardTitle: activeImageMode === 'infographie-image' ? 'Créer une infographie de mon cours' : 'Créer une image',
+              source: 'right-menu-cards',
             });
             finalText =
               activeImageMode === 'infographie-image'
-                ? 'Voici ton infographie en image — retrouvez-la en grand dans le menu Création (à droite).'
-                : "Voici l'image générée — retrouvez-la dans le menu Création (à droite).";
+                ? "Je lance l'agent de création : il analyse votre cours et prépare l'infographie en image dans Mes Créations — cela peut prendre un moment."
+                : "Je lance l'agent de création : l'image sera prête dans Mes Créations (à droite) dans quelques instants.";
             setPendingImageMode(null);
           }
         }

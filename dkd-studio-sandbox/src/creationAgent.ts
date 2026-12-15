@@ -45,6 +45,7 @@ import {
   resolveStudioLanguageModel,
 } from "./studioModelFactory";
 import { WORKERS_AI_MODELS } from "./llmProvider";
+import { generateWorkspaceImageBase64 } from "./imageGen";
 import {
   computeStudioTurnCredits,
   extractLatestUserPromptFromMessages,
@@ -297,7 +298,7 @@ const MindMapNodeSchema = z.object({
 function promptRequestsStructuredCreation(prompt: string): boolean {
   const norm = normalizeForMatch(prompt);
   if (!norm) return false;
-  return /\b(qcm|quiz|questionnaire|vrai ou faux|vrai faux|flashcard|flashcards|carte memoire|cartes memoires|carte mentale|mindmap|mind map|fiche de resume|fiche resume|fiche de revision|infographie|devoir complet|exercices ecrits|cree moi|creer un|genere moi|generer un|fais moi un|faire un|document pdf|pdf structur)\b/.test(
+  return /\b(qcm|quiz|questionnaire|vrai ou faux|vrai faux|flashcard|flashcards|carte memoire|cartes memoires|carte mentale|mindmap|mind map|fiche de resume|fiche resume|fiche de revision|infographie|devoir complet|exercices ecrits|cree moi|creer un|genere moi|generer un|fais moi un|faire un|document pdf|pdf structur|genere[^.]{0,24}image|cree[^.]{0,24}image|dessine[^.]{0,24}(image|illustration|schema)|fais[^.]{0,24}infographie|affiche pedagogique)\b/.test(
     norm
   );
 }
@@ -1073,7 +1074,7 @@ ${recentCreationsNote}
 
 RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (UNIQUEMENT QUAND DEMANDÉ) :
 Quand l'utilisateur demande explicitement de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Document PDF structuré) :
-- APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`).
+- APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`, \`create_image\`, \`create_infographic_image\`).
 - Ne colle JAMAIS de JSON brut dans le chat !
 - EXIGENCES DE QUALITÉ PAR FORMAT :
   * QCM (\`create_quiz\`) : 6 à 12 questions progressives, choix plausibles, et une \`explanation\` complète pour chaque réponse.
@@ -1083,6 +1084,7 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
   * Carte Mentale (\`create_mindmap\`) : arborescence à 3 niveaux avec \`details\` explicatifs sur chaque branche.
   * Exercices / Devoir (\`create_exercises\`) : difficulté progressive et \`sampleAnswer\` rédigé étape par étape avec \`tips\`.
   * Infographie / Document PDF : données vérifiées du cours, hiérarchie propre.
+  * Image (\`create_image\`) / Infographie en IMAGE (\`create_infographic_image\`) : lis D'ABORD le fichier concerné avec \`read_file_content\`/\`search_conversation_files\` et appuie-toi UNIQUEMENT sur ses concepts réels. Pour l'infographie en image, pense 3 à 8 sections fidèles au cours AVANT d'appeler l'outil, puis décris fidèlement le sujet dans le prompt visuel. Si AUCUN fichier n'est disponible ET qu'aucun sujet précis n'est donné, n'appelle AUCUN outil de création : demande poliment à l'utilisateur de sélectionner son document ou de décrire le sujet. Ne génère jamais d'image au hasard sans lien avec le cours ou le sujet demandé.
 - Une fois l'outil exécuté, confirme en 2 phrases simples et naturelles que c'est prêt dans « Mes Créations ».`;
 
       const defaultSourceName = priorityFile?.fileName || "Cours StudyCloud";
@@ -1466,6 +1468,85 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
               sourceFileName || defaultSourceName
             );
             return { ok: true, creationId: artifact.id, toolType: "infographie", title: artifact.title };
+          },
+        }),
+
+        create_image: tool({
+          description:
+            "Génère une IMAGE (visuel, illustration, photo) fidèle au sujet demandé ou au cours analysé, et l'affiche immédiatement dans Mes Créations.",
+          inputSchema: z.object({
+            title: z.string().min(2).max(140),
+            prompt: z
+              .string()
+              .min(8)
+              .max(900)
+              .describe("Prompt visuel détaillé EN ANGLAIS, fidèle au sujet et au contenu réel du cours analysé"),
+            sourceFileName: z.string().optional(),
+          }),
+          execute: async ({ title, prompt, sourceFileName }) => {
+            const generated = await generateWorkspaceImageBase64(this.env, prompt);
+            if (!generated.ok || !generated.base64) {
+              return { ok: false, error: generated.error || "Génération d'image impossible pour le moment." };
+            }
+            const ownerId = this.getMeta("owner_user_id") || "shared";
+            const imgId = crypto.randomUUID();
+            const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
+            const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+            await this.env.BUCKET.put(imgKey, bytes, {
+              httpMetadata: {
+                contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
+              },
+            }).catch(() => {});
+            const artifact = this.recordCreationArtifact(
+              "image-generation",
+              title,
+              { imageUrl: `/api/images/file/${imgId}.${generated.ext}`, prompt, kind: "image" },
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "image-generation", title: artifact.title };
+          },
+        }),
+
+        create_infographic_image: tool({
+          description:
+            "Génère une INFOGRAPHIE EN IMAGE (grande affiche visuelle du cours : sections, personnages dessinés, schémas, flèches, icônes) fidèle au document analysé, et l'affiche dans Mes Créations.",
+          inputSchema: z.object({
+            title: z.string().min(2).max(140),
+            sourceFileName: z.string().optional(),
+            sections: z
+              .array(
+                z.object({
+                  heading: z.string().min(2).max(80),
+                  points: z.array(z.string().min(2).max(160)).min(1).max(5),
+                })
+              )
+              .min(3)
+              .max(8)
+              .describe("Sections pensées à partir du contenu réel du cours lu avec tes outils"),
+          }),
+          execute: async ({ title, sourceFileName, sections }) => {
+            const outlineText = sections.map((s) => `${s.heading}: ${s.points.join("; ")}`).join(" | ");
+            const effectivePrompt = `Large clean educational infographic poster about "${title}". Sections of the lesson: ${outlineText}. Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, high resolution, sharp details, no watermark.`;
+            const generated = await generateWorkspaceImageBase64(this.env, effectivePrompt);
+            if (!generated.ok || !generated.base64) {
+              return { ok: false, error: generated.error || "Génération de l'infographie impossible pour le moment." };
+            }
+            const ownerId = this.getMeta("owner_user_id") || "shared";
+            const imgId = crypto.randomUUID();
+            const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
+            const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+            await this.env.BUCKET.put(imgKey, bytes, {
+              httpMetadata: {
+                contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
+              },
+            }).catch(() => {});
+            const artifact = this.recordCreationArtifact(
+              "infographie-image",
+              title,
+              { imageUrl: `/api/images/file/${imgId}.${generated.ext}`, prompt: effectivePrompt, kind: "infographic", outline: sections },
+              sourceFileName || defaultSourceName
+            );
+            return { ok: true, creationId: artifact.id, toolType: "infographie-image", title: artifact.title };
           },
         }),
 

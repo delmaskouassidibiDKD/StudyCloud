@@ -38,7 +38,6 @@ import {
   normalizeVoiceLanguageCode,
   previewSpeechVoice,
   saveLiveVoicePreferences,
-  generateStudyImage,
   streamDirectVoiceChat,
   transcribeAudioBlobWithCloudflare,
   unlockMobileVoiceAudio,
@@ -54,35 +53,8 @@ import {
 } from '../services/piperNeuralTts';
 import { createSileroVadSession, type SileroVadSession } from '../services/sileroVadService';
 import { documentSpeechService } from '../services/documentSpeechService';
-import { registerImageCreation } from '../services/imageCreationStore';
-import { getCurrentUserId } from '../services/userSync';
 
-/** Détecte une demande vocale de génération d'image / infographie. */
-function matchVoiceImageIntent(transcript: string): { prompt: string; kind: 'image' | 'infographic' } | null {
-  const raw = String(transcript || '').trim();
-  if (!raw) return null;
-  const infographicWord = /\b(infographie|infographic)\b/i.test(raw);
-  const m = raw.match(
-    /\b(?:génère|genere|cré[eé]|crée|dessine|fais|faire|produis)(?:-moi)?\s+(?:une\s+|un\s+|l['’]?\s*)?(image|illustration|infographie|visuel|schéma|schema|photo)\b(.*)$/i
-  );
-  if (!m) {
-    if (infographicWord) {
-      const topic = raw
-        .replace(/.*?\binfographie\b/i, '')
-        .replace(/^\s*(du|de la|de|sur|pour)\s+/i, '')
-        .trim();
-      return { prompt: (topic || raw).slice(0, 300), kind: 'infographic' };
-    }
-    return null;
-  }
-  const rest = String(m[2] || '')
-    .replace(/^\s*(de|du|des|sur|pour|en)\s+/i, '')
-    .trim();
-  return {
-    prompt: (rest || raw).slice(0, 300),
-    kind: infographicWord || /infographie/i.test(m[1] || '') ? 'infographic' : 'image',
-  };
-}
+
 
 export interface LiveVoiceMessageSnapshot {
   id: string;
@@ -241,7 +213,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const pendingSpokenRef = useRef('');
   const vadSegmentStartedDuringSpeechRef = useRef(false);
   const lastBargeProbeAtRef = useRef(0);
-  const pendingVoiceImageKindRef = useRef<null | 'image' | 'infographic'>(null);
   const aiTurnSyncedRef = useRef(false);
   const aecEnabledRef = useRef<boolean | null>(null);
   const currentSpokenPhraseRef = useRef('');
@@ -547,18 +518,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         return;
       }
 
-      // Génération d'image demandée vocalement (« génère une image de… »,
-      // « fais une infographie du cours… ») : Flux/SDXL côté sandbox, l'image
-      // s'affiche dans les échanges et l'assistant l'annonce à voix haute.
-      // Demande vague (pas de sujet) : l'assistant demande des précisions au
-      // lieu de générer au hasard, et la réponse suivante sert de sujet.
+      // Amélioration de photo en vocal : la retouche se fait depuis le chat
+      // (photo jointe). Les demandes d'image / d'infographie partent vers
+      // l'agent de création vocal : il analyse le fichier, demande des
+      // précisions s'il n'y a ni fichier ni sujet, puis crée dans
+      // Mes Créations via ses outils, comme les autres formats.
       const isEnhanceRequest = /\b(améliore|améliorer|corrige|embellis|retouche)\b[^.]{0,40}\b(photo|image)\b/i.test(cleaned);
-      const imageIntentDirect = matchVoiceImageIntent(cleaned);
-      const pendingKind = pendingVoiceImageKindRef.current;
-      const imageIntent =
-        imageIntentDirect ||
-        (pendingKind && !isResumeContinuationCommand(cleaned) ? { prompt: cleaned, kind: pendingKind } : null);
-      if (isEnhanceRequest && !imageIntentDirect) {
+      if (isEnhanceRequest) {
         interruptedRemainderRef.current = null;
         setSessionTurns((prev) => [...prev, { id: `u-${now}`, role: 'user' as const, text: cleaned }]);
         onSyncVoiceTurnRef.current?.('user', cleaned);
@@ -570,81 +536,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         speakerRef.current?.feedStreamingText(clarifyText);
         speakerRef.current?.flushFinal(clarifyText);
         isSubmittingTurnRef.current = false;
-        return;
-      }
-      if (imageIntent) {
-        pendingVoiceImageKindRef.current = null;
-        interruptedRemainderRef.current = null;
-        setSessionTurns((prev) => [...prev, { id: `u-${now}`, role: 'user' as const, text: cleaned }]);
-        onSyncVoiceTurnRef.current?.('user', cleaned);
-        abortActiveChat();
-        setPhase('thinking');
-        phaseRef.current = 'thinking';
-        try {
-          const promptWords = imageIntent.prompt.trim().split(/\s+/).filter(Boolean);
-          const isVagueImagePrompt =
-            promptWords.length < 2 || /^(une|un|la|le)?\s*(image|illustration|visuel|infographie)$/i.test(imageIntent.prompt.trim());
-          const isVagueInfographic =
-            imageIntent.kind === 'infographic' &&
-            promptWords.length < 3 &&
-            !activeDocNameRef.current &&
-            !activeDocSummaryRef.current;
-          if (isVagueImagePrompt || isVagueInfographic) {
-            pendingVoiceImageKindRef.current = imageIntent.kind;
-            const clarifyText =
-              imageIntent.kind === 'infographic'
-                ? "Avec plaisir ! Sur quel cours ou sujet voulez-vous l'infographie ? Sélectionnez d'abord votre document ou décrivez-moi la leçon."
-                : "Avec plaisir ! Qu'est-ce que vous voulez comme image ? Décrivez-moi le sujet ou l'idée, par exemple : un schéma du cœur, un paysage, un personnage…";
-            setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: clarifyText }]);
-            onSyncVoiceTurnRef.current?.('ai', clarifyText);
-            speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
-            speakerRef.current?.resetForNewTurn();
-            speakerRef.current?.feedStreamingText(clarifyText);
-            speakerRef.current?.flushFinal(clarifyText);
-          } else {
-            const priorityVoiceFile =
-              (voiceFilesRef.current || []).find((f) => f.isPriority) ||
-              (preparedVoiceFilesRef.current || []).find((f) => f.isPriority) ||
-              (voiceFilesRef.current || [])[0];
-            const voiceContext =
-              imageIntent.kind === 'infographic'
-                ? priorityVoiceFile?.extractedText?.slice(0, 12000) || activeDocSummaryRef.current || activeDocNameRef.current || undefined
-                : undefined;
-            const imgUrl = await generateStudyImage({ prompt: imageIntent.prompt, kind: imageIntent.kind, context: voiceContext });
-            try {
-              registerImageCreation({
-                id: `img-${now}`,
-                userId: getCurrentUserId() || '',
-                conversationId: conversationIdRef.current || '',
-                toolType: imageIntent.kind === 'infographic' ? 'infographie-image' : 'image-generation',
-                title:
-                  imageIntent.kind === 'infographic'
-                    ? `Infographie : ${activeDocNameRef.current || imageIntent.prompt}`
-                    : `Image : ${imageIntent.prompt}`,
-                imageUrl: imgUrl,
-                prompt: imageIntent.prompt,
-                kind: imageIntent.kind,
-                sourceFileName: activeDocNameRef.current || undefined,
-              });
-            } catch {}
-            const aiText = imageIntent.kind === 'infographic' ? 'Voici ton infographie.' : "Voici l'image générée.";
-            setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: aiText, imageUrl: imgUrl }]);
-            onSyncVoiceTurnRef.current?.('ai', `${aiText} [${imageIntent.prompt}]`);
-            speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
-            speakerRef.current?.resetForNewTurn();
-            speakerRef.current?.feedStreamingText(aiText);
-            speakerRef.current?.flushFinal(aiText);
-          }
-        } catch (err: any) {
-          setVoiceError(err?.message || "Impossible de générer l'image pour le moment.");
-          setPhase('listening');
-          phaseRef.current = 'listening';
-          if (!userMicMutedRef.current) {
-            ensureListeningRef.current(false);
-          }
-        } finally {
-          isSubmittingTurnRef.current = false;
-        }
         return;
       }
 

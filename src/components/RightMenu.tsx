@@ -806,8 +806,8 @@ export function RightMenu({
       ),
       toolType: 'image-generation',
       getPrompt: (doc) => doc
-        ? `Génère une image sur le thème de « ${doc} »`
-        : "Génère une image"
+        ? `Crée une image fidèle au cours « ${doc} » : analyse d'abord le document avec tes outils de lecture, puis génère l'image dans Mes Créations.`
+        : "Crée une image"
     },
     {
       id: 'infographie-image',
@@ -825,8 +825,8 @@ export function RightMenu({
       ),
       toolType: 'infographie-image',
       getPrompt: (doc) => doc
-        ? `Fais une infographie sur « ${doc} »`
-        : "Fais une infographie de mon cours"
+        ? `Crée une infographie EN IMAGE (grande affiche) du cours « ${doc} » : analyse d'abord tout le document avec tes outils de lecture, pense les sections à partir de son contenu réel uniquement, puis génère l'affiche dans Mes Créations.`
+        : "Crée une infographie en image de mon cours"
     },
     {
       id: 'image-enhance',
@@ -865,7 +865,7 @@ export function RightMenu({
 
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
-    if (card.id === 'pdf' || card.id === 'image-generation' || card.id === 'infographie-image' || card.id === 'image-enhance') {
+    if (card.id === 'pdf' || card.id === 'image-enhance') {
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
