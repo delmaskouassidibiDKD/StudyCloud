@@ -759,13 +759,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           if (combined.length >= 2) {
+            // Envoi quasi instantané : 350 ms si la phrase est déjà finalisée par le navigateur, 550 ms sinon
+            const waitMs = finalChunk.trim() ? 350 : 550;
             silenceTimerRef.current = setTimeout(() => {
               const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
               bufferedTranscriptRef.current = '';
               if (toSend.length >= 2 && phaseRef.current === 'listening') {
                 submitSpokenPrompt(toSend);
               }
-            }, 900);
+            }, waitMs);
           }
         };
 
@@ -1219,13 +1221,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       textColor: 'text-amber-300',
     },
     thinking: {
-      title: 'Je réfléchis…',
+      title: assistantName,
       subtitle:
-        aiActivityText && !/connexion|agent|websocket/i.test(aiActivityText)
+        aiActivityText && /document|fichier|création|qcm|fiche|carte|exercice/i.test(aiActivityText)
           ? aiActivityText
-          : 'Je prépare ma réponse…',
-      ringColor: 'border-amber-400/90',
-      textColor: 'text-amber-300',
+          : 'En ligne…',
+      ringColor: 'border-sky-400/80',
+      textColor: 'text-sky-200',
     },
     speaking: {
       title: `${assistantName} parle`,
@@ -1350,8 +1352,18 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               style={{ transform: `scale(${orbScale})` }}
               aria-label={phase === 'listening' ? 'Envoyer ou arrêter le micro' : 'Parler maintenant'}
             >
-              {phase === 'thinking' || phase === 'transcribing' ? (
+              {phase === 'transcribing' ? (
                 <Loader2 className="w-8 h-8 text-amber-300 animate-spin" />
+              ) : phase === 'thinking' ? (
+                <div className="flex items-center gap-1.5 h-9" aria-hidden="true">
+                  {[0, 1, 2].map((idx) => (
+                    <span
+                      key={idx}
+                      className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse"
+                      style={{ animationDelay: `${idx * 140}ms` }}
+                    />
+                  ))}
+                </div>
               ) : phase === 'speaking' ? (
                 <div className="flex items-end gap-1.5 h-9" aria-hidden="true">
                   {[0.55, 0.95, 0.7, 1, 0.6].map((h, idx) => (

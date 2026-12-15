@@ -996,15 +996,28 @@ export class StreamingVoiceSpeaker {
       consumed = match.index + match[0].length;
     }
 
-    // Si une très longue phrase sans ponctuation dépasse 160 caractères, couper proprement
-    if (consumed === 0 && unseen.length > 160) {
+    // Premier démarrage ultra-réactif : parler dès la première proposition (, : ; — ou saut de ligne)
+    // au lieu d'attendre la fin complète d'une longue phrase de 120 caractères !
+    if (consumed === 0 && this.spokenCursor === 0 && unseen.length >= 20) {
+      const firstClause = /^[^,;:—\n，、]{16,110}[,;:—\n，、]\s*/.exec(unseen);
+      if (firstClause) {
+        const chunk = firstClause[0].trim();
+        if (chunk.length >= 16) {
+          this.queue.push(chunk);
+          consumed = firstClause[0].length;
+        }
+      }
+    }
+
+    // Si une très longue phrase sans ponctuation dépasse 130 caractères, couper proprement
+    if (consumed === 0 && unseen.length > 130) {
       const cutIdx = Math.max(
-        unseen.lastIndexOf(',', 150),
-        unseen.lastIndexOf('，', 150),
-        unseen.lastIndexOf('、', 150),
-        unseen.lastIndexOf(' ', 150)
+        unseen.lastIndexOf(',', 120),
+        unseen.lastIndexOf('，', 120),
+        unseen.lastIndexOf('、', 120),
+        unseen.lastIndexOf(' ', 120)
       );
-      if (cutIdx > 30) {
+      if (cutIdx > 25) {
         const chunk = unseen.slice(0, cutIdx + 1).trim();
         if (chunk) this.queue.push(chunk);
         consumed = cutIdx + 1;

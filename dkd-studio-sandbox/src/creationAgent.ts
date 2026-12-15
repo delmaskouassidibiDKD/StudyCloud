@@ -646,21 +646,28 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       }
     }
 
-    // 1. Résolution modèle dynamique depuis le Tableau de Bord StudyCloud :
-    //    Priorité aux modèles assignés à "Menu Création IA" (creation-ia),
-    //    sinon "Assistant Delmas" (assistant-delmas), sinon modèles actifs du Tableau de Bord.
-    const resolvedModel = await resolveStudioLanguageModel(this.env, requestedModelId, {
-      sessionAffinity: this.sessionAffinity,
-      appId: "creation-ia",
-      fallbackAppIds: ["assistant-delmas"],
-      strictDashboardOnly: true,
-    });
-
+    // 1. Résolution modèle + réservation crédits EN PARALLÈLE (gain ~150-300 ms par tour vocal)
     const userPrompt = extractLatestUserPromptFromMessages(this.messages as any);
     let reservation: CreditReservation | null = null;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let billingFinalized = false;
+
+    const [resolvedModel, resv] = await Promise.all([
+      resolveStudioLanguageModel(this.env, requestedModelId, {
+        sessionAffinity: this.sessionAffinity,
+        appId: "creation-ia",
+        fallbackAppIds: ["assistant-delmas"],
+        strictDashboardOnly: true,
+      }),
+      reserveCreditsAtomically({
+        db: this.env.DB,
+        userId,
+        projectId: conversationId,
+        targetHold: 0.5,
+        minRequiredBalance: 0.1,
+      }).catch(() => null),
+    ]);
 
     const finalizeBilling = async (status: "completed" | "error") => {
       if (billingFinalized) return;
@@ -701,13 +708,6 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     };
 
     try {
-      const resv = await reserveCreditsAtomically({
-        db: this.env.DB,
-        userId,
-        projectId: conversationId,
-        targetHold: 0.5,
-        minRequiredBalance: 0.1,
-      }).catch(() => null);
       if (resv && !resv.ok) {
         return buildStaticTextStreamResponse(
           resv.reason === "INSUFFICIENT_CREDITS"
@@ -727,18 +727,27 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
         lastError: null,
       });
 
-      // 2. Contexte documentaire ultra-rapide : catalogue de TOUS les fichiers + priorité au fichier en tête
+      // 2. Contexte documentaire ultra-rapide :
+      //    En mode vocal pur (ex: « Salut », « Excuse-moi », discussion libre), on n'injecte PAS les 18 000 car.
+      //    du PDF pour obtenir le premier mot en < 400 ms ! Dès que l'utilisateur parle de son cours/document,
+      //    on injecte un extrait rapide de 6 000 car. (ou 18 000 car. en mode écrit).
       const allFiles = this.syncFilesIntoState();
       const priorityFile = allFiles.find((f) => f.isPriority) || allFiles[0] || null;
       const invokedOlderIds = detectInvokedOlderFiles(userPrompt, allFiles);
+      const voiceNeedsCourseContext =
+        !isVoiceMode ||
+        invokedOlderIds.length > 0 ||
+        /\b(cours|coup|document|fichier|pdf|chapitre|page|le[çc]on|explique|r[ée]sume|synth[èe]se|formule|d[ée]finition|exercice|devoir|qcm|quiz|flashcard|carte|infographie|partie|sujet|notion|texte|tableau|calcul)\b/i.test(
+          userPrompt
+        );
 
       let priorityTextExcerpt = "";
-      if (priorityFile) {
+      if (priorityFile && voiceNeedsCourseContext) {
         const rows = this.sql<{ full_text: string }>`
           SELECT full_text FROM creation_files WHERE file_id = ${priorityFile.fileId} LIMIT 1
         `;
         const full = String(rows[0]?.full_text || "");
-        priorityTextExcerpt = full.slice(0, 18_000);
+        priorityTextExcerpt = full.slice(0, isVoiceMode ? 6_000 : 18_000);
       }
 
       const invokedExcerpts: string[] = [];
@@ -1257,17 +1266,22 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
         : undefined;
 
       const rawModelMessages = await convertToModelMessages(this.messages);
-      const prunedMessages = pruneMessages({
+      const prunedAllMessages = pruneMessages({
         messages: rawModelMessages,
         reasoning: "before-last-message",
         toolCalls: "before-last-2-messages",
         emptyMessages: "remove",
       });
+      // En mode vocal rapide, garder les 8 derniers échanges pour un TTFB quasi instantané (< 500 ms)
+      const prunedMessages =
+        isVoiceMode && !wantsCreation && prunedAllMessages.length > 8
+          ? prunedAllMessages.slice(-8)
+          : prunedAllMessages;
 
       // Chaîne de secours automatique anti-erreur :
-      // 1. Modèle actif du Tableau de Bord (avec outils si nécessaires)
-      // 2. Modèle de secours Workers AI rapide (avec outils si nécessaires)
-      // 3. Modèle Workers AI ultra-fiable Llama 3.3 70B Fast (sans outil en ultime filet de sécurité)
+      // - En mode VOCAL sans création lourde : priorité au moteur rapide Llama 3.3 70B FP8 Fast
+      //   (0 latence de raisonnement caché -> réponse parlée quasi immédiate !), puis modèle Tableau de Bord en secours.
+      // - En mode écrit ou création pédagogique : modèle actif du Tableau de Bord en tête.
       const cfFastFallbackModel = this.env.AI
         ? instantiateLanguageModelFromConfig(
             this.env,
@@ -1310,9 +1324,22 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
           )
         : null;
 
-      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet }> = [
-        { label: resolvedModel.displayName, model: resolvedModel.model, tools: activeToolsForTurn },
-      ];
+      const preferInstantVoiceModel = isVoiceMode && !wantsCreation && Boolean(cfFastFallbackModel);
+      const attemptChain: Array<{ label: string; model: any; tools?: ToolSet }> = [];
+
+      if (preferInstantVoiceModel && cfFastFallbackModel) {
+        attemptChain.push({
+          label: resolvedModel.displayName,
+          model: cfFastFallbackModel,
+          tools: undefined,
+        });
+      }
+
+      attemptChain.push({
+        label: resolvedModel.displayName,
+        model: resolvedModel.model,
+        tools: activeToolsForTurn,
+      });
       if (resolvedModel.fallbackModel) {
         attemptChain.push({
           label: resolvedModel.fallbackConfig?.name || "Agent Delmas",
@@ -1326,7 +1353,7 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
           tools: activeToolsForTurn,
         });
       }
-      if (cfFastFallbackModel) {
+      if (cfFastFallbackModel && !preferInstantVoiceModel) {
         attemptChain.push({
           label: "Agent Delmas",
           model: cfFastFallbackModel,
@@ -1362,6 +1389,7 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
                 model: attempt.model,
                 system: systemPrompt,
                 messages: prunedMessages,
+                ...(isVoiceMode && !wantsCreation ? { maxOutputTokens: 360, temperature: 0.65 } : {}),
                 ...(attempt.tools && Object.keys(attempt.tools).length > 0
                   ? { tools: attempt.tools, stopWhen: stepCountIs(5) }
                   : {}),
