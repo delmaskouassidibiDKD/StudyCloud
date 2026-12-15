@@ -21,6 +21,7 @@
 import { getWorkerApiUrl } from './api';
 import { getAuthHeaders } from './cloudStorageService';
 import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from '../components/dkd-studio/sandboxClient';
+import { getDefaultPiperVoiceId, piperNeuralTts } from './piperNeuralTts';
 
 export interface VoiceOptionInfo {
   voiceURI: string;
@@ -48,12 +49,16 @@ export interface LiveVoicePreferences {
   handsFree: boolean;
   muted: boolean;
   showAllLanguages: boolean;
-  /** '' = suivre la langue du menu ; 'auto' = écoute 99 langues (Silero VAD + Whisper) ; ou code ISO ('fr', 'en', 'de', 'zh', 'ja', ...). */
+  /** '' = suivre la langue du menu (verrouillée) ; ou code ISO ('fr', 'en', 'de', ...). */
   voiceLanguage: string;
-  /** Adapte automatiquement l'écoute, la voix TTS et l'IA quand l'utilisateur parle dans une autre langue. */
+  /** Désactivé par défaut pour éviter tout mélange involontaire de langues. */
   autoDetectLanguage: boolean;
   /** Active Silero VAD v5 (réseau neuronal local sur l'appareil) pour la détection vocale et le barge-in. */
   useSileroVad: boolean;
+  /** Active la voix neuronale open source Piper (0 € dans le navigateur, mise en cache locale). */
+  usePiperNeural: boolean;
+  /** Identifiant de la voix Piper choisie (ex: 'fr_FR-siwis-medium', 'fr_FR-tom-medium'). */
+  piperVoiceId: string;
 }
 
 export interface DetectedLanguageResult {
@@ -369,8 +374,10 @@ export const DEFAULT_LIVE_VOICE_PREFS: LiveVoicePreferences = {
   muted: false,
   showAllLanguages: false,
   voiceLanguage: '',
-  autoDetectLanguage: true,
+  autoDetectLanguage: false,
   useSileroVad: true,
+  usePiperNeural: true,
+  piperVoiceId: '',
 };
 
 export function loadLiveVoicePreferences(): LiveVoicePreferences {
@@ -387,6 +394,9 @@ export function loadLiveVoicePreferences(): LiveVoicePreferences {
         }
       }
     }
+    const rawVoiceLang = typeof parsed?.voiceLanguage === 'string' ? parsed.voiceLanguage : '';
+    // Réinitialiser l'ancien mode 'auto' qui causait des mélanges de langues involontaires
+    const safeVoiceLang = rawVoiceLang === 'auto' ? '' : rawVoiceLang;
     return {
       voiceURI: typeof parsed?.voiceURI === 'string' ? parsed.voiceURI : '',
       voiceURIsByLang,
@@ -401,10 +411,12 @@ export function loadLiveVoicePreferences(): LiveVoicePreferences {
       handsFree: typeof parsed?.handsFree === 'boolean' ? parsed.handsFree : true,
       muted: typeof parsed?.muted === 'boolean' ? parsed.muted : false,
       showAllLanguages: typeof parsed?.showAllLanguages === 'boolean' ? parsed.showAllLanguages : false,
-      voiceLanguage: typeof parsed?.voiceLanguage === 'string' ? parsed.voiceLanguage : '',
+      voiceLanguage: safeVoiceLang,
       autoDetectLanguage:
-        typeof parsed?.autoDetectLanguage === 'boolean' ? parsed.autoDetectLanguage : true,
+        typeof parsed?.autoDetectLanguage === 'boolean' ? parsed.autoDetectLanguage : false,
       useSileroVad: typeof parsed?.useSileroVad === 'boolean' ? parsed.useSileroVad : true,
+      usePiperNeural: typeof parsed?.usePiperNeural === 'boolean' ? parsed.usePiperNeural : true,
+      piperVoiceId: typeof parsed?.piperVoiceId === 'string' ? parsed.piperVoiceId : '',
     };
   } catch {
     return { ...DEFAULT_LIVE_VOICE_PREFS };
@@ -1480,18 +1492,50 @@ export class StreamingVoiceSpeaker {
     }
   }
 
+  private resolveActivePiperVoiceId(): string | null {
+    if (!this.prefs.usePiperNeural) return null;
+    const explicit = String(this.prefs.piperVoiceId || '').trim();
+    if (explicit && explicit.toLowerCase().startsWith(`${this.language}_`)) {
+      return explicit;
+    }
+    return getDefaultPiperVoiceId(this.language, isMobileVoiceDevice());
+  }
+
+  private synthesizeNeuralAudioBlob(
+    text: string,
+    signal: AbortSignal
+  ): Promise<Blob | null> {
+    // 1. Priorité 100 % gratuite : voix neuronale open source Piper dans le navigateur (0 € + AEC matériel)
+    const piperId = this.resolveActivePiperVoiceId();
+    if (piperId && piperNeuralTts.isReadyForVoice(piperId)) {
+      return piperNeuralTts.synthesizeIfReady(text, piperId, signal);
+    }
+    if (this.browserOnly) {
+      return Promise.resolve(null);
+    }
+    // 2. Optionnel : voix serveur uniquement si déjà configurée/disponible
+    return fetchServerNeuralTtsBlob(text, this.language, this.prefs.rate, signal);
+  }
+
   private prefetchNextInQueue(): void {
     if (this.queue.length === 0) return;
     const nextText = this.queue[0];
     if (this.prefetchedChunk?.text === nextText) return;
+
+    const piperId = this.resolveActivePiperVoiceId();
+    const piperReady = Boolean(piperId && piperNeuralTts.isReadyForVoice(piperId));
     const cachedFallbackAt = serverTtsFallbackLangs.get(this.language);
-    if (cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS) return;
+    const serverSkipped =
+      this.browserOnly ||
+      Boolean(cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS);
+
+    if (!piperReady && serverSkipped) return;
 
     const ac = new AbortController();
     this.prefetchAbort = ac;
     this.prefetchedChunk = {
       text: nextText,
-      promise: fetchServerNeuralTtsBlob(nextText, this.language, this.prefs.rate, ac.signal),
+      promise: this.synthesizeNeuralAudioBlob(nextText, ac.signal),
     };
   }
 
@@ -1585,11 +1629,14 @@ export class StreamingVoiceSpeaker {
 
     const token = ++this.activeAudioToken;
 
-    // Vérifier immédiatement si un moteur TTS serveur (<audio> AEC matériel) est disponible pour cette langue
+    // Priorité 1 : voix neuronale open source Piper locale (0 € + <audio> AEC matériel !)
+    const piperId = this.resolveActivePiperVoiceId();
+    const piperReady = Boolean(piperId && piperNeuralTts.isReadyForVoice(piperId));
     const cachedFallbackAt = serverTtsFallbackLangs.get(this.language);
     const skipServerLookup =
-      this.browserOnly ||
-      Boolean(cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS);
+      !piperReady &&
+      (this.browserOnly ||
+        Boolean(cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS));
 
     if (skipServerLookup) {
       this.speakViaBrowserSynthesis(nextPhrase, token);
@@ -1608,7 +1655,7 @@ export class StreamingVoiceSpeaker {
     const blobPromise =
       this.prefetchedChunk?.text === nextPhrase
         ? this.prefetchedChunk.promise
-        : fetchServerNeuralTtsBlob(nextPhrase, this.language, this.prefs.rate, ac.signal);
+        : this.synthesizeNeuralAudioBlob(nextPhrase, ac.signal);
     this.prefetchedChunk = null;
 
     void blobPromise.then((blob) => {
@@ -1760,4 +1807,89 @@ export async function transcribeAudioBlobWithCloudflare(
     detectedLanguage: rawLang && rawLang !== 'auto' ? rawLang : null,
     model: data?.model,
   };
+}
+
+/**
+ * Flux vocal direct ultra-rapide (`POST /api/voice/chat` en SSE sur dkd-studio-sandbox) :
+ *  - Verrouille strictement la langue choisie (fini le mélange de langues)
+ *  - Démarre le streaming en ~250-350 ms sans écran « Connexion à l'agent... »
+ *  - Interruption instantanée via AbortSignal
+ */
+export async function streamDirectVoiceChat(options: {
+  message: string;
+  language: string;
+  assistantName: string;
+  documentName?: string | null;
+  documentSummary?: string | null;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal: AbortSignal;
+  onTextUpdate: (fullText: string) => void;
+}): Promise<string> {
+  const sessionToken = getStudyCloudSessionToken();
+  if (!SANDBOX_WORKER_URL || !sessionToken) {
+    throw new Error('Reconnectez-vous à votre compte StudyCloud pour discuter à voix haute.');
+  }
+
+  const res = await fetch(`${SANDBOX_WORKER_URL}/api/voice/chat`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({
+      message: options.message,
+      language: normalizeVoiceLanguageCode(options.language || 'fr'),
+      assistantName: options.assistantName || 'Agent Delmas',
+      documentName: options.documentName || '',
+      documentSummary: options.documentSummary || '',
+      history: options.history.slice(-10),
+    }),
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || `Erreur serveur vocal (${res.status}).`);
+  }
+
+  if (!res.body) {
+    throw new Error('Flux vocal vide.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    sseBuffer += decoder.decode(value, { stream: true });
+    const lines = sseBuffer.split(/\r?\n/);
+    sseBuffer = lines.pop() ?? '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(payload);
+        const token =
+          typeof parsed?.response === 'string'
+            ? parsed.response
+            : typeof parsed?.choices?.[0]?.delta?.content === 'string'
+            ? parsed.choices[0].delta.content
+            : '';
+        if (token) {
+          fullText += token;
+          options.onTextUpdate(fullText);
+        }
+      } catch {
+        // Ignorer les trames SSE partielles
+      }
+    }
+  }
+
+  return fullText.trim();
 }

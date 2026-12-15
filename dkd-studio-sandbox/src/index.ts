@@ -38,13 +38,11 @@ import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
-import { StudyVoiceAgent } from "./voiceAgent";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
 export { StudioAgent };
 export { CreationAgent };
-export { StudyVoiceAgent };
 
 function json(data: any, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -515,29 +513,14 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // 1C-bis. Cœur Vocal Temps Réel Natif Cloudflare (`agents/voice` + `@cf/deepgram/nova-3`) :
-    //     /(api/)?agents/study-voice-agent/:sessionId/*
-    //     SÉCURITÉ : JWT StudyCloud obligatoire + rate-limit + clé DO scopée par (userId, sessionId)
-    //     + suppression systématique du `?token=` avant transmission au Durable Object.
+    // 1C-bis. Discussion vocale directe ultra-rapide (SSE streaming sans attente agent) :
+    //     POST /api/voice/chat
+    //     - Verrouille strictement la langue choisie (ex: français -> zéro mélange de langues)
+    //     - Streaming immédiat @cf/meta/llama-3.3-70b-instruct-fp8-fast (1ers mots ~250-350 ms)
+    //     - SÉCURITÉ : JWT StudyCloud obligatoire + rate-limit par utilisateur + validation stricte
     // ------------------------------------------------------------------------
-    const voiceAgentMatch = url.pathname.match(/^\/(api\/)?agents\/study-voice-agent\/([^/]+)(\/.*)?$/);
-    if (voiceAgentMatch) {
-      const hasApiPrefix = Boolean(voiceAgentMatch[1]);
-      const rawSessionId = decodeURIComponent(voiceAgentMatch[2] || "").trim();
-      const safeSessionId = rawSessionId.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 96);
-      if (!safeSessionId) {
-        return json({ success: false, error: "Identifiant de session vocale invalide." }, 400, cors);
-      }
-
-      const queryToken = (url.searchParams.get("token") || "").trim();
-      const authRequest =
-        !request.headers.get("Authorization") && !request.headers.get("X-StudyCloud-Token") && queryToken
-          ? new Request(url.origin + url.pathname, {
-              headers: { Authorization: `Bearer ${queryToken}` },
-            })
-          : request;
-
-      const auth = await resolveVerifiedStudyCloudUser(authRequest, env.DB);
+    if (url.pathname === "/api/voice/chat" && request.method === "POST") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
       if (auth.blocked) {
         return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
       }
@@ -545,27 +528,114 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
-      const rate = checkRateLimit(`voice_ws:${auth.userId}`, 30, 60_000);
+      const rate = checkRateLimit(`voice_chat:${auth.userId}`, 45, 60_000);
       if (!rate.allowed) {
-        return json({ success: false, error: "Trop de connexions vocales. Patientez quelques secondes." }, 429, cors);
+        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, cors);
       }
 
-      // Isolation cryptographique par utilisateur dans le nom du Durable Object vocal
-      const scopedDoName = `${auth.userId}__${safeSessionId}`;
-      const cleanUrl = new URL(request.url);
-      if (queryToken) cleanUrl.searchParams.delete("token");
-      cleanUrl.pathname = cleanUrl.pathname.replace(
-        /^\/(api\/)?agents\/study-voice-agent\/[^/]+/,
-        `/${hasApiPrefix ? "api/" : ""}agents/study-voice-agent/${encodeURIComponent(scopedDoName)}`
-      );
-      const forwardedRequest = new Request(cleanUrl.toString(), request);
+      let body: any = null;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ success: false, error: "Corps JSON invalide." }, 400, cors);
+      }
 
-      const agentRes = await routeAgentRequest(forwardedRequest, env, {
-        prefix: hasApiPrefix ? "api/agents" : "agents",
-        cors,
-      });
-      if (agentRes) return agentRes;
-      return json({ success: false, error: "Route StudyVoiceAgent introuvable." }, 404, cors);
+      const message = String(body?.message || "").trim().slice(0, 1800);
+      if (!message) {
+        return json({ success: false, error: "Message vocal vide." }, 400, cors);
+      }
+
+      const rawLang = String(body?.language || "fr").trim().toLowerCase().slice(0, 2);
+      const langCode = /^[a-z]{2}$/.test(rawLang) ? rawLang : "fr";
+      const LANG_LABELS: Record<string, string> = {
+        fr: "français",
+        en: "English",
+        es: "español",
+        de: "Deutsch",
+        it: "italiano",
+        pt: "português",
+        ar: "العربية",
+        zh: "中文",
+        ja: "日本語",
+        ru: "русский",
+        nl: "Nederlands",
+        tr: "Türkçe",
+        pl: "polski",
+        ko: "한국어",
+        hi: "हिन्दी",
+      };
+      const targetLangLabel = LANG_LABELS[langCode] || "français";
+      const assistantName = String(body?.assistantName || "Agent Delmas").trim().slice(0, 60);
+      const docName = String(body?.documentName || "").trim().slice(0, 140);
+      const docSummary = String(body?.documentSummary || "").trim().slice(0, 3200);
+
+      const historyRaw = Array.isArray(body?.history) ? body.history : [];
+      const historyMsgs: Array<{ role: "user" | "assistant"; content: string }> = historyRaw
+        .slice(-10)
+        .map((m: any) => ({
+          role: m?.role === "assistant" ? ("assistant" as const) : ("user" as const),
+          content: String(m?.content || "").trim().slice(0, 700),
+        }))
+        .filter((m: { content: string }) => m.content.length > 0);
+
+      const systemParts = [
+        `Tu es ${assistantName}, assistant vocal pédagogique en direct dans StudyCloud.`,
+        `LANGUE VERROUILLÉE : réponds EXCLUSIVEMENT en ${targetLangLabel}. Ne change JAMAIS de langue même si un mot isolé semble ambigu, sauf demande explicite de l'utilisateur.`,
+        `STYLE ORAL NATUREL : parle comme un humain chaleureux et clair. Réponds directement dès la première phrase sans jamais dire « un instant », « je réfléchis » ou « je me connecte ».`,
+        `FORMAT VOCAL : 2 à 4 phrases courtes, fluides et faciles à écouter à voix haute. Aucun Markdown, aucune puce, aucun astérisque, aucun émoji, aucun code brut.`,
+      ];
+      if (docName) {
+        systemParts.push(`Document actif de l'utilisateur : « ${docName} ».`);
+      }
+      if (docSummary) {
+        systemParts.push(`Extrait du document actif :\n${docSummary}`);
+      }
+
+      const aiMessages = [
+        { role: "system", content: systemParts.join("\n") },
+        ...historyMsgs,
+        { role: "user", content: message },
+      ];
+
+      if (!env.AI) {
+        return json({ success: false, error: "Workers AI indisponible." }, 503, cors);
+      }
+
+      try {
+        const aiStream: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          messages: aiMessages,
+          max_tokens: 340,
+          temperature: 0.45,
+          stream: true,
+        });
+
+        if (aiStream instanceof ReadableStream) {
+          return new Response(aiStream, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache, no-transform",
+              ...cors,
+            },
+          });
+        }
+
+        const directText = String(aiStream?.response || aiStream?.choices?.[0]?.message?.content || "").trim();
+        return new Response(`data: ${JSON.stringify({ response: directText })}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            ...cors,
+          },
+        });
+      } catch (err: any) {
+        return json(
+          { success: false, error: err?.message || "Erreur lors de la réponse vocale." },
+          500,
+          cors
+        );
+      }
     }
 
     // ------------------------------------------------------------------------

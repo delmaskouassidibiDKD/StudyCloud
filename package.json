@@ -29,6 +29,7 @@
     "@fullcalendar/react": "^6.1.15",
     "@fullcalendar/timegrid": "^6.1.15",
     "@google/genai": "^3.7.0",
+    "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@replit/codemirror-indentation-markers": "^6.5.3",
     "@ricky0123/vad-web": "^0.0.31",
     "@tailwindcss/vite": "^4.1.14",

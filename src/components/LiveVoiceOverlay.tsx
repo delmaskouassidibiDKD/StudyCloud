@@ -16,25 +16,40 @@ import {
   Maximize2,
   Minimize2,
   Globe,
-  Headphones,
+  CheckCircle2,
+  Download,
 } from 'lucide-react';
-import { useVoiceAgent } from 'agents/voice/react';
 import {
   StreamingVoiceSpeaker,
   VOICE_LANGUAGE_CATALOG,
   cleanTextForOralSpeech,
   getAvailableSpeechVoices,
+  getBcp47ForLanguage,
   getVoiceLanguageMeta,
+  isGenuineHumanBargeIn,
+  isLikelyAiSpeakerEcho,
+  isMobileVoiceDevice,
+  isNativeSpeechRecognitionSupported,
+  isResumeContinuationCommand,
   loadLiveVoicePreferences,
+  normalizeSpeechCompare,
   normalizeVoiceLanguageCode,
   previewSpeechVoice,
   saveLiveVoicePreferences,
+  streamDirectVoiceChat,
+  transcribeAudioBlobWithCloudflare,
   unlockMobileVoiceAudio,
   type LiveVoicePreferences,
   type VoiceOptionInfo,
 } from '../services/liveVoiceEngine';
+import {
+  getDefaultPiperVoiceId,
+  getPiperVoicesForLanguage,
+  piperNeuralTts,
+  type PiperStatusSnapshot,
+} from '../services/piperNeuralTts';
+import { createSileroVadSession, type SileroVadSession } from '../services/sileroVadService';
 import { documentSpeechService } from '../services/documentSpeechService';
-import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from './dkd-studio/sandboxClient';
 
 export interface LiveVoiceMessageSnapshot {
   id: string;
@@ -60,7 +75,13 @@ interface LiveVoiceOverlayProps {
   onSyncVoiceTurn?: (role: 'user' | 'ai', text: string) => void;
 }
 
-type UiVoicePhase = 'connecting' | 'idle' | 'listening' | 'thinking' | 'speaking';
+type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+
+interface LocalVoiceTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+}
 
 const SPEED_PRESETS = [
   { label: '0.85×', value: 0.85 },
@@ -75,27 +96,12 @@ const PITCH_PRESETS = [
   { label: 'Claire', value: 1.12 },
 ];
 
-const NOVA3_SINGLE_LANGS = new Set([
-  'fr', 'en', 'es', 'de', 'pt', 'it', 'nl', 'ru', 'ja', 'ko', 'hi',
-  'tr', 'pl', 'uk', 'sv', 'da', 'no', 'fi', 'id', 'vi', 'zh', 'ar',
-  'el', 'cs', 'ro', 'hu', 'bg', 'ca', 'ms', 'sk', 'hr', 'th',
-]);
-
-function resolveNova3Language(voiceLanguage: string, fallbackMenuLang: string): string {
-  const pref = String(voiceLanguage || '').trim().toLowerCase();
-  if (pref === 'auto' || pref === 'multi') return 'multi';
-  const normalized = normalizeVoiceLanguageCode(pref || fallbackMenuLang || 'fr');
-  if (!normalized || normalized === 'auto') return 'multi';
-  return NOVA3_SINGLE_LANGS.has(normalized) ? normalized : 'multi';
-}
-
 export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   isOpen,
   onClose,
   assistantName,
   activeDocumentName,
   activeDocumentSummary,
-  conversationId,
   language,
   messages,
   onInterruptAi,
@@ -106,602 +112,1014 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const [showSettings, setShowSettings] = useState(false);
   const [showTranscriptLog, setShowTranscriptLog] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  // Mode casque (optionnel) : laisse le micro ouvert même pendant la synthèse vocale navigateur
-  const [headphoneFullDuplex, setHeadphoneFullDuplex] = useState(false);
-  const [userManualMuted, setUserManualMuted] = useState(false);
+  const [userMicMuted, setUserMicMuted] = useState(false);
+  const [piperStatus, setPiperStatus] = useState<PiperStatusSnapshot>(() => piperNeuralTts.getStatus());
 
+  const isMobileDevice = useMemo(() => isMobileVoiceDevice(), []);
+  const nativeSttSupported = useMemo(() => isNativeSpeechRecognitionSupported(), []);
+  // Sur smartphone (Android/iOS) et Firefox, on utilise un seul flux micro propre + Silero VAD + Whisper verrouillé
+  const useWhisperVadMode = isMobileDevice || !nativeSttSupported;
+
+  // Langue strictement verrouillée (ex: français par défaut -> zéro mélange de langues)
   const menuLangCode = normalizeVoiceLanguageCode(language || 'fr');
-  const [activeSpokenLang, setActiveSpokenLang] = useState<string>(() => {
-    const saved = loadLiveVoicePreferences().voiceLanguage;
-    if (saved && saved !== 'auto') return normalizeVoiceLanguageCode(saved);
+  const activeLang = useMemo(() => {
+    const chosen = normalizeVoiceLanguageCode(prefs.voiceLanguage || '');
+    if (prefs.voiceLanguage && chosen && chosen !== 'auto') return chosen;
     return menuLangCode === 'auto' ? 'fr' : menuLangCode;
-  });
+  }, [prefs.voiceLanguage, menuLangCode]);
 
-  const [ttsMode, setTtsMode] = useState<'server_audio' | 'browser_tts' | null>(null);
-  const [isBrowserSpeaking, setIsBrowserSpeaking] = useState(false);
-  const [currentSpokenPhrase, setCurrentSpokenPhrase] = useState('');
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [needsTapToStart, setNeedsTapToStart] = useState(false);
-
-  const sessionToken = useMemo(() => (isOpen ? getStudyCloudSessionToken() : ''), [isOpen]);
-  const voiceHost = useMemo(() => {
-    try {
-      return new URL(SANDBOX_WORKER_URL).host;
-    } catch {
-      return '';
+  const piperVoicesForLang = useMemo(() => getPiperVoicesForLanguage(activeLang), [activeLang]);
+  const activePiperVoiceId = useMemo(() => {
+    if (!prefs.usePiperNeural) return null;
+    if (prefs.piperVoiceId && piperVoicesForLang.some((v) => v.id === prefs.piperVoiceId)) {
+      return prefs.piperVoiceId;
     }
-  }, []);
+    return getDefaultPiperVoiceId(activeLang, isMobileDevice);
+  }, [prefs.usePiperNeural, prefs.piperVoiceId, piperVoicesForLang, activeLang, isMobileDevice]);
 
-  const novaLang = useMemo(
-    () => resolveNova3Language(prefs.voiceLanguage, menuLangCode),
-    [prefs.voiceLanguage, menuLangCode]
-  );
+  const [phase, setPhase] = useState<VoicePhase>('idle');
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [lastUserUtterance, setLastUserUtterance] = useState('');
+  const [currentSpokenPhrase, setCurrentSpokenPhrase] = useState('');
+  const [latestAiText, setLatestAiText] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [sessionTurns, setSessionTurns] = useState<LocalVoiceTurn[]>([]);
 
-  const voiceSessionName = useMemo(() => {
-    const raw = String(conversationId || 'live').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
-    return raw || 'live';
-  }, [conversationId]);
-
-  const voiceQuery = useMemo(() => {
-    if (!sessionToken) return undefined;
-    return { token: sessionToken, lang: novaLang };
-  }, [sessionToken, novaLang]);
-
-  // Client vocal natif Cloudflare Agents (`useVoiceAgent` -> Durable Object `StudyVoiceAgent` + `@cf/deepgram/nova-3`)
-  const voiceAgent = useVoiceAgent({
-    enabled: isOpen && Boolean(sessionToken && voiceHost),
-    agent: 'StudyVoiceAgent',
-    name: voiceSessionName,
-    host: voiceHost,
-    query: voiceQuery,
-    interruptThreshold: 0.06,
-    interruptChunks: 2,
-    silenceThreshold: 0.035,
-    silenceDurationMs: 420,
-  });
-
-  // Refs synchronisées pour éviter toute closure obsolète dans les callbacks audio/WebSocket
+  // Refs synchronisées pour éviter toute closure obsolète
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  const activeSpokenLangRef = useRef(activeSpokenLang);
-  activeSpokenLangRef.current = activeSpokenLang;
-  const headphoneFullDuplexRef = useRef(headphoneFullDuplex);
-  headphoneFullDuplexRef.current = headphoneFullDuplex;
-  const userManualMutedRef = useRef(userManualMuted);
-  userManualMutedRef.current = userManualMuted;
-  const voiceIsMutedRef = useRef(voiceAgent.isMuted);
-  voiceIsMutedRef.current = voiceAgent.isMuted;
-  const voiceToggleMuteRef = useRef(voiceAgent.toggleMute);
-  voiceToggleMuteRef.current = voiceAgent.toggleMute;
-  const ttsModeRef = useRef<'server_audio' | 'browser_tts' | null>(ttsMode);
-  ttsModeRef.current = ttsMode;
+  const phaseRef = useRef<VoicePhase>(phase);
+  phaseRef.current = phase;
+  const activeLangRef = useRef(activeLang);
+  activeLangRef.current = activeLang;
+  const userMicMutedRef = useRef(userMicMuted);
+  userMicMutedRef.current = userMicMuted;
+  const useWhisperVadRef = useRef(useWhisperVadMode);
+  useWhisperVadRef.current = useWhisperVadMode;
+  const sessionTurnsRef = useRef<LocalVoiceTurn[]>(sessionTurns);
+  sessionTurnsRef.current = sessionTurns;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const activeDocNameRef = useRef(activeDocumentName);
+  activeDocNameRef.current = activeDocumentName;
+  const activeDocSummaryRef = useRef(activeDocumentSummary);
+  activeDocSummaryRef.current = activeDocumentSummary;
+  const assistantNameRef = useRef(assistantName);
+  assistantNameRef.current = assistantName;
+  const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
+  onSyncVoiceTurnRef.current = onSyncVoiceTurn;
 
-  const browserSpeakerRef = useRef<StreamingVoiceSpeaker | null>(null);
-  const autoMutedForBrowserTtsRef = useRef(false);
-  const unmuteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hasAutoStartedRef = useRef(false);
-  const activeAssistantTsRef = useRef<number | null>(null);
-  const flushedAssistantTsRef = useRef<number | null>(null);
-  const syncedTurnKeysRef = useRef<Set<string>>(new Set());
-  const prevStatusRef = useRef(voiceAgent.status);
+  const speakerRef = useRef<StreamingVoiceSpeaker | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const recognitionLangRef = useRef<string>('');
+  const isRecRunningRef = useRef(false);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferedTranscriptRef = useRef('');
+  const isSubmittingTurnRef = useRef(false);
+  const lastSubmittedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const interruptedRemainderRef = useRef<{ text: string; at: number } | null>(null);
+  const speechStartedAtRef = useRef(0);
+  const aiFinishedSpeakingAtRef = useRef(0);
+  const lastBargeInAtRef = useRef(0);
+  const currentSpokenPhraseRef = useRef('');
+  const latestAiCleanTextRef = useRef('');
+  const sttFallbackToWhisperRef = useRef(false);
 
-  const clearUnmuteTimer = useCallback(() => {
-    if (unmuteTimerRef.current) {
-      clearTimeout(unmuteTimerRef.current);
-      unmuteTimerRef.current = null;
-    }
+  // Refs audio / Silero VAD / fallback énergie mobile
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRafRef = useRef<number | null>(null);
+  const sileroSessionRef = useRef<SileroVadSession | null>(null);
+  const sileroLoadingRef = useRef(false);
+  const sileroReadyRef = useRef(false);
+  const isTranscribingRef = useRef(false);
+  const autoEnergyRecRef = useRef<MediaRecorder | null>(null);
+  const autoEnergyChunksRef = useRef<Blob[]>([]);
+  const autoEnergySpeechStartRef = useRef(0);
+  const autoEnergySilenceStartRef = useRef(0);
+
+  // Suivre l'état de chargement de la voix neuronale open source Piper
+  useEffect(() => {
+    return piperNeuralTts.subscribe(setPiperStatus);
   }, []);
 
-  const muteMicForBrowserTts = useCallback(() => {
-    clearUnmuteTimer();
-    if (headphoneFullDuplexRef.current) return;
-    if (!voiceIsMutedRef.current) {
-      autoMutedForBrowserTtsRef.current = true;
-      voiceToggleMuteRef.current();
-    }
-  }, [clearUnmuteTimer]);
-
-  const releaseAutoMuteForBrowserTts = useCallback(
-    (delayMs = 220) => {
-      clearUnmuteTimer();
-      if (!autoMutedForBrowserTtsRef.current) return;
-      const runUnmute = () => {
-        if (!isOpenRef.current) return;
-        if (autoMutedForBrowserTtsRef.current) {
-          autoMutedForBrowserTtsRef.current = false;
-          if (!userManualMutedRef.current && voiceIsMutedRef.current) {
-            voiceToggleMuteRef.current();
-          }
-        }
-      };
-      if (delayMs <= 0) {
-        runUnmute();
-      } else {
-        unmuteTimerRef.current = setTimeout(runUnmute, delayMs);
-      }
-    },
-    [clearUnmuteTimer]
-  );
-
-  // Synchroniser la langue active avec le menu StudyCloud si aucune langue fixe n'est choisie
+  // Précharger automatiquement la voix neuronale Piper (en arrière-plan, sans jamais bloquer l'appel)
   useEffect(() => {
-    if (!prefsRef.current.voiceLanguage) {
-      const nextCode = menuLangCode === 'auto' ? 'fr' : menuLangCode;
-      setActiveSpokenLang(nextCode);
-      activeSpokenLangRef.current = nextCode;
-      browserSpeakerRef.current?.setActiveLanguage(nextCode);
-    }
-  }, [menuLangCode]);
+    if (!isOpen || !prefs.usePiperNeural || !activePiperVoiceId) return;
+    void piperNeuralTts.preloadVoice(activePiperVoiceId);
+  }, [isOpen, prefs.usePiperNeural, activePiperVoiceId]);
 
-  // Charger les voix disponibles de l'appareil (utilisées en relais navigateur si TTS serveur absent)
+  // Charger les voix de l'appareil (utilisées en secours instantané pendant le 1er cache Piper)
   const refreshVoices = useCallback(() => {
-    const targetLang = activeSpokenLangRef.current || menuLangCode || 'fr';
-    const list = getAvailableSpeechVoices(targetLang, prefsRef.current.showAllLanguages);
+    const list = getAvailableSpeechVoices(activeLangRef.current || 'fr', prefsRef.current.showAllLanguages);
     setVoices(list);
-    const savedForLang = prefsRef.current.voiceURIsByLang?.[targetLang];
+    const savedForLang = prefsRef.current.voiceURIsByLang?.[activeLangRef.current];
     if (list.length > 0 && !savedForLang && !prefsRef.current.voiceURI) {
       const next: LiveVoicePreferences = {
         ...prefsRef.current,
         voiceURI: list[0].voiceURI,
         voiceURIsByLang: {
           ...prefsRef.current.voiceURIsByLang,
-          [targetLang]: list[0].voiceURI,
+          [activeLangRef.current]: list[0].voiceURI,
         },
       };
       setPrefs(next);
       saveLiveVoicePreferences(next);
     }
-  }, [menuLangCode]);
+  }, []);
 
   useEffect(() => {
     refreshVoices();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const handler = () => refreshVoices();
       window.speechSynthesis.addEventListener?.('voiceschanged', handler);
-      const t = setTimeout(refreshVoices, 400);
+      const t = setTimeout(refreshVoices, 350);
       return () => {
         clearTimeout(t);
         window.speechSynthesis.removeEventListener?.('voiceschanged', handler);
       };
     }
     return undefined;
-  }, [refreshVoices, prefs.showAllLanguages, activeSpokenLang]);
+  }, [refreshVoices, activeLang, prefs.showAllLanguages]);
 
-  const updatePrefs = useCallback(
-    (patch: Partial<LiveVoicePreferences>) => {
-      setPrefs((prev) => {
-        const next: LiveVoicePreferences = {
-          ...prev,
-          ...patch,
-          voiceURIsByLang: {
-            ...(prev.voiceURIsByLang || {}),
-            ...(patch.voiceURIsByLang || {}),
-          },
-        };
-        prefsRef.current = next;
-        saveLiveVoicePreferences(next);
-        browserSpeakerRef.current?.updateConfig(next, activeSpokenLangRef.current || menuLangCode || 'fr');
-        return next;
-      });
+  const updatePrefs = useCallback((patch: Partial<LiveVoicePreferences>) => {
+    setPrefs((prev) => {
+      const next: LiveVoicePreferences = {
+        ...prev,
+        ...patch,
+        voiceURIsByLang: {
+          ...(prev.voiceURIsByLang || {}),
+          ...(patch.voiceURIsByLang || {}),
+        },
+      };
+      prefsRef.current = next;
+      saveLiveVoicePreferences(next);
+      speakerRef.current?.updateConfig(next, activeLangRef.current || 'fr');
+      return next;
+    });
+  }, []);
+
+  const stopSpeechRecognitionOnly = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    isRecRunningRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  const stopAutoEnergyRecorder = useCallback(() => {
+    if (autoEnergyRecRef.current) {
+      try {
+        autoEnergyRecRef.current.ondataavailable = null;
+        autoEnergyRecRef.current.onstop = null;
+        if (autoEnergyRecRef.current.state !== 'inactive') {
+          autoEnergyRecRef.current.stop();
+        }
+      } catch {}
+      autoEnergyRecRef.current = null;
+    }
+    autoEnergyChunksRef.current = [];
+    autoEnergySpeechStartRef.current = 0;
+    autoEnergySilenceStartRef.current = 0;
+  }, []);
+
+  const stopSileroVad = useCallback(() => {
+    sileroReadyRef.current = false;
+    sileroLoadingRef.current = false;
+    if (sileroSessionRef.current) {
+      const sess = sileroSessionRef.current;
+      sileroSessionRef.current = null;
+      void sess.destroy();
+    }
+  }, []);
+
+  const stopAudioPipeline = useCallback(() => {
+    stopAutoEnergyRecorder();
+    stopSileroVad();
+    if (analyserRafRef.current !== null) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        audioCtxRef.current.close();
+      } catch {}
+      audioCtxRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      try {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      } catch {}
+      mediaStreamRef.current = null;
+    }
+    setMicLevel(0);
+  }, [stopAutoEnergyRecorder, stopSileroVad]);
+
+  const abortActiveChat = useCallback(() => {
+    if (chatAbortRef.current) {
+      try {
+        chatAbortRef.current.abort();
+      } catch {}
+      chatAbortRef.current = null;
+    }
+  }, []);
+
+  // Forward ref pour permettre aux callbacks d'appeler ensureListeningActive proprement
+  const ensureListeningRef = useRef<(switchPhase?: boolean) => void>(() => {});
+
+  // Interruption immédiate (mémorise les phrases non encore lues pour reprise 0 ms sur « continue »)
+  const triggerInterrupt = useCallback(
+    (initialSpokenText?: string) => {
+      const now = Date.now();
+      if (now - lastBargeInAtRef.current < 260) return;
+      lastBargeInAtRef.current = now;
+
+      const remaining = speakerRef.current?.getRemainingUnspokenText() || '';
+      if (remaining.length >= 6) {
+        interruptedRemainderRef.current = { text: remaining, at: now };
+      }
+
+      abortActiveChat();
+      speakerRef.current?.stop(false);
+      onInterruptAi();
+
+      currentSpokenPhraseRef.current = '';
+      setCurrentSpokenPhrase('');
+      setPhase('listening');
+      phaseRef.current = 'listening';
+
+      if (initialSpokenText && initialSpokenText.trim()) {
+        const cleanStart = initialSpokenText.trim();
+        bufferedTranscriptRef.current = cleanStart;
+        setInterimTranscript(cleanStart);
+      } else {
+        bufferedTranscriptRef.current = '';
+        setInterimTranscript('');
+      }
+
+      if (!userMicMutedRef.current) {
+        ensureListeningRef.current(false);
+      }
     },
-    [menuLangCode]
+    [abortActiveChat, onInterruptAi]
   );
 
-  // Initialiser / nettoyer le lecteur navigateur de secours à l'ouverture / fermeture
-  useEffect(() => {
-    if (!isOpen) {
-      clearUnmuteTimer();
-      autoMutedForBrowserTtsRef.current = false;
-      hasAutoStartedRef.current = false;
-      activeAssistantTsRef.current = null;
-      flushedAssistantTsRef.current = null;
-      syncedTurnKeysRef.current.clear();
-      browserSpeakerRef.current?.stop(false);
-      browserSpeakerRef.current = null;
-      setIsBrowserSpeaking(false);
+  // Envoyer une phrase parlée directement vers `/api/voice/chat` (réponse streaming immédiate, zéro spinner agent)
+  const submitSpokenPrompt = useCallback(
+    async (rawTranscript: string) => {
+      const cleaned = String(rawTranscript || '').trim();
+      if (cleaned.length < 2 || isSubmittingTurnRef.current) return;
+
+      const now = Date.now();
+      if (
+        normalizeSpeechCompare(cleaned) === normalizeSpeechCompare(lastSubmittedRef.current.text) &&
+        now - lastSubmittedRef.current.at < 2400
+      ) {
+        return;
+      }
+      lastSubmittedRef.current = { text: cleaned, at: now };
+      isSubmittingTurnRef.current = true;
+
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      bufferedTranscriptRef.current = '';
+      setInterimTranscript('');
+      setLastUserUtterance(cleaned);
+      setVoiceError(null);
+
+      // 1. REPRISE INSTANTANÉE (0 ms) si l'utilisateur dit « continue ce que tu étais en train de faire »
+      const savedRem = interruptedRemainderRef.current;
+      if (
+        savedRem &&
+        now - savedRem.at < 90_000 &&
+        savedRem.text.length >= 6 &&
+        isResumeContinuationCommand(cleaned)
+      ) {
+        interruptedRemainderRef.current = null;
+        setPhase('speaking');
+        phaseRef.current = 'speaking';
+        speechStartedAtRef.current = Date.now();
+        speakerRef.current?.speakRemainderNow(savedRem.text);
+        setTimeout(() => {
+          isSubmittingTurnRef.current = false;
+        }, 300);
+        return;
+      }
+
+      interruptedRemainderRef.current = null;
+
+      // Ajouter le tour utilisateur localement + synchroniser dans le chat principal StudyCloud
+      const userTurn: LocalVoiceTurn = {
+        id: `u-${now}`,
+        role: 'user',
+        text: cleaned,
+      };
+      setSessionTurns((prev) => [...prev, userTurn]);
+      onSyncVoiceTurnRef.current?.('user', cleaned);
+
+      // Annuler une éventuelle génération précédente
+      abortActiveChat();
+      const ac = new AbortController();
+      chatAbortRef.current = ac;
+
+      const langCode = activeLangRef.current || 'fr';
+      speakerRef.current?.setActiveLanguage(langCode);
+      speakerRef.current?.resetForNewTurn();
+      setLatestAiText('');
       setCurrentSpokenPhrase('');
-      setTtsMode(null);
-      setLocalError(null);
-      setNeedsTapToStart(false);
-      setUserManualMuted(false);
-      setShowSettings(false);
-      setShowTranscriptLog(false);
-      voiceAgent.endCall();
+      currentSpokenPhraseRef.current = '';
+      latestAiCleanTextRef.current = '';
+
+      setPhase('thinking');
+      phaseRef.current = 'thinking';
+
+      // Construire un historique concis (chat existant + session vocale en cours)
+      const baseHistory = messagesRef.current
+        .filter((m) => !m.isError && m.text && m.text.trim().length > 0)
+        .slice(-6)
+        .map((m) => ({
+          role: m.sender === 'ai' ? ('assistant' as const) : ('user' as const),
+          content: m.text.slice(0, 500),
+        }));
+      const liveHistory = sessionTurnsRef.current.slice(-6).map((t) => ({
+        role: t.role,
+        content: t.text.slice(0, 500),
+      }));
+      const combinedHistory = [...baseHistory, ...liveHistory].slice(-10);
+
+      try {
+        const finalReply = await streamDirectVoiceChat({
+          message: cleaned,
+          language: langCode,
+          assistantName: assistantNameRef.current || 'Agent Delmas',
+          documentName: activeDocNameRef.current || '',
+          documentSummary: activeDocSummaryRef.current || '',
+          history: combinedHistory,
+          signal: ac.signal,
+          onTextUpdate: (partial) => {
+            if (!isOpenRef.current || ac.signal.aborted) return;
+            setLatestAiText(partial);
+            latestAiCleanTextRef.current = cleanTextForOralSpeech(partial, langCode);
+            speakerRef.current?.feedStreamingText(partial);
+          },
+        });
+
+        if (!isOpenRef.current || ac.signal.aborted) return;
+
+        if (finalReply) {
+          setLatestAiText(finalReply);
+          latestAiCleanTextRef.current = cleanTextForOralSpeech(finalReply, langCode);
+          setSessionTurns((prev) => [
+            ...prev,
+            { id: `a-${Date.now()}`, role: 'assistant', text: finalReply },
+          ]);
+          onSyncVoiceTurnRef.current?.('ai', finalReply);
+          speakerRef.current?.flushFinal(finalReply);
+        } else {
+          setPhase('listening');
+          phaseRef.current = 'listening';
+          if (!userMicMutedRef.current) {
+            ensureListeningRef.current(false);
+          }
+        }
+      } catch (err: any) {
+        if (ac.signal.aborted || !isOpenRef.current) return;
+        setVoiceError(err?.message || 'Impossible de recevoir la réponse vocale.');
+        setPhase('listening');
+        phaseRef.current = 'listening';
+        if (!userMicMutedRef.current) {
+          ensureListeningRef.current(false);
+        }
+      } finally {
+        if (chatAbortRef.current === ac) {
+          chatAbortRef.current = null;
+        }
+        isSubmittingTurnRef.current = false;
+      }
+    },
+    [abortActiveChat]
+  );
+
+  const submitSpokenPromptRef = useRef(submitSpokenPrompt);
+  submitSpokenPromptRef.current = submitSpokenPrompt;
+
+  // Flux micro unique (echoCancellation + Silero VAD v5 + Whisper verrouillé sur la langue choisie)
+  const startAudioPipeline = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+
+    const attachSilero = async (stream: MediaStream) => {
+      if (!prefsRef.current.useSileroVad || sileroSessionRef.current || sileroLoadingRef.current) return;
+      sileroLoadingRef.current = true;
+      const session = await createSileroVadSession({
+        stream,
+        positiveSpeechThreshold: 0.62,
+        negativeSpeechThreshold: 0.35,
+        redemptionMs: 650,
+        minSpeechMs: 240,
+        onProbability: (prob) => {
+          if (!isOpenRef.current || userMicMutedRef.current) return;
+          if (prob > 0.2) setMicLevel((prev) => Math.max(prev, Math.min(1, prob)));
+        },
+        onSpeechRealStart: () => {
+          if (!isOpenRef.current || userMicMutedRef.current) return;
+          // Barge-in neuronal mains libres UNIQUEMENT quand Piper WAV (<audio> AEC matériel) joue
+          if (
+            phaseRef.current === 'speaking' &&
+            speakerRef.current?.isUsingBrowserAecAudio() &&
+            Date.now() - speechStartedAtRef.current > 420
+          ) {
+            triggerInterrupt();
+          }
+        },
+        onSpeechEnd: async (wavBlob, durationMs) => {
+          if (!isOpenRef.current || userMicMutedRef.current) return;
+          if (!useWhisperVadRef.current && !sttFallbackToWhisperRef.current) return;
+          if (phaseRef.current !== 'listening' || isTranscribingRef.current || durationMs < 240) return;
+          const echoGuardMs = speakerRef.current?.isUsingBrowserAecAudio() ? 160 : 420;
+          if (Date.now() - aiFinishedSpeakingAtRef.current < echoGuardMs) return;
+
+          isTranscribingRef.current = true;
+          setPhase('transcribing');
+          phaseRef.current = 'transcribing';
+          try {
+            // LANGUE STRICTEMENT VERROUILLÉE : Whisper ne mélange jamais les langues
+            const res = await transcribeAudioBlobWithCloudflare(wavBlob, activeLangRef.current || 'fr');
+            if (!isOpenRef.current) return;
+            if (res.text && res.text.length >= 2) {
+              const aiWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
+              if (
+                Date.now() - aiFinishedSpeakingAtRef.current < 2400 &&
+                isLikelyAiSpeakerEcho(res.text, aiWindow)
+              ) {
+                setPhase('listening');
+                phaseRef.current = 'listening';
+              } else {
+                void submitSpokenPromptRef.current(res.text);
+              }
+            } else {
+              setPhase('listening');
+              phaseRef.current = 'listening';
+            }
+          } catch (err: any) {
+            if (isOpenRef.current) {
+              setVoiceError(err?.message || "Je n'ai pas bien entendu. Parlez à nouveau.");
+              setPhase('listening');
+              phaseRef.current = 'listening';
+            }
+          } finally {
+            isTranscribingRef.current = false;
+          }
+        },
+      });
+      sileroLoadingRef.current = false;
+      if (!isOpenRef.current) {
+        await session?.destroy();
+        return;
+      }
+      if (session) {
+        sileroSessionRef.current = session;
+        sileroReadyRef.current = true;
+      }
+    };
+
+    if (mediaStreamRef.current) {
+      if (audioCtxRef.current?.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      void attachSilero(mediaStreamRef.current);
       return;
     }
 
-    // Couper la lecture audio de document éventuelle + déverrouiller audio mobile
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (!isOpenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      void attachSilero(stream);
+
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.6;
+      source.connect(analyser);
+
+      const timeData = new Uint8Array(analyser.frequencyBinCount);
+
+      const pickMobileMime = (): string => {
+        if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+          return '';
+        }
+        for (const c of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+          if (MediaRecorder.isTypeSupported(c)) return c;
+        }
+        return '';
+      };
+
+      const tick = () => {
+        if (!isOpenRef.current || !audioCtxRef.current) return;
+        analyser.getByteTimeDomainData(timeData);
+        let sum = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const v = (timeData[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / timeData.length);
+        setMicLevel(userMicMutedRef.current ? 0 : Math.min(1, rms * 4.5));
+
+        const nowPerf = performance.now();
+
+        // Secours universel mobile par énergie micro si Silero WASM ne charge pas sur un appareil ancien
+        if (
+          !sileroReadyRef.current &&
+          !sileroLoadingRef.current &&
+          !userMicMutedRef.current &&
+          (useWhisperVadRef.current || sttFallbackToWhisperRef.current) &&
+          phaseRef.current === 'listening' &&
+          !isTranscribingRef.current &&
+          mediaStreamRef.current &&
+          typeof MediaRecorder !== 'undefined'
+        ) {
+          if (Date.now() - aiFinishedSpeakingAtRef.current > 450) {
+            if (!autoEnergyRecRef.current) {
+              if (rms > 0.045) {
+                if (autoEnergySpeechStartRef.current === 0) {
+                  autoEnergySpeechStartRef.current = nowPerf;
+                } else if (nowPerf - autoEnergySpeechStartRef.current > 150) {
+                  try {
+                    const mime = pickMobileMime();
+                    const rec = mime
+                      ? new MediaRecorder(mediaStreamRef.current, { mimeType: mime })
+                      : new MediaRecorder(mediaStreamRef.current);
+                    autoEnergyChunksRef.current = [];
+                    rec.ondataavailable = (ev) => {
+                      if (ev.data && ev.data.size > 0) autoEnergyChunksRef.current.push(ev.data);
+                    };
+                    rec.onstop = async () => {
+                      const chunks = autoEnergyChunksRef.current;
+                      autoEnergyChunksRef.current = [];
+                      autoEnergyRecRef.current = null;
+                      if (!isOpenRef.current || phaseRef.current !== 'listening' || isTranscribingRef.current) return;
+                      const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
+                      if (blob.size < 1400) return;
+                      isTranscribingRef.current = true;
+                      setPhase('transcribing');
+                      phaseRef.current = 'transcribing';
+                      try {
+                        const res = await transcribeAudioBlobWithCloudflare(blob, activeLangRef.current || 'fr');
+                        if (!isOpenRef.current) return;
+                        if (res.text && res.text.length >= 2) {
+                          void submitSpokenPromptRef.current(res.text);
+                        } else {
+                          setPhase('listening');
+                          phaseRef.current = 'listening';
+                        }
+                      } catch {
+                        if (isOpenRef.current) {
+                          setPhase('listening');
+                          phaseRef.current = 'listening';
+                        }
+                      } finally {
+                        isTranscribingRef.current = false;
+                      }
+                    };
+                    autoEnergyRecRef.current = rec;
+                    autoEnergySilenceStartRef.current = 0;
+                    rec.start(250);
+                  } catch {
+                    autoEnergySpeechStartRef.current = 0;
+                  }
+                }
+              } else {
+                autoEnergySpeechStartRef.current = 0;
+              }
+            } else {
+              if (rms < 0.025) {
+                if (autoEnergySilenceStartRef.current === 0) {
+                  autoEnergySilenceStartRef.current = nowPerf;
+                } else if (nowPerf - autoEnergySilenceStartRef.current > 850) {
+                  const recToStop = autoEnergyRecRef.current;
+                  autoEnergySpeechStartRef.current = 0;
+                  autoEnergySilenceStartRef.current = 0;
+                  try {
+                    if (recToStop && recToStop.state !== 'inactive') recToStop.stop();
+                  } catch {}
+                }
+              } else {
+                autoEnergySilenceStartRef.current = 0;
+              }
+            }
+          }
+        } else if (autoEnergyRecRef.current && (phaseRef.current !== 'listening' || userMicMutedRef.current)) {
+          stopAutoEnergyRecorder();
+        }
+
+        analyserRafRef.current = requestAnimationFrame(tick);
+      };
+      analyserRafRef.current = requestAnimationFrame(tick);
+    } catch {
+      setVoiceError("Autorisez l'accès au microphone dans votre navigateur pour parler.");
+      setPhase('idle');
+      phaseRef.current = 'idle';
+    }
+  }, [stopAutoEnergyRecorder, triggerInterrupt]);
+
+  // Démarrer / maintenir l'écoute verrouillée sur la langue choisie
+  const ensureListeningActive = useCallback(
+    (forceSwitchPhase = true) => {
+      if (!isOpenRef.current || userMicMutedRef.current) return;
+      setVoiceError(null);
+      void startAudioPipeline();
+
+      if (forceSwitchPhase) {
+        speakerRef.current?.stop(false);
+        setPhase('listening');
+        phaseRef.current = 'listening';
+      }
+
+      if (useWhisperVadRef.current || sttFallbackToWhisperRef.current) {
+        stopSpeechRecognitionOnly();
+        return;
+      }
+
+      const desiredBcp47 = getBcp47ForLanguage(activeLangRef.current || 'fr');
+      if (isRecRunningRef.current && recognitionRef.current && recognitionLangRef.current === desiredBcp47) {
+        return;
+      }
+
+      stopSpeechRecognitionOnly();
+      bufferedTranscriptRef.current = '';
+
+      const w = window as any;
+      const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+      if (!SpeechRec) return;
+
+      try {
+        const rec = new SpeechRec();
+        rec.lang = desiredBcp47;
+        recognitionLangRef.current = desiredBcp47;
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+
+        rec.onstart = () => {
+          if (!isOpenRef.current) return;
+          isRecRunningRef.current = true;
+          setVoiceError(null);
+        };
+
+        rec.onresult = (event: any) => {
+          if (!isOpenRef.current || userMicMutedRef.current || useWhisperVadRef.current) return;
+
+          let finalChunk = '';
+          let interimChunk = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const res = event.results[i];
+            const text = String(res?.[0]?.transcript || '');
+            if (res.isFinal) finalChunk += text + ' ';
+            else interimChunk += text;
+          }
+
+          const freshlyHeard = `${finalChunk} ${interimChunk}`.trim();
+          if (!freshlyHeard) return;
+
+          // Pendant que Piper WAV (<audio> AEC matériel) parle : autoriser une vraie interruption humaine
+          if (phaseRef.current === 'speaking') {
+            const usingAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
+            if (!usingAec) return;
+            if (Date.now() - speechStartedAtRef.current < 320) return;
+            if (
+              !isGenuineHumanBargeIn(
+                freshlyHeard,
+                latestAiCleanTextRef.current,
+                currentSpokenPhraseRef.current,
+                true
+              )
+            ) {
+              return;
+            }
+            triggerInterrupt(freshlyHeard);
+            if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = setTimeout(() => {
+              const toSend = bufferedTranscriptRef.current.trim();
+              if (toSend.length >= 2 && phaseRef.current === 'listening') {
+                void submitSpokenPromptRef.current(toSend);
+              }
+            }, 600);
+            return;
+          }
+
+          if (phaseRef.current !== 'listening') return;
+
+          // Courte garde anti-réverbération après fin de parole IA
+          const sinceAiEnd = Date.now() - aiFinishedSpeakingAtRef.current;
+          const postGuard = speakerRef.current?.isUsingBrowserAecAudio() ? 160 : 380;
+          if (sinceAiEnd < postGuard) return;
+          if (sinceAiEnd < 2400) {
+            const aiWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
+            if (isLikelyAiSpeakerEcho(freshlyHeard, aiWindow)) return;
+          }
+
+          if (finalChunk.trim()) {
+            bufferedTranscriptRef.current = `${bufferedTranscriptRef.current} ${finalChunk}`.trim();
+          }
+          const combined = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+          setInterimTranscript(combined);
+
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          if (combined.length >= 2) {
+            // Envoi quasi instantané : 300 ms après finalisation, 520 ms sinon
+            const waitMs = finalChunk.trim() ? 300 : 520;
+            silenceTimerRef.current = setTimeout(() => {
+              const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
+              bufferedTranscriptRef.current = '';
+              if (toSend.length >= 2 && phaseRef.current === 'listening') {
+                void submitSpokenPromptRef.current(toSend);
+              }
+            }, waitMs);
+          }
+        };
+
+        rec.onerror = (ev: any) => {
+          const code = String(ev?.error || '');
+          if (code === 'aborted' || code === 'no-speech') return;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            setVoiceError("Accès au microphone refusé. Autorisez le micro dans votre navigateur.");
+            stopSpeechRecognitionOnly();
+            stopAudioPipeline();
+            setPhase('idle');
+            phaseRef.current = 'idle';
+            return;
+          }
+          isRecRunningRef.current = false;
+          if (code === 'audio-capture' || code === 'network' || code === 'language-not-supported') {
+            sttFallbackToWhisperRef.current = true;
+            stopSpeechRecognitionOnly();
+          }
+        };
+
+        rec.onend = () => {
+          isRecRunningRef.current = false;
+          if (!isOpenRef.current || userMicMutedRef.current || useWhisperVadRef.current) return;
+
+          const leftover = bufferedTranscriptRef.current.trim();
+          if (leftover.length >= 2 && phaseRef.current === 'listening' && !isSubmittingTurnRef.current) {
+            bufferedTranscriptRef.current = '';
+            void submitSpokenPromptRef.current(leftover);
+            return;
+          }
+
+          const shouldRestart =
+            phaseRef.current === 'listening' ||
+            (phaseRef.current === 'speaking' && Boolean(speakerRef.current?.isUsingBrowserAecAudio()));
+
+          if (shouldRestart) {
+            setTimeout(() => {
+              if (!isOpenRef.current || userMicMutedRef.current || isRecRunningRef.current) return;
+              const nextBcp = getBcp47ForLanguage(activeLangRef.current || 'fr');
+              if (nextBcp !== recognitionLangRef.current) {
+                ensureListeningRef.current(phaseRef.current === 'listening');
+                return;
+              }
+              try {
+                rec.start();
+                isRecRunningRef.current = true;
+              } catch {}
+            }, 180);
+          }
+        };
+
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {
+        sttFallbackToWhisperRef.current = true;
+      }
+    },
+    [startAudioPipeline, stopAudioPipeline, stopSpeechRecognitionOnly, triggerInterrupt]
+  );
+
+  ensureListeningRef.current = ensureListeningActive;
+
+  // Initialisation à l'ouverture & nettoyage total à la fermeture
+  useEffect(() => {
+    if (!isOpen) {
+      abortActiveChat();
+      stopSpeechRecognitionOnly();
+      stopAudioPipeline();
+      speakerRef.current?.stop(false);
+      speakerRef.current = null;
+      interruptedRemainderRef.current = null;
+      isSubmittingTurnRef.current = false;
+      sttFallbackToWhisperRef.current = false;
+      setPhase('idle');
+      phaseRef.current = 'idle';
+      setInterimTranscript('');
+      setLastUserUtterance('');
+      setCurrentSpokenPhrase('');
+      setLatestAiText('');
+      setVoiceError(null);
+      setUserMicMuted(false);
+      setSessionTurns([]);
+      setShowSettings(false);
+      setShowTranscriptLog(false);
+      return;
+    }
+
     try {
       documentSpeechService.pause();
     } catch {}
     unlockMobileVoiceAudio();
 
-    const initialLang =
-      prefsRef.current.voiceLanguage && prefsRef.current.voiceLanguage !== 'auto'
-        ? normalizeVoiceLanguageCode(prefsRef.current.voiceLanguage)
-        : menuLangCode === 'auto'
-        ? 'fr'
-        : menuLangCode;
-    activeSpokenLangRef.current = initialLang;
-    setActiveSpokenLang(initialLang);
-
     const speaker = new StreamingVoiceSpeaker({
       prefs: prefsRef.current,
-      language: initialLang,
+      language: activeLangRef.current || 'fr',
       browserOnly: true,
       onSpeakingChange: (speaking, phrase) => {
         if (!isOpenRef.current) return;
-        setIsBrowserSpeaking(speaking);
         if (speaking) {
-          muteMicForBrowserTts();
-          if (phrase) setCurrentSpokenPhrase(phrase);
+          if (phaseRef.current !== 'speaking') {
+            speechStartedAtRef.current = Date.now();
+          }
+          setPhase('speaking');
+          phaseRef.current = 'speaking';
+          if (phrase) {
+            currentSpokenPhraseRef.current = phrase;
+            setCurrentSpokenPhrase(phrase);
+          }
+          // Si voix OS de secours (sans AEC matériel), couper l'écoute pendant que l'IA parle -> 0 % écho !
+          // Si Piper WAV (<audio> avec AEC matériel), garder l'écoute active pour interruption naturelle !
+          if (speakerRef.current?.isUsingBrowserAecAudio()) {
+            if (!userMicMutedRef.current && !useWhisperVadRef.current) {
+              ensureListeningRef.current(false);
+            }
+          } else {
+            stopSpeechRecognitionOnly();
+          }
         } else {
+          currentSpokenPhraseRef.current = '';
           setCurrentSpokenPhrase('');
         }
       },
       onAllFinished: () => {
         if (!isOpenRef.current) return;
-        setIsBrowserSpeaking(false);
+        const usedAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
+        aiFinishedSpeakingAtRef.current = Date.now();
+        currentSpokenPhraseRef.current = '';
         setCurrentSpokenPhrase('');
-        // Rouvrir automatiquement le micro 220 ms après la fin de la voix navigateur (0 écho, 0 clic)
-        releaseAutoMuteForBrowserTts(220);
+        setPhase('listening');
+        phaseRef.current = 'listening';
+        if (!userMicMutedRef.current) {
+          setTimeout(() => {
+            if (isOpenRef.current && phaseRef.current === 'listening' && !userMicMutedRef.current) {
+              ensureListeningRef.current(false);
+            }
+          }, usedAec ? 120 : 220);
+        }
       },
     });
-    browserSpeakerRef.current = speaker;
+    speakerRef.current = speaker;
+
+    // Démarrer immédiatement l'écoute sans attendre
+    ensureListeningActive(true);
 
     return () => {
-      clearUnmuteTimer();
+      abortActiveChat();
+      stopSpeechRecognitionOnly();
+      stopAudioPipeline();
       speaker.stop(false);
-      browserSpeakerRef.current = null;
+      speakerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Synchroniser le contexte StudyCloud (document actif + historique récent) dès que le WebSocket est connecté
-  useEffect(() => {
-    if (!isOpen || !voiceAgent.connected) return;
-    const recentMessages = messages
-      .filter((m) => !m.isError && m.text && m.text.trim().length > 0)
-      .slice(-8)
-      .map((m) => ({
-        role: m.sender === 'ai' ? 'assistant' : 'user',
-        content: m.text.slice(0, 600),
-      }));
-
-    voiceAgent.sendJSON({
-      type: 'studycloud_context',
-      assistantName: assistantName || 'Agent Delmas',
-      documentName: activeDocumentName || '',
-      documentSummary: activeDocumentSummary || '',
-      language: novaLang,
-      recentMessages,
-    });
-  }, [
-    isOpen,
-    voiceAgent.connected,
-    voiceAgent.sendJSON,
-    assistantName,
-    activeDocumentName,
-    activeDocumentSummary,
-    novaLang,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    messages.length,
-  ]);
-
-  // Démarrage automatique dès connexion WebSocket (avec repli tactile propre sur iOS Safari si nécessaire)
-  const handleStartCall = useCallback(async () => {
-    setLocalError(null);
-    setNeedsTapToStart(false);
-    unlockMobileVoiceAudio();
-    try {
-      await voiceAgent.startCall();
-    } catch (err: any) {
-      const msg = String(err?.message || err || '');
-      if (/NotAllowedError|Permission|denied/i.test(msg)) {
-        setLocalError("Autorisez l'accès au microphone dans votre navigateur pour parler.");
-      } else {
-        setNeedsTapToStart(true);
-      }
-    }
-  }, [voiceAgent]);
-
-  useEffect(() => {
-    if (!isOpen || !voiceAgent.connected || hasAutoStartedRef.current) return;
-    hasAutoStartedRef.current = true;
-    void handleStartCall();
-  }, [isOpen, voiceAgent.connected, handleStartCall]);
-
-  // Si le client revient en état idle après une reconnexion ou un refus autoplay mobile, proposer le tap direct
-  useEffect(() => {
-    if (!isOpen || !voiceAgent.connected) return;
-    if (voiceAgent.status === 'idle' && hasAutoStartedRef.current) {
-      const t = setTimeout(() => {
-        if (isOpenRef.current && voiceAgent.status === 'idle') {
-          setNeedsTapToStart(true);
-        }
-      }, 900);
-      return () => clearTimeout(t);
-    }
-    if (voiceAgent.status !== 'idle') {
-      setNeedsTapToStart(false);
-    }
-    return undefined;
-  }, [isOpen, voiceAgent.connected, voiceAgent.status]);
-
-  // Traiter les signaux personnalisés envoyés par StudyVoiceAgent (mode audio serveur vs navigateur + interruption)
-  useEffect(() => {
-    if (!isOpen || !voiceAgent.lastCustomMessage || typeof voiceAgent.lastCustomMessage !== 'object') {
-      return;
-    }
-    const msg = voiceAgent.lastCustomMessage as Record<string, any>;
-
-    if (msg.type === 'studycloud_tts_mode' && msg.mode === 'server_audio') {
-      ttsModeRef.current = 'server_audio';
-      setTtsMode('server_audio');
-      // Audio neuronal natif joué par VoiceClient (AEC matériel) -> stopper secours navigateur & laisser micro ouvert !
-      browserSpeakerRef.current?.stop(false);
-      setIsBrowserSpeaking(false);
-      releaseAutoMuteForBrowserTts(0);
-      if (typeof msg.language === 'string' && msg.language) {
-        const norm = normalizeVoiceLanguageCode(msg.language);
-        if (norm && norm !== 'auto') {
-          activeSpokenLangRef.current = norm;
-          setActiveSpokenLang(norm);
-        }
-      }
-    } else if (msg.type === 'studycloud_browser_tts') {
-      ttsModeRef.current = 'browser_tts';
-      setTtsMode('browser_tts');
-      if (typeof msg.language === 'string' && msg.language) {
-        const norm = normalizeVoiceLanguageCode(msg.language);
-        if (norm && norm !== 'auto') {
-          activeSpokenLangRef.current = norm;
-          setActiveSpokenLang(norm);
-          browserSpeakerRef.current?.setActiveLanguage(norm);
-        }
-      }
-      // Si aucun transcript assistant n'a encore été nourri (cas exceptionnel), lancer immédiatement
-      const latestAssistant = [...voiceAgent.transcript].reverse().find((t) => t.role === 'assistant');
-      if (latestAssistant && latestAssistant.text && !prefsRef.current.muted) {
-        if (activeAssistantTsRef.current !== latestAssistant.timestamp) {
-          activeAssistantTsRef.current = latestAssistant.timestamp;
-          flushedAssistantTsRef.current = null;
-          browserSpeakerRef.current?.resetForNewTurn();
-        }
-        browserSpeakerRef.current?.feedStreamingText(latestAssistant.text);
-        if (
-          (voiceAgent.status === 'listening' || voiceAgent.status === 'idle') &&
-          flushedAssistantTsRef.current !== latestAssistant.timestamp
-        ) {
-          flushedAssistantTsRef.current = latestAssistant.timestamp;
-          browserSpeakerRef.current?.flushFinal(latestAssistant.text);
-        }
-      }
-    } else if (msg.type === 'studycloud_interrupted') {
-      browserSpeakerRef.current?.stop(false);
-      setIsBrowserSpeaking(false);
-      setCurrentSpokenPhrase('');
-      releaseAutoMuteForBrowserTts(0);
-    }
-  }, [isOpen, voiceAgent.lastCustomMessage, voiceAgent.transcript, voiceAgent.status, releaseAutoMuteForBrowserTts]);
-
-  // Lecture streaming temps réel sans aucune phrase perdue lorsque le relais navigateur est actif
-  useEffect(() => {
-    if (!isOpen || ttsModeRef.current !== 'browser_tts' || prefs.muted) return;
-    const lastEntry = voiceAgent.transcript[voiceAgent.transcript.length - 1];
-    if (!lastEntry || lastEntry.role !== 'assistant' || !lastEntry.text) return;
-
-    if (activeAssistantTsRef.current !== lastEntry.timestamp) {
-      activeAssistantTsRef.current = lastEntry.timestamp;
-      flushedAssistantTsRef.current = null;
-      browserSpeakerRef.current?.resetForNewTurn();
-    }
-
-    const cleaned = cleanTextForOralSpeech(lastEntry.text, activeSpokenLangRef.current || 'fr');
-    if (cleaned) {
-      browserSpeakerRef.current?.feedStreamingText(lastEntry.text);
-      if (
-        (voiceAgent.status === 'listening' || voiceAgent.status === 'idle') &&
-        flushedAssistantTsRef.current !== lastEntry.timestamp
-      ) {
-        flushedAssistantTsRef.current = lastEntry.timestamp;
-        browserSpeakerRef.current?.flushFinal(lastEntry.text);
-      }
-    }
-  }, [isOpen, voiceAgent.transcript, voiceAgent.status, ttsMode, prefs.muted]);
-
-  // Finaliser la dernière phrase du relais navigateur dès que le serveur termine sa génération
+  // Mettre à jour le speaker et le micro si l'utilisateur change manuellement la langue
   useEffect(() => {
     if (!isOpen) return;
-    const prev = prevStatusRef.current;
-    prevStatusRef.current = voiceAgent.status;
-
-    if (voiceAgent.status === 'thinking') {
-      // Nouveau tour : réinitialiser le mode TTS pour détecter proprement serveur vs navigateur
-      ttsModeRef.current = null;
-      setTtsMode(null);
-      browserSpeakerRef.current?.stop(false);
-      setIsBrowserSpeaking(false);
+    speakerRef.current?.setActiveLanguage(activeLang);
+    if (phaseRef.current === 'listening' && !userMicMutedRef.current) {
+      ensureListeningActive(false);
     }
+  }, [isOpen, activeLang, ensureListeningActive]);
 
-    if (
-      ttsModeRef.current === 'browser_tts' &&
-      (voiceAgent.status === 'listening' || voiceAgent.status === 'idle') &&
-      (prev === 'speaking' || prev === 'thinking' || voiceAgent.turnMetrics)
-    ) {
-      const lastEntry = voiceAgent.transcript[voiceAgent.transcript.length - 1];
-      if (
-        lastEntry &&
-        lastEntry.role === 'assistant' &&
-        lastEntry.text &&
-        flushedAssistantTsRef.current !== lastEntry.timestamp
-      ) {
-        flushedAssistantTsRef.current = lastEntry.timestamp;
-        browserSpeakerRef.current?.flushFinal(lastEntry.text);
+  const handleToggleUserMic = useCallback(() => {
+    unlockMobileVoiceAudio();
+    const nextMuted = !userMicMuted;
+    setUserMicMuted(nextMuted);
+    userMicMutedRef.current = nextMuted;
+    if (nextMuted) {
+      stopSpeechRecognitionOnly();
+      stopAutoEnergyRecorder();
+      setMicLevel(0);
+    } else if (phaseRef.current === 'listening' || phaseRef.current === 'idle') {
+      ensureListeningActive(true);
+    }
+  }, [userMicMuted, stopSpeechRecognitionOnly, stopAutoEnergyRecorder, ensureListeningActive]);
+
+  const handlePreviewVoice = useCallback(async () => {
+    unlockMobileVoiceAudio();
+    const meta = getVoiceLanguageMeta(activeLang);
+    if (prefs.usePiperNeural && activePiperVoiceId && piperNeuralTts.isReadyForVoice(activePiperVoiceId)) {
+      const blob = await piperNeuralTts.synthesizeIfReady(meta.samplePhrase, activePiperVoiceId);
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.playbackRate = Math.max(0.8, Math.min(1.35, prefs.rate || 1));
+        audio.onended = () => URL.revokeObjectURL(url);
+        void audio.play().catch(() => URL.revokeObjectURL(url));
+        return;
       }
     }
-  }, [isOpen, voiceAgent.status, voiceAgent.transcript, voiceAgent.turnMetrics]);
+    previewSpeechVoice(prefs.voiceURI, prefs.rate, prefs.pitch, activeLang, prefs.voiceURIsByLang);
+  }, [activeLang, activePiperVoiceId, prefs]);
 
-  // Synchroniser les tours vocaux terminés dans l'historique écrit du chat principal StudyCloud
-  useEffect(() => {
-    if (!isOpen || !onSyncVoiceTurn || voiceAgent.transcript.length === 0) return;
-
-    voiceAgent.transcript.forEach((item, idx) => {
-      const text = String(item.text || '').trim();
-      if (!text) return;
-      const isLast = idx === voiceAgent.transcript.length - 1;
-      const turnKey = `${item.role}:${item.timestamp}`;
-
-      if (item.role === 'user') {
-        if (!syncedTurnKeysRef.current.has(turnKey)) {
-          syncedTurnKeysRef.current.add(turnKey);
-          onSyncVoiceTurn('user', text);
-        }
-      } else if (item.role === 'assistant') {
-        const isAssistantDone =
-          !isLast || (voiceAgent.status !== 'speaking' && voiceAgent.status !== 'thinking');
-        if (isAssistantDone && !syncedTurnKeysRef.current.has(turnKey)) {
-          syncedTurnKeysRef.current.add(turnKey);
-          onSyncVoiceTurn('ai', text);
-        }
-      }
-    });
-  }, [isOpen, voiceAgent.transcript, voiceAgent.status, onSyncVoiceTurn]);
-
-  // Interruption manuelle immédiate (clic sur l'orbe ou le bouton "Interrompre")
-  const handleManualInterrupt = useCallback(() => {
-    unlockMobileVoiceAudio();
-    const remainingText = browserSpeakerRef.current?.getRemainingUnspokenText() || '';
-    if (remainingText.length >= 6 && voiceAgent.connected) {
-      voiceAgent.sendJSON({ type: 'studycloud_save_remainder', text: remainingText });
-    }
-    browserSpeakerRef.current?.stop(false);
-    setIsBrowserSpeaking(false);
-    setCurrentSpokenPhrase('');
-    voiceAgent.sendJSON({ type: 'interrupt' });
-    releaseAutoMuteForBrowserTts(0);
-    onInterruptAi();
-  }, [voiceAgent, releaseAutoMuteForBrowserTts, onInterruptAi]);
-
-  // Basculer le micro manuellement (utilisateur)
-  const handleToggleUserMute = useCallback(() => {
-    unlockMobileVoiceAudio();
-    const nextMuted = !userManualMuted;
-    setUserManualMuted(nextMuted);
-    userManualMutedRef.current = nextMuted;
-    autoMutedForBrowserTtsRef.current = false;
-    clearUnmuteTimer();
-    if (nextMuted !== voiceAgent.isMuted) {
-      voiceAgent.toggleMute();
-    }
-  }, [userManualMuted, voiceAgent, clearUnmuteTimer]);
-
-  // Raccrocher et revenir au chat écrit
   const handleHangup = useCallback(() => {
-    clearUnmuteTimer();
-    browserSpeakerRef.current?.stop(false);
-    voiceAgent.endCall();
+    abortActiveChat();
+    stopSpeechRecognitionOnly();
+    stopAudioPipeline();
+    speakerRef.current?.stop(false);
     onClose();
-  }, [clearUnmuteTimer, voiceAgent, onClose]);
-
-  // Changement de langue vocale en direct
-  const handleLanguageChange = useCallback(
-    (nextPrefLang: string) => {
-      updatePrefs({ voiceLanguage: nextPrefLang });
-      const resolved = resolveNova3Language(nextPrefLang, menuLangCode);
-      const displayLang =
-        resolved === 'multi'
-          ? menuLangCode === 'auto'
-            ? 'fr'
-            : menuLangCode
-          : resolved;
-      activeSpokenLangRef.current = displayLang;
-      setActiveSpokenLang(displayLang);
-      browserSpeakerRef.current?.setActiveLanguage(displayLang);
-      if (voiceAgent.connected) {
-        voiceAgent.sendJSON({ type: 'studycloud_set_language', language: resolved });
-      }
-    },
-    [menuLangCode, updatePrefs, voiceAgent]
-  );
+  }, [abortActiveChat, stopSpeechRecognitionOnly, stopAudioPipeline, onClose]);
 
   if (!isOpen) return null;
 
-  // Phase visuelle unifiée
-  const isActuallySpeaking = isBrowserSpeaking || voiceAgent.status === 'speaking';
-  const uiPhase: UiVoicePhase = !voiceAgent.connected
-    ? 'connecting'
-    : isActuallySpeaking
-    ? 'speaking'
-    : voiceAgent.status === 'thinking'
-    ? 'thinking'
-    : voiceAgent.status === 'listening'
-    ? 'listening'
-    : 'idle';
+  const activeLangMeta = getVoiceLanguageMeta(activeLang);
+  const piperIsReady = Boolean(activePiperVoiceId && piperNeuralTts.isReadyForVoice(activePiperVoiceId));
+  const piperIsDownloading =
+    Boolean(prefs.usePiperNeural && activePiperVoiceId) &&
+    piperStatus.state === 'downloading' &&
+    piperStatus.voiceId === activePiperVoiceId;
 
-  const latestUserMsg = [...voiceAgent.transcript].reverse().find((m) => m.role === 'user');
-  const latestAiMsg = [...voiceAgent.transcript].reverse().find((m) => m.role === 'assistant');
-
-  const displayError =
-    localError ||
-    (!sessionToken ? 'Reconnectez-vous à votre compte StudyCloud pour démarrer la discussion vocale.' : null) ||
-    voiceAgent.error;
-
-  const activeLangMeta = getVoiceLanguageMeta(activeSpokenLang);
-  const effectiveAudioLevel = Math.min(1, voiceAgent.audioLevel * 4.2);
   const orbScale =
-    uiPhase === 'listening' && !userManualMuted
-      ? 1 + effectiveAudioLevel * 0.24
-      : uiPhase === 'speaking'
+    phase === 'listening' && !userMicMuted
+      ? 1 + micLevel * 0.24
+      : phase === 'speaking'
       ? 1.08
       : 1;
 
   const phaseTitle =
-    uiPhase === 'connecting'
-      ? 'Connexion en direct...'
-      : uiPhase === 'speaking'
+    phase === 'speaking'
       ? `${assistantName} parle`
-      : uiPhase === 'thinking'
+      : phase === 'thinking'
       ? 'Réponse en cours...'
-      : uiPhase === 'listening'
-      ? userManualMuted
-        ? 'Micro en pause'
+      : phase === 'transcribing'
+      ? 'Compréhension...'
+      : phase === 'listening'
+      ? userMicMuted
+        ? 'Micro coupé'
         : 'Je vous écoute'
-      : needsTapToStart
-      ? 'Appuyez pour démarrer'
-      : 'Prêt à discuter';
+      : 'Appuyez pour parler';
 
   const phaseSubtitle =
-    uiPhase === 'connecting'
-      ? 'Connexion vocale Cloudflare Nova-3...'
-      : uiPhase === 'speaking'
-      ? ttsMode === 'server_audio'
-        ? 'Audio neuronal · Parlez naturellement pour interrompre'
-        : headphoneFullDuplex
-        ? 'Mode casque · Parlez pour interrompre'
-        : 'Appuyez sur Interrompre ou attendez la fin (micro auto)'
-      : uiPhase === 'thinking'
-      ? 'Génération vocale temps réel...'
-      : uiPhase === 'listening'
-      ? userManualMuted
+    phase === 'speaking'
+      ? piperIsReady
+        ? 'Voix neuronale gratuite · Parlez ou appuyez pour interrompre'
+        : 'Appuyez pour interrompre (micro automatique à la fin)'
+      : phase === 'thinking'
+      ? 'Réponse vocale directe...'
+      : phase === 'transcribing'
+      ? `Transcription verrouillée en ${activeLangMeta.nativeName}...`
+      : phase === 'listening'
+      ? userMicMuted
         ? 'Appuyez sur le micro pour reprendre'
-        : novaLang === 'multi'
-        ? 'Parlez dans la langue de votre choix — Nova-3 détecte tout seul'
-        : `Parlez librement en ${activeLangMeta.nativeName} — réponse immédiate`
-      : 'Touchez le cercle central pour ouvrir le micro';
+        : `Parlez librement en ${activeLangMeta.nativeName}`
+      : 'Touchez le cercle central pour démarrer';
 
   const orbColors =
-    uiPhase === 'speaking'
+    phase === 'speaking'
       ? 'from-indigo-500 via-violet-500 to-fuchsia-500 shadow-[0_0_80px_rgba(129,140,248,0.5)]'
-      : uiPhase === 'thinking'
+      : phase === 'thinking' || phase === 'transcribing'
       ? 'from-amber-400 via-orange-500 to-rose-500 shadow-[0_0_70px_rgba(245,158,11,0.42)]'
-      : uiPhase === 'listening' && !userManualMuted
+      : phase === 'listening' && !userMicMuted
       ? 'from-emerald-400 via-teal-500 to-cyan-500 shadow-[0_0_80px_rgba(16,185,129,0.48)]'
       : 'from-slate-600 via-slate-700 to-slate-800 shadow-[0_0_45px_rgba(100,116,139,0.25)]';
-
-  const selectedVoiceInfo = voices.find((v) => v.voiceURI === prefs.voiceURI) || voices[0];
 
   return (
     <div
@@ -714,44 +1132,39 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       aria-modal="true"
       aria-label="Discussion vocale en direct"
     >
-      {/* Halo ambiant discret */}
+      {/* Halo ambiant */}
       <div
         className="pointer-events-none absolute inset-0 opacity-35 transition-all duration-700"
         style={{
           background:
-            uiPhase === 'speaking'
+            phase === 'speaking'
               ? 'radial-gradient(circle at 50% 42%, rgba(99,102,241,0.34), transparent 62%)'
-              : uiPhase === 'listening' && !userManualMuted
+              : phase === 'listening' && !userMicMuted
               ? 'radial-gradient(circle at 50% 42%, rgba(16,185,129,0.30), transparent 62%)'
-              : uiPhase === 'thinking'
+              : phase === 'thinking' || phase === 'transcribing'
               ? 'radial-gradient(circle at 50% 42%, rgba(245,158,11,0.24), transparent 62%)'
               : 'radial-gradient(circle at 50% 42%, rgba(51,65,85,0.22), transparent 62%)',
         }}
       />
 
-      {/* En-tête épuré */}
+      {/* En-tête */}
       <header className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-slate-950/50 backdrop-blur-md">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shrink-0 shadow-md">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-bold text-white truncate">{assistantName}</span>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
-                  voiceAgent.connected
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/25'
-                    : 'bg-amber-500/15 text-amber-300 border border-amber-400/25'
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    voiceAgent.connected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
-                  }`}
-                />
-                {voiceAgent.connected ? 'Nova-3 Direct' : 'Connexion'}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                {activeLangMeta.nativeName}
               </span>
+              {piperIsReady && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-500/15 text-indigo-200 border border-indigo-400/25">
+                  <CheckCircle2 className="w-3 h-3 text-indigo-300" />
+                  Voix Piper 0 €
+                </span>
+              )}
             </div>
             {activeDocumentName && (
               <p className="text-[11px] text-slate-400 truncate max-w-[220px] sm:max-w-[360px]">
@@ -773,7 +1186,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40'
                 : 'bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10'
             }`}
-            title="Afficher la transcription"
           >
             <MessageSquareText className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Texte</span>
@@ -790,7 +1202,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40'
                 : 'bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10'
             }`}
-            title="Réglages de la voix et langue"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Voix</span>
@@ -809,30 +1220,45 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             type="button"
             onClick={handleHangup}
             className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/25 text-slate-300 hover:text-rose-200 border border-white/10 transition-colors cursor-pointer"
-            title="Fermer la discussion vocale"
+            title="Fermer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Corps principal */}
+      {/* Barre discrète uniquement lors du tout premier téléchargement de la voix gratuite Piper (mise en cache définitive ensuite) */}
+      {piperIsDownloading && (
+        <div className="relative z-10 px-4 py-2 bg-indigo-950/60 border-b border-indigo-400/20 flex items-center justify-center gap-3 text-[11px] text-indigo-200">
+          <Download className="w-3.5 h-3.5 animate-bounce text-indigo-300 shrink-0" />
+          <span>
+            Préparation de la voix neuronale gratuite ({piperStatus.progress} %) — vous pouvez déjà parler
+          </span>
+          <div className="w-24 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
+            <div
+              className="h-full bg-indigo-400 transition-all duration-200"
+              style={{ width: `${piperStatus.progress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Corps central */}
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-6 overflow-y-auto">
-        {/* Orbe vocal interactif */}
         <div className="relative flex items-center justify-center mb-7">
-          {uiPhase === 'listening' && !userManualMuted && (
+          {phase === 'listening' && !userMicMuted && (
             <>
               <span
                 className="absolute w-44 h-44 rounded-full border border-emerald-400/25 transition-transform duration-100"
-                style={{ transform: `scale(${1 + effectiveAudioLevel * 0.48})` }}
+                style={{ transform: `scale(${1 + micLevel * 0.45})` }}
               />
               <span
                 className="absolute w-36 h-36 rounded-full border border-cyan-400/35 transition-transform duration-100"
-                style={{ transform: `scale(${1 + effectiveAudioLevel * 0.3})` }}
+                style={{ transform: `scale(${1 + micLevel * 0.28})` }}
               />
             </>
           )}
-          {uiPhase === 'speaking' && (
+          {phase === 'speaking' && (
             <>
               <span className="absolute w-44 h-44 rounded-full border border-indigo-400/30 animate-ping" />
               <span className="absolute w-36 h-36 rounded-full border border-violet-400/40 animate-pulse" />
@@ -842,33 +1268,33 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (uiPhase === 'speaking' || uiPhase === 'thinking') {
-                handleManualInterrupt();
-              } else if (uiPhase === 'idle' || needsTapToStart) {
-                void handleStartCall();
-              } else if (uiPhase === 'listening') {
-                handleToggleUserMute();
+              unlockMobileVoiceAudio();
+              if (phase === 'speaking' || phase === 'thinking') {
+                triggerInterrupt();
+              } else if (phase === 'idle') {
+                setUserMicMuted(false);
+                userMicMutedRef.current = false;
+                ensureListeningActive(true);
+              } else {
+                handleToggleUserMic();
               }
             }}
             className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-gradient-to-br ${orbColors} flex items-center justify-center transition-all duration-150 cursor-pointer focus:outline-none focus:ring-4 focus:ring-indigo-400/40`}
             style={{ transform: `scale(${orbScale})` }}
             aria-label={phaseTitle}
           >
-            {uiPhase === 'connecting' || uiPhase === 'thinking' ? (
+            {phase === 'thinking' || phase === 'transcribing' ? (
               <Loader2 className="w-11 h-11 text-white animate-spin" />
-            ) : uiPhase === 'speaking' ? (
+            ) : phase === 'speaking' ? (
               <Volume2 className="w-11 h-11 text-white animate-pulse" />
-            ) : uiPhase === 'listening' && !userManualMuted ? (
+            ) : phase === 'listening' && !userMicMuted ? (
               <Mic className="w-11 h-11 text-white" />
-            ) : uiPhase === 'idle' || needsTapToStart ? (
-              <Play className="w-11 h-11 text-white ml-1" />
             ) : (
               <MicOff className="w-11 h-11 text-slate-200" />
             )}
           </button>
         </div>
 
-        {/* Statut clair */}
         <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight text-center">
           {phaseTitle}
         </h2>
@@ -876,63 +1302,49 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           {phaseSubtitle}
         </p>
 
-        {/* Bouton d'activation tactile explicite si le navigateur mobile attend un geste */}
-        {needsTapToStart && voiceAgent.connected && (
-          <button
-            type="button"
-            onClick={() => void handleStartCall()}
-            className="mt-4 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm shadow-lg transition-colors cursor-pointer"
-          >
-            Activer le micro et parler
-          </button>
-        )}
-
-        {/* Bannière d'erreur propre */}
-        {displayError && (
+        {voiceError && (
           <div className="mt-4 max-w-md w-full rounded-xl border border-rose-500/35 bg-rose-950/40 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-200">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-            <div className="flex-1">
-              <p>{displayError}</p>
-            </div>
+            <p className="flex-1">{voiceError}</p>
           </div>
         )}
 
-        {/* Sous-titres en direct (parole utilisateur Nova-3 + réponse IA) */}
+        {/* Sous-titres temps réel */}
         <div className="mt-6 w-full max-w-xl space-y-2.5">
-          {(voiceAgent.interimTranscript || latestUserMsg?.text) && (
+          {(interimTranscript || lastUserUtterance) && (
             <div className="rounded-xl bg-white/[0.04] border border-white/10 px-4 py-2.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/90 mb-0.5">
                 Vous
               </p>
               <p className="text-sm text-slate-100 leading-relaxed">
-                {voiceAgent.interimTranscript ? (
-                  <span className="italic text-emerald-100">{voiceAgent.interimTranscript}</span>
+                {interimTranscript ? (
+                  <span className="italic text-emerald-100">{interimTranscript}</span>
                 ) : (
-                  latestUserMsg?.text
+                  lastUserUtterance
                 )}
               </p>
             </div>
           )}
 
-          {(currentSpokenPhrase || latestAiMsg?.text) && (
+          {(currentSpokenPhrase || latestAiText) && (
             <div className="rounded-xl bg-indigo-500/10 border border-indigo-400/20 px-4 py-2.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300 mb-0.5">
                 {assistantName}
               </p>
               <p className="text-sm text-indigo-50 leading-relaxed line-clamp-4">
-                {currentSpokenPhrase || latestAiMsg?.text}
+                {currentSpokenPhrase || latestAiText}
               </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Panneau latéral : Transcription de la session vocale */}
+      {/* Panneau latéral : Transcription */}
       {showTranscriptLog && (
-        <aside className="absolute right-0 top-[57px] bottom-[84px] z-20 w-full sm:w-96 bg-slate-950/95 border-l border-white/10 backdrop-blur-xl flex flex-col">
+        <aside className="absolute right-0 top-[57px] bottom-[80px] z-20 w-full sm:w-96 bg-slate-950/95 border-l border-white/10 backdrop-blur-xl flex flex-col">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Transcription en direct
+              Échanges vocaux
             </span>
             <button
               type="button"
@@ -943,14 +1355,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             </button>
           </div>
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {voiceAgent.transcript.length === 0 ? (
+            {sessionTurns.length === 0 ? (
               <p className="text-xs text-slate-400 text-center mt-8">
-                Commencez à parler : vos échanges apparaîtront ici et dans le chat principal.
+                Parlez librement : vos échanges s'affichent ici et dans le chat principal.
               </p>
             ) : (
-              voiceAgent.transcript.map((item, idx) => (
+              sessionTurns.map((item) => (
                 <div
-                  key={`${item.role}-${item.timestamp}-${idx}`}
+                  key={item.id}
                   className={`rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
                     item.role === 'user'
                       ? 'bg-emerald-500/15 border border-emerald-400/25 text-emerald-50 ml-6'
@@ -968,12 +1380,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </aside>
       )}
 
-      {/* Panneau latéral : Réglages Langue & Voix */}
+      {/* Panneau latéral : Réglages Voix Open Source Piper & Langue Verrouillée */}
       {showSettings && (
-        <aside className="absolute right-0 top-[57px] bottom-[84px] z-20 w-full sm:w-96 bg-slate-950/95 border-l border-white/10 backdrop-blur-xl flex flex-col overflow-y-auto">
+        <aside className="absolute right-0 top-[57px] bottom-[80px] z-20 w-full sm:w-96 bg-slate-950/95 border-l border-white/10 backdrop-blur-xl flex flex-col overflow-y-auto">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Voix & Langue (Cloudflare Nova-3)
+              Voix gratuite & Langue verrouillée
             </span>
             <button
               type="button"
@@ -985,88 +1397,119 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           </div>
 
           <div className="p-4 space-y-5 text-xs">
-            {/* Sélecteur de langue Nova-3 */}
+            {/* Langue strictement verrouillée */}
             <div className="space-y-1.5">
               <label className="flex items-center gap-1.5 font-semibold text-slate-200">
                 <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                Langue de reconnaissance & réponse
+                Langue verrouillée (zéro mélange)
               </label>
               <select
                 value={prefs.voiceLanguage || ''}
-                onChange={(e) => handleLanguageChange(e.target.value)}
+                onChange={(e) => {
+                  const nextLang = e.target.value;
+                  updatePrefs({ voiceLanguage: nextLang, piperVoiceId: '' });
+                }}
                 className="w-full rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
               >
                 <option value="">Suivre le menu ({getVoiceLanguageMeta(menuLangCode).nativeName})</option>
-                <option value="auto">Multilingue Automatique (Nova-3 Multi)</option>
                 {VOICE_LANGUAGE_CATALOG.map((langItem) => (
                   <option key={langItem.code} value={langItem.code}>
                     {langItem.name} — {langItem.nativeName}
-                    {langItem.code === 'en' || langItem.code === 'es' ? ' (Voix Aura-2)' : ''}
                   </option>
                 ))}
               </select>
             </div>
 
-            {/* Mode Casque / Écouteurs */}
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.04] border border-white/10 p-3">
-              <div className="flex items-start gap-2.5">
-                <Headphones className="w-4 h-4 text-indigo-300 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold text-slate-100">Mode écouteurs / casque</p>
-                  <p className="text-[11px] text-slate-400">
-                    Laisse le micro toujours ouvert pour couper la voix navigateur en parlant (sans écho).
-                  </p>
+            {/* Voix neuronale open source Piper (100 % gratuite dans le navigateur) */}
+            {piperVoicesForLang.length > 0 && (
+              <div className="space-y-2.5 rounded-xl bg-indigo-500/10 border border-indigo-400/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-indigo-100">Voix neuronale open source (0 €)</p>
+                    <p className="text-[11px] text-indigo-200/75">
+                      Piper local · Naturelle · Anti-écho matériel
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={prefs.usePiperNeural}
+                    onChange={(e) => updatePrefs({ usePiperNeural: e.target.checked })}
+                    className="h-4 w-4 accent-indigo-500 cursor-pointer"
+                  />
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={headphoneFullDuplex}
-                onChange={(e) => {
-                  const enabled = e.target.checked;
-                  setHeadphoneFullDuplex(enabled);
-                  headphoneFullDuplexRef.current = enabled;
-                  if (enabled) releaseAutoMuteForBrowserTts(0);
-                }}
-                className="h-4 w-4 accent-indigo-500 cursor-pointer"
-              />
-            </div>
 
-            {/* Sélection de la voix locale (utilisée quand pas de voix neuronale serveur sur la langue) */}
+                {prefs.usePiperNeural && (
+                  <>
+                    <select
+                      value={activePiperVoiceId || ''}
+                      onChange={(e) => updatePrefs({ piperVoiceId: e.target.value })}
+                      className="w-full rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
+                    >
+                      {piperVoicesForLang.map((pv) => (
+                        <option key={pv.id} value={pv.id}>
+                          {pv.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-300">
+                        {piperIsReady
+                          ? 'Voix prête en cache local'
+                          : piperIsDownloading
+                          ? `Mise en cache (${piperStatus.progress} %)...`
+                          : 'Prête au chargement'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewVoice()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-500/30 hover:bg-indigo-500/40 text-indigo-100 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" />
+                        Tester
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Voix système de secours */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-200">
-                  Voix de l'appareil ({activeLangMeta.nativeName})
+                  Voix système ({activeLangMeta.nativeName})
                 </span>
                 <button
                   type="button"
                   onClick={() =>
                     previewSpeechVoice(
-                      selectedVoiceInfo?.voiceURI || '',
+                      prefs.voiceURI,
                       prefs.rate,
                       prefs.pitch,
-                      activeSpokenLang,
+                      activeLang,
                       prefs.voiceURIsByLang
                     )
                   }
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 text-[11px] font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-semibold cursor-pointer"
                 >
                   <Play className="w-3 h-3" />
                   Tester
                 </button>
               </div>
               <select
-                value={prefs.voiceURIsByLang?.[activeSpokenLang] || prefs.voiceURI || ''}
+                value={prefs.voiceURIsByLang?.[activeLang] || prefs.voiceURI || ''}
                 onChange={(e) => {
                   const uri = e.target.value;
                   updatePrefs({
                     voiceURI: uri,
-                    voiceURIsByLang: { [activeSpokenLang]: uri },
+                    voiceURIsByLang: { [activeLang]: uri },
                   });
                 }}
                 className="w-full rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
               >
                 {voices.length === 0 ? (
-                  <option value="">Voix par défaut du système</option>
+                  <option value="">Voix par défaut</option>
                 ) : (
                   voices.map((v) => (
                     <option key={v.voiceURI} value={v.voiceURI}>
@@ -1077,9 +1520,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </select>
             </div>
 
-            {/* Vitesse de parole */}
+            {/* Vitesse */}
             <div className="space-y-1.5">
-              <span className="font-semibold text-slate-200">Vitesse de parole</span>
+              <span className="font-semibold text-slate-200">Vitesse</span>
               <div className="grid grid-cols-4 gap-1.5">
                 {SPEED_PRESETS.map((preset) => (
                   <button
@@ -1098,7 +1541,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </div>
             </div>
 
-            {/* Tonalité */}
+            {/* Tonalité (voix système) */}
             <div className="space-y-1.5">
               <span className="font-semibold text-slate-200">Tonalité</span>
               <div className="grid grid-cols-3 gap-1.5">
@@ -1122,19 +1565,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </aside>
       )}
 
-      {/* Barre de contrôle inférieure */}
+      {/* Barre inférieure */}
       <footer className="relative z-10 flex items-center justify-center gap-3 sm:gap-4 px-4 py-4 border-t border-white/10 bg-slate-950/60 backdrop-blur-md">
-        {/* Couper / réactiver le haut-parleur */}
         <button
           type="button"
           onClick={() => {
             const nextMuted = !prefs.muted;
             updatePrefs({ muted: nextMuted });
-            if (nextMuted) {
-              browserSpeakerRef.current?.stop(false);
-              setIsBrowserSpeaking(false);
-              releaseAutoMuteForBrowserTts(0);
-            }
+            if (nextMuted) speakerRef.current?.stop(false);
           }}
           className={`w-12 h-12 rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
             prefs.muted
@@ -1146,47 +1584,35 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           {prefs.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </button>
 
-        {/* Bouton central dynamique : Interrompre OU Micro */}
-        {uiPhase === 'speaking' || uiPhase === 'thinking' ? (
+        {phase === 'speaking' || phase === 'thinking' ? (
           <button
             type="button"
-            onClick={handleManualInterrupt}
+            onClick={() => triggerInterrupt()}
             className="h-12 px-6 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer"
           >
             <Square className="w-4 h-4 fill-current" />
             Interrompre
           </button>
-        ) : uiPhase === 'idle' || needsTapToStart ? (
-          <button
-            type="button"
-            onClick={() => void handleStartCall()}
-            disabled={!voiceAgent.connected}
-            className="h-12 px-6 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer"
-          >
-            <Mic className="w-4 h-4" />
-            Démarrer
-          </button>
         ) : (
           <button
             type="button"
-            onClick={handleToggleUserMute}
+            onClick={handleToggleUserMic}
             className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer ${
-              userManualMuted
+              userMicMuted
                 ? 'bg-slate-700 hover:bg-slate-600 text-white'
                 : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
             }`}
           >
-            {userManualMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            {userManualMuted ? 'Micro coupé' : 'Micro actif'}
+            {userMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            {userMicMuted ? 'Micro coupé' : 'Micro actif'}
           </button>
         )}
 
-        {/* Raccrocher */}
         <button
           type="button"
           onClick={handleHangup}
           className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
-          title="Terminer l'appel vocal"
+          title="Raccrocher"
         >
           <PhoneOff className="w-5 h-5" />
         </button>

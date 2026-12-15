@@ -29,10 +29,6 @@
       {
         "name": "CREATION_AGENT",
         "class_name": "CreationAgent"
-      },
-      {
-        "name": "STUDY_VOICE_AGENT",
-        "class_name": "StudyVoiceAgent"
       }
     ]
   },
@@ -52,6 +48,10 @@
     {
       "tag": "v4",
       "new_sqlite_classes": ["StudyVoiceAgent"]
+    },
+    {
+      "tag": "v5",
+      "deleted_classes": ["StudyVoiceAgent"]
     }
   ],
   "d1_databases": [

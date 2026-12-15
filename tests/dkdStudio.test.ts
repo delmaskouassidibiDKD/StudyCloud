@@ -2573,33 +2573,32 @@ test('Voice Option 1 — Barge-in anti-écho, reprise instantanée « continue �
   assert.ok(indexSrc.includes('@cf/deepgram/aura-2-en'), 'Cloudflare Deepgram Aura-2 doit être câblé sur /api/voice/speak');
 });
 
-test('Voice Option 1 — Architecture native Cloudflare (StudyVoiceAgent + Deepgram Nova-3 + useVoiceAgent)', async () => {
+test('Voice Option 1 — Voix neuronale open source gratuite (Piper TTS WASM) + /api/voice/chat verrouillé + suppression Nova-3', async () => {
   const fs = await import('node:fs');
+  const { getDefaultPiperVoiceId, getPiperVoicesForLanguage } = await import('../src/services/piperNeuralTts');
 
-  // 1. Durable Object StudyVoiceAgent (withVoice + WorkersAINova3STT + reprise instantanée)
-  const voiceAgentSrc = fs.readFileSync('dkd-studio-sandbox/src/voiceAgent.ts', 'utf8');
-  assert.ok(voiceAgentSrc.includes('withVoice(Agent,'), 'StudyVoiceAgent doit étendre withVoice(Agent, ...)');
-  assert.ok(voiceAgentSrc.includes('WorkersAINova3STT'), 'StudyVoiceAgent doit utiliser WorkersAINova3STT (@cf/deepgram/nova-3)');
-  assert.ok(voiceAgentSrc.includes('studycloud_browser_tts'), 'Relais temps réel browser TTS requis si pas de clé TTS FR externe');
-  assert.ok(voiceAgentSrc.includes('studycloud_save_remainder'), 'Sauvegarde du reste non lu requise pour reprise instantanée « continue »');
+  // 1. Catalogue Piper 100 % gratuit (FR + multilingue, mode léger mobile)
+  assert.equal(getDefaultPiperVoiceId('fr', false), 'fr_FR-siwis-medium');
+  assert.equal(getDefaultPiperVoiceId('fr', true), 'fr_FR-siwis-low');
+  assert.ok(getPiperVoicesForLanguage('fr').length >= 3, 'Au moins 3 voix françaises Piper doivent être disponibles');
 
-  // 2. Configuration Wrangler (binding STUDY_VOICE_AGENT + migration v4)
+  // 2. Suppression complète de Deepgram Nova-3 et du DO StudyVoiceAgent
+  assert.equal(fs.existsSync('dkd-studio-sandbox/src/voiceAgent.ts'), false, 'voiceAgent.ts (Nova-3) doit être supprimé');
   const wranglerSrc = fs.readFileSync('dkd-studio-sandbox/wrangler.jsonc', 'utf8');
-  assert.ok(wranglerSrc.includes('"STUDY_VOICE_AGENT"'), 'Binding DO STUDY_VOICE_AGENT requis dans wrangler.jsonc');
-  assert.ok(wranglerSrc.includes('"StudyVoiceAgent"'), 'Classe StudyVoiceAgent requise dans wrangler.jsonc');
-  assert.ok(wranglerSrc.includes('"v4"'), 'Migration DO v4 requise dans wrangler.jsonc');
+  assert.ok(!wranglerSrc.includes('"STUDY_VOICE_AGENT"'), 'Le binding STUDY_VOICE_AGENT doit être retiré');
+  assert.ok(wranglerSrc.includes('"deleted_classes": ["StudyVoiceAgent"]'), 'Migration v5 deleted_classes requise');
 
-  // 3. Routage authentifié, isolation par utilisateur et nettoyage du token dans l’URL
+  // 3. Route directe SSE POST /api/voice/chat authentifiée, limitée et verrouillée en langue
   const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
-  assert.ok(indexSrc.includes('export { StudyVoiceAgent }'), 'StudyVoiceAgent doit être exporté par le Worker');
-  assert.ok(indexSrc.includes('study-voice-agent'), 'Route WebSocket /agents/study-voice-agent/:sessionId requise');
-  assert.ok(indexSrc.includes('checkRateLimit(`voice_ws:${auth.userId}`'), 'Rate limiting WebSocket vocal requis');
-  assert.ok(indexSrc.includes('cleanUrl.searchParams.delete("token")'), 'Le JWT doit être retiré de l’URL avant transfert au DO');
+  assert.ok(indexSrc.includes('url.pathname === "/api/voice/chat"'), 'Route /api/voice/chat requise');
+  assert.ok(indexSrc.includes('checkRateLimit(`voice_chat:${auth.userId}`, 45, 60_000)'), 'Rate limiting requis sur /api/voice/chat');
+  assert.ok(indexSrc.includes('LANGUE VERROUILLÉE'), 'Le prompt vocal doit verrouiller strictement la langue choisie');
 
-  // 4. Client React officiel useVoiceAgent unifié PC/Android/iPhone
+  // 4. Client LiveVoiceOverlay sans Nova-3, câblé sur Piper TTS local + streamDirectVoiceChat
   const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
-  assert.ok(overlaySrc.includes("from 'agents/voice/react'"), 'LiveVoiceOverlay doit utiliser agents/voice/react');
-  assert.ok(overlaySrc.includes("agent: 'StudyVoiceAgent'"), 'LiveVoiceOverlay doit cibler StudyVoiceAgent');
-  assert.ok(overlaySrc.includes('muteMicForBrowserTts'), 'Garde anti-écho micro requis pendant le relais voix navigateur');
+  assert.ok(!overlaySrc.includes('useVoiceAgent'), 'LiveVoiceOverlay ne doit plus utiliser useVoiceAgent/Nova-3');
+  assert.ok(overlaySrc.includes('piperNeuralTts'), 'LiveVoiceOverlay doit précharger et piloter Piper Neural TTS');
+  assert.ok(overlaySrc.includes('streamDirectVoiceChat'), 'LiveVoiceOverlay doit streamer directement via /api/voice/chat');
 });
+
 
