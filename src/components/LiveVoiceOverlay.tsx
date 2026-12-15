@@ -452,6 +452,30 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         return;
       }
 
+      // Garde finale anti-auto-réponse : quand l'IA vient de parler (< 3 s) ou
+      // parle encore, un transcript quasi identique à sa propre parole est un
+      // écho haut-parleur — on le jette sans l'envoyer au modèle (c'est lui qui
+      // bouclait en se répondant à lui-même, rarement mais parfois).
+      // Les commandes « continue » sont exemptées (reprise locale du reste).
+      const sinceAiEndForGate = Date.now() - aiFinishedSpeakingAtRef.current;
+      if (
+        (phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || sinceAiEndForGate < 3000) &&
+        !isResumeContinuationCommand(cleaned)
+      ) {
+        const heardWordCount = cleaned.split(/\s+/).filter(Boolean).length;
+        const gateWindow =
+          heardWordCount <= 3
+            ? currentSpokenPhraseRef.current
+            : `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
+        if (gateWindow.trim() && isLikelyAiSpeakerEcho(cleaned, gateWindow, true)) {
+          bufferedTranscriptRef.current = '';
+          setInterimTranscript('');
+          setPhase('listening');
+          phaseRef.current = 'listening';
+          return;
+        }
+      }
+
       const now = Date.now();
       if (
         normalizeSpeechCompare(cleaned) === normalizeSpeechCompare(lastSubmittedRef.current.text) &&
@@ -715,10 +739,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             const res = await transcribeAudioBlobWithCloudflare(wavBlob, activeLangRef.current || 'fr');
             if (!isOpenRef.current) return;
             if (res.text && res.text.length >= 2) {
-              const aiWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
+              const heardWordCount = res.text.trim().split(/\s+/).filter(Boolean).length;
+              const aiWindow =
+                heardWordCount <= 3
+                  ? currentSpokenPhraseRef.current
+                  : `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
               if (
                 (overlappedSpeaking || Date.now() - aiFinishedSpeakingAtRef.current < 2400) &&
-                isLikelyAiSpeakerEcho(res.text, aiWindow)
+                isLikelyAiSpeakerEcho(res.text, aiWindow, overlappedSpeaking)
               ) {
                 setPhase('listening');
                 phaseRef.current = 'listening';
@@ -855,10 +883,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                         const res = await transcribeAudioBlobWithCloudflare(blob, activeLangRef.current || 'fr');
                         if (!isOpenRef.current) return;
                         if (res.text && res.text.length >= 2) {
-                          const aiWindow = `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
+                          const heardWordCount = res.text.trim().split(/\s+/).filter(Boolean).length;
+                          const aiWindow =
+                            heardWordCount <= 3
+                              ? currentSpokenPhraseRef.current
+                              : `${currentSpokenPhraseRef.current} ${latestAiCleanTextRef.current}`;
                           if (
                             Date.now() - aiFinishedSpeakingAtRef.current < 2400 &&
-                            isLikelyAiSpeakerEcho(res.text, aiWindow)
+                            isLikelyAiSpeakerEcho(res.text, aiWindow, true)
                           ) {
                             setPhase('listening');
                             phaseRef.current = 'listening';
@@ -1251,7 +1283,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
 
 
-  const orbColors = 'from-indigo-500 via-violet-500 to-fuchsia-500 shadow-[0_0_80px_rgba(129,140,248,0.5)]';
+  const orbColors = 'from-sky-500 via-cyan-500 to-blue-600 shadow-[0_0_80px_rgba(56,189,248,0.45)]';
 
   return (
     <div
@@ -1268,7 +1300,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       <div
         className="pointer-events-none absolute inset-0 opacity-35"
         style={{
-          background: 'radial-gradient(circle at 50% 42%, rgba(99,102,241,0.30), transparent 62%)',
+          background: 'radial-gradient(circle at 50% 42%, rgba(56,189,248,0.28), transparent 62%)',
         }}
       />
 
@@ -1386,10 +1418,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 handleToggleUserMic();
               }
             }}
-            className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-gradient-to-br ${orbColors} flex items-center justify-center cursor-pointer focus:outline-none focus:ring-4 focus:ring-indigo-400/40`}
+            className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-gradient-to-br ${orbColors} flex items-center justify-center cursor-pointer focus:outline-none focus:ring-4 focus:ring-cyan-400/40`}
             aria-label={assistantName}
           >
-            <Sparkles className="w-11 h-11 text-white" />
+            <span className="absolute inset-3 rounded-full border border-cyan-200/40" />
+            <span className="absolute inset-6 rounded-full border border-dashed border-cyan-300/60" />
+            <span className="absolute inset-10 rounded-full border border-cyan-400/70" />
+            <span className="relative w-9 h-9 rounded-full bg-cyan-200 shadow-[0_0_28px_rgba(165,243,252,0.95)]" />
           </button>
         </div>
 

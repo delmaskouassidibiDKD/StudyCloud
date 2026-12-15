@@ -783,13 +783,13 @@ export function isResumeContinuationCommand(transcript: string): boolean {
   return false;
 }
 
-export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): boolean {
+export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, strict = false): boolean {
   const normHeard = normalizeSpeechCompare(heard);
   if (!normHeard || normHeard.length < 2) return true;
   const normAi = normalizeSpeechCompare(aiSpokenWindow);
   if (!normAi) return false;
 
-  if (MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
+  if (!strict && MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
     // Seules les interjections courtes (« attends », « stop », « continue ») sont
     // exonérées du filtre anti-écho : une phrase longue commençant par un de ces
     // mots peut être l'écho de la propre réponse de l'IA (« Oui, dans ton cours… »).
@@ -829,7 +829,7 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): bo
   }
   // Pour 1 seul mot entendu pendant que l'IA parle, s'il figure dans le texte de l'IA c'est un écho
   if (heardWords.length === 1 && matched === 1) return true;
-  return matched / heardWords.length >= 0.5;
+  return matched / heardWords.length >= (strict ? 0.35 : 0.5);
 }
 
 /**
@@ -849,18 +849,31 @@ export function isGenuineHumanBargeIn(
   if (!normHeard || normHeard.length < 2) return false;
 
   const combinedAi = `${currentPhrase} ${fullAiText}`.trim();
+  const normCurrent = normalizeSpeechCompare(currentPhrase);
+  const normFull = normalizeSpeechCompare(combinedAi);
+  const heardWordCount = normHeard.split(' ').filter(Boolean).length;
+
   if (usingBrowserAec) {
-    // AEC matériel actif : seul un écho quasi identique est filtré
-    return !isLikelyAiSpeakerEcho(normHeard, combinedAi);
+    // AEC matériel actif. Interruption courte (« attends », « stop »…) acceptée
+    // sauf si elle fait partie de la phrase que l'IA est en train de prononcer
+    // (écho temps réel, les haut-parleurs arrivent au micro avec ~200 ms de retard).
+    // Phrase longue : filtre anti-écho strict (les fragments de la voix de l'IA
+    // déformés par la pièce ne doivent pas passer pour une vraie interruption).
+    if (heardWordCount <= 3) {
+      return !(normCurrent && normCurrent.includes(normHeard));
+    }
+    return !isLikelyAiSpeakerEcho(normHeard, combinedAi, true);
   }
 
   // Sans AEC matériel (voix OS sur haut-parleur) : vérification anti-écho stricte
-  const normCurrent = normalizeSpeechCompare(currentPhrase);
-  const normFull = normalizeSpeechCompare(combinedAi);
-
   if (MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
     // Vérifier que le mot-clé d'interruption n'est pas justement en train d'être prononcé par l'IA
-    if (normCurrent && normCurrent.includes(normHeard) && normHeard.length <= 12) {
+    if (normCurrent && normCurrent.includes(normHeard)) {
+      return false;
+    }
+    // Phrase longue commençant par un mot-clé mais reprenant quasi mot pour mot
+    // la réponse de l'IA : écho de sa propre voix, pas un vrai barge-in.
+    if (heardWordCount > 3 && isLikelyAiSpeakerEcho(normHeard, combinedAi, true)) {
       return false;
     }
     return true;
