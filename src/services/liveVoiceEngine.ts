@@ -629,7 +629,122 @@ export function detectSpokenLanguage(
  * Filtre anti-écho multilingue : distingue l'écho du haut-parleur d'une vraie interruption humaine.
  */
 const MULTILINGUAL_INTERRUPT_REGEX =
-  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|silence|non|oui|ok|eh|hey|excuse|pardon|minute|wait|hold on|pause|quiet|warte|halt|moment|espera|para|oye|aspetta|ferma|fala)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|silence|non|oui|ok|eh|hey|excuse|pardon|minute|wait|hold on|pause|quiet|warte|halt|moment|espera|para|oye|aspetta|ferma|fala|continue|poursuis|reprends|écoute|ecoute|salut|bonjour|vas-y)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+
+/**
+ * Détecte si l'appareil est un smartphone / tablette mobile (Android, iPhone, iPad).
+ * Permet d'éviter les conflits matériels micro (getUserMedia vs SpeechRecognition)
+ * et d'appliquer le déverrouillage audio tactile iOS/Android.
+ */
+export function isMobileVoiceDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) {
+    return true;
+  }
+  // iPadOS 13+ se présente comme Macintosh avec écran tactile multi-points
+  if (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua)) {
+    return true;
+  }
+  return false;
+}
+
+// Élément <audio> unique réutilisé et déverrouillé sur geste tactile (indispensable sur iOS Safari & Android Chrome)
+let sharedVoiceAudioElement: HTMLAudioElement | null = null;
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+export function getSharedVoiceAudioElement(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!sharedVoiceAudioElement) {
+    const el = new Audio();
+    el.preload = 'auto';
+    (el as any).playsInline = true;
+    el.setAttribute?.('playsinline', 'true');
+    el.setAttribute?.('webkit-playsinline', 'true');
+    sharedVoiceAudioElement = el;
+  }
+  return sharedVoiceAudioElement;
+}
+
+/**
+ * Déverrouille SYNCHRONEMENT la lecture audio (<audio> + speechSynthesis) lors d'un clic/tap
+ * utilisateur. Sans cet appel synchrone, iOS Safari et Android Chrome bloquent silencieusement
+ * toute réponse vocale déclenchée après un appel réseau asynchrone.
+ */
+export function unlockMobileVoiceAudio(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const el = getSharedVoiceAudioElement();
+    if (el && el.paused) {
+      const prevSrc = el.src;
+      el.muted = true;
+      el.src = SILENT_WAV_DATA_URI;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          el.pause();
+          el.muted = false;
+          if (prevSrc && prevSrc !== SILENT_WAV_DATA_URI) {
+            el.src = prevSrc;
+          }
+        }).catch(() => {
+          el.muted = false;
+        });
+      } else {
+        el.muted = false;
+      }
+    }
+  } catch {
+    // Non-bloquant
+  }
+  try {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.resume?.();
+      if (!window.speechSynthesis.speaking) {
+        const silent = new SpeechSynthesisUtterance('');
+        silent.volume = 0;
+        window.speechSynthesis.speak(silent);
+      }
+    }
+  } catch {
+    // Non-bloquant
+  }
+}
+
+/**
+ * Détecte une demande naturelle de reprise après une interruption accidentelle ou volontaire :
+ * ex. « continue », « continue ce que tu étais en train de faire », « vas-y poursuis »,
+ * « excuse-moi continue », « go on », « keep going », « sigue ».
+ */
+export function isResumeContinuationCommand(transcript: string): boolean {
+  const norm = normalizeSpeechCompare(transcript);
+  if (!norm || norm.length < 4) return false;
+  const words = norm.split(' ').filter(Boolean);
+  if (words.length > 14) return false;
+
+  // Phrases explicites de reprise (« continue ce que tu faisais / disais / étais en train de faire »)
+  if (
+    /\b(?:continue|continuer|poursuis|poursuivre|reprends|reprendre)\b.*\b(?:faisais|disais|expliquais|train de|avant|la suite|ou tu|etais|étais|tu viens)\b/i.test(
+      norm
+    )
+  ) {
+    return true;
+  }
+
+  // Formules courtes de reprise (« continue », « vas-y continue », « pardon continue », « go on »)
+  if (words.length <= 7) {
+    if (
+      /^(?:(?:oui|ok|d accord|daccord|excuse moi|excuse|pardon|desole|désolé|vas y|vasy|allez|tu peux|svp|stp|non rien|rien|c est bon|je voulais pas te couper|je ne voulais pas te couper|te couper)\s+)*(?:continue|continuer|poursuis|reprends|vas y|go on|keep going|carry on|continue please|please continue|sigue|continua|weiter|mach weiter)(?:\s+(?:stp|svp|s il te plait|please|la suite|un peu))?$/i.test(
+        norm
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): boolean {
   const normHeard = normalizeSpeechCompare(heard);
@@ -645,7 +760,7 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): bo
     return true;
   }
 
-  // Pour les écritures sans espaces (chinois/japonais/thaï), comparer par trigrammes
+  // Pour les écritures sans espaces (chinois/japonais/thaï), comparer par bigrammes
   if (/[\u3040-\u30FF\u4E00-\u9FFF\u0E00-\u0E7F]/.test(normHeard)) {
     const compactHeard = normHeard.replace(/\s+/g, '');
     const compactAi = normAi.replace(/\s+/g, '');
@@ -656,17 +771,77 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): bo
       total++;
       if (compactAi.includes(compactHeard.slice(i, i + 2))) hits++;
     }
-    return total > 0 && hits / total >= 0.7;
+    return total > 0 && hits / total >= 0.65;
   }
 
   const heardWords = normHeard.split(' ').filter((w) => w.length >= 3);
-  if (heardWords.length === 0) return false;
+  if (heardWords.length === 0) {
+    // Mot très court (ex: "le", "de", "et") capté pendant l'IA -> écho probable
+    return normAi.split(' ').includes(normHeard);
+  }
   const aiWordsSet = new Set(normAi.split(' ').filter((w) => w.length >= 3));
   let matched = 0;
   for (const w of heardWords) {
     if (aiWordsSet.has(w)) matched++;
   }
-  return matched / heardWords.length >= 0.65;
+  // Pour 1 seul mot entendu pendant que l'IA parle, s'il figure dans le texte de l'IA c'est un écho
+  if (heardWords.length === 1 && matched === 1) return true;
+  return matched / heardWords.length >= 0.5;
+}
+
+/**
+ * Décide si ce que le micro vient de capter pendant que l'IA parle est une VRAIE interruption
+ * humaine (et non l'écho des haut-parleurs).
+ * - Avec AEC matériel navigateur (`usingBrowserAec = true`), on coupe dès 2 caractères non-écho.
+ * - Sans AEC matériel (`speechSynthesis` OS sur haut-parleur), on exige soit un mot-clé
+ *   d'interruption absent de la phrase en cours, soit >= 2 mots nouveaux absents de la réponse IA.
+ */
+export function isGenuineHumanBargeIn(
+  heard: string,
+  fullAiText: string,
+  currentPhrase: string,
+  usingBrowserAec: boolean
+): boolean {
+  const normHeard = normalizeSpeechCompare(heard);
+  if (!normHeard || normHeard.length < 2) return false;
+
+  const combinedAi = `${currentPhrase} ${fullAiText}`.trim();
+  if (usingBrowserAec) {
+    // AEC matériel actif : seul un écho quasi identique est filtré
+    return !isLikelyAiSpeakerEcho(normHeard, combinedAi);
+  }
+
+  // Sans AEC matériel (voix OS sur haut-parleur) : vérification anti-écho stricte
+  const normCurrent = normalizeSpeechCompare(currentPhrase);
+  const normFull = normalizeSpeechCompare(combinedAi);
+
+  if (MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
+    // Vérifier que le mot-clé d'interruption n'est pas justement en train d'être prononcé par l'IA
+    if (normCurrent && normCurrent.includes(normHeard) && normHeard.length <= 12) {
+      return false;
+    }
+    return true;
+  }
+
+  if (isLikelyAiSpeakerEcho(normHeard, combinedAi)) {
+    return false;
+  }
+
+  // Exiger au moins 2 mots significatifs (ou 10 caractères) avec très faible recouvrement avec la réponse IA
+  const heardWords = normHeard.split(' ').filter((w) => w.length >= 2);
+  if (heardWords.length < 2 && normHeard.length < 10) {
+    return false;
+  }
+
+  const aiWordSet = new Set(normFull.split(' ').filter((w) => w.length >= 3));
+  const significantHeard = heardWords.filter((w) => w.length >= 3);
+  if (significantHeard.length === 0) return false;
+
+  let overlap = 0;
+  for (const w of significantHeard) {
+    if (aiWordSet.has(w)) overlap++;
+  }
+  return overlap / significantHeard.length < 0.35;
 }
 
 /**
@@ -918,10 +1093,65 @@ export function previewSpeechVoice(
   }
 }
 
+// Cache de session pour éviter tout appel réseau inutile sur une langue sans TTS serveur configuré
+const serverTtsFallbackLangs = new Map<string, number>();
+const SERVER_TTS_FALLBACK_TTL_MS = 5 * 60 * 1000;
+
+async function fetchServerNeuralTtsBlob(
+  text: string,
+  language: string,
+  speed: number,
+  signal: AbortSignal
+): Promise<Blob | null> {
+  const lang = normalizeVoiceLanguageCode(language || 'fr');
+  const cachedFallbackAt = serverTtsFallbackLangs.get(lang);
+  if (cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS) {
+    return null;
+  }
+  const sessionToken = getStudyCloudSessionToken();
+  if (!SANDBOX_WORKER_URL || !sessionToken) return null;
+
+  try {
+    const res = await fetch(`${SANDBOX_WORKER_URL}/api/voice/speak`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        text: text.slice(0, 680),
+        language: lang,
+        speed,
+      }),
+      signal,
+    });
+    if (!res.ok) return null;
+    const ct = String(res.headers.get('Content-Type') || '').toLowerCase();
+    if (ct.includes('application/json')) {
+      const data = await res.json().catch(() => null);
+      if (data?.fallbackToBrowserTts) {
+        serverTtsFallbackLangs.set(lang, Date.now());
+      }
+      return null;
+    }
+    if (ct.startsWith('audio/')) {
+      const blob = await res.blob();
+      if (blob.size > 128) return blob;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lecteur vocal en streaming phrase par phrase (multilingue : Latin, CJK, Arabe, Cyrillique) :
- * commence à parler dès la première phrase complète pendant que l'IA génère la suite,
- * et adapte automatiquement sa voix TTS si la réponse de l'IA bascule dans une autre langue.
+ * - Utilise en priorité la voix neurale serveur lue via `<audio>` (active l'annulation d'écho
+ *   matérielle AEC du navigateur + préchargement de la phrase N+1 sans coupure).
+ * - Bascule automatiquement et à 0 ms de latence sur `window.speechSynthesis` si le serveur
+ *   signale le mode navigateur (ex: français sans clé externe) ou hors-ligne.
+ * - Intègre un chien de garde anti-blocage Chrome/Mobile (`onend` jamais perdu) et mémorise
+ *   le reste non prononcé pour une reprise instantanée (« continue ce que tu faisais »).
  */
 export class StreamingVoiceSpeaker {
   private queue: string[] = [];
@@ -932,7 +1162,15 @@ export class StreamingVoiceSpeaker {
   private prefs: LiveVoicePreferences;
   private language: string;
   private chromeResumeTimer: ReturnType<typeof setInterval> | null = null;
+  private speechWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private activeAudioUrl: string | null = null;
+  private activeAudioToken = 0;
+  private usingBrowserAec = false;
+  private currentPhrase = '';
+  private currentPhraseStartedAt = 0;
+  private prefetchAbort: AbortController | null = null;
+  private prefetchedChunk: { text: string; promise: Promise<Blob | null> } | null = null;
   private onSpeakingChange?: (speaking: boolean, currentPhrase: string) => void;
   private onAllFinished?: () => void;
 
@@ -946,6 +1184,52 @@ export class StreamingVoiceSpeaker {
     this.language = normalizeVoiceLanguageCode(options.language || 'fr');
     this.onSpeakingChange = options.onSpeakingChange;
     this.onAllFinished = options.onAllFinished;
+  }
+
+  public isUsingBrowserAecAudio(): boolean {
+    return this.usingBrowserAec;
+  }
+
+  /**
+   * Retourne les phrases restantes non encore lues afin de permettre une reprise fluide
+   * si l'utilisateur interrompt l'IA puis dit « continue ce que tu étais en train de faire ».
+   */
+  public getRemainingUnspokenText(): string {
+    const parts: string[] = [];
+    // Si la phrase en cours a été interrompue tôt (ou vient à peine de démarrer), la réinclure
+    if (this.currentPhrase && Date.now() - this.currentPhraseStartedAt < 2200) {
+      parts.push(this.currentPhrase);
+    }
+    if (this.queue.length > 0) {
+      parts.push(...this.queue);
+    }
+    return parts.join(' ').trim();
+  }
+
+  /**
+   * Relit immédiatement un texte restant sauvegardé (0 ms d'attente serveur) suite à « continue ».
+   */
+  public speakRemainderNow(remainingText: string): void {
+    const cleaned = String(remainingText || '').trim();
+    if (!cleaned || this.prefs.muted) {
+      this.onSpeakingChange?.(false, '');
+      this.onAllFinished?.();
+      return;
+    }
+    this.stop(false);
+    this.spokenCursor = 0;
+    this.isFlushed = true;
+    const parts = cleaned.match(/[^.!?。！？؟]+[.!?。！？؟]*\s*/g) || [cleaned];
+    for (const p of parts) {
+      const trimmed = p.trim();
+      if (trimmed.length >= 2) this.queue.push(trimmed);
+    }
+    if (this.queue.length === 0) {
+      this.onSpeakingChange?.(false, '');
+      this.onAllFinished?.();
+      return;
+    }
+    this.pumpQueue();
   }
 
   public updateConfig(prefs: LiveVoicePreferences, language: string): void {
@@ -997,7 +1281,6 @@ export class StreamingVoiceSpeaker {
     }
 
     // Premier démarrage ultra-réactif : parler dès la première proposition (, : ; — ou saut de ligne)
-    // au lieu d'attendre la fin complète d'une longue phrase de 120 caractères !
     if (consumed === 0 && this.spokenCursor === 0 && unseen.length >= 20) {
       const firstClause = /^[^,;:—\n，、]{16,110}[,;:—\n，、]\s*/.exec(unseen);
       if (firstClause) {
@@ -1067,9 +1350,17 @@ export class StreamingVoiceSpeaker {
   }
 
   public pause(): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (this.isSpeakingNow && !this.isPaused) {
-      this.isPaused = true;
+    if (!this.isSpeakingNow || this.isPaused) return;
+    this.isPaused = true;
+    this.clearWatchdog();
+    const audioEl = getSharedVoiceAudioElement();
+    if (this.usingBrowserAec && audioEl) {
+      try {
+        audioEl.pause();
+      } catch {}
+      return;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.pause();
       } catch {}
@@ -1077,9 +1368,16 @@ export class StreamingVoiceSpeaker {
   }
 
   public resume(): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (this.isPaused) {
-      this.isPaused = false;
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    const audioEl = getSharedVoiceAudioElement();
+    if (this.usingBrowserAec && audioEl) {
+      try {
+        void audioEl.play();
+      } catch {}
+      return;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.resume();
       } catch {}
@@ -1087,11 +1385,41 @@ export class StreamingVoiceSpeaker {
   }
 
   public stop(notifyFinish = false): void {
+    this.activeAudioToken++;
     this.queue = [];
     this.isSpeakingNow = false;
     this.isPaused = false;
     this.activeUtterance = null;
+    this.currentPhrase = '';
+    this.currentPhraseStartedAt = 0;
+    this.usingBrowserAec = false;
     this.clearChromeKeepAlive();
+    this.clearWatchdog();
+
+    if (this.prefetchAbort) {
+      try {
+        this.prefetchAbort.abort();
+      } catch {}
+      this.prefetchAbort = null;
+    }
+    this.prefetchedChunk = null;
+
+    const audioEl = getSharedVoiceAudioElement();
+    if (audioEl) {
+      try {
+        audioEl.onended = null;
+        audioEl.onerror = null;
+        audioEl.pause();
+        audioEl.currentTime = 0;
+      } catch {}
+    }
+    if (this.activeAudioUrl) {
+      try {
+        URL.revokeObjectURL(this.activeAudioUrl);
+      } catch {}
+      this.activeAudioUrl = null;
+    }
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -1103,6 +1431,25 @@ export class StreamingVoiceSpeaker {
     }
   }
 
+  private clearWatchdog(): void {
+    if (this.speechWatchdogTimer) {
+      clearTimeout(this.speechWatchdogTimer);
+      this.speechWatchdogTimer = null;
+    }
+  }
+
+  private armWatchdog(phrase: string, onTimeout: () => void): void {
+    this.clearWatchdog();
+    const rate = Math.max(0.75, this.prefs.rate || 1);
+    const estimatedMs = Math.round((phrase.length / (11 * rate)) * 1000) + 5000;
+    const timeoutMs = Math.max(6000, Math.min(35_000, estimatedMs));
+    this.speechWatchdogTimer = setTimeout(() => {
+      if (!this.isPaused) {
+        onTimeout();
+      }
+    }, timeoutMs);
+  }
+
   private startChromeKeepAlive(): void {
     this.clearChromeKeepAlive();
     // Contournement classique du bug Chromium où speechSynthesis se fige au bout de ~15s
@@ -1110,6 +1457,7 @@ export class StreamingVoiceSpeaker {
       if (
         !this.isPaused &&
         this.isSpeakingNow &&
+        !this.usingBrowserAec &&
         typeof window !== 'undefined' &&
         'speechSynthesis' in window &&
         window.speechSynthesis.speaking
@@ -1129,25 +1477,31 @@ export class StreamingVoiceSpeaker {
     }
   }
 
-  private pumpQueue(): void {
-    if (this.isSpeakingNow || this.isPaused || this.prefs.muted) return;
+  private prefetchNextInQueue(): void {
+    if (this.queue.length === 0) return;
+    const nextText = this.queue[0];
+    if (this.prefetchedChunk?.text === nextText) return;
+    const cachedFallbackAt = serverTtsFallbackLangs.get(this.language);
+    if (cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS) return;
+
+    const ac = new AbortController();
+    this.prefetchAbort = ac;
+    this.prefetchedChunk = {
+      text: nextText,
+      promise: fetchServerNeuralTtsBlob(nextText, this.language, this.prefs.rate, ac.signal),
+    };
+  }
+
+  private speakViaBrowserSynthesis(nextPhrase: string, token: number): void {
+    if (token !== this.activeAudioToken) return;
+    this.usingBrowserAec = false;
+
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      if (this.isFlushed) this.onAllFinished?.();
+      this.isSpeakingNow = false;
+      this.currentPhrase = '';
+      this.pumpQueue();
       return;
     }
-
-    const nextPhrase = this.queue.shift();
-    if (!nextPhrase) {
-      this.clearChromeKeepAlive();
-      this.onSpeakingChange?.(false, '');
-      if (this.isFlushed) {
-        this.onAllFinished?.();
-      }
-      return;
-    }
-
-    this.isSpeakingNow = true;
-    this.onSpeakingChange?.(true, nextPhrase);
 
     const utterance = new SpeechSynthesisUtterance(nextPhrase);
     const voice = resolveSpeechSynthesisVoice(
@@ -1169,28 +1523,148 @@ export class StreamingVoiceSpeaker {
     this.startChromeKeepAlive();
 
     const finishCurrent = () => {
-      if (this.activeUtterance !== utterance) return;
+      if (token !== this.activeAudioToken || this.activeUtterance !== utterance) return;
+      this.clearWatchdog();
       this.activeUtterance = null;
       this.isSpeakingNow = false;
+      this.currentPhrase = '';
       this.pumpQueue();
     };
 
     utterance.onend = finishCurrent;
     utterance.onerror = (ev: SpeechSynthesisErrorEvent) => {
+      if (token !== this.activeAudioToken) return;
+      this.clearWatchdog();
       if (ev?.error === 'canceled' || ev?.error === 'interrupted') {
         this.activeUtterance = null;
         this.isSpeakingNow = false;
+        this.currentPhrase = '';
         this.clearChromeKeepAlive();
         return;
       }
       finishCurrent();
     };
 
+    this.armWatchdog(nextPhrase, () => {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+      finishCurrent();
+    });
+
     try {
       window.speechSynthesis.speak(utterance);
     } catch {
       finishCurrent();
     }
+  }
+
+  private pumpQueue(): void {
+    if (this.isSpeakingNow || this.isPaused || this.prefs.muted) return;
+
+    const nextPhrase = this.queue.shift();
+    if (!nextPhrase) {
+      this.clearChromeKeepAlive();
+      this.clearWatchdog();
+      this.currentPhrase = '';
+      this.usingBrowserAec = false;
+      this.onSpeakingChange?.(false, '');
+      if (this.isFlushed) {
+        this.onAllFinished?.();
+      }
+      return;
+    }
+
+    this.isSpeakingNow = true;
+    this.currentPhrase = nextPhrase;
+    this.currentPhraseStartedAt = Date.now();
+    this.onSpeakingChange?.(true, nextPhrase);
+
+    const token = ++this.activeAudioToken;
+
+    // Vérifier immédiatement si un moteur TTS serveur (<audio> AEC matériel) est disponible pour cette langue
+    const cachedFallbackAt = serverTtsFallbackLangs.get(this.language);
+    const skipServerLookup = Boolean(
+      cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS
+    );
+
+    if (skipServerLookup) {
+      this.speakViaBrowserSynthesis(nextPhrase, token);
+      return;
+    }
+
+    const audioEl = getSharedVoiceAudioElement();
+    if (!audioEl) {
+      this.speakViaBrowserSynthesis(nextPhrase, token);
+      return;
+    }
+
+    const ac = new AbortController();
+    this.prefetchAbort = ac;
+
+    const blobPromise =
+      this.prefetchedChunk?.text === nextPhrase
+        ? this.prefetchedChunk.promise
+        : fetchServerNeuralTtsBlob(nextPhrase, this.language, this.prefs.rate, ac.signal);
+    this.prefetchedChunk = null;
+
+    void blobPromise.then((blob) => {
+      if (token !== this.activeAudioToken) return;
+      if (!blob) {
+        this.speakViaBrowserSynthesis(nextPhrase, token);
+        return;
+      }
+
+      if (this.activeAudioUrl) {
+        try {
+          URL.revokeObjectURL(this.activeAudioUrl);
+        } catch {}
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      this.activeAudioUrl = objectUrl;
+      this.usingBrowserAec = true;
+      this.clearChromeKeepAlive();
+
+      // Précharger la phrase suivante pendant que celle-ci joue
+      this.prefetchNextInQueue();
+
+      const finishAudio = () => {
+        if (token !== this.activeAudioToken) return;
+        this.clearWatchdog();
+        audioEl.onended = null;
+        audioEl.onerror = null;
+        if (this.activeAudioUrl === objectUrl) {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {}
+          this.activeAudioUrl = null;
+        }
+        this.isSpeakingNow = false;
+        this.currentPhrase = '';
+        this.pumpQueue();
+      };
+
+      audioEl.onended = finishAudio;
+      audioEl.onerror = () => {
+        if (token !== this.activeAudioToken) return;
+        this.clearWatchdog();
+        // Si <audio> échoue (ex: blocage autoplay), basculer immédiatement sur speechSynthesis
+        this.speakViaBrowserSynthesis(nextPhrase, token);
+      };
+
+      audioEl.src = objectUrl;
+      audioEl.playbackRate = Math.max(0.8, Math.min(1.35, this.prefs.rate || 1));
+      this.armWatchdog(nextPhrase, finishAudio);
+
+      const playPromise = audioEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          if (token !== this.activeAudioToken) return;
+          this.clearWatchdog();
+          this.speakViaBrowserSynthesis(nextPhrase, token);
+        });
+      }
+    });
   }
 }
 
@@ -1214,7 +1688,14 @@ export async function transcribeAudioBlobWithCloudflare(
   blob: Blob,
   languageHint?: string | null
 ): Promise<CloudflareTranscribeResult> {
-  const filename = blob.type.includes('wav') ? 'voice-input.wav' : 'voice-input.webm';
+  const blobType = String(blob.type || '').toLowerCase();
+  const filename = blobType.includes('wav')
+    ? 'voice-input.wav'
+    : blobType.includes('mp4') || blobType.includes('m4a')
+    ? 'voice-input.mp4'
+    : blobType.includes('ogg')
+    ? 'voice-input.ogg'
+    : 'voice-input.webm';
   const normalizedHint = languageHint ? normalizeVoiceLanguageCode(languageHint) : '';
   const validHint = normalizedHint && normalizedHint !== 'auto' && /^[a-z]{2}$/.test(normalizedHint)
     ? normalizedHint

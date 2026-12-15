@@ -24,6 +24,7 @@ import {
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
+import { unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
 import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
@@ -9324,6 +9325,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       handleOpenAiSubscriptions();
                       return;
                     }
+                    // Déverrouiller l'audio (<audio> + speechSynthesis) dans le geste tactile synchrone (iOS Safari / Android)
+                    unlockMobileVoiceAudio();
                     setIsLiveVoiceOpen(true);
                   }}
                   className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"

@@ -2541,13 +2541,34 @@ test('Voice Option 1 — Silero VAD WAV encoder, assets locaux /public/vad (<25 
   assert.ok(creationSrc.includes('ADAPTATION MULTILINGUE AUTOMATIQUE'), 'CreationAgent doit adapter automatiquement sa langue à l’utilisateur');
 });
 
+test('Voice Option 1 — Barge-in anti-écho, reprise instantanée « continue » et route authentifiée /api/voice/speak', async () => {
+  const fs = await import('node:fs');
+  const { isResumeContinuationCommand, isGenuineHumanBargeIn } = await import('../src/services/liveVoiceEngine');
 
+  // 1. Reprise instantanée (« continue ce que tu étais en train de faire »)
+  assert.equal(isResumeContinuationCommand('continue'), true);
+  assert.equal(isResumeContinuationCommand('continue ce que tu étais en train de faire'), true);
+  assert.equal(isResumeContinuationCommand('excuse-moi, continue'), true);
+  assert.equal(isResumeContinuationCommand('vas-y poursuis'), true);
+  assert.equal(isResumeContinuationCommand('go on please'), true);
+  assert.equal(isResumeContinuationCommand('explique-moi la photosynthèse en détail'), false);
 
+  // 2. Barge-in anti-écho sur haut-parleur OS (sans AEC matériel) vs avec AEC navigateur
+  const fullAi = 'La photosynthèse transforme la lumière du soleil en énergie chimique dans les chloroplastes.';
+  const curPhrase = 'La photosynthèse transforme la lumière du soleil';
+  // Écho exact ou partiel de l'IA -> bloqué
+  assert.equal(isGenuineHumanBargeIn('lumière du soleil', fullAi, curPhrase, false), false);
+  assert.equal(isGenuineHumanBargeIn('énergie chimique dans les chloroplastes', fullAi, curPhrase, false), false);
+  // Vraie interruption humaine -> acceptée immédiatement
+  assert.equal(isGenuineHumanBargeIn('attends', fullAi, curPhrase, false), true);
+  assert.equal(isGenuineHumanBargeIn('excuse-moi', fullAi, curPhrase, false), true);
+  assert.equal(isGenuineHumanBargeIn('je ne comprends pas cette formule', fullAi, curPhrase, false), true);
+  // Avec AEC matériel navigateur -> interruption réactive dès quelques caractères non-écho
+  assert.equal(isGenuineHumanBargeIn('pourquoi', fullAi, curPhrase, true), true);
 
-
-
-
-
-
-
-
+  // 3. Sécurité & garde-fous de POST /api/voice/speak
+  const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(indexSrc.includes('url.pathname === "/api/voice/speak"'), 'Route /api/voice/speak requise');
+  assert.ok(indexSrc.includes('checkRateLimit(`voice_speak:${auth.userId}`, 90, 60_000)'), 'Rate limiting requis sur /api/voice/speak');
+  assert.ok(indexSrc.includes('@cf/deepgram/aura-2-en'), 'Cloudflare Deepgram Aura-2 doit être câblé sur /api/voice/speak');
+});

@@ -239,6 +239,214 @@ export default {
     }
 
     // ------------------------------------------------------------------------
+    // 1A-bis. Synthèse vocale neurale (<audio> compatible AEC matériel navigateur)
+    //     Priorité : OpenAI TTS / Gemini TTS (si clé configurée en D1/env -> FR & 99 langues)
+    //     -> Cloudflare Workers AI Deepgram Aura-2 (en/es natif)
+    //     -> signal propre `fallbackToBrowserTts: true` si aucun moteur serveur pour la langue.
+    //     SÉCURITÉ : Session StudyCloud JWT obligatoire + quota anti-abus + validation stricte.
+    // ------------------------------------------------------------------------
+    if (url.pathname === "/api/voice/speak" && request.method === "POST") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const rate = checkRateLimit(`voice_speak:${auth.userId}`, 90, 60_000);
+      if (!rate.allowed) {
+        return json({ success: false, error: "Trop de requêtes de synthèse vocale. Patientez quelques secondes." }, 429, cors);
+      }
+
+      let body: any = null;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ success: false, error: "Corps JSON invalide." }, 400, cors);
+      }
+
+      const text = String(body?.text || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 700) {
+        return json({ success: false, error: "Texte vocal requis (1 à 700 caractères)." }, 400, cors);
+      }
+
+      const rawLang = String(body?.language || "fr").trim().toLowerCase().slice(0, 2);
+      const language = /^[a-z]{2}$/.test(rawLang) ? rawLang : "fr";
+      const rawSpeed = Number(body?.speed);
+      const speed = Number.isFinite(rawSpeed) ? Math.max(0.75, Math.min(1.45, rawSpeed)) : 1.0;
+
+      // Résoudre les clés TTS serveur (D1 robot_rouge_global_config + env) sans jamais les exposer
+      let openaiKey = String((env as any)?.OPENAI_API_KEY || "").trim();
+      let geminiKey = String((env as any)?.GEMINI_API_KEY || "").trim();
+      if ((!openaiKey || !geminiKey) && env.DB && typeof env.DB.prepare === "function") {
+        try {
+          const cfg = await env.DB.prepare(
+            "SELECT openai_api_key, gemini_api_key FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1"
+          ).first<any>();
+          if (!openaiKey && cfg?.openai_api_key) openaiKey = String(cfg.openai_api_key).trim();
+          if (!geminiKey && cfg?.gemini_api_key) geminiKey = String(cfg.gemini_api_key).trim();
+        } catch {
+          // Non-bloquant
+        }
+      }
+
+      const audioHeaders = (contentType: string, engine: string): Record<string, string> => ({
+        ...cors,
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+        "X-Voice-Engine": engine,
+      });
+
+      // 1. OpenAI TTS (`tts-1`) — ultra-rapide et naturel dans toutes les langues (FR, EN, AR, etc.)
+      if (openaiKey) {
+        try {
+          const allowedVoices = new Set(["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]);
+          const requestedVoice = String(body?.voice || "").toLowerCase().trim();
+          const voice = allowedVoices.has(requestedVoice) ? requestedVoice : "nova";
+          const oaiRes = await fetch("https://api.openai.com/v1/audio/speech", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${openaiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "tts-1",
+              voice,
+              input: text,
+              speed,
+              response_format: "mp3",
+            }),
+            signal: AbortSignal.timeout(12_000),
+          });
+          if (oaiRes.ok && oaiRes.body) {
+            return new Response(oaiRes.body, {
+              status: 200,
+              headers: audioHeaders("audio/mpeg", "openai-tts-1"),
+            });
+          }
+        } catch {
+          // Bascule sur le moteur suivant
+        }
+      }
+
+      // 2. Gemini Neural TTS (`gemini-2.5-flash-preview-tts`) — multilingue natif (FR, EN, etc.)
+      if (geminiKey) {
+        try {
+          const allowedGeminiVoices = new Set(["Kore", "Puck", "Aoede", "Charon", "Fenrir", "Leda", "Zephyr"]);
+          const requestedVoice = String(body?.voice || "").trim();
+          const voiceName = allowedGeminiVoices.has(requestedVoice) ? requestedVoice : "Aoede";
+          const gemRes = await fetch(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": geminiKey,
+              },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text }] }],
+                generationConfig: {
+                  responseModalities: ["AUDIO"],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName },
+                    },
+                  },
+                },
+              }),
+              signal: AbortSignal.timeout(14_000),
+            }
+          );
+          if (gemRes.ok) {
+            const gemData: any = await gemRes.json().catch(() => null);
+            const inline = gemData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+            if (inline?.data && typeof inline.data === "string") {
+              const pcmBytes = base64ToUint8Array(inline.data);
+              const mime = String(inline.mimeType || "").toLowerCase();
+              if (mime.includes("mpeg") || mime.includes("mp3") || mime.includes("wav") || mime.includes("ogg")) {
+                return new Response(pcmBytes, {
+                  status: 200,
+                  headers: audioHeaders(mime, "gemini-tts"),
+                });
+              }
+              // Encapsuler le PCM 16-bit 24kHz mono Gemini en WAV standard lisible par <audio> sur iOS/Android/Desktop
+              const sampleRate = 24000;
+              const wav = new Uint8Array(44 + pcmBytes.length);
+              const view = new DataView(wav.buffer);
+              const writeStr = (off: number, s: string) => {
+                for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+              };
+              writeStr(0, "RIFF");
+              view.setUint32(4, 36 + pcmBytes.length, true);
+              writeStr(8, "WAVE");
+              writeStr(12, "fmt ");
+              view.setUint32(16, 16, true);
+              view.setUint16(20, 1, true);
+              view.setUint16(22, 1, true);
+              view.setUint32(24, sampleRate, true);
+              view.setUint32(28, sampleRate * 2, true);
+              view.setUint16(32, 2, true);
+              view.setUint16(34, 16, true);
+              writeStr(36, "data");
+              view.setUint32(40, pcmBytes.length, true);
+              wav.set(pcmBytes, 44);
+              return new Response(wav, {
+                status: 200,
+                headers: audioHeaders("audio/wav", "gemini-tts"),
+              });
+            }
+          }
+        } catch {
+          // Bascule sur le moteur suivant
+        }
+      }
+
+      // 3. Cloudflare Workers AI Deepgram Aura-2 (natif 0 € pour anglais `en` et espagnol `es`)
+      if (env.AI && (language === "en" || language === "es")) {
+        const cfModel = language === "es" ? "@cf/deepgram/aura-2-es" : "@cf/deepgram/aura-2-en";
+        const speaker = language === "es" ? "celeste" : "luna";
+        try {
+          const cfAudioRes: any = await (env.AI as any).run(
+            cfModel,
+            { text, speaker, encoding: "mp3" },
+            { returnRawResponse: true }
+          );
+          if (cfAudioRes instanceof Response && cfAudioRes.ok && cfAudioRes.body) {
+            return new Response(cfAudioRes.body, {
+              status: 200,
+              headers: audioHeaders(cfAudioRes.headers.get("Content-Type") || "audio/mpeg", cfModel),
+            });
+          }
+          if (cfAudioRes instanceof ReadableStream) {
+            return new Response(cfAudioRes, {
+              status: 200,
+              headers: audioHeaders("audio/mpeg", cfModel),
+            });
+          }
+          if (cfAudioRes instanceof Uint8Array || cfAudioRes instanceof ArrayBuffer) {
+            return new Response(cfAudioRes, {
+              status: 200,
+              headers: audioHeaders("audio/mpeg", cfModel),
+            });
+          }
+        } catch {
+          // Repli propre sur la voix navigateur
+        }
+      }
+
+      return json(
+        {
+          success: false,
+          fallbackToBrowserTts: true,
+          language,
+        },
+        200,
+        cors
+      );
+    }
+
+    // ------------------------------------------------------------------------
     // 1B. Cœur Natif Cloudflare Agents SDK : /(api/)?agents/studio-agent/:projectId/*
     //     WebSocket résumable + persistance SQLite + HITL natif (needsApproval) + MCP
     //     SÉCURITÉ : Authentification StudyCloud JWT (Bearer ou ?token= pour WebSocket)
