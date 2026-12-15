@@ -152,6 +152,76 @@ function buildAutoSummary(text: string, fileName: string): string {
   return cleaned.slice(0, 260) + (cleaned.length > 260 ? "…" : "");
 }
 
+function formatHumanDocumentTitle(rawName: string): string {
+  const cleaned = String(rawName || "")
+    .trim()
+    .replace(/\.[a-z0-9]{1,6}$/i, "")
+    .replace(/^\d{10,14}[_-]+/, "")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, " ")
+    .replace(/\b[0-9a-f]{12,}\b/gi, " ")
+    .replace(/\(\s*\d+\s*\)/g, " ")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b(?:final|copie|copy|v\d+|rev\d+|scan|export|download|telechargement)\b/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) return "ce document";
+  return cleaned.length > 56 ? cleaned.slice(0, 53).trim() + "…" : cleaned;
+}
+
+function extractQueryFocusedPassages(
+  fullText: string,
+  query: string,
+  maxPassages = 3,
+  windowChars = 1350
+): string[] {
+  const raw = String(fullText || "").trim();
+  if (!raw || raw.length <= windowChars) return [];
+  const stop = new Set([
+    "dans", "pour", "avec", "sans", "plus", "moins", "comme", "cette", "sont",
+    "etre", "avoir", "faire", "fait", "tout", "tous", "mais", "aussi", "alors",
+    "quoi", "comment", "pourquoi", "quand", "quel", "quelle", "quels", "quelles",
+    "peux", "veux", "explique", "expliquer", "parle", "parler", "resume", "resumer",
+    "cours", "document", "fichier", "page", "chapitre", "texte", "moi", "mon", "ton",
+    "est", "que", "qui", "une", "des", "les", "aux", "sur", "pas", "bien", "tres",
+    "the", "and", "for", "with", "that", "this", "what", "how", "why", "about", "explain",
+  ]);
+  const terms = Array.from(
+    new Set(
+      normalizeForMatch(query)
+        .split(" ")
+        .filter((w) => w.length >= 3 && !stop.has(w))
+    )
+  ).slice(0, 8);
+  if (terms.length === 0) return [];
+
+  // Découper en blocs de ~1000 car. et scorer par nombre de termes trouvés
+  const step = 950;
+  const scored: Array<{ start: number; score: number }> = [];
+  for (let pos = 0; pos < raw.length && scored.length < 220; pos += step) {
+    const sliceNorm = normalizeForMatch(raw.slice(pos, pos + windowChars));
+    let score = 0;
+    for (const t of terms) {
+      if (sliceNorm.includes(t)) {
+        score += t.length >= 6 ? 2.2 : 1.4;
+      }
+    }
+    if (score > 0) {
+      scored.push({ start: pos, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  const picked: Array<{ start: number; text: string }> = [];
+  for (const cand of scored) {
+    if (picked.length >= maxPassages) break;
+    if (picked.some((p) => Math.abs(p.start - cand.start) < windowChars * 0.65)) continue;
+    const snippet = raw.slice(cand.start, cand.start + windowChars).trim();
+    if (snippet) picked.push({ start: cand.start, text: snippet });
+  }
+  picked.sort((a, b) => a.start - b.start);
+  return picked.map((p) => p.text);
+}
+
 function normalizeForMatch(raw: string): string {
   return String(raw || "")
     .toLowerCase()
@@ -540,6 +610,188 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     return this.loadFileSummaries();
   }
 
+  /**
+   * RPC ultra-rapide (< 5 ms SQLite) pour brancher directement le mode vocal en direct
+   * (`POST /api/voice/chat`) sur le cerveau Cloudflare Agents SDK (`CreationAgent`) :
+   *  - Auto-enregistre tout fichier récemment sélectionné envoyé par le client si pas encore en base
+   *  - Respecte strictement le fichier sélectionné en priorité (`is_priority = 1`)
+   *  - Retourne un catalogue propre (titres humains sans extensions ni caractères bruts) de TOUS
+   *    les fichiers de la conversation + extraits pertinents ciblés par la question posée
+   */
+  @callable()
+  async getVoiceContextBundle(input: {
+    query: string;
+    priorityFileId?: string;
+    fallbackFiles?: Array<{
+      fileId: string;
+      fileName: string;
+      mimeType?: string;
+      extractedText?: string;
+      isPriority?: boolean;
+    }>;
+  }): Promise<{
+    totalFiles: number;
+    priorityFile: { fileId: string; humanTitle: string; rawName: string; summary: string } | null;
+    catalogLines: string[];
+    priorityExcerpt: string;
+    secondaryExcerpts: Array<{ humanTitle: string; text: string }>;
+    recentCreationTitles: string[];
+    isCasualChitchat: boolean;
+  }> {
+    this.ensureTables();
+    const query = String(input?.query || "").trim();
+    const incomingPriorityId = String(input?.priorityFileId || "").trim();
+
+    // 1. Auto-persister les fichiers fraîchement sélectionnés par le client s'ils manquent encore en SQLite
+    const fallbacks = Array.isArray(input?.fallbackFiles) ? input.fallbackFiles.slice(0, 5) : [];
+    for (const fb of fallbacks) {
+      const fbId = String(fb?.fileId || "").trim().slice(0, 160);
+      const fbName = String(fb?.fileName || "").trim().slice(0, 200);
+      const fbText = String(fb?.extractedText || "").trim().slice(0, 350_000);
+      if (!fbId || !fbName) continue;
+      const existing = this.sql<{ file_id: string; char_count: number }>`
+        SELECT file_id, char_count FROM creation_files WHERE file_id = ${fbId} LIMIT 1
+      `[0];
+      if (!existing || (existing.char_count < 40 && fbText.length >= 40)) {
+        await this.upsertFile({
+          fileId: fbId,
+          fileName: fbName,
+          mimeType: String(fb?.mimeType || ""),
+          extractedText: fbText,
+          setAsPriority: Boolean(fb?.isPriority || (incomingPriorityId && fbId === incomingPriorityId)),
+        });
+      }
+    }
+
+    // 2. Garantir que le fichier actuellement sélectionné est bien en priorité #1
+    if (incomingPriorityId) {
+      let matchRow = this.sql<{ file_id: string }>`
+        SELECT file_id FROM creation_files WHERE file_id = ${incomingPriorityId} LIMIT 1
+      `[0];
+      if (!matchRow) {
+        const prioFb = fallbacks.find((f) => f?.isPriority) || fallbacks[0];
+        const prioName = String(prioFb?.fileName || "").trim();
+        if (prioName) {
+          matchRow = this.sql<{ file_id: string }>`
+            SELECT file_id FROM creation_files WHERE LOWER(file_name) = LOWER(${prioName}) LIMIT 1
+          `[0];
+        }
+      }
+      if (matchRow) {
+        this.sql`UPDATE creation_files SET is_priority = CASE WHEN file_id = ${matchRow.file_id} THEN 1 ELSE 0 END`;
+        this.sql`UPDATE creation_files SET last_used_at = ${Date.now()} WHERE file_id = ${matchRow.file_id}`;
+      }
+    }
+
+    const allFiles = this.loadFileSummaries();
+    const priorityMeta = allFiles.find((f) => f.isPriority) || allFiles[0] || null;
+
+    // 3. Détecter si le tour est purement une courte salutation / politesse sans lien avec les fichiers
+    const normQuery = normalizeForMatch(query);
+    const queryWords = normQuery.split(" ").filter(Boolean);
+    const isCasualChitchat =
+      queryWords.length <= 5 &&
+      /^(?:salut|bonjour|bonsoir|coucou|hello|hi|hey|ca va|comment ca va|comment vas tu|merci|merci beaucoup|ok|d accord|super|genial|parfait|cool|oui|non|entendu|tres bien|a plus|au revoir|bonne journee|bonne soiree)(?:\s+(?:agent|delmas|mon ami|toi|et toi|merci|beaucoup|super|cool|ok|oui))?$/.test(
+        normQuery
+      );
+
+    const catalogLines = isCasualChitchat
+      ? []
+      : allFiles.slice(0, 8).map((f, idx) => {
+          const humanTitle = formatHumanDocumentTitle(f.fileName);
+          const roleTag = f.isPriority ? "[PRIORITAIRE ACTUEL]" : `[LIÉ #${idx + 1}]`;
+          const kw = f.keywords.slice(0, 5).join(", ");
+          const shortSum = f.summary ? f.summary.slice(0, 150) : "";
+          return `${idx + 1}. ${roleTag} Sujet : « ${humanTitle} »${kw ? ` (thèmes : ${kw})` : ""}${shortSum ? ` — ${shortSum}` : ""}`;
+        });
+
+    let priorityExcerpt = "";
+    const secondaryExcerpts: Array<{ humanTitle: string; text: string }> = [];
+
+    if (!isCasualChitchat && priorityMeta) {
+      const row = this.sql<{ full_text: string }>`
+        SELECT full_text FROM creation_files WHERE file_id = ${priorityMeta.fileId} LIMIT 1
+      `[0];
+      const full = String(row?.full_text || "").trim();
+      if (full) {
+        if (full.length <= 6200) {
+          priorityExcerpt = full;
+        } else {
+          // Combiner le début du document (plan/intro) + passages ciblés sur la question
+          const intro = full.slice(0, 2600).trim();
+          const focused = extractQueryFocusedPassages(full, query, 3, 1300).filter(
+            (p) => !intro.includes(p.slice(0, 120))
+          );
+          if (focused.length > 0) {
+            priorityExcerpt = `${intro}\n\n[Extraits pertinents pour la question]\n${focused.join("\n---\n")}`.slice(
+              0,
+              6800
+            );
+          } else {
+            priorityExcerpt = full.slice(0, 6200);
+          }
+        }
+      }
+    }
+
+    // 4. Rappel intelligent des autres fichiers liés à la conversation (invoqués ou pertinents pour la question)
+    if (!isCasualChitchat && allFiles.length > 1) {
+      const explicitOldIds = new Set(detectInvokedOlderFiles(query, allFiles));
+
+      // Vérifier aussi si la question mentionne des mots-clés d'un fichier secondaire
+      const queryTerms = normQuery.split(" ").filter((w) => w.length >= 4);
+      for (const f of allFiles) {
+        if (priorityMeta && f.fileId === priorityMeta.fileId) continue;
+        if (explicitOldIds.size >= 2) break;
+        const kwMatch = f.keywords.some((k) => queryTerms.includes(normalizeForMatch(k)));
+        const titleNorm = normalizeForMatch(formatHumanDocumentTitle(f.fileName));
+        const titleMatch = queryTerms.some((t) => titleNorm.includes(t));
+        if (kwMatch || titleMatch) {
+          explicitOldIds.add(f.fileId);
+        }
+      }
+
+      for (const secId of Array.from(explicitOldIds).slice(0, 2)) {
+        const meta = allFiles.find((f) => f.fileId === secId);
+        if (!meta) continue;
+        const row = this.sql<{ full_text: string }>`
+          SELECT full_text FROM creation_files WHERE file_id = ${secId} LIMIT 1
+        `[0];
+        const full = String(row?.full_text || "").trim();
+        if (!full) continue;
+        const focused = extractQueryFocusedPassages(full, query, 2, 1100);
+        const excerpt = focused.length > 0 ? focused.join("\n---\n") : full.slice(0, 2200);
+        secondaryExcerpts.push({
+          humanTitle: formatHumanDocumentTitle(meta.fileName),
+          text: excerpt.slice(0, 2400),
+        });
+      }
+    }
+
+    const recentCreationTitles = isCasualChitchat
+      ? []
+      : (await this.listCreations())
+          .slice(0, 5)
+          .map((c) => `${c.toolType}: ${formatHumanDocumentTitle(c.title)}`);
+
+    return {
+      totalFiles: allFiles.length,
+      priorityFile: priorityMeta
+        ? {
+            fileId: priorityMeta.fileId,
+            humanTitle: formatHumanDocumentTitle(priorityMeta.fileName),
+            rawName: priorityMeta.fileName,
+            summary: priorityMeta.summary,
+          }
+        : null,
+      catalogLines,
+      priorityExcerpt,
+      secondaryExcerpts,
+      recentCreationTitles,
+      isCasualChitchat,
+    };
+  }
+
   @callable()
   async listCreations(): Promise<CreationArtifactPayload[]> {
     this.ensureTables();
@@ -785,11 +1037,11 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 
       const voiceModeDirective = isVoiceMode
         ? `\n\nMODE DISCUSSION VOCALE EN DIRECT ACTIVÉ (TRÈS IMPORTANT) :
-- Tu es en conversation ORALE en direct avec l'utilisateur : adopte un ton chaleureux, détendu, naturel et complice (comme un bon ami cultivé, PAS comme un professeur qui met la pression).
-- ADAPTATION MULTILINGUE AUTOMATIQUE : si l'utilisateur commence à te parler dans une autre langue (anglais, allemand, chinois, japonais, espagnol, arabe, portugais, italien, russe, coréen, etc.), réponds IMMÉDIATEMENT et 100 % naturellement dans la langue qu'il vient de parler (même si le réglage du menu était sur « ${language} »), sans faire de commentaire technique sur le changement de langue.
-- ZÉRO PRESSION SUR LES ÉTUDES OU LES EXERCICES : si l'utilisateur veut simplement discuter de sa journée, rire, échanger des idées, poser une question libre ou se détendre, discute librement et naturellement avec lui sans JAMAIS essayer de le ramener de force vers ses cours, des révisions ou des exercices !
-- N'évoque ses fichiers de cours ou des exercices QUE si c'est lui qui t'en parle ou qui te le demande explicitement.
-- PARLE POUR ÊTRE ÉCOUTÉ : fais des réponses vivantes, fluides et concises (2 à 4 phrases naturelles par défaut, pas de longs pavés, pas de titres Markdown, pas de listes à puces à rallonge sauf s'il demande une explication détaillée). Termine naturellement sans forcer de "Devoir suivant" ou "Passons à un QCM".`
+- Tu es en conversation ORALE en direct avec l'utilisateur : adopte un ton chaleureux, intelligent, détendu et naturel (comme un vrai mentor brillant et complice).
+- ADAPTATION MULTILINGUE AUTOMATIQUE : réponds dans la langue demandée ou parlée clairement par l'utilisateur sans commentaire technique.
+- RÈGLE ANTI-RÉPÉTITION DES NOMS DE FICHIERS (STRICTE) : ne récite JAMAIS le nom brut d'un fichier, son extension (.pdf, .docx, etc.), ses tirets bas ou numéros, et ne commence JAMAIS par « J'ai sous les yeux le fichier... » ou « D'après le document intitulé... ». Dis naturellement « dans ton cours », « ce chapitre », « ce document » ou simplement le sujet en 2-3 mots.
+- ZÉRO PRESSION SUR LES ÉTUDES OU LES EXERCICES : si l'utilisateur veut discuter librement, discute naturellement sans le ramener de force vers des exercices. Dès qu'il pose une question sur son fichier prioritaire ou sur un autre fichier de la conversation, réponds directement avec le vrai contenu.
+- PARLE POUR ÊTRE ÉCOUTÉ : phrases vivantes, directes et fluides (2 à 4 phrases naturelles par défaut, aucun Markdown, aucune puce, aucun émoji, aucun astérisque).`
         : "";
 
       const systemPrompt = `Tu es ${resolvedModel.displayName}, l'assistant intelligent et bienveillant de StudyCloud dans le Menu de Création.

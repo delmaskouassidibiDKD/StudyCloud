@@ -513,11 +513,14 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // 1C-bis. Discussion vocale directe ultra-rapide (SSE streaming sans attente agent) :
+    // 1C-bis. Discussion vocale directe ultra-rapide branchée sur le SDK `CreationAgent` :
     //     POST /api/voice/chat
+    //     - Branchée directement sur la mémoire SQLite du Durable Object `CreationAgent` (< 5 ms) :
+    //       connaît TOUS les fichiers de la conversation + fichier prioritaire sélectionné + créations
+    //     - Interdit de réciter les noms bruts de fichiers (« J'ai sous les yeux le fichier... »)
     //     - Verrouille strictement la langue choisie (ex: français -> zéro mélange de langues)
-    //     - Streaming immédiat @cf/meta/llama-3.3-70b-instruct-fp8-fast (1ers mots ~250-350 ms)
-    //     - SÉCURITÉ : JWT StudyCloud obligatoire + rate-limit par utilisateur + validation stricte
+    //     - Streaming immédiat @cf/meta/llama-3.3-70b-instruct-fp8-fast (budget tokens dynamique)
+    //     - SÉCURITÉ : JWT StudyCloud obligatoire + isolation DO `(userId, convId)` + rate-limit
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/voice/chat" && request.method === "POST") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
@@ -566,29 +569,187 @@ export default {
       };
       const targetLangLabel = LANG_LABELS[langCode] || "français";
       const assistantName = String(body?.assistantName || "Agent Delmas").trim().slice(0, 60);
-      const docName = String(body?.documentName || "").trim().slice(0, 140);
-      const docSummary = String(body?.documentSummary || "").trim().slice(0, 3200);
+      const rawConvId = String(body?.conversationId || "").trim();
+      const safeConvId = rawConvId.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 96);
+      const priorityFileId = String(body?.priorityFileId || "").trim().slice(0, 160);
+
+      const cleanHumanTitle = (raw: string): string => {
+        const t = String(raw || "")
+          .trim()
+          .replace(/\.[a-z0-9]{1,6}$/i, "")
+          .replace(/^\d{10,14}[_-]+/, "")
+          .replace(/[_-]+/g, " ")
+          .replace(/\b(?:final|copie|copy|v\d+|rev\d+|scan|export|download)\b/gi, " ")
+          .replace(/\s{2,}/g, " ")
+          .trim();
+        return t.length > 56 ? t.slice(0, 53).trim() + "…" : t;
+      };
+
+      // Validation stricte des éventuels fichiers fraîchement sélectionnés transmis par le client
+      const fallbackFilesRaw = Array.isArray(body?.fallbackFiles) ? body.fallbackFiles.slice(0, 4) : [];
+      const sanitizedFallbackFiles: Array<{
+        fileId: string;
+        fileName: string;
+        mimeType?: string;
+        extractedText?: string;
+        isPriority?: boolean;
+      }> = [];
+      for (const f of fallbackFilesRaw) {
+        const fId = String(f?.fileId || "").trim().slice(0, 160);
+        const fName = String(f?.fileName || "").trim().slice(0, 200);
+        if (!fId || !fName) continue;
+        sanitizedFallbackFiles.push({
+          fileId: fId,
+          fileName: fName,
+          mimeType: String(f?.mimeType || "").trim().slice(0, 100),
+          extractedText: String(f?.extractedText || "").trim().slice(0, 60_000),
+          isPriority: Boolean(f?.isPriority),
+        });
+      }
+
+      // Compatibilité descendante si seul documentName / documentSummary est envoyé
+      const legacyDocName = String(body?.documentName || "").trim().slice(0, 180);
+      const legacyDocSummary = String(body?.documentSummary || "").trim().slice(0, 6000);
+      if (sanitizedFallbackFiles.length === 0 && (legacyDocName || legacyDocSummary)) {
+        sanitizedFallbackFiles.push({
+          fileId: priorityFileId || legacyDocName || "active-doc",
+          fileName: legacyDocName || "Document actif",
+          extractedText: legacyDocSummary,
+          isPriority: true,
+        });
+      }
+
+      // Lecture temps réel (< 5 ms) depuis le Durable Object SDK `CreationAgent` scopé (userId, convId)
+      let sdkBundle: {
+        totalFiles: number;
+        priorityFile: { fileId: string; humanTitle: string; rawName: string; summary: string } | null;
+        catalogLines: string[];
+        priorityExcerpt: string;
+        secondaryExcerpts: Array<{ humanTitle: string; text: string }>;
+        recentCreationTitles: string[];
+        isCasualChitchat: boolean;
+      } | null = null;
+
+      if (safeConvId && safeConvId !== "default" && env.CREATION_AGENT) {
+        try {
+          const scopedDoName = `${auth.userId}__${safeConvId}`;
+          const doId = env.CREATION_AGENT.idFromName(scopedDoName);
+          const stub = env.CREATION_AGENT.get(doId);
+          sdkBundle = await stub.getVoiceContextBundle({
+            query: message,
+            priorityFileId: priorityFileId || undefined,
+            fallbackFiles: sanitizedFallbackFiles,
+          });
+        } catch {
+          sdkBundle = null;
+        }
+      }
 
       const historyRaw = Array.isArray(body?.history) ? body.history : [];
       const historyMsgs: Array<{ role: "user" | "assistant"; content: string }> = historyRaw
-        .slice(-10)
+        .slice(-8)
         .map((m: any) => ({
           role: m?.role === "assistant" ? ("assistant" as const) : ("user" as const),
-          content: String(m?.content || "").trim().slice(0, 700),
+          content: String(m?.content || "").trim().slice(0, 480),
         }))
         .filter((m: { content: string }) => m.content.length > 0);
 
-      const systemParts = [
-        `Tu es ${assistantName}, assistant vocal pédagogique en direct dans StudyCloud.`,
-        `LANGUE VERROUILLÉE : réponds EXCLUSIVEMENT en ${targetLangLabel}. Ne change JAMAIS de langue même si un mot isolé semble ambigu, sauf demande explicite de l'utilisateur.`,
-        `STYLE ORAL NATUREL : parle comme un humain chaleureux et clair. Réponds directement dès la première phrase sans jamais dire « un instant », « je réfléchis » ou « je me connecte ».`,
-        `FORMAT VOCAL : 2 à 4 phrases courtes, fluides et faciles à écouter à voix haute. Aucun Markdown, aucune puce, aucun astérisque, aucun émoji, aucun code brut.`,
+      const wantsDetailedAnswer =
+        /\b(d[ée]taille|en d[ée]tail|explique(?:-moi)?\s+(?:bien|tout|en profondeur|compl[èe]tement)|d[ée]veloppe|r[ée]sume(?:-moi)?\s+(?:tout|le cours|le chapitre|le document)|[ée]tape par [ée]tape|donne(?:-moi)? des exemples|fais(?:-moi)? un cours|approfondis)\b/i.test(
+          message
+        );
+
+      const systemParts: string[] = [
+        `Tu es ${assistantName}, un assistant vocal brillant, chaleureux et ultra-naturel dans StudyCloud, directement relié aux documents de la conversation.`,
+        `LANGUE VERROUILLÉE : réponds EXCLUSIVEMENT en ${targetLangLabel}. Ne bascule JAMAIS dans une autre langue, sauf demande explicite de l'utilisateur.`,
+        `RÈGLE ABSOLUE SUR LES NOMS DE FICHIERS (TRÈS IMPORTANT) :`,
+        `- NE RÉCITE JAMAIS le nom brut d'un fichier, son extension (.pdf, .docx, .pptx, etc.), ses underscores (_), ses numéros techniques ou de longs titres complets.`,
+        `- NE COMMENCE JAMAIS tes phrases par des formules robotiques comme « J'ai sous les yeux le fichier… », « D'après le document intitulé… », « Dans le fichier… » ou « J'ai bien reçu ton document ».`,
+        `- Parle comme un humain intelligent : dis simplement « dans ton cours », « ici », « sur ce chapitre », ou évoque le thème en 2 ou 3 mots naturels — et ne cite le titre simplifié d'un document que si l'utilisateur te demande quels documents sont liés ou compare plusieurs fichiers.`,
+        `INTELLIGENCE & STYLE ORAL NATUREL :`,
+        `- Parle comme un vrai mentor cultivé et sympa : va droit au but dès les premiers mots, avec des explications limpides, un vrai raisonnement et des exemples concrets quand c'est utile.`,
+        `- Si l'utilisateur veut simplement discuter de façon libre ou détendue, réponds naturellement sans le ramener de force vers ses cours ni lui imposer d'exercices.`,
+        `- Dès qu'il pose une question sur un document (celui sélectionné en priorité ou un autre lié à la conversation), réponds directement à partir du vrai contenu fourni ci-dessous sans jamais prétendre que tu n'y as pas accès.`,
+        wantsDetailedAnswer
+          ? `FORMAT VOCAL : réponse claire, structurée oralement et riche (4 à 7 phrases fluides), sans aucun Markdown, puce, astérisque, émoji ni code brut.`
+          : `FORMAT VOCAL : 2 à 4 phrases fluides, vivantes et percutantes (ou 1 à 2 phrases pour une salutation), faciles à écouter. Aucun Markdown, aucune puce, aucun astérisque, aucun émoji, aucun code brut.`,
       ];
-      if (docName) {
-        systemParts.push(`Document actif de l'utilisateur : « ${docName} ».`);
-      }
-      if (docSummary) {
-        systemParts.push(`Extrait du document actif :\n${docSummary}`);
+
+      if (sdkBundle && sdkBundle.totalFiles > 0) {
+        if (sdkBundle.isCasualChitchat) {
+          systemParts.push(
+            `\nNote silencieuse : ${sdkBundle.totalFiles} document(s) sont prêts en mémoire pour cette conversation si l'utilisateur pose une question dessus, mais ne les mentionne pas pour une simple salutation.`
+          );
+        } else {
+          systemParts.push(
+            `\nDOCUMENTS LIÉS À CETTE CONVERSATION (${sdkBundle.totalFiles} au total — le premier est sélectionné en priorité) :\n${sdkBundle.catalogLines.join("\n")}`
+          );
+          if (sdkBundle.priorityExcerpt) {
+            systemParts.push(
+              `\nCONTENU DU DOCUMENT PRIORITAIRE ACTUEL (sujet : ${sdkBundle.priorityFile?.humanTitle || "document principal"}) :\n${sdkBundle.priorityExcerpt}`
+            );
+          }
+          for (const sec of sdkBundle.secondaryExcerpts) {
+            systemParts.push(`\nCONTENU D'UN AUTRE DOCUMENT LIÉ (sujet : ${sec.humanTitle}) :\n${sec.text}`);
+          }
+          if (sdkBundle.recentCreationTitles.length > 0) {
+            systemParts.push(
+              `\nSUPPORTS DÉJÀ CRÉÉS DANS CETTE CONVERSATION : ${sdkBundle.recentCreationTitles.join(" | ")}`
+            );
+          }
+        }
+      } else if (sanitizedFallbackFiles.length > 0) {
+        const primaryFb = sanitizedFallbackFiles.find((f) => f.isPriority) || sanitizedFallbackFiles[0];
+        const otherFbs = sanitizedFallbackFiles.filter((f) => f !== primaryFb);
+        const fbCatalog = [primaryFb, ...otherFbs].map(
+          (f, idx) =>
+            `${idx + 1}. ${idx === 0 ? "[PRIORITAIRE ACTUEL]" : `[LIÉ #${idx + 1}]`} Sujet : « ${cleanHumanTitle(f.fileName)} »`
+        );
+        systemParts.push(`\nDOCUMENTS LIÉS À CETTE CONVERSATION :\n${fbCatalog.join("\n")}`);
+        if (primaryFb?.extractedText) {
+          const rawPrimary = primaryFb.extractedText;
+          let focusedPrimary = rawPrimary.slice(0, 6200);
+          if (rawPrimary.length > 6200) {
+            const qWords = message
+              .toLowerCase()
+              .normalize("NFD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .replace(/[^a-z0-9\s]/g, " ")
+              .split(/\s+/)
+              .filter((w) => w.length >= 4)
+              .slice(0, 6);
+            if (qWords.length > 0) {
+              let bestPos = -1;
+              let bestScore = 0;
+              for (let p = 2600; p < rawPrimary.length - 400 && p < 120_000; p += 1000) {
+                const win = rawPrimary
+                  .slice(p, p + 1800)
+                  .toLowerCase()
+                  .normalize("NFD")
+                  .replace(/[\u0300-\u036f]/g, "");
+                let sc = 0;
+                for (const w of qWords) if (win.includes(w)) sc++;
+                if (sc > bestScore) {
+                  bestScore = sc;
+                  bestPos = p;
+                }
+              }
+              if (bestPos > 0) {
+                focusedPrimary = `${rawPrimary.slice(0, 2600).trim()}\n\n[Passage ciblé]\n${rawPrimary.slice(bestPos, bestPos + 3400).trim()}`;
+              }
+            }
+          }
+          systemParts.push(
+            `\nCONTENU DU DOCUMENT PRIORITAIRE ACTUEL (sujet : ${cleanHumanTitle(primaryFb.fileName)}) :\n${focusedPrimary}`
+          );
+        }
+        for (const other of otherFbs.slice(0, 2)) {
+          if (other.extractedText) {
+            systemParts.push(
+              `\nEXTRAIT D'UN AUTRE DOCUMENT LIÉ (sujet : ${cleanHumanTitle(other.fileName)}) :\n${other.extractedText.slice(0, 1800)}`
+            );
+          }
+        }
       }
 
       const aiMessages = [
@@ -604,8 +765,8 @@ export default {
       try {
         const aiStream: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
           messages: aiMessages,
-          max_tokens: 340,
-          temperature: 0.45,
+          max_tokens: wantsDetailedAnswer ? 520 : sdkBundle?.isCasualChitchat ? 140 : 280,
+          temperature: 0.42,
           stream: true,
         });
 

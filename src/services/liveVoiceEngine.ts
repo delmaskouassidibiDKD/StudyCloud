@@ -73,6 +73,31 @@ export interface CloudflareTranscribeResult {
   model?: string;
 }
 
+export interface VoiceFallbackFilePayload {
+  fileId: string;
+  fileName: string;
+  mimeType?: string;
+  extractedText?: string;
+  isPriority?: boolean;
+}
+
+/**
+ * Transforme un nom de fichier technique long (ex: "173452_Chapitre_03_Final_v2.pdf")
+ * en titre humain propre et lisible, sans extension ni caractères parasites.
+ */
+export function formatReadableVoiceDocTitle(rawName?: string | null): string {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/\.[a-z0-9]{1,6}$/i, '')
+    .replace(/^\d{10,14}[_-]+/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b(?:final|copie|copy|v\d+|rev\d+|scan|export|download|telechargement)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 52 ? cleaned.slice(0, 49).trim() + '…' : cleaned;
+}
+
 /**
  * Catalogue des langues principales supportées nativement en écoute + synthèse + adaptation auto
  * (en complément de toutes les 60+ locales BCP-47 exposées par le navigateur/OS).
@@ -1062,6 +1087,10 @@ export function cleanTextForOralSpeech(rawText: string, language = 'fr'): string
   text = text.replace(/^\s*[-*•]\s+/gm, '');
   text = text.replace(/\|/g, ', ');
 
+  // Éviter la lecture orale mécanique d'extensions de fichiers ou de chaînes avec underscores
+  text = text.replace(/\b([\p{L}\p{N}-]{2,})\.(?:pdf|docx?|pptx?|xlsx?|csv|txt|md|png|jpe?g|webp|mp3|mp4)\b/giu, '$1');
+  text = text.replace(/([\p{L}\p{N}])_([\p{L}\p{N}])/gu, '$1 $2');
+
   // Retirer les emojis / pictogrammes pour éviter qu'ils ne soient épelés à voix haute
   text = text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '');
 
@@ -1295,25 +1324,34 @@ export class StreamingVoiceSpeaker {
       consumed = match.index + match[0].length;
     }
 
-    // Premier démarrage ultra-réactif : parler dès la première proposition (, : ; — ou saut de ligne)
-    if (consumed === 0 && this.spokenCursor === 0 && unseen.length >= 20) {
-      const firstClause = /^[^,;:—\n，、]{16,110}[,;:—\n，、]\s*/.exec(unseen);
+    // Premier démarrage ultra-réactif : lancer la synthèse dès la toute première proposition (~3-5 mots)
+    if (consumed === 0 && this.spokenCursor === 0 && unseen.length >= 14) {
+      const firstClause = /^[^,;:—\n，、]{10,85}[,;:—\n，、]\s*/.exec(unseen);
       if (firstClause) {
         const chunk = firstClause[0].trim();
-        if (chunk.length >= 16) {
+        if (chunk.length >= 10) {
           this.queue.push(chunk);
           consumed = firstClause[0].length;
+        }
+      } else if (unseen.length >= 48) {
+        const cutFirst = unseen.lastIndexOf(' ', 46);
+        if (cutFirst >= 24) {
+          const chunk = unseen.slice(0, cutFirst).trim();
+          if (chunk) {
+            this.queue.push(chunk);
+            consumed = cutFirst + 1;
+          }
         }
       }
     }
 
-    // Si une très longue phrase sans ponctuation dépasse 130 caractères, couper proprement
-    if (consumed === 0 && unseen.length > 130) {
+    // Si une très longue phrase sans ponctuation dépasse 120 caractères, couper proprement
+    if (consumed === 0 && unseen.length > 120) {
       const cutIdx = Math.max(
-        unseen.lastIndexOf(',', 120),
-        unseen.lastIndexOf('，', 120),
-        unseen.lastIndexOf('、', 120),
-        unseen.lastIndexOf(' ', 120)
+        unseen.lastIndexOf(',', 110),
+        unseen.lastIndexOf('，', 110),
+        unseen.lastIndexOf('、', 110),
+        unseen.lastIndexOf(' ', 110)
       );
       if (cutIdx > 25) {
         const chunk = unseen.slice(0, cutIdx + 1).trim();
@@ -1324,7 +1362,14 @@ export class StreamingVoiceSpeaker {
 
     if (consumed > 0) {
       this.spokenCursor += consumed;
-      this.pumpQueue();
+      if (this.isSpeakingNow) {
+        // Pré-synthétiser immédiatement la phrase suivante pendant que la courante joue -> 0 ms de pause !
+        if (!this.prefetchedChunk) {
+          this.prefetchNextInQueue();
+        }
+      } else {
+        this.pumpQueue();
+      }
     }
   }
 
@@ -1359,6 +1404,10 @@ export class StreamingVoiceSpeaker {
     if (!this.isSpeakingNow && this.queue.length === 0) {
       this.onSpeakingChange?.(false, '');
       this.onAllFinished?.();
+    } else if (this.isSpeakingNow) {
+      if (!this.prefetchedChunk && this.queue.length > 0) {
+        this.prefetchNextInQueue();
+      }
     } else {
       this.pumpQueue();
     }
@@ -1541,7 +1590,12 @@ export class StreamingVoiceSpeaker {
 
   private speakViaBrowserSynthesis(nextPhrase: string, token: number): void {
     if (token !== this.activeAudioToken) return;
+    const switchedFromAec = this.usingBrowserAec;
     this.usingBrowserAec = false;
+    if (switchedFromAec) {
+      // Prévenir l'interface que l'on repasse en voix OS sans AEC -> activer la garde anti-écho micro
+      this.onSpeakingChange?.(true, nextPhrase);
+    }
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       this.isSpeakingNow = false;
@@ -1622,11 +1676,6 @@ export class StreamingVoiceSpeaker {
       return;
     }
 
-    this.isSpeakingNow = true;
-    this.currentPhrase = nextPhrase;
-    this.currentPhraseStartedAt = Date.now();
-    this.onSpeakingChange?.(true, nextPhrase);
-
     const token = ++this.activeAudioToken;
 
     // Priorité 1 : voix neuronale open source Piper locale (0 € + <audio> AEC matériel !)
@@ -1637,14 +1686,16 @@ export class StreamingVoiceSpeaker {
       !piperReady &&
       (this.browserOnly ||
         Boolean(cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS));
+    const audioEl = !skipServerLookup ? getSharedVoiceAudioElement() : null;
 
-    if (skipServerLookup) {
-      this.speakViaBrowserSynthesis(nextPhrase, token);
-      return;
-    }
+    // Positionner usingBrowserAec AVANT onSpeakingChange pour ne jamais couper le micro pendant Piper WAV
+    this.isSpeakingNow = true;
+    this.currentPhrase = nextPhrase;
+    this.currentPhraseStartedAt = Date.now();
+    this.usingBrowserAec = Boolean(!skipServerLookup && audioEl);
+    this.onSpeakingChange?.(true, nextPhrase);
 
-    const audioEl = getSharedVoiceAudioElement();
-    if (!audioEl) {
+    if (skipServerLookup || !audioEl) {
       this.speakViaBrowserSynthesis(nextPhrase, token);
       return;
     }
@@ -1819,6 +1870,9 @@ export async function streamDirectVoiceChat(options: {
   message: string;
   language: string;
   assistantName: string;
+  conversationId?: string | null;
+  priorityFileId?: string | null;
+  fallbackFiles?: VoiceFallbackFilePayload[];
   documentName?: string | null;
   documentSummary?: string | null;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -1840,9 +1894,12 @@ export async function streamDirectVoiceChat(options: {
       message: options.message,
       language: normalizeVoiceLanguageCode(options.language || 'fr'),
       assistantName: options.assistantName || 'Agent Delmas',
+      conversationId: options.conversationId || '',
+      priorityFileId: options.priorityFileId || '',
+      fallbackFiles: Array.isArray(options.fallbackFiles) ? options.fallbackFiles.slice(0, 4) : [],
       documentName: options.documentName || '',
       documentSummary: options.documentSummary || '',
-      history: options.history.slice(-10),
+      history: options.history.slice(-8),
     }),
     signal: options.signal,
   });

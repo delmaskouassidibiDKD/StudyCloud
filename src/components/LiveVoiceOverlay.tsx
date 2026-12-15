@@ -23,6 +23,7 @@ import {
   StreamingVoiceSpeaker,
   VOICE_LANGUAGE_CATALOG,
   cleanTextForOralSpeech,
+  formatReadableVoiceDocTitle,
   getAvailableSpeechVoices,
   getBcp47ForLanguage,
   getVoiceLanguageMeta,
@@ -40,6 +41,7 @@ import {
   transcribeAudioBlobWithCloudflare,
   unlockMobileVoiceAudio,
   type LiveVoicePreferences,
+  type VoiceFallbackFilePayload,
   type VoiceOptionInfo,
 } from '../services/liveVoiceEngine';
 import {
@@ -66,6 +68,9 @@ interface LiveVoiceOverlayProps {
   activeDocumentName?: string | null;
   activeDocumentSummary?: string | null;
   conversationId?: string | null;
+  priorityFileId?: string | null;
+  voiceFiles?: VoiceFallbackFilePayload[];
+  onPrepareVoiceFiles?: () => Promise<VoiceFallbackFilePayload[]>;
   language: string;
   messages: LiveVoiceMessageSnapshot[];
   isAiBusy: boolean;
@@ -102,6 +107,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   assistantName,
   activeDocumentName,
   activeDocumentSummary,
+  conversationId,
+  priorityFileId,
+  voiceFiles,
+  onPrepareVoiceFiles,
   language,
   messages,
   onInterruptAi,
@@ -167,6 +176,16 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   activeDocNameRef.current = activeDocumentName;
   const activeDocSummaryRef = useRef(activeDocumentSummary);
   activeDocSummaryRef.current = activeDocumentSummary;
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
+  const priorityFileIdRef = useRef(priorityFileId);
+  priorityFileIdRef.current = priorityFileId;
+  const voiceFilesRef = useRef<VoiceFallbackFilePayload[]>(voiceFiles || []);
+  voiceFilesRef.current = voiceFiles || [];
+  const preparedVoiceFilesRef = useRef<VoiceFallbackFilePayload[]>([]);
+  const prepareVoiceFilesPromiseRef = useRef<Promise<VoiceFallbackFilePayload[]> | null>(null);
+  const onPrepareVoiceFilesRef = useRef(onPrepareVoiceFiles);
+  onPrepareVoiceFilesRef.current = onPrepareVoiceFiles;
   const assistantNameRef = useRef(assistantName);
   assistantNameRef.current = assistantName;
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
@@ -212,6 +231,29 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     if (!isOpen || !prefs.usePiperNeural || !activePiperVoiceId) return;
     void piperNeuralTts.preloadVoice(activePiperVoiceId);
   }, [isOpen, prefs.usePiperNeural, activePiperVoiceId]);
+
+  // Synchroniser immédiatement les fichiers sélectionnés / liés vers le SDK CreationAgent dès l'ouverture
+  useEffect(() => {
+    if (!isOpen || !onPrepareVoiceFilesRef.current) return;
+    let cancelled = false;
+    const task = onPrepareVoiceFilesRef.current()
+      .then((files) => {
+        if (!cancelled && Array.isArray(files) && files.length > 0) {
+          preparedVoiceFilesRef.current = files;
+        }
+        return Array.isArray(files) ? files : [];
+      })
+      .catch(() => [] as VoiceFallbackFilePayload[])
+      .finally(() => {
+        if (prepareVoiceFilesPromiseRef.current === task) {
+          prepareVoiceFilesPromiseRef.current = null;
+        }
+      });
+    prepareVoiceFilesPromiseRef.current = task;
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, conversationId, priorityFileId, activeDocumentName]);
 
   // Charger les voix de l'appareil (utilisées en secours instantané pendant le 1er cache Piper)
   const refreshVoices = useCallback(() => {
@@ -463,10 +505,43 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       const combinedHistory = [...baseHistory, ...liveHistory].slice(-10);
 
       try {
+        // Si l'extraction d'un fichier fraîchement sélectionné est encore en cours, lui laisser le temps de finir
+        const hasAnyPriorityText = [...(voiceFilesRef.current || []), ...(preparedVoiceFilesRef.current || [])].some(
+          (f) => f?.isPriority && (f.extractedText?.length || 0) >= 40
+        );
+        if (!hasAnyPriorityText && prepareVoiceFilesPromiseRef.current) {
+          await Promise.race([
+            prepareVoiceFilesPromiseRef.current,
+            new Promise<void>((resolve) => setTimeout(resolve, 2400)),
+          ]);
+        }
+
+        // Fusionner les fichiers live (prioritaire + liés) avec les textes fraîchement extraits si pas encore en DO
+        const mergedMap = new Map<string, VoiceFallbackFilePayload>();
+        for (const f of [...(voiceFilesRef.current || []), ...(preparedVoiceFilesRef.current || [])]) {
+          if (!f?.fileId || !f?.fileName) continue;
+          const prev = mergedMap.get(f.fileId);
+          if (!prev || ((f.extractedText?.length || 0) > (prev.extractedText?.length || 0))) {
+            mergedMap.set(f.fileId, {
+              ...prev,
+              ...f,
+              isPriority: Boolean(f.isPriority || prev?.isPriority || (priorityFileIdRef.current && f.fileId === priorityFileIdRef.current)),
+            });
+          } else if (f.isPriority && !prev.isPriority) {
+            mergedMap.set(f.fileId, { ...prev, isPriority: true });
+          }
+        }
+        const fallbackFiles = Array.from(mergedMap.values())
+          .sort((a, b) => Number(Boolean(b.isPriority)) - Number(Boolean(a.isPriority)))
+          .slice(0, 4);
+
         const finalReply = await streamDirectVoiceChat({
           message: cleaned,
           language: langCode,
           assistantName: assistantNameRef.current || 'Agent Delmas',
+          conversationId: conversationIdRef.current || '',
+          priorityFileId: priorityFileIdRef.current || '',
+          fallbackFiles,
           documentName: activeDocNameRef.current || '',
           documentSummary: activeDocSummaryRef.current || '',
           history: combinedHistory,
@@ -529,8 +604,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         stream,
         positiveSpeechThreshold: 0.62,
         negativeSpeechThreshold: 0.35,
-        redemptionMs: 650,
-        minSpeechMs: 240,
+        redemptionMs: 380,
+        minSpeechMs: 200,
         onProbability: (prob) => {
           if (!isOpenRef.current || userMicMutedRef.current) return;
           if (prob > 0.2) setMicLevel((prev) => Math.max(prev, Math.min(1, prob)));
@@ -725,7 +800,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               if (rms < 0.025) {
                 if (autoEnergySilenceStartRef.current === 0) {
                   autoEnergySilenceStartRef.current = nowPerf;
-                } else if (nowPerf - autoEnergySilenceStartRef.current > 850) {
+                } else if (nowPerf - autoEnergySilenceStartRef.current > 620) {
                   const recToStop = autoEnergyRecRef.current;
                   autoEnergySpeechStartRef.current = 0;
                   autoEnergySilenceStartRef.current = 0;
@@ -856,8 +931,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           if (combined.length >= 2) {
-            // Envoi quasi instantané : 300 ms après finalisation, 520 ms sinon
-            const waitMs = finalChunk.trim() ? 300 : 520;
+            // Envoi ultra-réactif : 160 ms après finalisation, 340 ms sinon
+            const waitMs = finalChunk.trim() ? 160 : 340;
             silenceTimerRef.current = setTimeout(() => {
               const toSend = `${bufferedTranscriptRef.current} ${interimChunk}`.trim();
               bufferedTranscriptRef.current = '';
@@ -1168,7 +1243,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             </div>
             {activeDocumentName && (
               <p className="text-[11px] text-slate-400 truncate max-w-[220px] sm:max-w-[360px]">
-                {activeDocumentName}
+                {formatReadableVoiceDocTitle(activeDocumentName) || activeDocumentName}
               </p>
             )}
           </div>

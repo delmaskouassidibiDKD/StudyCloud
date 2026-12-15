@@ -4295,10 +4295,22 @@ export function AssistantChat({
       const stableId = resolveItemStableFileId(it);
       if (!stableId) return;
       const syncKey = `${currentConversationId}::${stableId}`;
-      const text =
+      if (syncedAgentFilesRef.current.has(syncKey)) return;
+      let text =
         getCachedSessionExtractedText(currentConversationId, stableId) ||
         String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
-      if (!text || syncedAgentFilesRef.current.has(syncKey)) return;
+      // Après un rechargement (F5), le doc peut être marqué "ready" dans D1 alors que la RAM locale est vide :
+      // extraire immédiatement le texte pour garantir que CreationAgent SDK dispose bien du contenu !
+      if (!text && !isImgItem(it)) {
+        try {
+          const details = await extractDocumentDetails(it);
+          const candidate = String(details?.textContent || '').trim();
+          if (candidate && !isPlaceholderExtractedText(candidate)) {
+            text = candidate;
+          }
+        } catch {}
+      }
+      if (!text) return;
       syncedAgentFilesRef.current.add(syncKey);
       const payload = {
         fileId: stableId,
@@ -9472,7 +9484,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         </div>
       )}
 
-      {/* Mode Discussion Vocale en Direct (Cloudflare Agents SDK + Deepgram Nova-3 temps réel) */}
+      {/* Mode Discussion Vocale en Direct branché sur le SDK CreationAgent + Voix Piper 0 € */}
       <LiveVoiceOverlay
         isOpen={isLiveVoiceOpen}
         onClose={() => {
@@ -9485,10 +9497,20 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           }, 120);
         }}
         conversationId={currentConversationId || 'default'}
+        priorityFileId={
+          (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
+          (Array.isArray(attachedResources) && attachedResources[0] ? resolveItemStableFileId(attachedResources[0]) : '') ||
+          agentPriorityFileId ||
+          sessionDocs[0]?.fileId ||
+          null
+        }
         assistantName={currentModelDisplay || 'Agent Delmas'}
         activeDocumentName={resolvedActiveName || sessionDocs[0]?.fileName || null}
         activeDocumentSummary={(() => {
-          const primaryId = resolvedActiveItem?.id || sessionDocs[0]?.fileId || '';
+          const primaryId =
+            (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
+            sessionDocs[0]?.fileId ||
+            '';
           const cached =
             primaryId && currentConversationId
               ? getCachedSessionExtractedText(currentConversationId, primaryId)
@@ -9496,9 +9518,120 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           const fallbackTxt =
             typeof (resolvedActiveItem as any)?.content === 'string'
               ? (resolvedActiveItem as any).content
+              : typeof (resolvedActiveItem as any)?.textContent === 'string'
+              ? (resolvedActiveItem as any).textContent
               : '';
-          return (cached || fallbackTxt || '').slice(0, 3200);
+          return (cached || fallbackTxt || '').slice(0, 6000);
         })()}
+        voiceFiles={(() => {
+          const out: Array<{
+            fileId: string;
+            fileName: string;
+            mimeType?: string;
+            extractedText?: string;
+            isPriority?: boolean;
+          }> = [];
+          const seen = new Set<string>();
+          const pushItem = (it: any, isPriority: boolean) => {
+            if (!it) return;
+            const fid = resolveItemStableFileId(it);
+            const fname = String(it.name || it.title || it.fileName || '').trim();
+            if (!fid || !fname || seen.has(fid)) return;
+            seen.add(fid);
+            const cached = currentConversationId ? getCachedSessionExtractedText(currentConversationId, fid) : '';
+            const direct = String(it.textContent || it.content || it.rawText || '').trim();
+            const text = cached || (direct && !isPlaceholderExtractedText(direct) ? direct : '');
+            out.push({
+              fileId: fid,
+              fileName: fname,
+              mimeType: String(it.type || it.mimeType || ''),
+              extractedText: text ? text.slice(0, 50_000) : '',
+              isPriority,
+            });
+          };
+          if (resolvedActiveItem) pushItem(resolvedActiveItem, true);
+          if (Array.isArray(attachedResources)) {
+            for (const r of attachedResources) {
+              pushItem(r, out.length === 0);
+            }
+          }
+          for (const sd of sessionDocs) {
+            if (!sd?.fileId || seen.has(sd.fileId)) continue;
+            seen.add(sd.fileId);
+            const cached = currentConversationId ? getCachedSessionExtractedText(currentConversationId, sd.fileId) : '';
+            out.push({
+              fileId: sd.fileId,
+              fileName: sd.fileName,
+              mimeType: sd.mimeType,
+              extractedText: cached ? cached.slice(0, 50_000) : '',
+              isPriority: out.length === 0,
+            });
+          }
+          return out.slice(0, 6);
+        })()}
+        onPrepareVoiceFiles={async () => {
+          const items: any[] = [];
+          if (resolvedActiveItem) items.push(resolvedActiveItem);
+          if (Array.isArray(attachedResources)) {
+            for (const r of attachedResources) {
+              if (!r) continue;
+              const rid = resolveItemStableFileId(r);
+              if (rid && !items.some((x) => resolveItemStableFileId(x) === rid)) {
+                items.push(r);
+              }
+            }
+          }
+          const ready: Array<{
+            fileId: string;
+            fileName: string;
+            mimeType?: string;
+            extractedText?: string;
+            isPriority?: boolean;
+          }> = [];
+          for (let idx = 0; idx < items.length; idx++) {
+            const it = items[idx];
+            const fid = resolveItemStableFileId(it);
+            const fname = String(it?.name || it?.title || it?.fileName || '').trim();
+            if (!fid || !fname) continue;
+            let txt =
+              (currentConversationId ? getCachedSessionExtractedText(currentConversationId, fid) : '') ||
+              String(it?.textContent || it?.content || it?.rawText || '').trim();
+            if (!txt || isPlaceholderExtractedText(txt)) {
+              try {
+                const details = await extractDocumentDetails(it);
+                const candidate = String(details?.textContent || '').trim();
+                if (candidate && !isPlaceholderExtractedText(candidate)) {
+                  txt = candidate;
+                }
+              } catch {}
+            }
+            const isPrio = idx === 0;
+            ready.push({
+              fileId: fid,
+              fileName: fname,
+              mimeType: String(it?.type || it?.mimeType || ''),
+              extractedText: txt ? txt.slice(0, 50_000) : '',
+              isPriority: isPrio,
+            });
+            // Pousser immédiatement dans le Durable Object SDK `CreationAgent`
+            if (txt && currentConversationId && currentUserId && currentUserId !== 'default-user') {
+              const payload = {
+                fileId: fid,
+                fileName: fname,
+                mimeType: String(it?.type || it?.mimeType || ''),
+                extractedText: txt,
+                pageCount: Number(it?.pageCount || it?.totalPages || 0),
+                setAsPriority: isPrio,
+              };
+              if (creationAgentCtrlRef.current?.isConnected()) {
+                void creationAgentCtrlRef.current.upsertFile(payload).catch(() => {});
+              } else {
+                void syncFileToCreationAgent(currentConversationId, payload).catch(() => {});
+              }
+            }
+          }
+          return ready;
+        }}
         language={chatLanguage || 'fr'}
         messages={messages.map((m) => ({
           id: m.id,

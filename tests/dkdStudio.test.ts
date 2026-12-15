@@ -2588,17 +2588,33 @@ test('Voice Option 1 — Voix neuronale open source gratuite (Piper TTS WASM) + 
   assert.ok(!wranglerSrc.includes('"STUDY_VOICE_AGENT"'), 'Le binding STUDY_VOICE_AGENT doit être retiré');
   assert.ok(wranglerSrc.includes('"deleted_classes": ["StudyVoiceAgent"]'), 'Migration v5 deleted_classes requise');
 
-  // 3. Route directe SSE POST /api/voice/chat authentifiée, limitée et verrouillée en langue
+  // 3. Route directe SSE POST /api/voice/chat authentifiée, limitée, verrouillée en langue & branchée sur CreationAgent SDK
   const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
   assert.ok(indexSrc.includes('url.pathname === "/api/voice/chat"'), 'Route /api/voice/chat requise');
   assert.ok(indexSrc.includes('checkRateLimit(`voice_chat:${auth.userId}`, 45, 60_000)'), 'Rate limiting requis sur /api/voice/chat');
   assert.ok(indexSrc.includes('LANGUE VERROUILLÉE'), 'Le prompt vocal doit verrouiller strictement la langue choisie');
+  assert.ok(indexSrc.includes('stub.getVoiceContextBundle('), 'POST /api/voice/chat doit lire tous les fichiers + priorité via CreationAgent SDK');
+  assert.ok(indexSrc.includes('NE RÉCITE JAMAIS le nom brut'), 'Le prompt vocal doit interdire de réciter les noms bruts de fichiers');
 
-  // 4. Client LiveVoiceOverlay sans Nova-3, câblé sur Piper TTS local + streamDirectVoiceChat
+  const creationSrc = fs.readFileSync('dkd-studio-sandbox/src/creationAgent.ts', 'utf8');
+  assert.ok(creationSrc.includes('async getVoiceContextBundle('), 'CreationAgent doit exposer getVoiceContextBundle');
+
+  // 4. Nettoyage oral & titres humains (jamais de .pdf ou underscores récités)
+  const { formatReadableVoiceDocTitle, cleanTextForOralSpeech } = await import('../src/services/liveVoiceEngine');
+  assert.equal(
+    formatReadableVoiceDocTitle('1734521098123_Chapitre_03_Thermodynamique_v2_final.pdf'),
+    'Chapitre 03 Thermodynamique'
+  );
+  const oralClean = cleanTextForOralSpeech('Voir Chapitre_03.pdf pour la suite.', 'fr');
+  assert.ok(!oralClean.includes('.pdf') && !oralClean.includes('_'), 'Le nettoyage oral doit retirer .pdf et underscores');
+
+  // 5. Client LiveVoiceOverlay sans Nova-3, câblé sur Piper TTS local + streamDirectVoiceChat + fichiers SDK
   const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
   assert.ok(!overlaySrc.includes('useVoiceAgent'), 'LiveVoiceOverlay ne doit plus utiliser useVoiceAgent/Nova-3');
   assert.ok(overlaySrc.includes('piperNeuralTts'), 'LiveVoiceOverlay doit précharger et piloter Piper Neural TTS');
   assert.ok(overlaySrc.includes('streamDirectVoiceChat'), 'LiveVoiceOverlay doit streamer directement via /api/voice/chat');
+  assert.ok(overlaySrc.includes('fallbackFiles'), 'LiveVoiceOverlay doit transmettre les fichiers sélectionnés/liés au SDK');
 });
+
 
 
