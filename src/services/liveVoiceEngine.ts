@@ -2000,6 +2000,9 @@ export async function streamDirectVoiceChat(options: {
 export async function generateStudyImage(options: {
   prompt: string;
   kind?: 'image' | 'infographic';
+  mode?: 'generate' | 'enhance';
+  imageBase64?: string;
+  context?: string;
   signal?: AbortSignal;
 }): Promise<string> {
   const sessionToken = getStudyCloudSessionToken();
@@ -2012,7 +2015,13 @@ export async function generateStudyImage(options: {
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/images/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
-    body: JSON.stringify({ prompt: options.prompt, kind: options.kind || 'image' }),
+    body: JSON.stringify({
+      prompt: options.prompt,
+      kind: options.kind || 'image',
+      mode: options.mode || 'generate',
+      imageBase64: options.imageBase64,
+      context: options.context,
+    }),
     signal,
   });
   const data = await res.json().catch(() => null);

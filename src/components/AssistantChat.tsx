@@ -7,7 +7,7 @@ import { MathText, stripAiReasoningScratchpad } from './MathText';
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
-import { extractDocumentDetails, isPlaceholderExtractedText } from '../services/documentTextExtractor';
+import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
 import {
   subscribeSessionDocuments,
   getSessionDocumentsSnapshot,
@@ -24,7 +24,7 @@ import {
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
-import { unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
+import { generateStudyImage, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
 import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
@@ -155,6 +155,7 @@ interface Message {
   isStreaming?: boolean;
   reaction?: 'like' | 'dislike' | null;
   attachedFileName?: string;
+  imageUrl?: string;
   createdAt?: string;
   model?: string;
   isPowerMode?: boolean;
@@ -3950,6 +3951,8 @@ export function AssistantChat({
     return [];
   });
   const [inputValue, setInputValue] = useState('');
+  const [pendingImageMode, setPendingImageMode] = useState<null | 'image-generation' | 'infographie-image' | 'image-enhance'>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
 
@@ -6401,6 +6404,91 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       created_at: new Date(Date.now() - 50).toISOString(),
     }).catch(() => { });
 
+    // Génération d'image / infographie en image / amélioration de photo :
+    // flux dédié (menu Création ou demande directe dans le message), sans
+    // passer par les créations structurées. Demande vague => on demande des
+    // précisions au lieu de générer au hasard.
+    const attachedImgItemForImage: any = (attachedResources || []).find((it: any) =>
+      it && (String(it.type || it.mimeType || '').startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(it.name || it.fileName || '')))
+    );
+    const directTextImageKind: 'image-generation' | 'infographie-image' | 'image-enhance' | null = (() => {
+      if (/\binfographie\b/i.test(userText) && /\b(fais|crée|génère|genere|créer|générer)\b/i.test(userText)) return 'infographie-image';
+      if (/\b(génère|genere|crée|cree|dessine)\b[^.]{0,30}\b(image|illustration|visuel)\b/i.test(userText)) return 'image-generation';
+      if (/\b(améliore|améliorer|corrige|embellis|retouche)\b[^.]{0,40}\b(photo|image)\b/i.test(userText) && attachedImgItemForImage) return 'image-enhance';
+      return null;
+    })();
+    const activeImageMode =
+      requestedTypeOverride === 'image-generation' || requestedTypeOverride === 'infographie-image' || requestedTypeOverride === 'image-enhance'
+        ? requestedTypeOverride
+        : pendingImageMode || directTextImageKind;
+    if (activeImageMode) {
+      try {
+        let finalText = '';
+        let finalUrl: string | undefined;
+        if (activeImageMode === 'image-enhance') {
+          const sourceB64 = attachedImgItemForImage ? await resolveImageBase64(attachedImgItemForImage).catch(() => '') : '';
+          if (!sourceB64) {
+            finalText = "Joignez une photo à améliorer avec ce message (pièce jointe), puis renvoyez-le : je corrigerai la netteté, les couleurs et l'éclairage de l'image.";
+            setPendingImageMode('image-enhance');
+          } else {
+            finalUrl = await generateStudyImage({ prompt: userText, mode: 'enhance', imageBase64: sourceB64 });
+            finalText = "Voici votre image améliorée.";
+            setPendingImageMode(null);
+          }
+        } else {
+          const strippedPrompt = userText
+            .replace(/^(?:peux-tu\s+|pourrais-tu\s+|je\s+veux\s+|je\s+voudrais\s+)?(?:tu\s+)?(?:génère|genere|crée|cree|dessine|fais|faire|produis)(?:-moi)?\s+(?:une\s+|un\s+|l['’]\s*)?(?:image|illustration|infographie|visuel)(?:\s+(?:de|du|des|sur|pour))?\s*/i, '')
+            .trim();
+          const primaryAttached: any = (attachedResources || [])[0];
+          const primaryCachedText =
+            primaryAttached && targetConvId ? getCachedSessionExtractedText(targetConvId, resolveItemStableFileId(primaryAttached)) : '';
+          const docContext = primaryCachedText ? primaryCachedText.slice(0, 4000) : primaryAttached?.name ? String(primaryAttached.name) : '';
+          const promptWords = strippedPrompt.split(/\s+/).filter(Boolean);
+          const isVague =
+            promptWords.length < 2 ||
+            /^(une|un|la|le)?\s*(image|illustration|visuel|infographie)$/i.test(strippedPrompt) ||
+            (activeImageMode === 'infographie-image' && promptWords.length < 3 && !docContext);
+          if (isVague) {
+            finalText =
+              activeImageMode === 'infographie-image'
+                ? "Avec plaisir ! Sur quel cours ou sujet voulez-vous l'infographie ? Sélectionnez d'abord votre document ou décrivez-moi la leçon en quelques mots."
+                : "Avec plaisir ! Qu'est-ce que vous voulez comme image ? Décrivez-moi le sujet, le style ou l'idée (par exemple : un schéma du cœur humain, un paysage de montagne, un personnage…).";
+            setPendingImageMode(activeImageMode);
+          } else {
+            finalUrl = await generateStudyImage({
+              prompt: strippedPrompt || String(primaryAttached?.name || ''),
+              kind: activeImageMode === 'infographie-image' ? 'infographic' : 'image',
+              context: activeImageMode === 'infographie-image' && docContext ? docContext : undefined,
+            });
+            finalText = activeImageMode === 'infographie-image' ? 'Voici ton infographie en image.' : "Voici l'image générée.";
+            setPendingImageMode(null);
+          }
+        }
+        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: finalText, imageUrl: finalUrl, isStreaming: false } : m));
+        messagesRef.current = finalMessages;
+        if (currentConversationIdRef.current === targetConvId) {
+          setMessages(finalMessages);
+        }
+        safeSetItem(
+          `studycloud_conv_msgs_${targetConvId}`,
+          JSON.stringify(finalMessages.filter((m) => !(m.sender === 'ai' && !String(m.text || '').trim() && !m.isError)))
+        );
+        StudyCloudAPI.saveAiMessage({ id: aiMsgId, conversationId: targetConvId, role: 'assistant', content: finalText, created_at: new Date().toISOString() }).catch(() => {});
+      } catch (e: any) {
+        const errText = e?.message || "Impossible de générer l'image pour le moment.";
+        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: errText, isError: true, isStreaming: false } : m));
+        messagesRef.current = finalMessages;
+        if (currentConversationIdRef.current === targetConvId) {
+          setMessages(finalMessages);
+        }
+      } finally {
+        delete inFlightConvsRef.current[targetConvId];
+        delete activeControllersByConvRef.current[targetConvId];
+        setConversationWaiting(targetConvId, false);
+        setConversationTyping(targetConvId, false);
+      }
+      return;
+    }
 
     // Détection immédiate hors ligne avant envoi réseau
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -8859,6 +8947,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     ) : (
                       <div className="text-[15px] sm:text-[16px] md:text-[17px] leading-[1.8] font-normal text-zinc-100 pl-1 select-text chat-selectable cursor-text">
                         <ChatMessageText text={msg.text} isUser={false} isStreaming={msg.isStreaming} onSelectSuggestion={(q) => sendMessage(q)} />
+                        {msg.imageUrl && (
+                          <img
+                            src={msg.imageUrl}
+                            alt={msg.text}
+                            onClick={() => setLightboxImageUrl(msg.imageUrl!)}
+                            className="mt-3 w-full max-h-[560px] object-contain rounded-2xl border border-white/10 cursor-zoom-in bg-black/30"
+                            loading="lazy"
+                          />
+                        )}
                       </div>
                     )}
 
@@ -9481,6 +9578,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               Passer en Mode Standard (crédit gratuit)
             </button>
           </div>
+        </div>
+      )}
+
+      {lightboxImageUrl && (
+        <div className="fixed inset-0 z-[1400] bg-black/95 flex items-center justify-center p-4 cursor-zoom-out" onClick={() => setLightboxImageUrl(null)}>
+          <img src={lightboxImageUrl} alt="Image agrandie" className="max-w-full max-h-full object-contain" />
         </div>
       )}
 

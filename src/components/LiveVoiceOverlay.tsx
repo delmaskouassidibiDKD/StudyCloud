@@ -178,6 +178,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [voicePaused, setVoicePaused] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [lastUserUtterance, setLastUserUtterance] = useState('');
   const [currentSpokenPhrase, setCurrentSpokenPhrase] = useState('');
@@ -238,6 +239,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const pendingSpokenRef = useRef('');
   const vadSegmentStartedDuringSpeechRef = useRef(false);
   const lastBargeProbeAtRef = useRef(0);
+  const pendingVoiceImageKindRef = useRef<null | 'image' | 'infographic'>(null);
   const aiTurnSyncedRef = useRef(false);
   const aecEnabledRef = useRef<boolean | null>(null);
   const currentSpokenPhraseRef = useRef('');
@@ -546,8 +548,30 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       // Génération d'image demandée vocalement (« génère une image de… »,
       // « fais une infographie du cours… ») : Flux/SDXL côté sandbox, l'image
       // s'affiche dans les échanges et l'assistant l'annonce à voix haute.
-      const imageIntent = matchVoiceImageIntent(cleaned);
+      // Demande vague (pas de sujet) : l'assistant demande des précisions au
+      // lieu de générer au hasard, et la réponse suivante sert de sujet.
+      const isEnhanceRequest = /\b(améliore|améliorer|corrige|embellis|retouche)\b[^.]{0,40}\b(photo|image)\b/i.test(cleaned);
+      const imageIntentDirect = matchVoiceImageIntent(cleaned);
+      const pendingKind = pendingVoiceImageKindRef.current;
+      const imageIntent =
+        imageIntentDirect ||
+        (pendingKind && !isResumeContinuationCommand(cleaned) ? { prompt: cleaned, kind: pendingKind } : null);
+      if (isEnhanceRequest && !imageIntentDirect) {
+        interruptedRemainderRef.current = null;
+        setSessionTurns((prev) => [...prev, { id: `u-${now}`, role: 'user' as const, text: cleaned }]);
+        onSyncVoiceTurnRef.current?.('user', cleaned);
+        const clarifyText = "Pour améliorer une photo, joignez-la dans le chat principal avec le bouton « Améliorer une image » du menu Création.";
+        setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: clarifyText }]);
+        onSyncVoiceTurnRef.current?.('ai', clarifyText);
+        speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
+        speakerRef.current?.resetForNewTurn();
+        speakerRef.current?.feedStreamingText(clarifyText);
+        speakerRef.current?.flushFinal(clarifyText);
+        isSubmittingTurnRef.current = false;
+        return;
+      }
       if (imageIntent) {
+        pendingVoiceImageKindRef.current = null;
         interruptedRemainderRef.current = null;
         setSessionTurns((prev) => [...prev, { id: `u-${now}`, role: 'user' as const, text: cleaned }]);
         onSyncVoiceTurnRef.current?.('user', cleaned);
@@ -555,14 +579,44 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         setPhase('thinking');
         phaseRef.current = 'thinking';
         try {
-          const imgUrl = await generateStudyImage({ prompt: imageIntent.prompt, kind: imageIntent.kind });
-          const aiText = imageIntent.kind === 'infographic' ? 'Voici ton infographie.' : "Voici l'image générée.";
-          setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: aiText, imageUrl: imgUrl }]);
-          onSyncVoiceTurnRef.current?.('ai', `${aiText} [${imageIntent.prompt}]`);
-          speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
-          speakerRef.current?.resetForNewTurn();
-          speakerRef.current?.feedStreamingText(aiText);
-          speakerRef.current?.flushFinal(aiText);
+          const promptWords = imageIntent.prompt.trim().split(/\s+/).filter(Boolean);
+          const isVagueImagePrompt =
+            promptWords.length < 2 || /^(une|un|la|le)?\s*(image|illustration|visuel|infographie)$/i.test(imageIntent.prompt.trim());
+          const isVagueInfographic =
+            imageIntent.kind === 'infographic' &&
+            promptWords.length < 3 &&
+            !activeDocNameRef.current &&
+            !activeDocSummaryRef.current;
+          if (isVagueImagePrompt || isVagueInfographic) {
+            pendingVoiceImageKindRef.current = imageIntent.kind;
+            const clarifyText =
+              imageIntent.kind === 'infographic'
+                ? "Avec plaisir ! Sur quel cours ou sujet voulez-vous l'infographie ? Sélectionnez d'abord votre document ou décrivez-moi la leçon."
+                : "Avec plaisir ! Qu'est-ce que vous voulez comme image ? Décrivez-moi le sujet ou l'idée, par exemple : un schéma du cœur, un paysage, un personnage…";
+            setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: clarifyText }]);
+            onSyncVoiceTurnRef.current?.('ai', clarifyText);
+            speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
+            speakerRef.current?.resetForNewTurn();
+            speakerRef.current?.feedStreamingText(clarifyText);
+            speakerRef.current?.flushFinal(clarifyText);
+          } else {
+            const priorityVoiceFile =
+              (voiceFilesRef.current || []).find((f) => f.isPriority) ||
+              (preparedVoiceFilesRef.current || []).find((f) => f.isPriority) ||
+              (voiceFilesRef.current || [])[0];
+            const voiceContext =
+              imageIntent.kind === 'infographic'
+                ? priorityVoiceFile?.extractedText?.slice(0, 4000) || activeDocSummaryRef.current || activeDocNameRef.current || undefined
+                : undefined;
+            const imgUrl = await generateStudyImage({ prompt: imageIntent.prompt, kind: imageIntent.kind, context: voiceContext });
+            const aiText = imageIntent.kind === 'infographic' ? 'Voici ton infographie.' : "Voici l'image générée.";
+            setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: aiText, imageUrl: imgUrl }]);
+            onSyncVoiceTurnRef.current?.('ai', `${aiText} [${imageIntent.prompt}]`);
+            speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
+            speakerRef.current?.resetForNewTurn();
+            speakerRef.current?.feedStreamingText(aiText);
+            speakerRef.current?.flushFinal(aiText);
+          }
         } catch (err: any) {
           setVoiceError(err?.message || "Impossible de générer l'image pour le moment.");
           setPhase('listening');
@@ -1569,7 +1623,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   </p>
                   <p className="whitespace-pre-wrap">{item.text}</p>
                   {item.imageUrl && (
-                    <img src={item.imageUrl} alt={item.text} className="mt-2 w-full rounded-lg border border-white/10" loading="lazy" />
+                    <img
+                      src={item.imageUrl}
+                      alt={item.text}
+                      onClick={() => setLightboxImageUrl(item.imageUrl!)}
+                      className="mt-2 w-full rounded-lg border border-white/10 cursor-zoom-in"
+                      loading="lazy"
+                    />
                   )}
                 </div>
               ))
@@ -1837,6 +1897,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           <PhoneOff className="w-5 h-5" />
         </button>
       </footer>
+      {lightboxImageUrl && (
+        <div className="fixed inset-0 z-[1400] bg-black/95 flex items-center justify-center p-4 cursor-zoom-out" onClick={() => setLightboxImageUrl(null)}>
+          <img src={lightboxImageUrl} alt="Image agrandie" className="max-w-full max-h-full object-contain" />
+        </div>
+      )}
     </div>
   );
 };

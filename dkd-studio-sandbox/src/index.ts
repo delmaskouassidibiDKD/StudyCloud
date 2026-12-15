@@ -38,7 +38,7 @@ import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
-import { generateWorkspaceImageBase64 } from "./imageGen";
+import { enhanceWorkspaceImageBase64, generateWorkspaceImageBase64, stripDataUrlBase64Prefix } from "./imageGen";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
@@ -561,11 +561,46 @@ export default {
       const promptRaw = String(body?.prompt || "").trim().slice(0, 520);
       const kind = String(body?.kind || "image").trim().toLowerCase();
       if (!promptRaw) return json({ success: false, error: "Description d'image vide." }, 400, cors);
-      const effectivePrompt =
-        kind === "infographic"
-          ? `Infographie éducative claire et structurée sur le sujet suivant, mise en page moderne avec titres courts et schémas visuels, texte minimal et lisible : ${promptRaw}`
-          : promptRaw;
-      const generated = await generateWorkspaceImageBase64(env, effectivePrompt);
+      const mode = String(body?.mode || (kind === "enhance" ? "enhance" : "generate")).trim().toLowerCase();
+      let generated: Awaited<ReturnType<typeof generateWorkspaceImageBase64>>;
+      if (mode === "enhance") {
+        const sourceB64 = stripDataUrlBase64Prefix(String(body?.imageBase64 || ""));
+        if (sourceB64.length < 100) {
+          return json({ success: false, error: "Joignez une photo à améliorer." }, 400, cors);
+        }
+        if (sourceB64.length > 11_000_000) {
+          return json({ success: false, error: "Image trop lourde à améliorer (8 Mo max)." }, 400, cors);
+        }
+        const enhancePrompt =
+          promptRaw && !/^(améliore|améliorer|corrige|embellis|retouche)/i.test(promptRaw)
+            ? promptRaw
+            : "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
+        generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
+      } else {
+        let effectivePrompt = promptRaw;
+        if (kind === "infographic") {
+          const contextRaw = String(body?.context || "").trim().slice(0, 6000);
+          let outline = "";
+          if (contextRaw && env.AI) {
+            try {
+              const outlineRes: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+                messages: [
+                  { role: "system", content: "Tu écris des prompts d'infographie en anglais, concis, sans markdown, 120 mots maximum." },
+                  {
+                    role: "user",
+                    content: `À partir de ce cours, écris un prompt d'infographie éducative en anglais décrivant une grande affiche propre et structurée : titre, sections, personnages dessinés, schémas, flèches, icônes, couleurs vives. Cours : ${contextRaw.slice(0, 4000)}`,
+                  },
+                ],
+                max_tokens: 220,
+                temperature: 0.4,
+              });
+              outline = String(outlineRes?.response || outlineRes?.choices?.[0]?.message?.content || "").trim();
+            } catch {}
+          }
+          effectivePrompt = `Large clean educational infographic poster summarizing a lesson${promptRaw ? ` about "${promptRaw}"` : ""}. ${outline} Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, high resolution, no watermark.`;
+        }
+        generated = await generateWorkspaceImageBase64(env, effectivePrompt);
+      }
       if (!generated.ok || !generated.base64) {
         return json({ success: false, error: generated.error || "Échec de la génération d'image." }, 502, cors);
       }

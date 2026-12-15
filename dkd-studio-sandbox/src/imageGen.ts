@@ -160,7 +160,7 @@ export async function generateWorkspaceImageBase64(
   const cleanPrompt = String(prompt || "")
     .replace(/[\r\n]+/g, " ")
     .trim()
-    .slice(0, 520);
+    .slice(0, 1400);
   if (!cleanPrompt) {
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
@@ -202,4 +202,46 @@ export async function generateWorkspaceImageBase64(
   }
 
   return { ok: false, base64: "", ext: "png", error: lastErr };
+}
+
+/**
+ * Amélioration d'une image existante (image -> image) via Workers AI :
+ * 1. `@cf/black-forest-labs/flux-1-kontext-pro` (édition d'image par prompt)
+ * 2. `@cf/runwayml/stable-diffusion-v1-5-img2img` (renforcement classique)
+ */
+export async function enhanceWorkspaceImageBase64(
+  env: Env,
+  imageBase64: string,
+  prompt: string
+): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
+  if (!env.AI) {
+    return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
+  }
+  const cleanB64 = stripDataUrlBase64Prefix(String(imageBase64 || ""));
+  if (cleanB64.length < 100) {
+    return { ok: false, base64: "", ext: "jpg", error: "Image source illisible." };
+  }
+  const cleanPrompt =
+    String(prompt || "").trim().slice(0, 520) ||
+    "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
+  const attempts: Array<{ model: string; payload: Record<string, any> }> = [
+    { model: "@cf/black-forest-labs/flux-1-kontext-pro", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
+    {
+      model: "@cf/runwayml/stable-diffusion-v1-5-img2img",
+      payload: { prompt: cleanPrompt, image: cleanB64, strength: 0.45, guidance: 7.5 },
+    },
+  ];
+  let lastErr = "Aucune image améliorée retournée par Workers AI.";
+  for (const att of attempts) {
+    try {
+      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), 45_000);
+      const extracted = await extractVerifiedImageBase64(res);
+      if (extracted) {
+        return { ok: true, base64: extracted.base64, ext: extracted.ext };
+      }
+    } catch (err: any) {
+      lastErr = err?.message || lastErr;
+    }
+  }
+  return { ok: false, base64: "", ext: "jpg", error: lastErr };
 }

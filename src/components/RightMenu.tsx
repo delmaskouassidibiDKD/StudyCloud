@@ -790,6 +790,59 @@ export function RightMenu({
       getPrompt: (doc) => doc
         ? `Extrais l'ensemble des piliers thématiques, concepts, figures, schémas, illustrations et formules mathématiques en KaTeX du document « ${doc} » pour concevoir une Épreuve Complète de Devoir d'Examen sur 20 points découpée en 3 Exercices officiels (Problème analytique 8 pts, QCM 6 pts, Vrai ou Faux 6 pts) avec barème strict et corrigé pas-à-pas détaillé.`
         : "Extrais et structure l'ensemble des piliers thématiques, concepts et formules mathématiques en KaTeX pour concevoir une Épreuve Complète de Devoir d'Examen sur 20 points découpée en 3 Exercices officiels (Problème analytique 8 pts, QCM 6 pts, Vrai ou Faux 6 pts) avec barème strict et corrigé pas-à-pas détaillé."
+    },
+    {
+      id: 'image-generation',
+      title: 'Créer une image',
+      iconColor: '#22d3ee',
+      icon: (
+        <div className="flex items-center justify-center w-5 h-5 text-[#22d3ee]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+            <rect width="15" height="15" x="4.5" y="4.5" rx="3.5" />
+            <circle cx="9" cy="9" r="1.6" />
+            <path d="m6 17 4-4 3 3 4-4 1.5 1.5" />
+          </svg>
+        </div>
+      ),
+      toolType: 'image-generation',
+      getPrompt: (doc) => doc
+        ? `Génère une image sur le thème de « ${doc} »`
+        : "Génère une image"
+    },
+    {
+      id: 'infographie-image',
+      title: 'Créer une infographie de mon cours',
+      badge: 'Image',
+      iconColor: '#38bdf8',
+      icon: (
+        <div className="flex items-center justify-center w-5 h-5 text-[#38bdf8]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+            <rect width="16" height="16" x="4" y="4" rx="2" />
+            <path d="M4 9.5h16M9.5 9.5V20" />
+            <circle cx="14.5" cy="14.5" r="1.6" />
+          </svg>
+        </div>
+      ),
+      toolType: 'infographie-image',
+      getPrompt: (doc) => doc
+        ? `Fais une infographie sur « ${doc} »`
+        : "Fais une infographie de mon cours"
+    },
+    {
+      id: 'image-enhance',
+      title: 'Améliorer une image',
+      iconColor: '#f472b6',
+      icon: (
+        <div className="flex items-center justify-center w-5 h-5 text-[#f472b6]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+            <path d="m5 19 10-10" />
+            <path d="m14.5 3.5 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" />
+            <path d="M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z" />
+          </svg>
+        </div>
+      ),
+      toolType: 'image-enhance',
+      getPrompt: () => "Améliore la photo jointe à ce message"
     }
   ], []);
 
@@ -812,7 +865,7 @@ export function RightMenu({
 
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
-    if (card.id === 'pdf') {
+    if (card.id === 'pdf' || card.id === 'image-generation' || card.id === 'infographie-image' || card.id === 'image-enhance') {
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
@@ -820,7 +873,7 @@ export function RightMenu({
       window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
         detail: {
           prompt: promptToSend,
-          toolType: undefined,
+          toolType: card.id === 'pdf' ? undefined : card.toolType,
           cardTitle: card.title,
           docName: effectiveDocName,
           isCreation: false,
