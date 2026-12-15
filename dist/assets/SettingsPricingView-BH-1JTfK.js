@@ -1,1 +1,0 @@
-import{j as t}from"./vendor-react-ku8NPoP3.js";import{PricingView as r}from"./PricingView-DK_dCnky.js";import"./index-D0dgi4Ea.js";import"./vendor-agents-B2c33b8v.js";import"./vendor-icons-CcPsGeT8.js";import"./vendor-pdf-DyF6_B0i.js";import"./vendor-math-fJ6PKPLJ.js";const x=i=>t.jsx(r,{...i,isEmbeddedInSettings:!0});export{x as SettingsPricingView};

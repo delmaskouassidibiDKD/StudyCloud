@@ -1496,7 +1496,11 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
               httpMetadata: {
                 contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
               },
-            }).catch(() => {});
+            });
+            const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
+            if (!storedHead) {
+              return { ok: false, error: "Stockage de l'image générée impossible. Réessayez la création." };
+            }
             const artifact = this.recordCreationArtifact(
               "image-generation",
               title,
@@ -1539,7 +1543,11 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
               httpMetadata: {
                 contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
               },
-            }).catch(() => {});
+            });
+            const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
+            if (!storedHead) {
+              return { ok: false, error: "Stockage de l'image générée impossible. Réessayez la création." };
+            }
             const artifact = this.recordCreationArtifact(
               "infographie-image",
               title,

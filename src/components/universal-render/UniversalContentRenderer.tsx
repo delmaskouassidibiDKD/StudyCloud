@@ -2,6 +2,7 @@ import React, { Suspense, lazy, Component } from 'react';
 import { UniversalItem } from './types';
 import { Loader2, X, Sparkles, RefreshCw, AlertCircle } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
+import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from '../dkd-studio/sandboxClient';
 
 function safeLazy<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T } | any>
@@ -201,11 +202,28 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
       case 'image-generation':
       case 'infographie-image':
       case 'image-enhance': {
-        const imgUrl = data?.imageUrl || data?.url || '';
+        let imgUrl = data?.imageUrl || data?.url || '';
+        const imgIdx = typeof imgUrl === 'string' ? imgUrl.indexOf('/api/images/') : -1;
+        if (imgIdx >= 0 && !imgUrl.includes('?token=')) {
+          const imgPath = imgUrl.slice(imgIdx).split('?')[0];
+          imgUrl = `${SANDBOX_WORKER_URL}${imgPath}?token=${encodeURIComponent(getStudyCloudSessionToken() || '')}`;
+        }
         if (!imgUrl) return <TextCodeRenderer data={data} title={title} />;
         return (
           <div className="w-full h-full overflow-auto flex items-start justify-center p-4 bg-black/40">
-            <img src={imgUrl} alt={title} className="max-w-full h-auto object-contain rounded-xl shadow-2xl" />
+            <div className="relative w-full flex justify-center">
+              <p className="absolute inset-0 flex items-center justify-center text-center text-sm text-zinc-400 px-6">
+                Image indisponible pour le moment — si elle ne s'affiche pas, relancez la création depuis le menu Création.
+              </p>
+              <img
+                src={imgUrl}
+                alt={title}
+                className="relative max-w-full h-auto object-contain rounded-xl shadow-2xl"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+              />
+            </div>
           </div>
         );
       }

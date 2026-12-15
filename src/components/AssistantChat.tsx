@@ -5434,16 +5434,16 @@ export function AssistantChat({
 
   const handleCreationAgentArtifact = useCallback((artifact: CreationAgentArtifact) => {
     if (!artifact || !artifact.id) return;
-    if (
-      (artifact as any)?.content?.imageUrl &&
-      typeof (artifact as any).content.imageUrl === 'string' &&
-      (artifact as any).content.imageUrl.startsWith('/api/images/')
-    ) {
-      const imgTok = getStudyCloudSessionToken();
-      (artifact as any).content = {
-        ...(artifact as any).content,
-        imageUrl: `${SANDBOX_WORKER_URL}${(artifact as any).content.imageUrl}?token=${encodeURIComponent(imgTok || '')}`,
-      };
+    if ((artifact as any)?.content?.imageUrl && typeof (artifact as any).content.imageUrl === 'string') {
+      const rawImgUrl: string = (artifact as any).content.imageUrl;
+      const imgIdx = rawImgUrl.indexOf('/api/images/');
+      if (imgIdx >= 0 && !rawImgUrl.includes('?token=')) {
+        const imgTok = getStudyCloudSessionToken();
+        (artifact as any).content = {
+          ...(artifact as any).content,
+          imageUrl: `${SANDBOX_WORKER_URL}${rawImgUrl.slice(imgIdx).split('?')[0]}?token=${encodeURIComponent(imgTok || '')}`,
+        };
+      }
     }
     const convId = artifact.conversationId || currentConversationIdRef.current;
     const newCreation: AiCreation = {
