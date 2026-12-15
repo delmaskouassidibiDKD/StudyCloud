@@ -7309,7 +7309,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             aiMsgId,
             userText,
           };
-          setAiActivityText("Connexion instantanée à l'Agent...");
+          setAiActivityText('Réflexion en cours…');
           await agentCtrl.sendPrompt({
             prompt: userText,
             modelId: effectiveModelToSend,
