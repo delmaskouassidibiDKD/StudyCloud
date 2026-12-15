@@ -606,7 +606,7 @@ export default {
         );
       }
       if (!generated.ok || !generated.base64) {
-        return json({ success: false, error: generated.error || "Échec de la génération d'image." }, 502, cors);
+        return json({ success: false, error: "La génération d'image est temporairement indisponible. Réessayez dans quelques instants." }, 502, cors);
       }
       const imgId = crypto.randomUUID();
       const ext = generated.ext;

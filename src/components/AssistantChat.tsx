@@ -6511,8 +6511,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         );
         StudyCloudAPI.saveAiMessage({ id: aiMsgId, conversationId: targetConvId, role: 'assistant', content: finalText, created_at: new Date().toISOString() }).catch(() => {});
       } catch (e: any) {
-        const errText = e?.message || "Impossible de générer l'image pour le moment.";
-        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: errText, isError: true, isStreaming: false } : m));
+        const errText = e?.message || "Je n'ai pas pu générer l'image pour le moment. Réessayez dans quelques instants.";
+        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: errText, isStreaming: false } : m));
         messagesRef.current = finalMessages;
         if (currentConversationIdRef.current === targetConvId) {
           setMessages(finalMessages);

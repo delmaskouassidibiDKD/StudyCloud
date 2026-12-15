@@ -166,33 +166,17 @@ export async function generateWorkspaceImageBase64(
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
 
-  const imgSize =
-    size && Number.isFinite(size.width) && Number.isFinite(size.height) ? size : { width: 1024, height: 1024 };
+  // Même moteur que l'outil generate_image du Studio : Flux 1 Schnell en
+  // payload minimal (prompt + steps). NE PAS ajouter width/height : l'API
+  // rejette ces propriétés (HTTP 400 vérifié) et les anciens modèles SDXL
+  // de secours ont été décommissionnés par Cloudflare (2026-11-20).
+  void size;
   const attempts: Array<{ model: string; payload: Record<string, any> }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
       payload: {
         prompt: `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`,
         steps: 4,
-        width: imgSize.width,
-        height: imgSize.height,
-      },
-    },
-    {
-      model: "@cf/bytedance/stable-diffusion-xl-lightning",
-      payload: {
-        prompt: `${cleanPrompt.slice(0, 260)}, clean high-resolution editorial studio visual, sharp details, no watermark`,
-        width: imgSize.width,
-        height: imgSize.height,
-      },
-    },
-    {
-      model: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-      payload: {
-        prompt: `${cleanPrompt.slice(0, 220)}, crisp studio photography, high detail, sharp`,
-        num_steps: 12,
-        width: imgSize.width,
-        height: imgSize.height,
       },
     },
   ];
@@ -235,10 +219,8 @@ export async function enhanceWorkspaceImageBase64(
     "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
   const attempts: Array<{ model: string; payload: Record<string, any> }> = [
     { model: "@cf/black-forest-labs/flux-1-kontext-pro", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
-    {
-      model: "@cf/runwayml/stable-diffusion-v1-5-img2img",
-      payload: { prompt: cleanPrompt, image: cleanB64, strength: 0.45, guidance: 7.5 },
-    },
+    { model: "@cf/black-forest-labs/flux-2-klein-9b", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
+    { model: "@cf/black-forest-labs/flux-2-klein-4b", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
   ];
   let lastErr = "Aucune image améliorée retournée par Workers AI.";
   for (const att of attempts) {
