@@ -152,7 +152,8 @@ async function runAiWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Prom
  */
 export async function generateWorkspaceImageBase64(
   env: Env,
-  prompt: string
+  prompt: string,
+  size?: { width: number; height: number }
 ): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
@@ -165,25 +166,33 @@ export async function generateWorkspaceImageBase64(
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
 
+  const imgSize =
+    size && Number.isFinite(size.width) && Number.isFinite(size.height) ? size : { width: 1024, height: 1024 };
   const attempts: Array<{ model: string; payload: Record<string, any> }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
       payload: {
-        prompt: `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, no text watermark`,
+        prompt: `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`,
         steps: 4,
+        width: imgSize.width,
+        height: imgSize.height,
       },
     },
     {
       model: "@cf/bytedance/stable-diffusion-xl-lightning",
       payload: {
-        prompt: `${cleanPrompt.slice(0, 260)}, clean high-resolution editorial studio visual, no watermark`,
+        prompt: `${cleanPrompt.slice(0, 260)}, clean high-resolution editorial studio visual, sharp details, no watermark`,
+        width: imgSize.width,
+        height: imgSize.height,
       },
     },
     {
       model: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
       payload: {
-        prompt: `${cleanPrompt.slice(0, 220)}, crisp studio photography, high detail`,
+        prompt: `${cleanPrompt.slice(0, 220)}, crisp studio photography, high detail, sharp`,
         num_steps: 12,
+        width: imgSize.width,
+        height: imgSize.height,
       },
     },
   ];

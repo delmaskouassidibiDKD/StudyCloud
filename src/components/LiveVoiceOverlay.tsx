@@ -54,6 +54,8 @@ import {
 } from '../services/piperNeuralTts';
 import { createSileroVadSession, type SileroVadSession } from '../services/sileroVadService';
 import { documentSpeechService } from '../services/documentSpeechService';
+import { registerImageCreation } from '../services/imageCreationStore';
+import { getCurrentUserId } from '../services/userSync';
 
 /** Détecte une demande vocale de génération d'image / infographie. */
 function matchVoiceImageIntent(transcript: string): { prompt: string; kind: 'image' | 'infographic' } | null {
@@ -606,9 +608,25 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               (voiceFilesRef.current || [])[0];
             const voiceContext =
               imageIntent.kind === 'infographic'
-                ? priorityVoiceFile?.extractedText?.slice(0, 4000) || activeDocSummaryRef.current || activeDocNameRef.current || undefined
+                ? priorityVoiceFile?.extractedText?.slice(0, 12000) || activeDocSummaryRef.current || activeDocNameRef.current || undefined
                 : undefined;
             const imgUrl = await generateStudyImage({ prompt: imageIntent.prompt, kind: imageIntent.kind, context: voiceContext });
+            try {
+              registerImageCreation({
+                id: `img-${now}`,
+                userId: getCurrentUserId() || '',
+                conversationId: conversationIdRef.current || '',
+                toolType: imageIntent.kind === 'infographic' ? 'infographie-image' : 'image-generation',
+                title:
+                  imageIntent.kind === 'infographic'
+                    ? `Infographie : ${activeDocNameRef.current || imageIntent.prompt}`
+                    : `Image : ${imageIntent.prompt}`,
+                imageUrl: imgUrl,
+                prompt: imageIntent.prompt,
+                kind: imageIntent.kind,
+                sourceFileName: activeDocNameRef.current || undefined,
+              });
+            } catch {}
             const aiText = imageIntent.kind === 'infographic' ? 'Voici ton infographie.' : "Voici l'image générée.";
             setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: aiText, imageUrl: imgUrl }]);
             onSyncVoiceTurnRef.current?.('ai', `${aiText} [${imageIntent.prompt}]`);

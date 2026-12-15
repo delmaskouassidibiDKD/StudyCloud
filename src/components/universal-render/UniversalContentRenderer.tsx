@@ -198,6 +198,18 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
           />
         );
 
+      case 'image-generation':
+      case 'infographie-image':
+      case 'image-enhance': {
+        const imgUrl = data?.imageUrl || data?.url || '';
+        if (!imgUrl) return <TextCodeRenderer data={data} title={title} />;
+        return (
+          <div className="w-full h-full overflow-auto flex items-start justify-center p-4 bg-black/40">
+            <img src={imgUrl} alt={title} className="max-w-full h-auto object-contain rounded-xl shadow-2xl" />
+          </div>
+        );
+      }
+
       default:
         // Si du HTML autonome est fourni
         if (item.htmlPreview || data.html) {

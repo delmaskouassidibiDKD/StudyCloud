@@ -25,6 +25,7 @@ import {
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
 import { generateStudyImage, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
+import { registerImageCreation } from '../services/imageCreationStore';
 import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
@@ -6432,7 +6433,18 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             setPendingImageMode('image-enhance');
           } else {
             finalUrl = await generateStudyImage({ prompt: userText, mode: 'enhance', imageBase64: sourceB64 });
-            finalText = "Voici votre image améliorée.";
+            registerImageCreation({
+              id: `img-${Date.now()}`,
+              userId: targetUserId || currentUserId || '',
+              conversationId: targetConvId,
+              toolType: 'image-enhance',
+              title: 'Image améliorée',
+              imageUrl: finalUrl,
+              prompt: userText,
+              kind: 'enhance',
+              fileId: attachedImgItemForImage?.id || null,
+            });
+            finalText = "Voici votre image améliorée — retrouvez-la dans le menu Création (à droite).";
             setPendingImageMode(null);
           }
         } else {
@@ -6440,9 +6452,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             .replace(/^(?:peux-tu\s+|pourrais-tu\s+|je\s+veux\s+|je\s+voudrais\s+)?(?:tu\s+)?(?:génère|genere|crée|cree|dessine|fais|faire|produis)(?:-moi)?\s+(?:une\s+|un\s+|l['’]\s*)?(?:image|illustration|infographie|visuel)(?:\s+(?:de|du|des|sur|pour))?\s*/i, '')
             .trim();
           const primaryAttached: any = (attachedResources || [])[0];
+          const sessionPrimaryDoc: any = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
           const primaryCachedText =
-            primaryAttached && targetConvId ? getCachedSessionExtractedText(targetConvId, resolveItemStableFileId(primaryAttached)) : '';
-          const docContext = primaryCachedText ? primaryCachedText.slice(0, 4000) : primaryAttached?.name ? String(primaryAttached.name) : '';
+            primaryAttached && targetConvId
+              ? getCachedSessionExtractedText(targetConvId, resolveItemStableFileId(primaryAttached))
+              : sessionPrimaryDoc && targetConvId
+                ? getCachedSessionExtractedText(targetConvId, sessionPrimaryDoc.fileId)
+                : '';
+          const docContextName = primaryAttached?.name || sessionPrimaryDoc?.fileName || '';
+          const docContext = primaryCachedText ? primaryCachedText.slice(0, 12000) : docContextName;
           const promptWords = strippedPrompt.split(/\s+/).filter(Boolean);
           const isVague =
             promptWords.length < 2 ||
@@ -6460,7 +6478,25 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
               kind: activeImageMode === 'infographie-image' ? 'infographic' : 'image',
               context: activeImageMode === 'infographie-image' && docContext ? docContext : undefined,
             });
-            finalText = activeImageMode === 'infographie-image' ? 'Voici ton infographie en image.' : "Voici l'image générée.";
+            registerImageCreation({
+              id: `img-${Date.now()}`,
+              userId: targetUserId || currentUserId || '',
+              conversationId: targetConvId,
+              toolType: activeImageMode,
+              title:
+                activeImageMode === 'infographie-image'
+                  ? `Infographie : ${docContextName || strippedPrompt}`
+                  : `Image : ${strippedPrompt}`,
+              imageUrl: finalUrl,
+              prompt: strippedPrompt,
+              kind: activeImageMode === 'infographie-image' ? 'infographic' : 'image',
+              sourceFileName: docContextName || undefined,
+              fileId: primaryAttached?.id || sessionPrimaryDoc?.fileId || null,
+            });
+            finalText =
+              activeImageMode === 'infographie-image'
+                ? 'Voici ton infographie en image — retrouvez-la en grand dans le menu Création (à droite).'
+                : "Voici l'image générée — retrouvez-la dans le menu Création (à droite).";
             setPendingImageMode(null);
           }
         }
@@ -8947,15 +8983,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     ) : (
                       <div className="text-[15px] sm:text-[16px] md:text-[17px] leading-[1.8] font-normal text-zinc-100 pl-1 select-text chat-selectable cursor-text">
                         <ChatMessageText text={msg.text} isUser={false} isStreaming={msg.isStreaming} onSelectSuggestion={(q) => sendMessage(q)} />
-                        {msg.imageUrl && (
-                          <img
-                            src={msg.imageUrl}
-                            alt={msg.text}
-                            onClick={() => setLightboxImageUrl(msg.imageUrl!)}
-                            className="mt-3 w-full max-h-[560px] object-contain rounded-2xl border border-white/10 cursor-zoom-in bg-black/30"
-                            loading="lazy"
-                          />
-                        )}
                       </div>
                     )}
 

@@ -579,7 +579,7 @@ export default {
       } else {
         let effectivePrompt = promptRaw;
         if (kind === "infographic") {
-          const contextRaw = String(body?.context || "").trim().slice(0, 6000);
+          const contextRaw = String(body?.context || "").trim().slice(0, 12000);
           let outline = "";
           if (contextRaw && env.AI) {
             try {
@@ -588,7 +588,7 @@ export default {
                   { role: "system", content: "Tu écris des prompts d'infographie en anglais, concis, sans markdown, 120 mots maximum." },
                   {
                     role: "user",
-                    content: `À partir de ce cours, écris un prompt d'infographie éducative en anglais décrivant une grande affiche propre et structurée : titre, sections, personnages dessinés, schémas, flèches, icônes, couleurs vives. Cours : ${contextRaw.slice(0, 4000)}`,
+                    content: `À partir de ce cours, écris un prompt d'infographie éducative en anglais décrivant une grande affiche propre et structurée : titre, sections, personnages dessinés, schémas, flèches, icônes, couleurs vives. IMPORTANT : base-toi UNIQUEMENT sur les concepts, définitions, formules, étapes et exemples réellement présents dans le cours ci-dessous, sans en inventer d'autres ; reprends les termes exacts du cours. Cours : ${contextRaw.slice(0, 10000)}`,
                   },
                 ],
                 max_tokens: 220,
@@ -599,7 +599,11 @@ export default {
           }
           effectivePrompt = `Large clean educational infographic poster summarizing a lesson${promptRaw ? ` about "${promptRaw}"` : ""}. ${outline} Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, high resolution, no watermark.`;
         }
-        generated = await generateWorkspaceImageBase64(env, effectivePrompt);
+        generated = await generateWorkspaceImageBase64(
+          env,
+          effectivePrompt,
+          kind === "infographic" ? { width: 768, height: 1024 } : { width: 1024, height: 1024 }
+        );
       }
       if (!generated.ok || !generated.base64) {
         return json({ success: false, error: generated.error || "Échec de la génération d'image." }, 502, cors);
