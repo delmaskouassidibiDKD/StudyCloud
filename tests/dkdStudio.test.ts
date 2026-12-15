@@ -2572,3 +2572,34 @@ test('Voice Option 1 — Barge-in anti-écho, reprise instantanée « continue �
   assert.ok(indexSrc.includes('checkRateLimit(`voice_speak:${auth.userId}`, 90, 60_000)'), 'Rate limiting requis sur /api/voice/speak');
   assert.ok(indexSrc.includes('@cf/deepgram/aura-2-en'), 'Cloudflare Deepgram Aura-2 doit être câblé sur /api/voice/speak');
 });
+
+test('Voice Option 1 — Architecture native Cloudflare (StudyVoiceAgent + Deepgram Nova-3 + useVoiceAgent)', async () => {
+  const fs = await import('node:fs');
+
+  // 1. Durable Object StudyVoiceAgent (withVoice + WorkersAINova3STT + reprise instantanée)
+  const voiceAgentSrc = fs.readFileSync('dkd-studio-sandbox/src/voiceAgent.ts', 'utf8');
+  assert.ok(voiceAgentSrc.includes('withVoice(Agent,'), 'StudyVoiceAgent doit étendre withVoice(Agent, ...)');
+  assert.ok(voiceAgentSrc.includes('WorkersAINova3STT'), 'StudyVoiceAgent doit utiliser WorkersAINova3STT (@cf/deepgram/nova-3)');
+  assert.ok(voiceAgentSrc.includes('studycloud_browser_tts'), 'Relais temps réel browser TTS requis si pas de clé TTS FR externe');
+  assert.ok(voiceAgentSrc.includes('studycloud_save_remainder'), 'Sauvegarde du reste non lu requise pour reprise instantanée « continue »');
+
+  // 2. Configuration Wrangler (binding STUDY_VOICE_AGENT + migration v4)
+  const wranglerSrc = fs.readFileSync('dkd-studio-sandbox/wrangler.jsonc', 'utf8');
+  assert.ok(wranglerSrc.includes('"STUDY_VOICE_AGENT"'), 'Binding DO STUDY_VOICE_AGENT requis dans wrangler.jsonc');
+  assert.ok(wranglerSrc.includes('"StudyVoiceAgent"'), 'Classe StudyVoiceAgent requise dans wrangler.jsonc');
+  assert.ok(wranglerSrc.includes('"v4"'), 'Migration DO v4 requise dans wrangler.jsonc');
+
+  // 3. Routage authentifié, isolation par utilisateur et nettoyage du token dans l’URL
+  const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(indexSrc.includes('export { StudyVoiceAgent }'), 'StudyVoiceAgent doit être exporté par le Worker');
+  assert.ok(indexSrc.includes('study-voice-agent'), 'Route WebSocket /agents/study-voice-agent/:sessionId requise');
+  assert.ok(indexSrc.includes('checkRateLimit(`voice_ws:${auth.userId}`'), 'Rate limiting WebSocket vocal requis');
+  assert.ok(indexSrc.includes('cleanUrl.searchParams.delete("token")'), 'Le JWT doit être retiré de l’URL avant transfert au DO');
+
+  // 4. Client React officiel useVoiceAgent unifié PC/Android/iPhone
+  const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
+  assert.ok(overlaySrc.includes("from 'agents/voice/react'"), 'LiveVoiceOverlay doit utiliser agents/voice/react');
+  assert.ok(overlaySrc.includes("agent: 'StudyVoiceAgent'"), 'LiveVoiceOverlay doit cibler StudyVoiceAgent');
+  assert.ok(overlaySrc.includes('muteMicForBrowserTts'), 'Garde anti-écho micro requis pendant le relais voix navigateur');
+});
+

@@ -9472,7 +9472,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         </div>
       )}
 
-      {/* Mode Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
+      {/* Mode Discussion Vocale en Direct (Cloudflare Agents SDK + Deepgram Nova-3 temps réel) */}
       <LiveVoiceOverlay
         isOpen={isLiveVoiceOpen}
         onClose={() => {
@@ -9484,8 +9484,21 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             }
           }, 120);
         }}
+        conversationId={currentConversationId || 'default'}
         assistantName={currentModelDisplay || 'Agent Delmas'}
         activeDocumentName={resolvedActiveName || sessionDocs[0]?.fileName || null}
+        activeDocumentSummary={(() => {
+          const primaryId = resolvedActiveItem?.id || sessionDocs[0]?.fileId || '';
+          const cached =
+            primaryId && currentConversationId
+              ? getCachedSessionExtractedText(currentConversationId, primaryId)
+              : '';
+          const fallbackTxt =
+            typeof (resolvedActiveItem as any)?.content === 'string'
+              ? (resolvedActiveItem as any).content
+              : '';
+          return (cached || fallbackTxt || '').slice(0, 3200);
+        })()}
         language={chatLanguage || 'fr'}
         messages={messages.map((m) => ({
           id: m.id,
@@ -9504,6 +9517,19 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         }}
         onInterruptAi={() => {
           handleCancelTask();
+        }}
+        onSyncVoiceTurn={(role, text) => {
+          const clean = String(text || '').trim();
+          if (!clean) return;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `voice-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              sender: role,
+              text: clean,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
         }}
       />
 

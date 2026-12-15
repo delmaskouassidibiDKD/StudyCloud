@@ -1167,6 +1167,7 @@ export class StreamingVoiceSpeaker {
   private activeAudioUrl: string | null = null;
   private activeAudioToken = 0;
   private usingBrowserAec = false;
+  private browserOnly = false;
   private currentPhrase = '';
   private currentPhraseStartedAt = 0;
   private prefetchAbort: AbortController | null = null;
@@ -1177,11 +1178,13 @@ export class StreamingVoiceSpeaker {
   constructor(options: {
     prefs: LiveVoicePreferences;
     language: string;
+    browserOnly?: boolean;
     onSpeakingChange?: (speaking: boolean, currentPhrase: string) => void;
     onAllFinished?: () => void;
   }) {
     this.prefs = options.prefs;
     this.language = normalizeVoiceLanguageCode(options.language || 'fr');
+    this.browserOnly = Boolean(options.browserOnly);
     this.onSpeakingChange = options.onSpeakingChange;
     this.onAllFinished = options.onAllFinished;
   }
@@ -1584,9 +1587,9 @@ export class StreamingVoiceSpeaker {
 
     // Vérifier immédiatement si un moteur TTS serveur (<audio> AEC matériel) est disponible pour cette langue
     const cachedFallbackAt = serverTtsFallbackLangs.get(this.language);
-    const skipServerLookup = Boolean(
-      cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS
-    );
+    const skipServerLookup =
+      this.browserOnly ||
+      Boolean(cachedFallbackAt && Date.now() - cachedFallbackAt < SERVER_TTS_FALLBACK_TTL_MS);
 
     if (skipServerLookup) {
       this.speakViaBrowserSynthesis(nextPhrase, token);

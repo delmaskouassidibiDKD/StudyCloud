@@ -38,11 +38,13 @@ import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
+import { StudyVoiceAgent } from "./voiceAgent";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
 export { StudioAgent };
 export { CreationAgent };
+export { StudyVoiceAgent };
 
 function json(data: any, status: number, cors: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -510,6 +512,60 @@ export default {
       });
       if (agentRes) return agentRes;
       return json({ success: false, error: "Route StudioAgent introuvable." }, 404, cors);
+    }
+
+    // ------------------------------------------------------------------------
+    // 1C-bis. Cœur Vocal Temps Réel Natif Cloudflare (`agents/voice` + `@cf/deepgram/nova-3`) :
+    //     /(api/)?agents/study-voice-agent/:sessionId/*
+    //     SÉCURITÉ : JWT StudyCloud obligatoire + rate-limit + clé DO scopée par (userId, sessionId)
+    //     + suppression systématique du `?token=` avant transmission au Durable Object.
+    // ------------------------------------------------------------------------
+    const voiceAgentMatch = url.pathname.match(/^\/(api\/)?agents\/study-voice-agent\/([^/]+)(\/.*)?$/);
+    if (voiceAgentMatch) {
+      const hasApiPrefix = Boolean(voiceAgentMatch[1]);
+      const rawSessionId = decodeURIComponent(voiceAgentMatch[2] || "").trim();
+      const safeSessionId = rawSessionId.replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 96);
+      if (!safeSessionId) {
+        return json({ success: false, error: "Identifiant de session vocale invalide." }, 400, cors);
+      }
+
+      const queryToken = (url.searchParams.get("token") || "").trim();
+      const authRequest =
+        !request.headers.get("Authorization") && !request.headers.get("X-StudyCloud-Token") && queryToken
+          ? new Request(url.origin + url.pathname, {
+              headers: { Authorization: `Bearer ${queryToken}` },
+            })
+          : request;
+
+      const auth = await resolveVerifiedStudyCloudUser(authRequest, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const rate = checkRateLimit(`voice_ws:${auth.userId}`, 30, 60_000);
+      if (!rate.allowed) {
+        return json({ success: false, error: "Trop de connexions vocales. Patientez quelques secondes." }, 429, cors);
+      }
+
+      // Isolation cryptographique par utilisateur dans le nom du Durable Object vocal
+      const scopedDoName = `${auth.userId}__${safeSessionId}`;
+      const cleanUrl = new URL(request.url);
+      if (queryToken) cleanUrl.searchParams.delete("token");
+      cleanUrl.pathname = cleanUrl.pathname.replace(
+        /^\/(api\/)?agents\/study-voice-agent\/[^/]+/,
+        `/${hasApiPrefix ? "api/" : ""}agents/study-voice-agent/${encodeURIComponent(scopedDoName)}`
+      );
+      const forwardedRequest = new Request(cleanUrl.toString(), request);
+
+      const agentRes = await routeAgentRequest(forwardedRequest, env, {
+        prefix: hasApiPrefix ? "api/agents" : "agents",
+        cors,
+      });
+      if (agentRes) return agentRes;
+      return json({ success: false, error: "Route StudyVoiceAgent introuvable." }, 404, cors);
     }
 
     // ------------------------------------------------------------------------
