@@ -38,6 +38,7 @@ import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
+import { generateWorkspaceImageBase64 } from "./imageGen";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
@@ -522,6 +523,66 @@ export default {
     //     - Streaming immédiat @cf/meta/llama-3.3-70b-instruct-fp8-fast (budget tokens dynamique)
     //     - SÉCURITÉ : JWT StudyCloud obligatoire + isolation DO `(userId, convId)` + rate-limit
     // ------------------------------------------------------------------------
+    // Génération d'images à la demande (chat vocal/texte) : texte -> image via
+    // Workers AI (Flux/SDXL, voir imageGen.ts), stockage R2 privé, accès par
+    // jeton de session (en-tête ou ?token= pour les balises <img>).
+    const imageFileMatch = url.pathname.match(/^\/api\/images\/file\/([0-9a-f-]{36})\.(jpg|png|webp)$/i);
+    if (imageFileMatch && request.method === "GET") {
+      const queryToken = (url.searchParams.get("token") || "").trim();
+      const authRequest =
+        !request.headers.get("Authorization") && !request.headers.get("X-StudyCloud-Token") && queryToken
+          ? new Request(url.origin + url.pathname, { headers: { Authorization: `Bearer ${queryToken}` } })
+          : request;
+      const auth = await resolveVerifiedStudyCloudUser(authRequest, env.DB);
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+      const imgKey = `ai-images/${auth.userId}/${imageFileMatch[1]}.${imageFileMatch[2].toLowerCase()}`;
+      const obj = await env.BUCKET.get(imgKey).catch(() => null);
+      if (!obj) return json({ success: false, error: "Image introuvable." }, 404, cors);
+      const contentType =
+        obj.httpMetadata?.contentType ||
+        (imageFileMatch[2].toLowerCase() === "png" ? "image/png" : imageFileMatch[2].toLowerCase() === "webp" ? "image/webp" : "image/jpeg");
+      return new Response(obj.body, { headers: { "Content-Type": contentType, "Cache-Control": "private, max-age=3600" } });
+    }
+
+    if (url.pathname === "/api/images/generate" && request.method === "POST") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      if (!auth.verified || !auth.userId) return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      const rate = checkRateLimit(`voice_image:${auth.userId}`, 10, 60_000);
+      if (!rate.allowed) return json({ success: false, error: "Trop de générations d'images. Patientez quelques secondes." }, 429, cors);
+      let body: any = null;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ success: false, error: "Corps JSON invalide." }, 400, cors);
+      }
+      const promptRaw = String(body?.prompt || "").trim().slice(0, 520);
+      const kind = String(body?.kind || "image").trim().toLowerCase();
+      if (!promptRaw) return json({ success: false, error: "Description d'image vide." }, 400, cors);
+      const effectivePrompt =
+        kind === "infographic"
+          ? `Infographie éducative claire et structurée sur le sujet suivant, mise en page moderne avec titres courts et schémas visuels, texte minimal et lisible : ${promptRaw}`
+          : promptRaw;
+      const generated = await generateWorkspaceImageBase64(env, effectivePrompt);
+      if (!generated.ok || !generated.base64) {
+        return json({ success: false, error: generated.error || "Échec de la génération d'image." }, 502, cors);
+      }
+      const imgId = crypto.randomUUID();
+      const ext = generated.ext;
+      const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
+      try {
+        const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+        await env.BUCKET.put(imgKey, bytes, {
+          httpMetadata: { contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" },
+        });
+      } catch {
+        return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
+      }
+      return json({ success: true, url: `/api/images/file/${imgId}.${ext}` }, 200, cors);
+    }
+
     if (url.pathname === "/api/voice/chat" && request.method === "POST") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
       if (auth.blocked) {
@@ -779,6 +840,51 @@ export default {
         systemParts.push(
           `\nIMPORTANT : seul le catalogue (titres/thèmes) de ces documents est connu ici, leur contenu textuel n'est PAS fourni dans cette conversation. Ne prétends pas connaître leur contenu et n'invente aucun « probablement » : dis honnêtement que le texte du document n'est pas encore accessible et invite l'étudiant à le rouvrir ou le resélectionner, tout en répondant à partir de ses propres paroles.`
         );
+      }
+
+      // Recherche web à la demande (sans clé API) : Wikipédia dans la langue
+      // verrouillée, uniquement quand l'étudiant demande explicitement une
+      // recherche, une actualité, un prix, la météo… (zéro latence sinon).
+      const wantsWebSearch =
+        /\b(recherche|chercher|google|internet|web|actualité|actualités|aujourd'hui|maintenant|dernier|dernière|nouveau|nouvelle|nouveaux|récent|récente|actuel|actuelle|prix|météo|bourse|news|search)\b/i.test(message);
+      if (wantsWebSearch) {
+        try {
+          const wikiLang =
+            langCode === "fr" ? "fr" : langCode === "es" ? "es" : langCode === "de" ? "de" : langCode === "pt" ? "pt" : langCode === "it" ? "it" : "en";
+          const searchRes = await fetch(
+            `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(message)}&srlimit=3&format=json`,
+            { headers: { "User-Agent": "StudyCloudVoice/1.0" }, signal: AbortSignal.timeout(4000) }
+          );
+          if (searchRes.ok) {
+            const sdata: any = await searchRes.json();
+            const hits: any[] = Array.isArray(sdata?.query?.search) ? sdata.query.search : [];
+            const snippets: string[] = [];
+            for (const hit of hits.slice(0, 3)) {
+              const title = String(hit?.title || "").trim();
+              if (!title) continue;
+              let extract = String(hit?.snippet || "")
+                .replace(/<[^>]+>/g, "")
+                .trim();
+              try {
+                const sumRes = await fetch(`https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`, {
+                  headers: { "User-Agent": "StudyCloudVoice/1.0" },
+                  signal: AbortSignal.timeout(4000),
+                });
+                if (sumRes.ok) {
+                  const sum: any = await sumRes.json();
+                  const ex = String(sum?.extract || "").trim();
+                  if (ex.length > extract.length) extract = ex.slice(0, 700);
+                }
+              } catch {}
+              if (extract) snippets.push(`- ${title} : ${extract.slice(0, 700)}`);
+            }
+            if (snippets.length > 0) {
+              systemParts.push(
+                `\nRECHERCHE INTERNET EFFECTUÉE À LA DEMANDE DE L'ÉTUDIANT (source : Wikipédia ${wikiLang}) :\n${snippets.join("\n")}\nConsigne : appuie-toi sur ces résultats réels et précis, cite la source oralement en une courte formule (« D'après Wikipédia, … »), et ne dis jamais que tu n'as pas accès à internet puisque la recherche vient d'être faite.`
+              );
+            }
+          }
+        } catch {}
       }
 
       const aiMessages = [

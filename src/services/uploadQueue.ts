@@ -473,43 +473,48 @@ class UploadQueueManager {
         return;
       }
 
-      // Étape A : Génération / Réutilisation de la miniature réelle
+      // Étape A (parallèle) : la miniature est générée en arrière-plan PENDANT
+      // l'upload réseau au lieu de bloquer son démarrage (gros gain perçu sur
+      // les PDF/vidéos : l'upload démarre immédiatement). Elle est ensuite
+      // sauvegardée pareil après l'upload — aucun résultat n'est perdu,
+      // seul l'ordre change.
       let previewDataUrl: string | null = task.fileItem?.thumbnailUrl || task.fileItem?.previewUrl || task.fileItem?.coverUrl || null;
       const isAudio = category === 'audio' || normName.match(/\.(mp3|wav|ogg|m4a|aac|flac|wma|opus|m4b)$/i);
 
-      if (isAudio) {
-        if (!isRealEmbeddedArtwork(previewDataUrl, task.fileItem)) {
-          const cached = getCachedMediaThumbnail(id);
-          if (isRealEmbeddedArtwork(cached, task.fileItem)) {
-            previewDataUrl = cached;
-          } else {
-            const meta = await extractAudioMetadataWithTags(file).catch(() => ({} as any));
-            if (meta.coverUrl && isRealEmbeddedArtwork(meta.coverUrl)) {
-              previewDataUrl = meta.coverUrl;
-              if (meta.artist && (!task.fileItem?.artist || task.fileItem.artist === 'Artiste inconnu' || task.fileItem.artist.includes('Enregistrement'))) {
-                if (task.fileItem) task.fileItem.artist = meta.artist;
-              }
+      const previewPromise: Promise<string | null> = (async () => {
+        let generated: string | null = previewDataUrl;
+        if (isAudio) {
+          if (!isRealEmbeddedArtwork(generated, task.fileItem)) {
+            const cached = getCachedMediaThumbnail(id);
+            if (isRealEmbeddedArtwork(cached, task.fileItem)) {
+              generated = cached;
             } else {
-              previewDataUrl = await extractAudioCover(file, fileName, task.fileItem?.artist).catch(() => null);
+              const meta = await extractAudioMetadataWithTags(file).catch(() => ({} as any));
+              if (meta.coverUrl && isRealEmbeddedArtwork(meta.coverUrl)) {
+                generated = meta.coverUrl;
+                if (meta.artist && (!task.fileItem?.artist || task.fileItem.artist === 'Artiste inconnu' || task.fileItem.artist.includes('Enregistrement'))) {
+                  if (task.fileItem) task.fileItem.artist = meta.artist;
+                }
+              } else {
+                generated = await extractAudioCover(file, fileName, task.fileItem?.artist).catch(() => null);
+              }
+            }
+          }
+        } else {
+          if (!generated || !generated.startsWith('data:image')) {
+            generated = null;
+            if (category === 'videos' || normName.match(/\.(mp4|mov|webm|avi|mkv)$/i)) {
+              generated = await generateVideoThumbnail(file, id, fileName).catch(() => null);
+            } else if (category === 'documents' || normName.match(/\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf|odt|ods|odp)$/i)) {
+              generated = await generateDocumentThumbnail(file, id, fileName).catch(() => null);
             }
           }
         }
-      } else {
-        if (!previewDataUrl || !previewDataUrl.startsWith('data:image')) {
-          previewDataUrl = null;
-          if (category === 'videos' || normName.match(/\.(mp4|mov|webm|avi|mkv)$/i)) {
-            previewDataUrl = await generateVideoThumbnail(file, id, fileName).catch(() => null);
-          } else if (category === 'documents' || normName.match(/\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf|odt|ods|odp)$/i)) {
-            previewDataUrl = await generateDocumentThumbnail(file, id, fileName).catch(() => null);
-          }
-        }
-      }
+        return generated;
+      })();
+      const settledPreviewPromise = previewPromise.catch(() => previewDataUrl);
 
       if (this.cancelledIds.has(id) || controller.signal.aborted) return;
-
-      if (category !== 'images' && previewDataUrl && previewDataUrl.startsWith('data:image')) {
-        CloudStorageAPI.saveMediaThumbnail(id, category, previewDataUrl, fileName).catch(() => { });
-      }
 
       task.progress = 20;
       this.notify();
@@ -671,6 +676,13 @@ class UploadQueueManager {
       if (this.cancelledIds.has(id)) {
         StudyCloudAPI.purgeAbortedUpload(serverFileId || id, r2Key, category).catch(() => {});
         return;
+      }
+
+      // Miniature générée en parallèle pendant l'upload : la récupérer et la
+      // sauvegarder maintenant (même résultat qu'avant, upload non bloqué).
+      previewDataUrl = await settledPreviewPromise.catch(() => previewDataUrl);
+      if (category !== 'images' && previewDataUrl && previewDataUrl.startsWith('data:image')) {
+        CloudStorageAPI.saveMediaThumbnail(id, category, previewDataUrl, fileName).catch(() => { });
       }
 
       // Étape C : Succès - mise à jour définitive du CloudDataStore et nettoyage du tampon local

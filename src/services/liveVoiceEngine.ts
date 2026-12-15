@@ -1991,3 +1991,33 @@ export async function streamDirectVoiceChat(options: {
 
   return fullText.trim();
 }
+
+/**
+ * Génération d'image à la demande via le worker sandbox (Flux/SDXL Workers AI,
+ * stockée en R2 privé). Retourne une URL signée par le jeton de session,
+ * utilisable telle quelle dans un `<img src>`.
+ */
+export async function generateStudyImage(options: {
+  prompt: string;
+  kind?: 'image' | 'infographic';
+  signal?: AbortSignal;
+}): Promise<string> {
+  const sessionToken = getStudyCloudSessionToken();
+  if (!SANDBOX_WORKER_URL || !sessionToken) {
+    throw new Error('Reconnectez-vous à votre compte StudyCloud pour générer des images.');
+  }
+  const signal =
+    options.signal ||
+    (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(70_000) : undefined);
+  const res = await fetch(`${SANDBOX_WORKER_URL}/api/images/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+    body: JSON.stringify({ prompt: options.prompt, kind: options.kind || 'image' }),
+    signal,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.url) {
+    throw new Error(data?.error || `Erreur génération d'image (${res.status}).`);
+  }
+  return `${SANDBOX_WORKER_URL}${data.url}?token=${encodeURIComponent(sessionToken)}`;
+}

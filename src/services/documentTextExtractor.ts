@@ -534,33 +534,41 @@ export async function extractDocumentText(item: any): Promise<string> {
       const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
 
       if (selectedVisualPages.length > 0 && typeof document !== 'undefined') {
-        for (const pNum of selectedVisualPages) {
-          try {
-            const p = await pdf.getPage(pNum);
-            const baseViewport = p.getViewport({ scale: 1 });
-            const maxNaturalSide = Math.max(baseViewport.width || 1, baseViewport.height || 1);
-            const renderScale = Math.min(1.4, Math.max(0.9, 1100 / maxNaturalSide));
-            const viewport = p.getViewport({ scale: renderScale });
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(viewport.width));
-            canvas.height = Math.max(1, Math.round(viewport.height));
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
+        // Rendu des pages visuelles en parallèle (canvas indépendants) plutôt
+        // qu'en séquence : l'ordre est préservé par Promise.all.
+        const renderedPages = await Promise.all(
+          selectedVisualPages.map(async (pNum) => {
+            try {
+              const p = await pdf.getPage(pNum);
+              const baseViewport = p.getViewport({ scale: 1 });
+              const maxNaturalSide = Math.max(baseViewport.width || 1, baseViewport.height || 1);
+              const renderScale = Math.min(1.4, Math.max(0.9, 1100 / maxNaturalSide));
+              const viewport = p.getViewport({ scale: renderScale });
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.max(1, Math.round(viewport.width));
+              canvas.height = Math.max(1, Math.round(viewport.height));
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return null;
               ctx.fillStyle = '#ffffff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               await p.render({ canvasContext: ctx, viewport }).promise;
               const pageDataUrl = canvas.toDataURL('image/jpeg', 0.78);
               if (pageDataUrl && pageDataUrl.length > 100) {
-                docImages.push({
+                return {
                   base64: pageDataUrl,
                   mimeType: 'image/jpeg',
                   name: `Page ${pNum}/${pdf.numPages} - ${item.name || 'Document'}`,
-                });
+                };
               }
+              return null;
+            } catch (renderErr) {
+              console.warn(`[Extractor] Erreur capture canvas page PDF ${pNum}:`, renderErr);
+              return null;
             }
-          } catch (renderErr) {
-            console.warn(`[Extractor] Erreur capture canvas page PDF ${pNum}:`, renderErr);
-          }
+          })
+        );
+        for (const img of renderedPages) {
+          if (img) docImages.push(img);
         }
       }
 

@@ -38,6 +38,7 @@ import {
   normalizeVoiceLanguageCode,
   previewSpeechVoice,
   saveLiveVoicePreferences,
+  generateStudyImage,
   streamDirectVoiceChat,
   transcribeAudioBlobWithCloudflare,
   unlockMobileVoiceAudio,
@@ -53,6 +54,33 @@ import {
 } from '../services/piperNeuralTts';
 import { createSileroVadSession, type SileroVadSession } from '../services/sileroVadService';
 import { documentSpeechService } from '../services/documentSpeechService';
+
+/** Détecte une demande vocale de génération d'image / infographie. */
+function matchVoiceImageIntent(transcript: string): { prompt: string; kind: 'image' | 'infographic' } | null {
+  const raw = String(transcript || '').trim();
+  if (!raw) return null;
+  const infographicWord = /\b(infographie|infographic)\b/i.test(raw);
+  const m = raw.match(
+    /\b(?:génère|genere|cré[eé]|crée|dessine|fais|faire|produis)(?:-moi)?\s+(?:une\s+|un\s+|l['’]?\s*)?(image|illustration|infographie|visuel|schéma|schema|photo)\b(.*)$/i
+  );
+  if (!m) {
+    if (infographicWord) {
+      const topic = raw
+        .replace(/.*?\binfographie\b/i, '')
+        .replace(/^\s*(du|de la|de|sur|pour)\s+/i, '')
+        .trim();
+      return { prompt: (topic || raw).slice(0, 300), kind: 'infographic' };
+    }
+    return null;
+  }
+  const rest = String(m[2] || '')
+    .replace(/^\s*(de|du|des|sur|pour|en)\s+/i, '')
+    .trim();
+  return {
+    prompt: (rest || raw).slice(0, 300),
+    kind: infographicWord || /infographie/i.test(m[1] || '') ? 'infographic' : 'image',
+  };
+}
 
 export interface LiveVoiceMessageSnapshot {
   id: string;
@@ -87,6 +115,7 @@ interface LocalVoiceTurn {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  imageUrl?: string;
 }
 
 const SPEED_PRESETS = [
@@ -511,6 +540,39 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         setTimeout(() => {
           isSubmittingTurnRef.current = false;
         }, 300);
+        return;
+      }
+
+      // Génération d'image demandée vocalement (« génère une image de… »,
+      // « fais une infographie du cours… ») : Flux/SDXL côté sandbox, l'image
+      // s'affiche dans les échanges et l'assistant l'annonce à voix haute.
+      const imageIntent = matchVoiceImageIntent(cleaned);
+      if (imageIntent) {
+        interruptedRemainderRef.current = null;
+        setSessionTurns((prev) => [...prev, { id: `u-${now}`, role: 'user' as const, text: cleaned }]);
+        onSyncVoiceTurnRef.current?.('user', cleaned);
+        abortActiveChat();
+        setPhase('thinking');
+        phaseRef.current = 'thinking';
+        try {
+          const imgUrl = await generateStudyImage({ prompt: imageIntent.prompt, kind: imageIntent.kind });
+          const aiText = imageIntent.kind === 'infographic' ? 'Voici ton infographie.' : "Voici l'image générée.";
+          setSessionTurns((prev) => [...prev, { id: `a-img-${now}`, role: 'assistant' as const, text: aiText, imageUrl: imgUrl }]);
+          onSyncVoiceTurnRef.current?.('ai', `${aiText} [${imageIntent.prompt}]`);
+          speakerRef.current?.setActiveLanguage(activeLangRef.current || 'fr');
+          speakerRef.current?.resetForNewTurn();
+          speakerRef.current?.feedStreamingText(aiText);
+          speakerRef.current?.flushFinal(aiText);
+        } catch (err: any) {
+          setVoiceError(err?.message || "Impossible de générer l'image pour le moment.");
+          setPhase('listening');
+          phaseRef.current = 'listening';
+          if (!userMicMutedRef.current) {
+            ensureListeningRef.current(false);
+          }
+        } finally {
+          isSubmittingTurnRef.current = false;
+        }
         return;
       }
 
@@ -1506,6 +1568,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                     {item.role === 'user' ? 'Vous' : assistantName}
                   </p>
                   <p className="whitespace-pre-wrap">{item.text}</p>
+                  {item.imageUrl && (
+                    <img src={item.imageUrl} alt={item.text} className="mt-2 w-full rounded-lg border border-white/10" loading="lazy" />
+                  )}
                 </div>
               ))
             )}
