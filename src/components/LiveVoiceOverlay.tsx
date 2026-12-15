@@ -1243,49 +1243,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     piperStatus.state === 'downloading' &&
     piperStatus.voiceId === activePiperVoiceId;
 
-  const orbScale =
-    phase === 'listening' && !userMicMuted
-      ? 1 + micLevel * 0.24
-      : phase === 'speaking'
-      ? 1.08
-      : 1;
+  // Visuel volontairement stable : aucun changement de taille/couleur/icône
+  // selon les tours de parole (évite l'effet « à vous / à moi » clignotant,
+  // qui donne une impression de lenteur et fatigue l'œil).
 
-  const phaseTitle =
-    phase === 'speaking'
-      ? `${assistantName} parle`
-      : phase === 'thinking'
-      ? 'Réponse en cours...'
-      : phase === 'transcribing'
-      ? 'Compréhension...'
-      : phase === 'listening'
-      ? userMicMuted
-        ? 'Micro coupé'
-        : 'Je vous écoute'
-      : 'Appuyez pour parler';
 
-  const phaseSubtitle =
-    phase === 'speaking'
-      ? piperIsReady
-        ? 'Voix neuronale gratuite · Parlez ou appuyez pour interrompre'
-        : 'Appuyez pour interrompre (micro automatique à la fin)'
-      : phase === 'thinking'
-      ? 'Réponse vocale directe...'
-      : phase === 'transcribing'
-      ? `Transcription verrouillée en ${activeLangMeta.nativeName}...`
-      : phase === 'listening'
-      ? userMicMuted
-        ? 'Appuyez sur le micro pour reprendre'
-        : `Parlez librement en ${activeLangMeta.nativeName}`
-      : 'Touchez le cercle central pour démarrer';
 
-  const orbColors =
-    phase === 'speaking'
-      ? 'from-indigo-500 via-violet-500 to-fuchsia-500 shadow-[0_0_80px_rgba(129,140,248,0.5)]'
-      : phase === 'thinking' || phase === 'transcribing'
-      ? 'from-amber-400 via-orange-500 to-rose-500 shadow-[0_0_70px_rgba(245,158,11,0.42)]'
-      : phase === 'listening' && !userMicMuted
-      ? 'from-emerald-400 via-teal-500 to-cyan-500 shadow-[0_0_80px_rgba(16,185,129,0.48)]'
-      : 'from-slate-600 via-slate-700 to-slate-800 shadow-[0_0_45px_rgba(100,116,139,0.25)]';
+
+
+  const orbColors = 'from-indigo-500 via-violet-500 to-fuchsia-500 shadow-[0_0_80px_rgba(129,140,248,0.5)]';
 
   return (
     <div
@@ -1300,16 +1266,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     >
       {/* Halo ambiant */}
       <div
-        className="pointer-events-none absolute inset-0 opacity-35 transition-all duration-700"
+        className="pointer-events-none absolute inset-0 opacity-35"
         style={{
-          background:
-            phase === 'speaking'
-              ? 'radial-gradient(circle at 50% 42%, rgba(99,102,241,0.34), transparent 62%)'
-              : phase === 'listening' && !userMicMuted
-              ? 'radial-gradient(circle at 50% 42%, rgba(16,185,129,0.30), transparent 62%)'
-              : phase === 'thinking' || phase === 'transcribing'
-              ? 'radial-gradient(circle at 50% 42%, rgba(245,158,11,0.24), transparent 62%)'
-              : 'radial-gradient(circle at 50% 42%, rgba(51,65,85,0.22), transparent 62%)',
+          background: 'radial-gradient(circle at 50% 42%, rgba(99,102,241,0.30), transparent 62%)',
         }}
       />
 
@@ -1396,7 +1355,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       {/* Barre discrète uniquement lors du tout premier téléchargement de la voix gratuite Piper (mise en cache définitive ensuite) */}
       {piperIsDownloading && (
         <div className="relative z-10 px-4 py-2 bg-indigo-950/60 border-b border-indigo-400/20 flex items-center justify-center gap-3 text-[11px] text-indigo-200">
-          <Download className="w-3.5 h-3.5 animate-bounce text-indigo-300 shrink-0" />
+          <Download className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
           <span>
             Préparation de la voix neuronale gratuite ({piperStatus.progress} %) — vous pouvez déjà parler
           </span>
@@ -1412,24 +1371,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       {/* Corps central */}
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-6 overflow-y-auto">
         <div className="relative flex items-center justify-center mb-7">
-          {phase === 'listening' && !userMicMuted && (
-            <>
-              <span
-                className="absolute w-44 h-44 rounded-full border border-emerald-400/25 transition-transform duration-100"
-                style={{ transform: `scale(${1 + micLevel * 0.45})` }}
-              />
-              <span
-                className="absolute w-36 h-36 rounded-full border border-cyan-400/35 transition-transform duration-100"
-                style={{ transform: `scale(${1 + micLevel * 0.28})` }}
-              />
-            </>
-          )}
-          {phase === 'speaking' && (
-            <>
-              <span className="absolute w-44 h-44 rounded-full border border-indigo-400/30 animate-ping" />
-              <span className="absolute w-36 h-36 rounded-full border border-violet-400/40 animate-pulse" />
-            </>
-          )}
 
           <button
             type="button"
@@ -1445,27 +1386,18 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 handleToggleUserMic();
               }
             }}
-            className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-gradient-to-br ${orbColors} flex items-center justify-center transition-all duration-150 cursor-pointer focus:outline-none focus:ring-4 focus:ring-indigo-400/40`}
-            style={{ transform: `scale(${orbScale})` }}
-            aria-label={phaseTitle}
+            className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-gradient-to-br ${orbColors} flex items-center justify-center cursor-pointer focus:outline-none focus:ring-4 focus:ring-indigo-400/40`}
+            aria-label={assistantName}
           >
-            {phase === 'thinking' || phase === 'transcribing' ? (
-              <Loader2 className="w-11 h-11 text-white animate-spin" />
-            ) : phase === 'speaking' ? (
-              <Volume2 className="w-11 h-11 text-white animate-pulse" />
-            ) : phase === 'listening' && !userMicMuted ? (
-              <Mic className="w-11 h-11 text-white" />
-            ) : (
-              <MicOff className="w-11 h-11 text-slate-200" />
-            )}
+            <Sparkles className="w-11 h-11 text-white" />
           </button>
         </div>
 
         <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight text-center">
-          {phaseTitle}
+          {assistantName}
         </h2>
         <p className="mt-1 text-xs sm:text-sm text-slate-400 text-center max-w-md">
-          {phaseSubtitle}
+          Parlez librement en {activeLangMeta.nativeName} · vous pouvez interrompre à tout moment
         </p>
 
         {voiceError && (
@@ -1750,50 +1682,51 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           {prefs.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </button>
 
-        {phase === 'speaking' || phase === 'thinking' ? (
-          <>
-            {phase === 'speaking' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (voicePaused) {
-                    speakerRef.current?.resume();
-                    setVoicePaused(false);
-                  } else {
-                    speakerRef.current?.pause();
-                    setVoicePaused(true);
-                  }
-                }}
-                className="h-12 px-5 rounded-full bg-white/10 border border-white/15 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer hover:bg-white/20"
-                title={voicePaused ? 'Reprendre la lecture' : 'Mettre la lecture en pause pour écouter/réfléchir'}
-              >
-                {voicePaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4 fill-current" />}
-                {voicePaused ? 'Reprendre' : 'Pause'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => triggerInterrupt()}
-              className="h-12 px-6 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer"
-            >
-              <Square className="w-4 h-4 fill-current" />
-              Interrompre
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            onClick={handleToggleUserMic}
-            className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer ${
-              userMicMuted
-                ? 'bg-slate-700 hover:bg-slate-600 text-white'
-                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-            }`}
-          >
-            {userMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            {userMicMuted ? 'Micro coupé' : 'Micro actif'}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleToggleUserMic}
+          className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer ${
+            userMicMuted
+              ? 'bg-slate-700 hover:bg-slate-600 text-white'
+              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+          }`}
+        >
+          {userMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          {userMicMuted ? 'Micro coupé' : 'Micro actif'}
+        </button>
+        <button
+          type="button"
+          disabled={phase !== 'speaking'}
+          onClick={() => {
+            if (voicePaused) {
+              speakerRef.current?.resume();
+              setVoicePaused(false);
+            } else {
+              speakerRef.current?.pause();
+              setVoicePaused(true);
+            }
+          }}
+          className={`h-12 px-5 rounded-full bg-white/10 border border-white/15 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition-colors ${
+            phase === 'speaking' ? 'cursor-pointer hover:bg-white/20' : 'opacity-40 cursor-not-allowed'
+          }`}
+          title={voicePaused ? 'Reprendre la lecture' : 'Mettre la lecture en pause pour écouter/réfléchir'}
+        >
+          {voicePaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4 fill-current" />}
+          {voicePaused ? 'Reprendre' : 'Pause'}
+        </button>
+        <button
+          type="button"
+          disabled={!(phase === 'speaking' || phase === 'thinking')}
+          onClick={() => triggerInterrupt()}
+          className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors ${
+            phase === 'speaking' || phase === 'thinking'
+              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+              : 'bg-slate-700 text-slate-400 cursor-not-allowed'
+          }`}
+        >
+          <Square className="w-4 h-4 fill-current" />
+          Interrompre
+        </button>
 
         <button
           type="button"
