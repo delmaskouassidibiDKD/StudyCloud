@@ -1545,7 +1545,12 @@ export const CloudStorageAPI = {
   async saveWallpaper(urlOrDataUrl: string, name?: string): Promise<{ success: boolean; wallpaper?: UserWallpaper }> {
     try {
       const uid = getUserIdParam();
-      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      if (
+        !uid ||
+        !urlOrDataUrl ||
+        urlOrDataUrl.startsWith('blob:') ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
         return { success: false };
       }
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
