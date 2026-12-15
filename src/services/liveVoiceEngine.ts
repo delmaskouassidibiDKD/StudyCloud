@@ -762,7 +762,7 @@ export function isResumeContinuationCommand(transcript: string): boolean {
 
   // Phrases explicites de reprise (« continue ce que tu faisais / disais / étais en train de faire »)
   if (
-    /\b(?:continue|continuer|poursuis|poursuivre|reprends|reprendre)\b.*\b(?:faisais|disais|expliquais|train de|avant|la suite|ou tu|etais|étais|tu viens)\b/i.test(
+    /\b(?:continue|continuer|continues|continuez|continuons|poursuis|poursuivre|reprends|reprendre)\b.*\b(?:faisais|disais|expliquais|train de|avant|la suite|ou tu|etais|étais|tu viens|explication|cours|reponse|réponse)\b/i.test(
       norm
     )
   ) {
@@ -772,7 +772,7 @@ export function isResumeContinuationCommand(transcript: string): boolean {
   // Formules courtes de reprise (« continue », « vas-y continue », « pardon continue », « go on »)
   if (words.length <= 7) {
     if (
-      /^(?:(?:oui|ok|d accord|daccord|excuse moi|excuse|pardon|desole|désolé|vas y|vasy|allez|tu peux|svp|stp|non rien|rien|c est bon|je voulais pas te couper|je ne voulais pas te couper|te couper)\s+)*(?:continue|continuer|poursuis|reprends|vas y|go on|keep going|carry on|continue please|please continue|sigue|continua|weiter|mach weiter)(?:\s+(?:stp|svp|s il te plait|please|la suite|un peu))?$/i.test(
+      /^(?:(?:oui|ok|d accord|daccord|excuse moi|excuse|pardon|desole|désolé|vas y|vasy|allez|tu peux|svp|stp|non rien|rien|c est bon|je voulais pas te couper|je ne voulais pas te couper|te couper)\s+)*(?:continue|continuer|continues|continuez|continuons|poursuis|reprends|vas y|go on|keep going|carry on|continue please|please continue|sigue|continua|weiter|mach weiter)(?:\s+(?:stp|svp|s il te plait|please|la suite|un peu))?$/i.test(
         norm
       )
     ) {
@@ -790,7 +790,13 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string): bo
   if (!normAi) return false;
 
   if (MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
-    return false;
+    // Seules les interjections courtes (« attends », « stop », « continue ») sont
+    // exonérées du filtre anti-écho : une phrase longue commençant par un de ces
+    // mots peut être l'écho de la propre réponse de l'IA (« Oui, dans ton cours… »).
+    const heardWordCount = normHeard.split(' ').filter(Boolean).length;
+    if (heardWordCount <= 3) {
+      return false;
+    }
   }
 
   if (normHeard.length >= 4 && normAi.includes(normHeard)) {
@@ -1240,9 +1246,24 @@ export class StreamingVoiceSpeaker {
    */
   public getRemainingUnspokenText(): string {
     const parts: string[] = [];
-    // Si la phrase en cours a été interrompue tôt (ou vient à peine de démarrer), la réinclure
-    if (this.currentPhrase && Date.now() - this.currentPhraseStartedAt < 2200) {
-      parts.push(this.currentPhrase);
+    // Phrase en cours : conserver ce qui n'a pas encore été entendu plutôt que
+    // de perdre la fin de la phrase (ancien seuil 2200 ms) ou de tout rejouer.
+    // - Piper `<audio>` (AEC) : estimer la position lue via currentTime/duration.
+    // - Voix OS (speechSynthesis) : pas de position disponible, rejouer la phrase
+    //   en cours (répétition bornée à une phrase, préférable à un trou dans la réponse).
+    if (this.currentPhrase) {
+      const audioEl = getSharedVoiceAudioElement();
+      const frac =
+        this.usingBrowserAec && audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0
+          ? audioEl.currentTime / audioEl.duration
+          : 0;
+      if (frac > 0.05 && frac < 0.92) {
+        const words = this.currentPhrase.trim().split(/\s+/).filter(Boolean);
+        const rest = words.slice(Math.floor(words.length * frac)).join(' ').trim();
+        if (rest.length >= 6) parts.push(rest);
+      } else {
+        parts.push(this.currentPhrase);
+      }
     }
     if (this.queue.length > 0) {
       parts.push(...this.queue);
@@ -1758,6 +1779,13 @@ export class StreamingVoiceSpeaker {
       this.armWatchdog(nextPhrase, finishAudio);
 
       const playPromise = audioEl.play();
+      if (this.isPaused) {
+        // Pause demandée pendant la synthèse de cette phrase : ne pas diffuser,
+        // resume() rappellera play() sur la même source.
+        try {
+          audioEl.pause();
+        } catch {}
+      }
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
           if (token !== this.activeAudioToken) return;

@@ -652,7 +652,13 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       const existing = this.sql<{ file_id: string; char_count: number }>`
         SELECT file_id, char_count FROM creation_files WHERE file_id = ${fbId} LIMIT 1
       `[0];
-      if (!existing || (existing.char_count < 40 && fbText.length >= 40)) {
+      // Ne pas persister de ligne fantôme sans texte : sinon le catalogue connaît
+      // le fichier mais l'extrait reste vide -> réponses hésitantes (« probablement… »).
+      // Rafraîchir aussi si le client envoie une extraction nettement plus complète.
+      const shouldRefresh =
+        fbText.length >= 40 &&
+        (!existing || existing.char_count < 40 || fbText.length > existing.char_count * 1.5 + 500);
+      if (shouldRefresh) {
         await this.upsertFile({
           fileId: fbId,
           fileName: fbName,

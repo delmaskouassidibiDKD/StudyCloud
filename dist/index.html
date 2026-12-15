@@ -230,15 +230,29 @@
           }, 'google_translate_element');
         } catch (e) {}
       }
+      // Charger Google Translate uniquement quand en ligne et après le démarrage (ne ralentit jamais l'ouverture ni le mode hors-ligne)
+      window.addEventListener('load', function() {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        setTimeout(function() {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          if (document.getElementById('sc-google-translate-script')) return;
+          var s = document.createElement('script');
+          s.id = 'sc-google-translate-script';
+          s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+          s.async = true;
+          s.defer = true;
+          document.head.appendChild(s);
+        }, 1200);
+      });
     </script>
-    <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit" async defer></script>
-    <script type="module" crossorigin src="/assets/index-DONtElId.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/vendor-react-DQyCuIb2.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-DGLlYG5w.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-pdf-Dhy4g1cn.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-math-DNOcQa6O.js">
+    <script type="module" crossorigin src="/assets/index-C7RoKEpt.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-ku8NPoP3.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-agents-B2c33b8v.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-DasAT7Gb.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-pdf-DyF6_B0i.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-math-fJ6PKPLJ.js">
     <link rel="stylesheet" crossorigin href="/assets/vendor-math-BOvhZl6_.css">
-    <link rel="stylesheet" crossorigin href="/assets/index-BKks_MCg.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-BVytfea6.css">
   </head>
   <body>
     <div id="google_translate_element" style="display:none !important; visibility:hidden !important; position:absolute !important; top:-9999px !important;"></div>
@@ -341,7 +355,12 @@
 
           var state = getRecoveryState();
           var offline = (typeof navigator !== 'undefined' && navigator.onLine === false);
-          if (!isManual && (offline || state.count >= 2)) {
+          // Ne JAMAIS purger les caches ni afficher un écran bloquant lorsqu'on est hors-ligne :
+          // l'application installée doit rester libre d'ouvrir son bundle en cache.
+          if (offline && !isManual) {
+            return;
+          }
+          if (!isManual && state.count >= 2) {
             renderFallbackScreen(false);
             return;
           }
@@ -356,10 +375,15 @@
 
           var tasks = [];
           try {
-            if (typeof caches !== 'undefined' && caches.keys) {
+            if (typeof caches !== 'undefined' && caches.keys && !offline) {
               tasks.push(
                 caches.keys().then(function(names) {
-                  return Promise.all(names.map(function(n) { return caches.delete(n).catch(function() {}); }));
+                  return Promise.all(
+                    names.map(function(n) {
+                      if (n === 'studycloud-shell-backup') return Promise.resolve();
+                      return caches.delete(n).catch(function() {});
+                    })
+                  );
                 }).catch(function() {})
               );
             }

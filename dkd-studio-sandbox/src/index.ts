@@ -675,7 +675,16 @@ export default {
           : `FORMAT VOCAL : 2 à 4 phrases fluides, vivantes et percutantes (ou 1 à 2 phrases pour une salutation), faciles à écouter. Aucun Markdown, aucune puce, aucun astérisque, aucun émoji, aucun code brut.`,
       ];
 
-      if (sdkBundle && sdkBundle.totalFiles > 0) {
+      const fallbackHasText = sanitizedFallbackFiles.some((f) => (f.extractedText?.length || 0) >= 40);
+      // Si le bundle DO connaît le fichier mais sans extrait exploitable alors
+      // que le client a envoyé le vrai texte, préférer le contenu client :
+      // sinon le modèle ne reçoit que le titre/catalogue et répond « probablement… ».
+      const bundleUsable = Boolean(
+        sdkBundle &&
+          sdkBundle.totalFiles > 0 &&
+          (sdkBundle.isCasualChitchat || sdkBundle.priorityExcerpt || !fallbackHasText)
+      );
+      if (bundleUsable && sdkBundle) {
         if (sdkBundle.isCasualChitchat) {
           systemParts.push(
             `\nNote silencieuse : ${sdkBundle.totalFiles} document(s) sont prêts en mémoire pour cette conversation si l'utilisateur pose une question dessus, mais ne les mentionne pas pour une simple salutation.`
@@ -698,7 +707,7 @@ export default {
             );
           }
         }
-      } else if (sanitizedFallbackFiles.length > 0) {
+      } else if (sanitizedFallbackFiles.length > 0 && fallbackHasText) {
         const primaryFb = sanitizedFallbackFiles.find((f) => f.isPriority) || sanitizedFallbackFiles[0];
         const otherFbs = sanitizedFallbackFiles.filter((f) => f !== primaryFb);
         const fbCatalog = [primaryFb, ...otherFbs].map(
@@ -742,6 +751,10 @@ export default {
           systemParts.push(
             `\nCONTENU DU DOCUMENT PRIORITAIRE ACTUEL (sujet : ${cleanHumanTitle(primaryFb.fileName)}) :\n${focusedPrimary}`
           );
+        } else {
+          systemParts.push(
+            `\nIMPORTANT : le document prioritaire « ${cleanHumanTitle(primaryFb.fileName)} » est connu par son titre, mais son contenu textuel n'a pas pu être lu dans cette conversation. Ne prétends pas connaître son contenu et n'invente aucun « probablement » : dis honnêtement que le texte n'est pas encore accessible et invite l'étudiant à le rouvrir ou le resélectionner, tout en répondant à partir de ses propres paroles.`
+          );
         }
         for (const other of otherFbs.slice(0, 2)) {
           if (other.extractedText) {
@@ -750,6 +763,22 @@ export default {
             );
           }
         }
+      } else if ((sdkBundle && sdkBundle.totalFiles > 0) || sanitizedFallbackFiles.length > 0) {
+        // Documents connus (catalogue) mais aucun contenu textuel exploitable,
+        // ni côté DO ni côté client : catalogue + consigne d'honnêteté explicite,
+        // jamais d'invention prudente (« probablement, on dirait que dans ton fichier… »).
+        const catalogText =
+          sdkBundle && sdkBundle.totalFiles > 0
+            ? sdkBundle.catalogLines.join("\n")
+            : sanitizedFallbackFiles
+                .map((f, idx) => `${idx + 1}. Sujet : « ${cleanHumanTitle(f.fileName)} »`)
+                .join("\n");
+        const totalDocs =
+          sdkBundle && sdkBundle.totalFiles > 0 ? sdkBundle.totalFiles : sanitizedFallbackFiles.length;
+        systemParts.push(`\nDOCUMENTS LIÉS À CETTE CONVERSATION (${totalDocs} au total) :\n${catalogText}`);
+        systemParts.push(
+          `\nIMPORTANT : seul le catalogue (titres/thèmes) de ces documents est connu ici, leur contenu textuel n'est PAS fourni dans cette conversation. Ne prétends pas connaître leur contenu et n'invente aucun « probablement » : dis honnêtement que le texte du document n'est pas encore accessible et invite l'étudiant à le rouvrir ou le resélectionner, tout en répondant à partir de ses propres paroles.`
+        );
       }
 
       const aiMessages = [
