@@ -2560,6 +2560,78 @@ export default {
 
           let systemPrompt = "";
           if (isAgentCreationTask) {
+            // Anti-répétition serveur garantie via D1 (fonctionne même entre conversations ou après rafraîchissement)
+            if (db && userId && userId !== "default-user") {
+              try {
+                const reqTypeNorm = String(body.requested_type || requestedType || "").toLowerCase().trim();
+                const prevRowsRes: any = docName
+                  ? await db
+                      .prepare(
+                        "SELECT tool_type, title, content_json FROM ai_generated_contents WHERE user_id = ? AND source_file_name = ? ORDER BY updated_at DESC LIMIT 6"
+                      )
+                      .bind(userId, docName)
+                      .all()
+                      .catch(() => null)
+                  : await db
+                      .prepare(
+                        "SELECT tool_type, title, content_json FROM ai_generated_contents WHERE user_id = ? AND tool_type = ? ORDER BY updated_at DESC LIMIT 4"
+                      )
+                      .bind(userId, reqTypeNorm || "creation")
+                      .all()
+                      .catch(() => null);
+                const prevRows: any[] = Array.isArray(prevRowsRes?.results) ? prevRowsRes.results : [];
+                if (prevRows.length > 0) {
+                  const extractedItems: string[] = [];
+                  for (const r of prevRows) {
+                    if (extractedItems.length >= 26) break;
+                    try {
+                      let obj: any = typeof r.content_json === "string" ? JSON.parse(r.content_json) : r.content_json;
+                      if (obj && typeof obj === "object" && obj.data && typeof obj.data === "object") obj = obj.data;
+                      if (!obj || typeof obj !== "object") continue;
+                      if (obj.status === "generating" || obj.status === "failed") continue;
+                      const rType = String(r.tool_type || "").toLowerCase();
+                      const isSameType = reqTypeNorm && rType === reqTypeNorm;
+                      const limitPerRow = isSameType ? 12 : 4;
+                      let addedFromRow = 0;
+                      const pushText = (txt: any) => {
+                        const s = String(txt || "").replace(/\s+/g, " ").trim();
+                        if (s.length >= 8 && addedFromRow < limitPerRow && extractedItems.length < 26) {
+                          extractedItems.push(`- [${rType}] ${s.slice(0, 120)}`);
+                          addedFromRow++;
+                        }
+                      };
+                      if (Array.isArray(obj.affirmations)) obj.affirmations.forEach((a: any) => pushText(a?.statement || a?.text || a?.question));
+                      else if (Array.isArray(obj.questions)) obj.questions.forEach((q: any) => pushText(q?.question || q?.text || q?.title));
+                      else if (Array.isArray(obj.cards)) obj.cards.forEach((c: any) => pushText(c?.front || c?.term));
+                      else if (Array.isArray(obj.flashcards)) obj.flashcards.forEach((c: any) => pushText(c?.front || c?.term));
+                      else if (Array.isArray(obj.sections)) obj.sections.forEach((sec: any) => pushText(sec?.heading || sec?.title));
+                      else if (Array.isArray(obj.exercises)) obj.exercises.forEach((ex: any) => pushText(ex?.title || ex?.statement));
+                    } catch {}
+                  }
+                  if (extractedItems.length > 0) {
+                    const dbMemBlock = `[CRÉATIONS DÉJÀ GÉNÉRÉES PAR L'ÉTUDIANT SUR CE COURS — NE PAS RÉPÉTER] :\n${extractedItems.join("\n")}`;
+                    compactSessionMemory = compactSessionMemory
+                      ? `${compactSessionMemory.slice(0, 1600)}\n\n${dbMemBlock}`.slice(0, 3600)
+                      : dbMemBlock.slice(0, 3200);
+                  }
+                }
+              } catch {}
+            }
+
+            // Angle pédagogique aléatoire unique par génération pour éviter toute monotonie / répétition
+            const variationAngles = [
+              "Commence par des mises en situation concrètes et cas pratiques du cours avant d'aborder les définitions théoriques.",
+              "Explore en priorité les subtilités, exceptions, pièges classiques d'examen et conditions limites du document.",
+              "Parcours le document dans un ordre non linéaire (commence par les parties centrales ou avancées puis relie aux bases).",
+              "Privilégie les comparaisons entre notions proches, les distinctions terminologiques fines et les contre-exemples.",
+              "Mets l'accent sur les relations de cause à effet, la logique des mécanismes et les justifications rigoureuses.",
+              "Varie fortement les formulations (scénarios courts, erreurs à déceler, conséquences pratiques, applications directes).",
+              "Alterne de façon imprévisible le niveau de difficulté (direct, intermédiaire, piège subtil) et les angles d'attaque.",
+              "Relie systématiquement plusieurs notions issues de sections différentes du cours pour une synthèse transversale originale.",
+            ];
+            const varSeed = Math.floor(Math.random() * 9000) + 1000;
+            const chosenVariation = variationAngles[varSeed % variationAngles.length];
+
             // Source unique de vérité : uniquement les règles de création profonde + le format cible (ZÉRO chat rules, ZÉRO duplication front)
             systemPrompt = getCommonDeepCreationDirective(docName);
             if (body.requested_type || requestedType) {
@@ -2568,9 +2640,10 @@ export default {
             if (compactSessionMemory) {
               systemPrompt += "\n\n" + compactSessionMemory;
             }
-            systemPrompt += `\n\n[MISSION AGENT SPÉCIALISÉ DE CRÉATION STUDYCLOUD] :
+            systemPrompt += `\n\n[MISSION AGENT SPÉCIALISÉ DE CRÉATION STUDYCLOUD — VARIATION #${varSeed}] :
 Tu conçois le support interactif « ${body.requested_type || requestedType} » (${creationTitle}).
 Exploite 100 % du document fourni (concepts, définitions, formules/règles exactes de la vraie discipline, démonstrations, cas pratiques/TD et zones d'ombre d'examen).
+VARIÉTÉ & ORIGINALITÉ OBLIGATOIRES : ${chosenVariation} Si des créations précédentes sont listées ci-dessus, interdiction stricte de reprendre les mêmes affirmations, questions, cartes ou formulations : renouvelle les angles, les exemples et l'ordre des réponses (ex: alternance imprévisible Vrai/Faux ou index A/B/C/D).
 LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zéro méta-texte ("L'étudiant a demandé...", "The user wants...").`;
           } else {
             systemPrompt = clientSystemMsg

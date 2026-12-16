@@ -111,15 +111,19 @@ export function shouldUseSpecializedPole(creationType: string): boolean {
  * pour garantir que chaque étudiant reçoive une création fraîche et distincte.
  */
 function buildUniqueStudentAngleHint(): string {
-  const seed = Math.floor(Math.random() * 100000);
+  const seed = Math.floor(Math.random() * 90000) + 10000;
   const angles = [
     "Privilégie une approche analytique progressive reliant théorie fondamentale et cas concrets d'examen.",
-    "Met l'accent sur la rigueur méthodologique, les justifications précises et les cas limites du cours.",
+    "Mets l'accent sur la rigueur méthodologique, les justifications précises et les cas limites du cours.",
     "Formule des énoncés originaux, stimulants et variés en renouvelant l'angle d'interrogation sur les notions clés.",
     "Mets en valeur les liens logiques entre concepts, les contre-exemples pertinents et la clarté de rédaction.",
+    "Aborde les notions en commençant par les applications pratiques et les erreurs fréquentes avant la généralisation.",
+    "Insiste sur les comparaisons entre concepts proches, les critères de choix et les distinctions subtiles du document.",
+    "Varie l'ordre thématique et construis des mises en situation renouvelées (jamais les mêmes exemples déjà traités).",
+    "Croise plusieurs parties du document pour faire ressortir la cohérence globale et les pièges d'évaluation.",
   ];
   const chosen = angles[seed % angles.length];
-  return `ANGLE PÉDAGOGIQUE : ${chosen} Interdiction absolue de recopier nos instructions ou d'écrire des termes techniques internes (KaTeX, LaTeX, Palier, Prompt, JSON) dans les textes destinés à l'étudiant.`;
+  return `ANGLE PÉDAGOGIQUE UNIQUE #${seed} : ${chosen} Ne répète jamais les formulations ou exercices d'une génération précédente si une mémoire anti-répétition est présente. Interdiction absolue de recopier nos instructions ou d'écrire des termes techniques internes (KaTeX, LaTeX, Palier, Prompt, JSON) dans les textes destinés à l'étudiant.`;
 }
 
 /**
@@ -272,7 +276,7 @@ async function callStructuredMicroAgent<T = any>(params: {
           { role: "user", content: userContent },
         ],
         max_tokens: maxTokens,
-        temperature: 0.35,
+        temperature: 0.55,
       };
 
       if (supportsReasoningEffortLow(model)) {

@@ -144,6 +144,7 @@ export function createCloudflareOpenAiRequester(params: {
       model,
       messages,
       max_tokens: maxTokens,
+      temperature: 0.62,
     };
     const lowerM = model.toLowerCase();
     if (lowerM.includes("gpt-oss") || lowerM.includes("glm-4.7")) {

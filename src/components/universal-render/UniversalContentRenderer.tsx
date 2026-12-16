@@ -137,13 +137,28 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
   const title = item.title || item.name || 'Création';
   const rawDataCandidate = item.data || item.content || item;
   const data = (() => {
-    if (typeof rawDataCandidate === 'string') {
+    let cur: any = rawDataCandidate;
+    if (typeof cur === 'string') {
       try {
-        const parsed = JSON.parse(rawDataCandidate);
-        if (parsed && typeof parsed === 'object') return parsed;
+        const parsed = JSON.parse(cur);
+        if (parsed && typeof parsed === 'object') cur = parsed;
       } catch {}
     }
-    return rawDataCandidate;
+    // Désemballer l'enveloppe cloud D1 `{ status: 'ready', stage: 4, data: { affirmations/questions/... } }`
+    if (
+      cur &&
+      typeof cur === 'object' &&
+      !Array.isArray(cur) &&
+      cur.data &&
+      typeof cur.data === 'object' &&
+      (cur.status === 'ready' || typeof cur.stage === 'number' || typeof cur.progressPercent === 'number' || typeof cur.qaScore === 'number')
+    ) {
+      cur = cur.data;
+    }
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && cur.creation_data && typeof cur.creation_data === 'object') {
+      cur = cur.creation_data;
+    }
+    return cur;
   })();
 
   // Détection automatique du type si non spécifié explicitement

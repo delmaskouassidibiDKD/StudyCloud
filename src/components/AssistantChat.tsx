@@ -3727,7 +3727,13 @@ function formatCreationsSummaryForPrompt(creations: AiCreation[]): string {
     const typeLabel = cr.toolType || 'Module';
     const title = cr.title || 'Sans titre';
     const dateStr = cr.createdAt ? new Date(cr.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    const content = cr.content;
+    let content: any = cr.content;
+    if (typeof content === 'string') {
+      try { content = JSON.parse(content); } catch {}
+    }
+    if (content && typeof content === 'object' && !Array.isArray(content) && content.data && typeof content.data === 'object') {
+      content = content.data;
+    }
 
     let itemsSummary = '';
 
@@ -3758,7 +3764,8 @@ function formatCreationsSummaryForPrompt(creations: AiCreation[]): string {
       if (!itemsSummary && affirmations && affirmations.length > 0) {
         const affList = affirmations.slice(0, 15).map((a: any, aIdx: number) => {
           const stmt = a.statement || a.text || a.question || `Affirmation ${aIdx + 1}`;
-          const truth = a.isTrue !== undefined ? (a.isTrue ? '[VRAI]' : '[FAUX]') : '';
+          const rawBool = a.is_true !== undefined ? a.is_true : a.isTrue;
+          const truth = rawBool !== undefined ? (rawBool ? '[VRAI]' : '[FAUX]') : '';
           return `     - Affirmation ${aIdx + 1} : "${stmt}" ${truth}`;
         }).join('\n');
         itemsSummary = `   Affirmations déjà traitées (${affirmations.length} au total) :\n${affList}`;
@@ -6149,25 +6156,55 @@ export function AssistantChat({
     // Mémoire compacte des créations déjà enregistrées dans cette conversation (anti-répétition uniquement).
     // Source unique côté serveur : on n'envoie PLUS de méga-prompt ni de copie en double du document dans messages[0]
     // -> -65 % de jetons d'entrée, zéro contradiction JSON vs Tool-Calling !
-    let relevantCreations: AiCreation[] = params.sessionCreations;
-    if (!relevantCreations || relevantCreations.length === 0) {
-      try {
-        const rawLocal = safeGetItem(`studycloud_conv_creations_${params.targetConvId}`);
-        if (rawLocal) {
-          const parsed = JSON.parse(rawLocal);
-          if (Array.isArray(parsed)) relevantCreations = parsed;
+    let relevantCreations: AiCreation[] = Array.isArray(params.sessionCreations) ? [...params.sessionCreations] : [];
+    try {
+      const seenIds = new Set(relevantCreations.map((c: any) => c?.id).filter(Boolean));
+      const rawLocal = safeGetItem(`studycloud_conv_creations_${params.targetConvId}`);
+      if (rawLocal) {
+        const parsed = JSON.parse(rawLocal);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && (!item.id || !seenIds.has(item.id))) {
+              if (item.id) seenIds.add(item.id);
+              relevantCreations.push(item);
+            }
+          }
         }
-      } catch { }
-    }
+      }
+      // Inclure aussi les créations récentes sur le même document ou du même format depuis le cache global (anti-répétition inter-sessions)
+      const globalSavedRaw = safeGetItem('studycloud_saved_creations_cache');
+      if (globalSavedRaw) {
+        const parsedGlobal = JSON.parse(globalSavedRaw);
+        if (Array.isArray(parsedGlobal)) {
+          const normDoc = (params.mainDocName || '').trim().toLowerCase();
+          for (const item of parsedGlobal) {
+            if (!item || (item.id && seenIds.has(item.id))) continue;
+            const sameDoc = normDoc && String(item.sourceFileName || '').trim().toLowerCase() === normDoc;
+            const sameType = normalizeCreationType(item.toolType || item.type) === normTypeEarly;
+            if (sameDoc || (sameType && !normDoc)) {
+              if (item.id) seenIds.add(item.id);
+              relevantCreations.push(item);
+            }
+          }
+        }
+      }
+    } catch { }
 
     let compactSessionMemory = '';
     if (relevantCreations && relevantCreations.length > 0) {
-      const formattedCreationsContext = formatCreationsSummaryForPrompt(relevantCreations);
-      compactSessionMemory = `[MÉMOIRE DES CRÉATIONS ENREGISTRÉES DANS CETTE CONVERSATION (SESSION : ${params.targetConvId})] :
+      // Prioriser les créations du même format en tête pour maximiser la diversité
+      const prioritized = [...relevantCreations].sort((a: any, b: any) => {
+        const aSame = normalizeCreationType(a?.toolType || a?.type) === normTypeEarly ? 0 : 1;
+        const bSame = normalizeCreationType(b?.toolType || b?.type) === normTypeEarly ? 0 : 1;
+        return aSame - bSame;
+      });
+      const formattedCreationsContext = formatCreationsSummaryForPrompt(prioritized);
+      compactSessionMemory = `[MÉMOIRE DES CRÉATIONS DÉJÀ GÉNÉRÉES — ANTI-RÉPÉTITION STRICTE] :
 ${formattedCreationsContext}
 
-DIRECTIVES STRICTES DE NON-RÉPÉTITION :
-- Ne répète JAMAIS les mêmes questions ou items déjà générés ci-dessus ; formule des angles nouveaux.`;
+DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
+- Interdiction formelle de répéter ou simplement reformuler les mêmes questions, affirmations, cartes ou exercices déjà présents ci-dessus.
+- Explore d'autres passages, subtilités, pièges, exemples et angles du cours, et varie l'ordre ainsi que le style de formulation.`;
     }
 
     const formatDisplayTitle = CREATION_NAME_MAP[normTypeEarly] || CREATION_FORMAT_LABELS[normTypeEarly] || normTypeEarly;

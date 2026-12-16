@@ -955,12 +955,37 @@ export const aiBackgroundManager = {
               (match.content && match.content.status === 'insufficient_credits');
 
             if (isReady) {
+              const rawMatchContent = match.content;
+              const unwrappedContent = (() => {
+                let cur: any = rawMatchContent;
+                if (typeof cur === 'string') {
+                  try { cur = JSON.parse(cur); } catch {}
+                }
+                if (
+                  cur &&
+                  typeof cur === 'object' &&
+                  !Array.isArray(cur) &&
+                  cur.data &&
+                  typeof cur.data === 'object' &&
+                  (cur.status === 'ready' || typeof cur.stage === 'number' || typeof cur.progressPercent === 'number' || typeof cur.qaScore === 'number')
+                ) {
+                  cur = cur.data;
+                }
+                if (cur && typeof cur === 'object' && !Array.isArray(cur) && cur.creation_data && typeof cur.creation_data === 'object') {
+                  cur = cur.creation_data;
+                }
+                return cur;
+              })();
+
               const fullCreation = {
                 id: match.id,
                 type: match.toolType,
                 toolType: match.toolType,
-                title: match.title,
-                content: match.content,
+                title: (unwrappedContent && typeof unwrappedContent === 'object' && !Array.isArray(unwrappedContent) && unwrappedContent.title) || match.title,
+                content: unwrappedContent,
+                data: unwrappedContent,
+                tokens: (rawMatchContent && typeof rawMatchContent === 'object' && rawMatchContent.tokens) || undefined,
+                credits: (rawMatchContent && typeof rawMatchContent === 'object' && rawMatchContent.credits) || undefined,
                 createdAt: match.createdAt,
                 conversationId: match.conversationId || task.conversationId,
                 persistedToCloud: true,

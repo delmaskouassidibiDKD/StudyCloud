@@ -361,6 +361,27 @@ export function RightMenu({
         const latestLocalItems = getStoredCreations();
         const activeBgTasks = aiBackgroundManager.getActiveTasks();
 
+        const unwrapReadyPayload = (raw: any) => {
+          let cur: any = raw;
+          if (typeof cur === 'string') {
+            try { cur = JSON.parse(cur); } catch {}
+          }
+          if (
+            cur &&
+            typeof cur === 'object' &&
+            !Array.isArray(cur) &&
+            cur.data &&
+            typeof cur.data === 'object' &&
+            (cur.status === 'ready' || typeof cur.stage === 'number' || typeof cur.progressPercent === 'number' || typeof cur.qaScore === 'number')
+          ) {
+            cur = cur.data;
+          }
+          if (cur && typeof cur === 'object' && !Array.isArray(cur) && cur.creation_data && typeof cur.creation_data === 'object') {
+            cur = cur.creation_data;
+          }
+          return cur;
+        };
+
         const d1Items = res.data.map((item: any) => {
           let parsedContent = item.content || item.data || item.content_json || item.contentJson;
           if (typeof parsedContent === 'string') {
@@ -389,14 +410,15 @@ export function RightMenu({
           const srvProgressText = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressText === 'string' && parsedContent.progressText.trim()
             ? parsedContent.progressText.trim()
             : undefined;
+          const cleanContent = itemStatus === 'ready' ? unwrapReadyPayload(parsedContent) : parsedContent;
           return {
             ...item,
             id: item.id,
             title: item.title,
             toolType: item.tool_type || item.toolType || item.type,
             type: item.tool_type || item.toolType || item.type,
-            content: parsedContent,
-            data: parsedContent,
+            content: cleanContent,
+            data: cleanContent,
             status: itemStatus,
             stage: srvStage,
             progressPercent: srvPercent,
@@ -1396,6 +1418,28 @@ export function RightMenu({
       item.status === 'failed' ||
       item.content?.status === 'failed';
 
+    if (
+      !isFailedItem &&
+      parsedContent &&
+      typeof parsedContent === 'object' &&
+      !Array.isArray(parsedContent) &&
+      parsedContent.data &&
+      typeof parsedContent.data === 'object' &&
+      (parsedContent.status === 'ready' || typeof parsedContent.stage === 'number' || typeof parsedContent.progressPercent === 'number')
+    ) {
+      parsedContent = parsedContent.data;
+    }
+    if (
+      !isFailedItem &&
+      parsedContent &&
+      typeof parsedContent === 'object' &&
+      !Array.isArray(parsedContent) &&
+      parsedContent.creation_data &&
+      typeof parsedContent.creation_data === 'object'
+    ) {
+      parsedContent = parsedContent.creation_data;
+    }
+
     const creationToLoad = {
       ...item,
       id: item.id,
@@ -1641,7 +1685,20 @@ export function RightMenu({
             setLiveStatusText(progressText || "En attente... Démarrage dès qu'une création se termine");
             return { ...prev, status: 'queued', progressText: progressText || 'En attente...' };
           } else if (status === 'ready') {
-            const finalContent = creation?.content || creation?.data;
+            let finalContent = creation?.content || creation?.data;
+            if (
+              finalContent &&
+              typeof finalContent === 'object' &&
+              !Array.isArray(finalContent) &&
+              finalContent.data &&
+              typeof finalContent.data === 'object' &&
+              (finalContent.status === 'ready' || typeof finalContent.stage === 'number' || typeof finalContent.progressPercent === 'number')
+            ) {
+              finalContent = finalContent.data;
+            }
+            if (finalContent && typeof finalContent === 'object' && !Array.isArray(finalContent) && finalContent.creation_data && typeof finalContent.creation_data === 'object') {
+              finalContent = finalContent.creation_data;
+            }
             setLiveStage(4);
             setLivePercent(100);
             setCreationPhase('idle');
@@ -2014,6 +2071,19 @@ export function RightMenu({
 
           return (
             <div className="absolute inset-0 z-30 bg-white dark:bg-[#0D1017] flex flex-col items-center justify-center p-6 sm:p-8 overflow-y-auto animate-fadeIn select-none">
+              {/* Petit bouton croix en haut à droite pour quitter l'écran d'avancement sans annuler la création */}
+              <button
+                type="button"
+                onClick={() => {
+                  setCreationPhase('idle');
+                  setActiveCreation(null);
+                }}
+                title="Revenir aux propositions (la création continue en arrière-plan)"
+                aria-label="Quitter l'écran d'avancement"
+                className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-600 hover:text-zinc-950 border border-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-400 dark:hover:text-white dark:border-zinc-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
               <div className="w-full max-w-md space-y-6">
                 {/* En-tête minimaliste */}
                 <div className="space-y-1.5">
