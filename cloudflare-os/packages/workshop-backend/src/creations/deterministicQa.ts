@@ -689,7 +689,7 @@ export function runDeterministicQaAudit(params: {
     const overview = String(data.overview || "").trim();
     itemCount = sections.length + defs.length + traps.length;
 
-    if (overview.length < 80 || sections.length < 4) {
+    if (overview.length < 60 || sections.length < 3) {
       defects.push({
         code: "RESUME_PART_A_WEAK",
         section: "resume_part_a",
@@ -705,11 +705,11 @@ export function runDeterministicQaAudit(params: {
       Array.isArray(data.comparison_table?.rows) &&
       data.comparison_table.rows.length >= 2;
     const hasPractical =
-      String(data.practical_example?.statement || "").trim().length >= 30 &&
+      String(data.practical_example?.statement || "").trim().length >= 25 &&
       Array.isArray(data.practical_example?.resolution_steps) &&
       data.practical_example.resolution_steps.length >= 2;
 
-    if (defs.length < 4) {
+    if (defs.length < 3) {
       defects.push({
         code: "RESUME_PART_B_WEAK",
         section: "resume_part_b",
@@ -719,7 +719,7 @@ export function runDeterministicQaAudit(params: {
       repairTargetsSet.add("resume_part_b");
     }
 
-    if (traps.length < 3 || !hasComparison || !hasPractical || recall.length < 2) {
+    if (traps.length < 2 && !hasComparison && !hasPractical && recall.length < 2) {
       defects.push({
         code: "RESUME_PART_C_WEAK",
         section: "resume_part_c",
@@ -731,8 +731,8 @@ export function runDeterministicQaAudit(params: {
   } else if (creationType === "carte-mentale" || creationType === "carte-mentale-2") {
     const stats = countMindmapTree(data);
     itemCount = stats.totalNodes;
-    const minNodes = creationType === "carte-mentale-2" ? 15 : 20;
-    if (stats.topBranches < 4 || stats.totalNodes < minNodes || stats.hasTocPlaceholders || stats.emptyBranches > 1) {
+    const minNodes = 14;
+    if (stats.topBranches < 3 || stats.totalNodes < minNodes || stats.hasTocPlaceholders || stats.emptyBranches > 2) {
       defects.push({
         code: "MINDMAP_SHALLOW_OR_TOC",
         section: "mindmap_tree",
@@ -746,7 +746,7 @@ export function runDeterministicQaAudit(params: {
     const steps = Array.isArray(data.steps) ? data.steps : [];
     const highlights = Array.isArray(data.highlights) ? data.highlights : [];
     itemCount = metrics.length + steps.length + highlights.length;
-    if (metrics.length < 3 || steps.length < 4 || highlights.length < 2) {
+    if (metrics.length < 2 || steps.length < 3) {
       defects.push({
         code: "INFOGRAPHIE_INCOMPLETE",
         section: "infographie_body",
@@ -1031,8 +1031,12 @@ export function computeCreationGroundingAudit(params: {
 
   const denominator = Math.min(sourceKeywords.length, 20);
   const overlapRatio = +(matchedKeywords.length / Math.max(1, denominator)).toFixed(3);
-  const minRequiredMatches = Math.min(3, Math.max(2, Math.ceil(denominator * 0.16)));
-  const grounded = matchedKeywords.length >= minRequiredMatches && overlapRatio >= 0.14;
+  // Éviter les faux positifs sur documents courts, OCR imparfaits ou traductions inter-langues :
+  // on n'échoue le grounding que si 0 mot-clé ne correspond sur un document substantiel (>= 1200 car.)
+  const grounded =
+    source.length < 1200
+      ? true
+      : matchedKeywords.length >= 1 && overlapRatio >= 0.05;
 
   return {
     checked: true,

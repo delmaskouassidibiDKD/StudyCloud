@@ -152,14 +152,26 @@ export function createCloudflareOpenAiRequester(params: {
     if (tools.length > 0) {
       bodyObj.tools = tools;
       if (toolChoice) {
-        // Gemma 4 26B & Llama 4 Scout performent beaucoup mieux avec tool_choice:"auto" qu'avec un objet forcé sur Workers AI
-        const preferAutoToolChoice = lowerM.includes("gemma-4") || lowerM.includes("llama-4-scout");
-        bodyObj.tool_choice = preferAutoToolChoice && typeof toolChoice === "object" ? "auto" : toolChoice;
+        const preferAutoToolChoice =
+          lowerM.includes("gemma-4") ||
+          lowerM.includes("llama-4-scout") ||
+          lowerM.includes("llama-3.3");
+        if (preferAutoToolChoice && typeof toolChoice === "object") {
+          bodyObj.tool_choice = "auto";
+        } else if (
+          (lowerM.includes("gpt-oss") || lowerM.includes("glm-4.7")) &&
+          typeof toolChoice === "object" &&
+          tools.length === 1
+        ) {
+          bodyObj.tool_choice = "required";
+        } else {
+          bodyObj.tool_choice = toolChoice;
+        }
       }
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 28_000);
+    const timeoutId = setTimeout(() => controller.abort(), 36_000);
     let res: Response;
     try {
       res = await fetch(endpoint, {
@@ -177,7 +189,7 @@ export function createCloudflareOpenAiRequester(params: {
         ok: false,
         status: 504,
         unsupportedTools: false,
-        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (28s)" : String(fetchErr || "Erreur réseau"),
+        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (36s)" : String(fetchErr || "Erreur réseau"),
       };
     }
     clearTimeout(timeoutId);

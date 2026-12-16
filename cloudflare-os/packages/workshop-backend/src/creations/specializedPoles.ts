@@ -1291,24 +1291,23 @@ export async function runSpecializedCreationPole(
     modelsUsed: [],
   };
 
-  // Chaînes de modèles spécialisées calibrées sur benchmarks live Cloudflare Workers AI :
-  // - GPT-OSS 120B (reasoning_effort: "low" + tool_choice: "required") = ~14s, ~87 neurons, qualité 120B !
-  // - Llama 3.3 70B Fast (plain JSON) = ~13.5s, 0 thinking bloat, secours ultra-rapide !
-  // - Llama 4 Scout 17B = 3e secours multimodal 131K
+  const poleStartedAt = Date.now();
+  const canRunSurgicalRepair = () => Date.now() - poleStartedAt < 45_000;
+
+  // Chaînes de modèles spécialisées calibrées sur benchmarks live Cloudflare Workers AI (max 2 modèles rapides pour garantir < 60s) :
+  // - GPT-OSS 120B (reasoning_effort: "low" + tool_choice: "required") = ~14s, qualité 120B
+  // - Llama 3.3 70B Fast (plain JSON) = ~10-14s, 0 thinking bloat, secours ultra-rapide
   const examModels = [
     roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
     OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
-    roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
   ];
   const fastRichModels = [
     roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
     OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
-    roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
   ];
   const ecoStructuredModels = [
     OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
     roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
-    roleConfig.role_structured_model || OPTION_B_MODELS.STRUCTURED_FAST,
   ];
 
   const poleName: CreationPoleName =
@@ -1370,7 +1369,11 @@ export async function runSpecializedCreationPole(
       let norm = normalizeAndRebalanceCreation("devoir-complet", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "devoir-complet", data: norm.data, isScientificOrMath: isScientific });
 
-      if (!qa.passed && (qa.repairTargets.includes("ex1") || qa.repairTargets.includes("ex2_ex3") || qa.repairTargets.includes("full_discipline_fix"))) {
+      if (
+        !qa.passed &&
+        canRunSurgicalRepair() &&
+        (qa.repairTargets.includes("ex1") || qa.repairTargets.includes("ex2_ex3") || qa.repairTargets.includes("full_discipline_fix"))
+      ) {
         const repairPromises: Array<Promise<void>> = [];
         const repairReason = qa.defects.map((d) => d.message).join(" ; ");
 
@@ -1480,7 +1483,7 @@ export async function runSpecializedCreationPole(
       let norm = normalizeAndRebalanceCreation("exercices-ecrits", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "exercices-ecrits", data: norm.data, isScientificOrMath: isScientific });
 
-      if (!qa.passed && qa.repairTargets.length > 0) {
+      if (!qa.passed && qa.repairTargets.length > 0 && canRunSurgicalRepair()) {
         const repairReason = qa.defects.map((d) => d.message).join(" ; ");
         const repairTasks: Array<Promise<void>> = [];
 
@@ -1611,7 +1614,7 @@ export async function runSpecializedCreationPole(
       let norm = normalizeAndRebalanceCreation("resume", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "resume", data: norm.data, isScientificOrMath: isScientific });
 
-      if (!qa.passed && qa.repairTargets.length > 0) {
+      if (!qa.passed && qa.repairTargets.length > 0 && canRunSurgicalRepair()) {
         const repairReason = qa.defects.map((d) => d.message).join(" ; ");
         const repairTasks: Array<Promise<void>> = [];
 
@@ -1738,7 +1741,7 @@ export async function runSpecializedCreationPole(
       sourceContext,
       disciplineGuard,
       uniqueHint,
-      models: fastRichModels,
+      models: isScientific ? fastRichModels : ecoStructuredModels,
       cfToken,
       accountId,
       stripReasoning,
@@ -1747,17 +1750,18 @@ export async function runSpecializedCreationPole(
 
     if (resMap.ok && resMap.data) {
       rawCreationData = formatMindMapData(resMap.data);
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité & mise en forme finale...");
       let norm = normalizeAndRebalanceCreation(creationType, rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType, data: norm.data, isScientificOrMath: isScientific });
 
-      if (!qa.passed) {
+      if (!qa.passed && canRunSurgicalRepair()) {
         surgicalRepairs.push("mindmap_tree");
         const rep = await runMindMapAgent({
           isConceptual,
           sourceContext,
           disciplineGuard,
           uniqueHint,
-          models: examModels,
+          models: ecoStructuredModels,
           cfToken,
           accountId,
           stripReasoning,
@@ -1797,22 +1801,23 @@ export async function runSpecializedCreationPole(
       sourceContext,
       disciplineGuard,
       uniqueHint,
-      models: fastRichModels,
+      models: isScientific ? fastRichModels : ecoStructuredModels,
       cfToken,
       accountId,
       stripReasoning,
       counter,
     });
     if (resInfo.ok && resInfo.data) {
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité & mise en forme finale...");
       let norm = normalizeAndRebalanceCreation("infographie", resInfo.data, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "infographie", data: norm.data, isScientificOrMath: isScientific });
-      if (!qa.passed) {
+      if (!qa.passed && canRunSurgicalRepair()) {
         surgicalRepairs.push("infographie_body");
         const rep = await runInfographieAgent({
           sourceContext,
           disciplineGuard,
           uniqueHint,
-          models: examModels,
+          models: ecoStructuredModels,
           cfToken,
           accountId,
           stripReasoning,
@@ -1855,9 +1860,10 @@ export async function runSpecializedCreationPole(
       counter,
     });
     if (resPdf.ok && resPdf.data) {
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité & mise en forme finale...");
       let norm = normalizeAndRebalanceCreation("pdf", resPdf.data, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "pdf", data: norm.data, isScientificOrMath: isScientific });
-      if (!qa.passed) {
+      if (!qa.passed && canRunSurgicalRepair()) {
         surgicalRepairs.push("pdf_chapters");
         const rep = await runPdfPolycopieAgent({
           sourceContext,

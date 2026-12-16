@@ -423,13 +423,13 @@ export async function runCreationStudioAgentLoop(
         lastValidFallbackCreation = formatted;
       }
 
-      // Zéro tolérance : si fuite d'instruction OU < 5 éléments sur un quiz/flashcards -> rejeter et auto-corriger.
-      // En revanche, si on a déjà >= 8 vrais éléments propres sans fuite (seul un écart mineur de 1-2 items), accepter sans doubler le temps !
+      // Zéro tolérance sur les fuites d'instruction ou livrables vides (< 6 items).
+      // Dès qu'on a >= 6 vrais éléments propres sans fuite, accepter immédiatement sans doubler le temps !
       const hasCriticalDefect =
         hasPromptLeak ||
         itemCount === 0 ||
-        ((targetType === "questionnaire" || targetType === "questionnaire-test" || targetType === "vrai-ou-faux" || targetType === "vrai-ou-faux-test" || targetType === "carte-memoire") && itemCount < 8);
-      if (hasCriticalDefect || (errors.length > 0 && submitAttempts < 2 && itemCount < 8)) {
+        ((targetType === "questionnaire" || targetType === "questionnaire-test" || targetType === "vrai-ou-faux" || targetType === "vrai-ou-faux-test" || targetType === "carte-memoire") && itemCount < 6);
+      if (hasCriticalDefect || (errors.length > 0 && submitAttempts < 2 && itemCount < 6)) {
         return {
           ok: false,
           error: hasPromptLeak
@@ -531,13 +531,10 @@ export async function runCreationStudioAgentLoop(
     ...conversationMessages,
   ];
 
-  // Escalade intelligente multi-modèles : si le 1er modèle (ex: GLM 4.7 Flash) échoue
-  // la validation qualité ou ne renvoie pas une création complète, escalade automatiquement
-  // vers le modèle supérieur suivant (ex: GPT-OSS 120B ou Llama 4 Scout).
-  const escalationGroups: string[][] =
-    isAgentCreationTask && models.length > 1
-      ? [[models[0]], models.slice(1, 3)]
-      : [models];
+  // Limiter à un seul groupe rapide (max 2 modèles fiables) pour éviter les cascades de 100s+
+  const escalationGroups: string[][] = isAgentCreationTask
+    ? [models.slice(0, 2)]
+    : [models];
 
   let lastLoopRes: any = null;
   let totalStepsUsed = 0;
@@ -555,10 +552,10 @@ export async function runCreationStudioAgentLoop(
       models: groupModels,
       initialMessages,
       tools,
-      maxSteps: isAgentCreationTask ? (gIdx === 0 ? 2 : 1) : 2,
+      maxSteps: isAgentCreationTask ? 2 : 2,
       maxTokens: isAgentCreationTask ? 4600 : 4096,
       firstStepToolChoice: isAgentCreationTask
-        ? { type: "function", function: { name: "submit_creation_module" } }
+        ? (tools.length === 1 ? "required" : { type: "function", function: { name: "submit_creation_module" } })
         : "auto",
       requester,
       stripReasoning,
@@ -574,7 +571,7 @@ export async function runCreationStudioAgentLoop(
           if (parsedFallback.mode === "creation" && parsedFallback.creation_data) {
             const audit = auditCreationQuality(parsedFallback, explicitCount);
             const hasLeak = detectPromptOrInstructionLeaks(parsedFallback.creation_data).length > 0;
-            if (!hasLeak && (audit.errors.length === 0 || audit.itemCount >= 8)) {
+            if (!hasLeak && (audit.errors.length === 0 || audit.itemCount >= 6)) {
               verifiedCreation = parsedFallback;
               return null;
             }

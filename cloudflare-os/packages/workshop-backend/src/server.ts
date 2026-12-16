@@ -48,6 +48,7 @@ import {
 import {
   buildStratifiedDocumentExcerpt,
   computeCreationGroundingAudit,
+  detectPromptOrInstructionLeaks,
   normalizeAndRebalanceCreation,
   runDeterministicQaAudit,
   validateCreationDeliverableForBilling,
@@ -3592,7 +3593,7 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                 let cfRes: Response | null = null;
                 let directModelUsed = targetModel;
-                if (!answerText) {
+                if (!answerText && (!isAgentCreationTask || Date.now() - generationStartedAt < 65_000)) {
                   // Protocole JSON strict ajouté UNIQUEMENT en repli hors tool-calling (zéro contradiction avec submit_creation_module)
                   const fallbackCfMessages = isAgentCreationTask
                     ? cfMessages.map((msg: any, idx: number) =>
@@ -3604,8 +3605,30 @@ CONSIGNES STRICTES DE CONTINUATION :
                           : msg
                       )
                     : cfMessages;
-                  for (const modelCandidate of candidateWorkerModels) {
+                  const directFallbackCandidates = isAgentCreationTask
+                    ? Array.from(
+                        new Set([
+                          OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+                          OPTION_B_MODELS.REASONING_CODE,
+                        ])
+                      )
+                    : candidateWorkerModels.slice(0, 3);
+                  for (const modelCandidate of directFallbackCandidates) {
+                    if (isAgentCreationTask && Date.now() - generationStartedAt >= 68_000) break;
                     try {
+                      const candLower = modelCandidate.toLowerCase();
+                      const payload: Record<string, any> = {
+                        model: modelCandidate,
+                        messages: fallbackCfMessages,
+                        max_tokens: isAgentCreationTask
+                          ? 4600
+                          : chatConciseness
+                          ? chatConciseness.maxTokens
+                          : 8192,
+                      };
+                      if (candLower.includes("gpt-oss") || candLower.includes("glm-4.7")) {
+                        payload.reasoning_effort = "low";
+                      }
                       cfRes = await fetchWithTimeout(
                         `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
                         {
@@ -3614,13 +3637,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                             "Authorization": `Bearer ${cfToken}`,
                             "Content-Type": "application/json",
                           },
-                          body: JSON.stringify({
-                            model: modelCandidate,
-                            messages: fallbackCfMessages,
-                            max_tokens: chatConciseness ? chatConciseness.maxTokens : 8192,
-                          }),
+                          body: JSON.stringify(payload),
                         },
-                        45_000
+                        isAgentCreationTask ? 30_000 : 35_000
                       );
                       if (cfRes.ok) {
                         directModelUsed = modelCandidate;
@@ -3634,7 +3653,13 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                 // Si le modèle sélectionné ne supporte pas nativement le format multimodal image_url,
                 // fallback automatique avec Cloudflare Vision (Gemma 4 / Llama 4 Scout)
-                if (!answerText && (!cfRes || !cfRes.ok) && imageBase64 && imageBase64.length > 50) {
+                if (
+                  !answerText &&
+                  (!cfRes || !cfRes.ok) &&
+                  imageBase64 &&
+                  imageBase64.length > 50 &&
+                  Date.now() - generationStartedAt < 65_000
+                ) {
                   try {
                     if (!extractedVisionReport) {
                       extractedVisionReport = await runCloudflareVisionAnalysis({
@@ -3654,16 +3679,25 @@ CONSIGNES STRICTES DE CONTINUATION :
                         }
                         return cm;
                       });
-                      for (const modelCandidate of candidateWorkerModels) {
+                      for (const modelCandidate of candidateWorkerModels.slice(0, 2)) {
                         try {
+                          const candLower = modelCandidate.toLowerCase();
+                          const payload: Record<string, any> = {
+                            model: modelCandidate,
+                            messages: textFallbackMessages,
+                            max_tokens: isAgentCreationTask ? 4600 : 8192,
+                          };
+                          if (candLower.includes("gpt-oss") || candLower.includes("glm-4.7")) {
+                            payload.reasoning_effort = "low";
+                          }
                           cfRes = await fetchWithTimeout(
                             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
                             {
                               method: "POST",
                               headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
-                              body: JSON.stringify({ model: modelCandidate, messages: textFallbackMessages, max_tokens: 8192 }),
+                              body: JSON.stringify(payload),
                             },
-                            45_000
+                            32_000
                           );
                           if (cfRes.ok) {
                             directModelUsed = modelCandidate;
@@ -3778,7 +3812,10 @@ CONSIGNES STRICTES DE CONTINUATION :
             }
 
             // 2.e Secours universel automatique sur Cloudflare Workers AI Llama 3.3 (AVEC rapport vision conservé !)
-            if (!answerText) {
+            // Pour une création Studio déjà tentée sur Cloudflare Workers AI, on évite de boucler une 2e fois sur les mêmes modèles (prévention timeout 524).
+            const alreadyTriedCloudflareCreation =
+              isAgentCreationTask && (targetModel.startsWith("@cf/") || targetModel.startsWith("@hf/"));
+            if (!answerText && !alreadyTriedCloudflareCreation && Date.now() - generationStartedAt < 65_000) {
               try {
                 if (!extractedVisionReport && ((imageBase64 && imageBase64.length > 50) || documentImages.length > 0)) {
                   await runParallelPayloadVision(true);
@@ -3803,16 +3840,24 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                 const emergencyFallbackChain = Array.from(
                   new Set([
+                    OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
                     delmasRoleConfig.role_tutor_model,
                     delmasRoleConfig.role_fallback_model,
-                    delmasRoleConfig.role_structured_model,
-                    OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
                   ])
-                );
+                ).slice(0, 2);
 
                 for (const fbModel of emergencyFallbackChain) {
                   let cfRes: Response;
                   try {
+                    const fbLower = fbModel.toLowerCase();
+                    const fbPayload: Record<string, any> = {
+                      model: fbModel,
+                      messages: cfMessages,
+                      max_tokens: isAgentCreationTask ? 4600 : 8192,
+                    };
+                    if (fbLower.includes("gpt-oss") || fbLower.includes("glm-4.7")) {
+                      fbPayload.reasoning_effort = "low";
+                    }
                     cfRes = await fetchWithTimeout(
                       `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
                       {
@@ -3821,13 +3866,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                           "Authorization": `Bearer ${cfToken}`,
                           "Content-Type": "application/json",
                         },
-                        body: JSON.stringify({
-                          model: fbModel,
-                          messages: cfMessages,
-                          max_tokens: 8192,
-                        }),
+                        body: JSON.stringify(fbPayload),
                       },
-                      40_000
+                      30_000
                     );
                   } catch {
                     continue;
@@ -3883,15 +3924,20 @@ CONSIGNES STRICTES DE CONTINUATION :
               creation_data: null,
             };
 
-          if (isAgentCreationTask && !verifiedLoopCreation && cfToken && accountId) {
+          if (
+            isAgentCreationTask &&
+            !verifiedLoopCreation &&
+            cfToken &&
+            accountId &&
+            Date.now() - generationStartedAt < 55_000
+          ) {
             const initialAudit = auditCreationQuality(creationRes, null);
-            if (initialAudit.errors.length > 0) {
-              const repairModels = Array.from(
-                new Set([
-                  delmasRoleConfig.role_reasoning_model,
-                  delmasRoleConfig.role_tutor_model,
-                ])
-              );
+            const hasCriticalRepairNeed =
+              !creationRes.creation_data ||
+              initialAudit.itemCount < 5 ||
+              detectPromptOrInstructionLeaks(creationRes.creation_data).length > 0;
+            if (initialAudit.errors.length > 0 && hasCriticalRepairNeed) {
+              const repairModels = [OPTION_B_MODELS.LEGACY_SAFE_BACKUP];
               const repairPrompt = `La sortie précédente pour le module « ${body.requested_type || requestedType} » sur « ${docName || creationTitle} » est incomplète ou non conforme aux critères suivants :
 - ${initialAudit.errors.join("\n- ")}
 
@@ -3913,13 +3959,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                           { role: "system", content: systemPrompt },
                           {
                             role: "user",
-                            content: `${combinedSourceForRouting ? `[EXTRAIT DOCUMENT « ${docName || "Cours"} »] :\n${combinedSourceForRouting.slice(0, 60000)}\n\n` : ""}${repairPrompt}`,
+                            content: `${combinedSourceForRouting ? `[EXTRAIT DOCUMENT « ${docName || "Cours"} »] :\n${combinedSourceForRouting.slice(0, 45000)}\n\n` : ""}${repairPrompt}`,
                           },
                         ],
-                        max_tokens: 8192,
+                        max_tokens: 4600,
                       }),
                     },
-                    35_000
+                    28_000
                   );
                   if (!rRes.ok) continue;
                   const rData: any = await rRes.json();
@@ -3991,8 +4037,13 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             const targetCreationTypeForGate = (creationRes.creation_type || normalizedReqCreationType || "questionnaire") as CreationType;
             const isSciFinal = inferIsScientificDocument(resolvedBlueprint, docName || "", combinedSourceForRouting);
 
-            // Auto-réparation d'ancrage (1 essai ciblé) si la création ne couvre pas les vrais concepts du document source
-            if (combinedSourceForRouting.trim().length >= 300 && cfToken && accountId) {
+            // Auto-réparation d'ancrage (1 essai ciblé) uniquement si on a encore du budget temps (< 55s)
+            if (
+              combinedSourceForRouting.trim().length >= 300 &&
+              cfToken &&
+              accountId &&
+              Date.now() - generationStartedAt < 55_000
+            ) {
               const preGrounding = computeCreationGroundingAudit({
                 creationData: creationRes.creation_data,
                 sourceText: combinedSourceForRouting,
@@ -4007,7 +4058,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                 });
                 try {
                   const repairCtrl = new AbortController();
-                  const repairTimeout = setTimeout(() => repairCtrl.abort(), 30_000);
+                  const repairTimeout = setTimeout(() => repairCtrl.abort(), 26_000);
                   try {
                     const stratifiedSource = buildStratifiedDocumentExcerpt(combinedSourceForRouting, 28000);
                     const mustUseTerms = preGrounding.missingTopKeywords.slice(0, 15).join(", ");
