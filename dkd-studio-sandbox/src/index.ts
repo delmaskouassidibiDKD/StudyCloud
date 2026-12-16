@@ -39,6 +39,7 @@ import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
 import { enhanceWorkspaceImageBase64, generateWorkspaceImageBase64, stripDataUrlBase64Prefix } from "./imageGen";
+import { generateEducationalInfographicPosterPng } from "./infographicPoster";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
@@ -584,87 +585,64 @@ export default {
             : "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
         generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
       } else {
-        let effectivePrompt = promptRaw;
-        let resolvedTitle = "";
         if (kind === "infographic") {
-          const contextRaw = String(body?.context || "")
-            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, "\n")
-            .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, " ")
-            .replace(/[ \t]{2,}/g, " ")
-            .replace(/\n{3,}/g, "\n\n")
-            .trim()
-            .slice(0, 18000);
+          const incomingImages = Array.isArray(body?.images)
+            ? body.images
+                .filter((im: any) => im && typeof im.base64 === "string" && im.base64.length > 100)
+                .slice(0, 3)
+                .map((im: any) => ({
+                  base64: stripDataUrlBase64Prefix(String(im.base64)),
+                  mimeType: typeof im.mimeType === "string" ? im.mimeType : "image/jpeg",
+                  name: typeof im.name === "string" ? im.name : undefined,
+                }))
+            : [];
 
-          const cleanSubject = /^DOC-\d/i.test(promptRaw) ? "" : promptRaw;
-          let outline = "";
-
-          if ((contextRaw || cleanSubject) && env.AI) {
-            const plannerMessages = [
+          const posterRes = await generateEducationalInfographicPosterPng(env, {
+            subject: promptRaw,
+            courseText: String(body?.context || ""),
+            courseImages: incomingImages,
+          });
+          if (!posterRes.ok || !posterRes.bytes) {
+            return json(
               {
-                role: "system",
-                content:
-                  "You are an award-winning educational infographic illustrator and art director (like NotebookLM / Kurzgesagt / DK Eyewitness posters). You output ONLY valid JSON with two keys: {\"courseTitle\": \"...\", \"posterPrompt\": \"...\"}. Never mention page numbers or PDF filenames.",
+                success: false,
+                error: posterRes.error || "La génération de l'infographie est temporairement indisponible. Réessayez dans quelques instants.",
               },
-              {
-                role: "user",
-                content: `Design ONE SINGLE LARGE ILLUSTRATED INFOGRAPHIC POSTER summarizing the ENTIRE topic at a glance${contextRaw ? " based strictly on ALL parts of the student's course below" : ""}.
-
-Return ONLY valid JSON:
-{
-  "courseTitle": "Real concise French title of the topic (3 to 8 words, NEVER a filename like DOC-2025...)",
-  "posterPrompt": "Rich visual art-direction prompt in English (180 to 240 words) describing ONE complete bright illustrated educational poster (vertical portrait 1024x1408) on a clean warm-white cream paper background. Include: (1) Top bold banner with the exact French title in quotes; (2) 4 to 6 clearly separated colorful visual sections connected by curved arrows and step numbers 1, 2, 3, 4, 5 covering ALL major parts of the subject; (3) Cute friendly little drawn characters (bonhommes: students/technicians/engineers/scientists) pointing, building, comparing or demonstrating each concept; (4) Concrete accurate technical diagrams and illustrations matching the EXACT real concepts; (5) Very short bold legible French labels (2-4 words each) for each section using the exact vocabulary. Never put page numbers."
-}
-${cleanSubject ? `\nUser topic / focus: ${cleanSubject}` : ""}${contextRaw ? `\n\nFULL COURSE CONTENT:\n${contextRaw}` : ""}`,
-              },
-            ];
-
-            const plannerModels = [
-              "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-              "@cf/google/gemma-4-26b-a4b-it",
-            ];
-            for (const pModel of plannerModels) {
-              try {
-                const outlineRes: any = await env.AI.run(pModel as any, {
-                  messages: plannerMessages,
-                  max_tokens: 520,
-                  temperature: 0.35,
-                });
-                const rawText = String(
-                  outlineRes?.response || outlineRes?.choices?.[0]?.message?.content || ""
-                ).trim();
-                if (!rawText) continue;
-                const jsonStart = rawText.indexOf("{");
-                const jsonEnd = rawText.lastIndexOf("}");
-                if (jsonStart >= 0 && jsonEnd > jsonStart) {
-                  try {
-                    const parsed = JSON.parse(rawText.slice(jsonStart, jsonEnd + 1));
-                    if (parsed?.courseTitle && String(parsed.courseTitle).trim().length >= 3) {
-                      resolvedTitle = String(parsed.courseTitle).trim().slice(0, 120);
-                    }
-                    if (parsed?.posterPrompt && String(parsed.posterPrompt).trim().length >= 40) {
-                      outline = String(parsed.posterPrompt).trim();
-                      break;
-                    }
-                  } catch {}
-                }
-                if (rawText.length >= 60) {
-                  outline = rawText.replace(/^```(?:json)?|```$/gi, "").trim();
-                  break;
-                }
-              } catch {}
-            }
+              502,
+              cors
+            );
           }
 
-          effectivePrompt = outline
-            ? outline
-            : `Complete vertical educational infographic poster about "${resolvedTitle || cleanSubject || "the lesson"}". Top bold header banner, 5 colorful clearly structured sections connected by curved arrows and numbered circles, friendly little drawn cartoon characters explaining each step, concrete educational diagrams and icons illustrating the real concepts, short bold French labels, bright warm cream paper background.`;
+          const imgId = crypto.randomUUID();
+          const ext = posterRes.ext;
+          const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
+          try {
+            await env.BUCKET.put(imgKey, posterRes.bytes, {
+              httpMetadata: {
+                contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg",
+              },
+            });
+          } catch {
+            return json({ success: false, error: "Stockage de l'affiche générée impossible." }, 500, cors);
+          }
+          return json(
+            {
+              success: true,
+              url: `/api/images/file/${imgId}.${ext}`,
+              title: posterRes.title || undefined,
+              modelUsed: posterRes.modelUsed || undefined,
+            },
+            200,
+            cors
+          );
         }
 
+        const effectivePrompt = promptRaw;
         generated = await generateWorkspaceImageBase64(
           env,
           effectivePrompt,
-          kind === "infographic" ? { width: 1024, height: 1408 } : { width: 1024, height: 1024 },
-          kind === "infographic" ? "infographic" : kind === "illustration" ? "illustration" : "photo"
+          { width: 1024, height: 1024 },
+          kind === "illustration" ? "illustration" : "photo"
         );
         if (!generated.ok || !generated.base64) {
           return json(
@@ -691,7 +669,6 @@ ${cleanSubject ? `\nUser topic / focus: ${cleanSubject}` : ""}${contextRaw ? `\n
           {
             success: true,
             url: `/api/images/file/${imgId}.${ext}`,
-            title: resolvedTitle || undefined,
             modelUsed: generated.modelUsed || undefined,
           },
           200,

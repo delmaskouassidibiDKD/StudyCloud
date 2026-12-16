@@ -46,6 +46,7 @@ import {
 } from "./studioModelFactory";
 import { WORKERS_AI_MODELS } from "./llmProvider";
 import { generateWorkspaceImageBase64 } from "./imageGen";
+import { generateEducationalInfographicPosterPng } from "./infographicPoster";
 import {
   computeStudioTurnCredits,
   extractLatestUserPromptFromMessages,
@@ -1530,42 +1531,37 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
           }),
           execute: async ({ title, sourceFileName, sections }) => {
             const outlineText = sections
-              .map((s, i) => `Section ${i + 1} "${s.heading}": ${s.points.slice(0, 3).join(", ")}`)
-              .join(" | ");
-            const effectivePrompt = `Complete vertical illustrated educational infographic poster titled "${title}". ${outlineText}. Clean bright warm-white cream paper background, bold colorful header banner on top, clearly separated visual panels connected by curved arrows and numbered badges, cute friendly drawn characters (bonhommes) demonstrating each part, concrete technical diagrams and icons faithful to the lesson, short bold legible French headings`;
+              .map((s, i) => `### ${i + 1}. ${s.heading}\n${s.points.map((pt) => `- ${pt}`).join("\n")}`)
+              .join("\n\n");
 
-            const generated = await generateWorkspaceImageBase64(
-              this.env,
-              effectivePrompt,
-              { width: 1024, height: 1408 },
-              "infographic"
-            );
-            if (!generated.ok || !generated.base64) {
-              return { ok: false, error: generated.error || "Génération de l'affiche infographique impossible pour le moment." };
+            const posterRes = await generateEducationalInfographicPosterPng(this.env, {
+              subject: title,
+              courseText: outlineText,
+            });
+            if (!posterRes.ok || !posterRes.bytes) {
+              return { ok: false, error: posterRes.error || "Génération de l'affiche infographique impossible pour le moment." };
             }
             const ownerId = this.getMeta("owner_user_id") || "shared";
             const imgId = crypto.randomUUID();
-            const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
-            const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
-            await this.env.BUCKET.put(imgKey, bytes, {
+            const imgKey = `ai-images/${ownerId}/${imgId}.${posterRes.ext}`;
+            await this.env.BUCKET.put(imgKey, posterRes.bytes, {
               httpMetadata: {
                 contentType:
-                  generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
+                  posterRes.ext === "png" ? "image/png" : posterRes.ext === "webp" ? "image/webp" : "image/jpeg",
               },
             });
             const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
             if (!storedHead) {
-              return { ok: false, error: "Stockage de l'image générée impossible. Réessayez." };
+              return { ok: false, error: "Stockage de l'affiche générée impossible. Réessayez." };
             }
             const artifact = this.recordCreationArtifact(
               "infographie-image",
-              title,
+              posterRes.title || title,
               {
-                imageUrl: `/api/images/file/${imgId}.${generated.ext}`,
-                prompt: effectivePrompt,
+                imageUrl: `/api/images/file/${imgId}.${posterRes.ext}`,
                 kind: "infographic",
                 posterOnly: true,
-                modelUsed: generated.modelUsed,
+                modelUsed: posterRes.modelUsed,
               },
               sourceFileName || defaultSourceName
             );

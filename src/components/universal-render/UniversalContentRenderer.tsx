@@ -565,7 +565,7 @@ function StandaloneImageViewer({
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(220, z + 20))}
+            onClick={() => setZoom((z) => Math.min(250, z + 20))}
             className={`p-1.5 rounded-lg cursor-pointer ${
               lightBackdrop
                 ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
@@ -631,7 +631,14 @@ function StandaloneImageViewer({
               alt={title}
               crossOrigin="anonymous"
               style={{
-                width: zoom === 100 ? (isFull ? 'min(92vw, 1080px)' : 'min(100%, 880px)') : `${zoom}%`,
+                width:
+                  zoom === 100
+                    ? isFull
+                      ? 'min(96vw, 1380px)'
+                      : isInfographic
+                      ? 'min(100%, 1080px)'
+                      : 'min(100%, 920px)'
+                    : `${zoom}%`,
                 maxWidth: zoom <= 100 ? '100%' : 'none',
               }}
               className={`h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${

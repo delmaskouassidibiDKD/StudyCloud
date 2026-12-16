@@ -5959,15 +5959,26 @@ export function AssistantChat({
             .replace(/\n{3,}/g, '\n\n')
             .trim();
 
+        const sampleDocSpan = (raw: string, budget: number): string => {
+          const clean = stripPdfPageMarkers(raw);
+          if (clean.length <= budget) return clean;
+          const head = Math.floor(budget * 0.42);
+          const mid = Math.floor(budget * 0.32);
+          const tail = budget - head - mid;
+          const midStart = Math.max(head, Math.floor((clean.length - mid) / 2));
+          const tailStart = Math.max(midStart + mid, clean.length - tail);
+          return `${clean.slice(0, head)}\n\n[... SUITE DU COURS ...]\n\n${clean.slice(midStart, midStart + mid)}\n\n[... FIN DU COURS ...]\n\n${clean.slice(tailStart)}`;
+        };
+
         let multiFileContext = '';
         if (!isCustomFreeMode) {
           if (collectedDocsList.length > 1) {
-            const perDocBudget = Math.max(2200, Math.floor(18000 / collectedDocsList.length));
+            const perDocBudget = Math.max(2800, Math.floor(28000 / collectedDocsList.length));
             multiFileContext = collectedDocsList
-              .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${stripPdfPageMarkers(d.text).slice(0, perDocBudget)}`)
+              .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${sampleDocSpan(d.text, perDocBudget)}`)
               .join('\n\n');
           } else {
-            multiFileContext = stripPdfPageMarkers(docTextForImage).slice(0, 18000);
+            multiFileContext = sampleDocSpan(docTextForImage, 28000);
           }
         }
 
@@ -5979,6 +5990,7 @@ export function AssistantChat({
         const poster = await generateStudyInfographicPoster({
           prompt: subjectForPoster,
           context: multiFileContext || undefined,
+          images: !isCustomFreeMode && collectedCreationImages.length > 0 ? collectedCreationImages.slice(0, 3) : undefined,
         });
 
         const cleanFallbackTitle = String(

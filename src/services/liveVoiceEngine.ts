@@ -2067,6 +2067,7 @@ export async function generateStudyImage(options: {
 export async function generateStudyInfographicPoster(options: {
   prompt: string;
   context?: string;
+  images?: Array<{ base64: string; mimeType?: string; name?: string }>;
   signal?: AbortSignal;
 }): Promise<{ url: string; title?: string; modelUsed?: string }> {
   const sessionToken = getStudyCloudSessionToken();
@@ -2075,7 +2076,7 @@ export async function generateStudyInfographicPoster(options: {
   }
   const signal =
     options.signal ||
-    (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(100_000) : undefined);
+    (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(130_000) : undefined);
 
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/images/generate`, {
     method: 'POST',
@@ -2085,6 +2086,7 @@ export async function generateStudyInfographicPoster(options: {
       kind: 'infographic',
       mode: 'generate',
       context: options.context,
+      images: Array.isArray(options.images) && options.images.length > 0 ? options.images.slice(0, 3) : undefined,
     }),
     signal,
   });
