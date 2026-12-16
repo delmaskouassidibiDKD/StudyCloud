@@ -2477,7 +2477,7 @@ export default {
           }
         }
 
-        if (isAsync && db && userId && userId !== "default-user") {
+        if ((isAsync || isAgentCreationTask) && db && creationId && userId && userId !== "default-user") {
           try {
             await updateAsyncCreationStage({
               db,
@@ -2497,7 +2497,7 @@ export default {
         const executeGenerationAndPersist = async () => {
           const generationStartedAt = Date.now();
           const emitAsyncStage = async (stage: 1 | 2 | 3 | 4, customText?: string) => {
-            if (!isAsync || !db || !creationId || !userId || userId === "default-user") return;
+            if ((!isAsync && !isAgentCreationTask) || !db || !creationId || !userId || userId === "default-user") return;
             await updateAsyncCreationStage({
               db,
               creationId,

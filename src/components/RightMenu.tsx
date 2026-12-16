@@ -380,14 +380,14 @@ export function RightMenu({
             }
           }
           const tokens = item.tokens || (parsedContent && typeof parsedContent === 'object' && (parsedContent.tokens || parsedContent.credits)) || undefined;
-          const srvStage = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.stage === 'number'
+          const srvStage = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.stage === 'number' && parsedContent.stage > 0
             ? parsedContent.stage
-            : (itemStatus === 'ready' ? 4 : itemStatus === 'generating' ? 1 : 0);
-          const srvPercent = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressPercent === 'number'
+            : (itemStatus === 'ready' ? 4 : 0);
+          const srvPercent = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressPercent === 'number' && parsedContent.progressPercent > 0
             ? parsedContent.progressPercent
-            : (itemStatus === 'ready' ? 100 : itemStatus === 'generating' ? 18 : 0);
-          const srvProgressText = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressText === 'string'
-            ? parsedContent.progressText
+            : (itemStatus === 'ready' ? 100 : 0);
+          const srvProgressText = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressText === 'string' && parsedContent.progressText.trim()
+            ? parsedContent.progressText.trim()
             : undefined;
           return {
             ...item,
@@ -412,7 +412,7 @@ export function RightMenu({
         const map = new Map<string, any>();
         d1Items.forEach((it: any) => map.set(it.id, it));
 
-        // Fusionner intelligemment avec le cache local le plus récent pour ne jamais perdre les tâches 2, 3, 4+
+        // Fusionner intelligemment avec le cache local le plus récent pour ne jamais perdre les tâches 2, 3, 4+ ni faire reculer l'étape
         const now = Date.now();
         latestLocalItems.forEach((it: any) => {
           const age = now - new Date(it.createdAt || 0).getTime();
@@ -425,13 +425,28 @@ export function RightMenu({
             // Si la tâche vient de se terminer localement mais que D1 avait encore 'generating'/'queued'
             if (it.status === 'ready' && it.content && (d1It.status === 'generating' || d1It.status === 'queued')) {
               map.set(it.id, it);
-            } else if (it.status === 'generating' && d1It.status === 'queued') {
-              map.set(it.id, { ...d1It, status: 'generating', progressText: it.progressText || 'Création en cours...' });
+            } else if (d1It.status === 'generating' || (it.status === 'generating' && d1It.status === 'queued')) {
+              const d1Stage = Number(d1It.stage || 0);
+              const localStage = Number(it.stage || 0);
+              const d1Pct = Number(d1It.progressPercent || 0);
+              const localPct = Number(it.progressPercent || 0);
+              const bestStage = Math.max(d1Stage, localStage);
+              const bestPct = Math.max(d1Pct, localPct);
+              const d1IsAhead = d1Stage > localStage || (d1Stage === localStage && d1Pct >= localPct && Boolean(d1It.progressText));
+              map.set(it.id, {
+                ...d1It,
+                status: 'generating',
+                stage: bestStage || undefined,
+                progressPercent: bestPct || undefined,
+                progressText: d1IsAhead
+                  ? (d1It.progressText || it.progressText || 'Analyse du sujet et des sources…')
+                  : (it.progressText || d1It.progressText || 'Analyse du sujet et des sources…'),
+              });
             }
           }
         });
 
-        // S'assurer que toutes les tâches actives du gestionnaire des 3 agents sont présentes
+        // S'assurer que toutes les tâches actives du gestionnaire des 3 agents sont présentes avec leur palier monotone le plus avancé
         activeBgTasks.forEach(task => {
           if (!task.creationId || (task.status !== 'running' && task.status !== 'queued')) return;
           const mappedStatus = task.status === 'running' ? 'generating' : 'queued';
@@ -446,13 +461,30 @@ export function RightMenu({
               sourceFileName: task.mainDocName,
               createdAt: new Date(task.enqueuedAt || now).toISOString(),
               status: mappedStatus,
-              progressText: task.progressText || (mappedStatus === 'queued' ? 'En attente...' : 'Création en cours...'),
+              stage: Number(task.stage || 0) || (mappedStatus === 'generating' ? 1 : 0),
+              progressPercent: Number(task.progressPercent || 0) || (mappedStatus === 'generating' ? 14 : 6),
+              progressText: task.progressText || (mappedStatus === 'queued' ? 'En attente...' : 'Analyse du sujet et des sources…'),
               content: null,
             });
           } else {
             const existing = map.get(task.creationId);
-            if (mappedStatus === 'generating' && existing.status === 'queued') {
-              map.set(task.creationId, { ...existing, status: 'generating', progressText: 'Création en cours...' });
+            if (existing.status === 'generating' || (mappedStatus === 'generating' && existing.status === 'queued')) {
+              const exStage = Number(existing.stage || 0);
+              const tStage = Number(task.stage || 0);
+              const exPct = Number(existing.progressPercent || 0);
+              const tPct = Number(task.progressPercent || 0);
+              const bestStage = Math.max(exStage, tStage);
+              const bestPct = Math.max(exPct, tPct);
+              const taskIsAhead = tStage > exStage || (tStage === exStage && tPct > exPct);
+              map.set(task.creationId, {
+                ...existing,
+                status: 'generating',
+                stage: bestStage || existing.stage,
+                progressPercent: bestPct || existing.progressPercent,
+                progressText: taskIsAhead
+                  ? (task.progressText || existing.progressText)
+                  : (existing.progressText || task.progressText || 'Analyse du sujet et des sources…'),
+              });
             }
           }
         });
@@ -466,22 +498,41 @@ export function RightMenu({
         setSavedCreations(merged);
         persistCreationsLocally(merged);
 
-        // Phase 3 : Synchroniser en direct l'écran de progression 4 étapes si l'utilisateur regarde cette création
+        // Phase 3 : Synchroniser en direct l'écran de progression 4 étapes de manière strictement monotone (ne recule jamais)
         setActiveCreation((prev) => {
           if (!prev) return prev;
           const updatedActive = merged.find((m: any) => m.id === prev.id);
           if (!updatedActive) return prev;
           if (updatedActive.status === 'generating') {
-            if (typeof updatedActive.stage === 'number' && updatedActive.stage > 0) {
-              setLiveStage(updatedActive.stage);
+            const prevStage = Number(prev.stage || 0);
+            const prevPct = Number(prev.progressPercent || 0);
+            const updStage = Number(updatedActive.stage || 0);
+            const updPct = Number(updatedActive.progressPercent || 0);
+            const nextStage = Math.max(prevStage, updStage);
+            const nextPct = Math.max(prevPct, updPct);
+            const advanced = updStage > prevStage || updPct > prevPct;
+
+            if (nextStage > 0) {
+              setLiveStage((cur) => Math.max(cur, nextStage));
             }
-            if (typeof updatedActive.progressPercent === 'number' && updatedActive.progressPercent > 0) {
-              setLivePercent(updatedActive.progressPercent);
+            if (nextPct > 0) {
+              setLivePercent((cur) => Math.max(cur, nextPct));
             }
-            if (updatedActive.progressText) {
+            if (
+              updatedActive.progressText &&
+              (advanced || (updStage >= prevStage && updatedActive.progressText !== 'Création en cours...'))
+            ) {
               setLiveStatusText(updatedActive.progressText);
             }
-            return { ...prev, ...updatedActive };
+            return {
+              ...prev,
+              ...updatedActive,
+              stage: nextStage || prev.stage,
+              progressPercent: nextPct || prev.progressPercent,
+              progressText: advanced
+                ? (updatedActive.progressText || prev.progressText)
+                : (prev.progressText || updatedActive.progressText),
+            };
           }
           if (updatedActive.status === 'ready' && (prev.status === 'generating' || prev.status === 'queued' || !prev.content)) {
             setLiveStage(4);
@@ -1469,24 +1520,6 @@ export function RightMenu({
         return updated;
       });
 
-      // Sauvegarde immédiate dans Cloudflare D1 avec son état initial ('generating' ou 'queued')
-      const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
-      if (uid && uid !== 'default-user') {
-        StudyCloudAPI.saveAiContent({
-          id: placeholder.id,
-          userId: uid,
-          fileId: activePreviewItem?.id || null,
-          conversationId: placeholder.conversationId || null,
-          toolType: placeholder.toolType,
-          title: placeholder.title,
-          contentJson: { status: placeholder.status, title: placeholder.title, sourceFileName: placeholder.sourceFileName },
-          sourceFileName: placeholder.sourceFileName,
-          isPinned: false,
-        }).catch(err => {
-          console.warn('[RightMenu] Erreur enregistrement tâche D1:', err);
-        });
-      }
-
       // Si c'est une création en arrière-plan (ex: lancée depuis le chat pendant que l'utilisateur discute),
       // L'ESPACE CRÉATION NE DOIT PAS BOUGER ! On ne bascule pas l'écran, les tâches tournent discrètement.
       if (detail.isBackground) {
@@ -1495,6 +1528,9 @@ export function RightMenu({
 
       // Si l'utilisateur a directement déclenché la création depuis les cartes de RightMenu
       setActiveCreation(prev => {
+        if (prev && prev.id === placeholder.id && prev.status === 'generating') {
+          return prev;
+        }
         if (!prev || prev.status === 'generating' || prev.status === 'queued' || !prev.content) {
           setGeneratingToolTitle(placeholder.title);
           setLiveStage(placeholder.status === 'queued' ? 0 : 1);
@@ -1505,7 +1541,11 @@ export function RightMenu({
               : (placeholder.progressText || 'Analyse du sujet et des sources…')
           );
           setCreationPhase('creating');
-          return placeholder;
+          return {
+            ...placeholder,
+            stage: placeholder.status === 'queued' ? 0 : 1,
+            progressPercent: placeholder.status === 'queued' ? 6 : 12,
+          };
         }
         return prev;
       });

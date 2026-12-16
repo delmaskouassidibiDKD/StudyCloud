@@ -6231,10 +6231,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       ? 'image'
       : undefined;
 
+    const canUseAsyncCloud = Boolean(params.targetUserId && params.targetUserId !== 'default-user');
+
     aiBackgroundManager.reportProgress(params.creationId, {
-      stage: 2,
-      progressPercent: 34,
-      progressText: 'Structuration pédagogique et envoi à l’agent…',
+      stage: 1,
+      progressPercent: 18,
+      progressText: 'Analyse du sujet et des sources…',
     });
 
     const aiResult = await sendChatMessageToAi({
@@ -6255,6 +6257,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       apiKey: getGeminiApiKey() || undefined,
       requested_type: normTypeEarly,
       isAgentCreationTask: true,
+      async: canUseAsyncCloud,
+      isBackground: canUseAsyncCloud,
+      skipChatHistory: true,
       mode: 'agent_creation',
       attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
       attachedFileName: params.mainDocName,

@@ -47,6 +47,7 @@ const STORAGE_KEY = 'studycloud_active_ai_tasks';
 const memoryExecutors = new Map<string, TaskExecutor>();
 const notifiedCompletedCreations = new Set<string>();
 let cloudPollerTimer: any = null;
+let isSyncingD1 = false;
 let isQueuePausedForCredits = false;
 let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -873,10 +874,10 @@ export const aiBackgroundManager = {
     if (!cloudPollerTimer) {
       cloudPollerTimer = setInterval(() => {
         this.syncCloudTasksFromD1();
-      }, 1500);
+      }, 1200);
     }
     // Lancer une première vérification rapide
-    setTimeout(() => this.syncCloudTasksFromD1(), 700);
+    setTimeout(() => this.syncCloudTasksFromD1(), 500);
   },
 
   /**
@@ -894,6 +895,7 @@ export const aiBackgroundManager = {
    * Essentiel lors du réveil du smartphone (déverrouillage de l'écran, retour sur l'onglet, reconnexion)
    */
   async syncCloudTasksFromD1(): Promise<void> {
+    if (isSyncingD1) return;
     const runningTasks = this.getRunningTasks();
     if (runningTasks.length === 0) {
       this.stopCloudPoller();
@@ -903,6 +905,7 @@ export const aiBackgroundManager = {
     const userId = runningTasks[0]?.userId || (typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null) || 'default-user';
     if (!userId || userId === 'default-user') return;
 
+    isSyncingD1 = true;
     try {
       const res = await StudyCloudAPI.getAiContents(userId);
       if (res && res.success && Array.isArray(res.data)) {
@@ -913,27 +916,34 @@ export const aiBackgroundManager = {
           if (match) {
             const isReady = match.status === 'ready' || (
               match.content &&
-              match.content.status !== 'generating' &&
-              match.content.status !== 'queued' &&
-              match.content.status !== 'running' &&
-              match.content.status !== 'failed' &&
-              Boolean(
-                match.content.questions ||
-                match.content.affirmations ||
-                match.content.cards ||
-                match.content.flashcards ||
-                match.content.root ||
-                match.content.branches ||
-                match.content.columns ||
-                match.content.nodes ||
-                match.content.overview ||
-                match.content.resume ||
-                match.content.written_exercise ||
-                match.content.complete_exam ||
-                match.content.sections ||
-                match.content.chapters ||
-                match.content.metrics ||
-                match.content.data
+              (
+                match.content.status === 'ready' ||
+                (
+                  match.content.status !== 'generating' &&
+                  match.content.status !== 'queued' &&
+                  match.content.status !== 'running' &&
+                  match.content.status !== 'failed' &&
+                  Boolean(
+                    match.content.questions ||
+                    match.content.affirmations ||
+                    match.content.cards ||
+                    match.content.flashcards ||
+                    match.content.root ||
+                    match.content.branches ||
+                    match.content.columns ||
+                    match.content.nodes ||
+                    match.content.overview ||
+                    match.content.resume ||
+                    match.content.written_exercise ||
+                    match.content.complete_exam ||
+                    match.content.sections ||
+                    match.content.chapters ||
+                    match.content.metrics ||
+                    match.content.imageUrl ||
+                    match.content.image_url ||
+                    match.content.data
+                  )
+                )
               )
             );
             const isFailed =
@@ -1142,6 +1152,8 @@ export const aiBackgroundManager = {
       }
     } catch (pollErr) {
       console.warn('[aiBackgroundManager] syncCloudTasksFromD1 avertissement:', pollErr);
+    } finally {
+      isSyncingD1 = false;
     }
 
     if (this.getRunningTasks().length === 0) {
