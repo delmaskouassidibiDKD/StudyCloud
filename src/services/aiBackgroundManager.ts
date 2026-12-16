@@ -67,9 +67,9 @@ function notifyCreationCompleted(creationId: string, title: string, resultCreati
       new CustomEvent('studycloud_headsup_push', {
         detail: {
           id: `hu_crea_${creationId}`,
-          title: '✨ Création prête !',
-          body: `« ${cleanTitle} » a été finalisée par Agent Delmas. Touchez pour l'ouvrir.`,
-          appLabel: 'Agent Delmas • Studio',
+          title: 'Création prête',
+          body: `« ${cleanTitle} » a été finalisée. Touchez pour l'ouvrir.`,
+          appLabel: 'Studio de Créations',
           kind: 'ai_creation',
           creationId,
           creationPayload: resultCreation,
@@ -83,8 +83,8 @@ function notifyCreationCompleted(creationId: string, title: string, resultCreati
   try {
     const isHidden = typeof document !== 'undefined' && document.visibilityState !== 'visible';
     if (isHidden || PushNotificationService.getPermission() === 'granted') {
-      PushNotificationService.showNotification('✨ Création prête — Agent Delmas', {
-        body: `« ${cleanTitle} » est prête dans votre Studio de Créations StudyCloud.`,
+      PushNotificationService.showNotification('Création prête', {
+        body: `« ${cleanTitle} » est prête dans votre Studio de Créations.`,
         tag: `studycloud-creation-${creationId}`,
         data: {
           type: 'OPEN_CREATION',

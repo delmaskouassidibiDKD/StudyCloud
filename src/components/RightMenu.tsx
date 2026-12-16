@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Maximize, Minimize, ArrowLeftRight, X, Menu, ChevronRight, History, Sparkles, Brain,
+  Maximize, Minimize, ArrowLeftRight, X, Menu, ChevronRight, History, Brain,
   Trash2, Search, RefreshCw, FolderOpen, AlertCircle, Clock, BookOpen, Layers, CheckCircle2,
   FileText, Loader2, Zap, RotateCw, AlertTriangle, Pencil, Check, HardDrive, Download
 } from 'lucide-react';
@@ -8,7 +8,6 @@ import { UniversalContentRenderer } from './universal-render/UniversalContentRen
 import { VisualCreationVerifyModal, type VisualToolType, type VisualVerifyConfirmPayload } from './VisualCreationVerifyModal';
 import { downloadStudyCreation } from '../utils/creationDownloader';
 import DotField from './DotField';
-import MagicRings from './MagicRings';
 import { getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
@@ -215,6 +214,7 @@ export function RightMenu({
   const [downloadingCreationId, setDownloadingCreationId] = useState<string | null>(null);
   const [pendingVisualVerify, setPendingVisualVerify] = useState<{
     toolType: VisualToolType;
+    cardTitle?: string;
     initialPrompt?: string;
     initialSourceMode?: 'file' | 'custom';
   } | null>(null);
@@ -223,11 +223,12 @@ export function RightMenu({
     const onOpenVisualVerify = (e: any) => {
       const detail = e?.detail || {};
       const t = detail.toolType as VisualToolType;
-      if (t !== 'infographie-image' && t !== 'image-generation' && t !== 'image-enhance') return;
+      if (!t) return;
       setActiveCreation(null);
       setCreationPhase('idle');
       setPendingVisualVerify({
         toolType: t,
+        cardTitle: typeof detail.cardTitle === 'string' ? detail.cardTitle : undefined,
         initialPrompt: typeof detail.initialPrompt === 'string' ? detail.initialPrompt : '',
         initialSourceMode: detail.sourceMode === 'file' || detail.sourceMode === 'custom' ? detail.sourceMode : undefined,
       });
@@ -931,7 +932,8 @@ export function RightMenu({
       setActiveCreation(null);
       setCreationPhase('idle');
       setPendingVisualVerify({
-        toolType: card.toolType,
+        toolType: card.toolType as VisualToolType,
+        cardTitle: card.title,
         initialPrompt: '',
       });
       return;
@@ -958,23 +960,17 @@ export function RightMenu({
       return;
     }
 
-    // Si aucun document n'est ouvert ni en mémoire de session : mode conversation (on ouvre le chat pour demander le sujet/cours)
+    // Si aucun document n'est ouvert ni en mémoire de session :
+    // Ouvrir la même fenêtre de création propre pour tous les autres modèles (sujet libre)
     if (!hasDoc) {
-      window.dispatchEvent(new CustomEvent('open-assistant-chat'));
-      window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
       setCreationPhase('idle');
-      window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
-        detail: {
-          prompt: promptToSend,
-          toolType: card.toolType,
-          cardTitle: card.title,
-          docName: '',
-          isCreation: false,
-          hasDocument: false,
-          source: 'right-menu-cards'
-        }
-      }));
+      setPendingVisualVerify({
+        toolType: card.toolType as VisualToolType,
+        cardTitle: card.title,
+        initialPrompt: '',
+        initialSourceMode: 'custom',
+      });
       return;
     }
 
@@ -985,7 +981,7 @@ export function RightMenu({
     setGeneratingToolTitle(card.title);
     setLiveStage(1);
     setLivePercent(14);
-    setLiveStatusText("Étape 1/4 • Analyse du document et lancement de l'agent...");
+    setLiveStatusText("Analyse du document et préparation...");
 
     window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
       detail: {
@@ -1001,28 +997,51 @@ export function RightMenu({
     }));
   };
 
-  // Confirmation explicite depuis l'écran de vérification (infographie, image libre/fichier, retouche photo)
+  // Confirmation explicite depuis la fenêtre de création (tous les modèles : visuels & pédagogiques)
   const handleConfirmVisualVerify = (payload: VisualVerifyConfirmPayload) => {
     setPendingVisualVerify(null);
+    const matchingCard = proposalCards.find((c) => c.toolType === payload.toolType);
     const cardTitle =
-      payload.toolType === 'infographie-image'
-        ? 'Créer une infographie de mon cours'
+      matchingCard?.title ||
+      (payload.toolType === 'infographie-image'
+        ? 'Infographie'
         : payload.toolType === 'image-enhance'
         ? 'Améliorer une image'
-        : 'Créer une image';
+        : payload.toolType === 'image-generation'
+        ? 'Créer une image'
+        : CREATION_NAME_MAP[payload.toolType] || 'Création');
 
-    const composedPrompt =
-      payload.toolType === 'infographie-image'
-        ? payload.sourceMode === 'file'
+    const isVisual =
+      payload.toolType === 'infographie-image' ||
+      payload.toolType === 'image-generation' ||
+      payload.toolType === 'image-enhance';
+
+    let composedPrompt = '';
+    if (payload.toolType === 'infographie-image') {
+      composedPrompt =
+        payload.sourceMode === 'file'
           ? payload.userPrompt
             ? `Crée une infographie EN IMAGE du cours « ${payload.docName} ». Sujet : ${payload.userPrompt}`
             : `Crée une infographie EN IMAGE complète du cours « ${payload.docName} » couvrant toutes les parties.`
-          : `Crée une infographie EN IMAGE. Sujet : ${payload.userPrompt}`
-        : payload.toolType === 'image-enhance'
-        ? payload.userPrompt || "Améliorer la netteté, l'éclairage et les couleurs sans changer le sujet."
-        : payload.sourceMode === 'file'
-        ? `Crée une image fidèle au fichier « ${payload.docName} ». Sujet : ${payload.userPrompt}`
-        : `Crée une image. Sujet : ${payload.userPrompt}`;
+          : `Crée une infographie EN IMAGE. Sujet : ${payload.userPrompt}`;
+    } else if (payload.toolType === 'image-enhance') {
+      composedPrompt = payload.userPrompt || "Améliorer la netteté, l'éclairage et les couleurs sans changer le sujet.";
+    } else if (payload.toolType === 'image-generation') {
+      composedPrompt =
+        payload.sourceMode === 'file'
+          ? `Crée une image fidèle au fichier « ${payload.docName} ». Sujet : ${payload.userPrompt}`
+          : `Crée une image. Sujet : ${payload.userPrompt}`;
+    } else {
+      const basePrompt = matchingCard
+        ? matchingCard.getPrompt(payload.sourceMode === 'file' ? payload.docName : payload.userPrompt)
+        : `Crée ${cardTitle} sur : ${payload.userPrompt || payload.docName}`;
+      composedPrompt =
+        payload.sourceMode === 'file'
+          ? payload.userPrompt
+            ? `${basePrompt} Précision demandée : ${payload.userPrompt}`
+            : basePrompt
+          : `${basePrompt} Sujet précis demandé par l'utilisateur : ${payload.userPrompt}`;
+    }
 
     setActiveCreation(null);
     setCreationPhase('creating');
@@ -1031,10 +1050,14 @@ export function RightMenu({
     setLivePercent(16);
     setLiveStatusText(
       payload.toolType === 'infographie-image'
-        ? "Étape 1/4 • Analyse du sujet et préparation de l'affiche HD..."
+        ? "Analyse du sujet et préparation de l'infographie..."
         : payload.toolType === 'image-enhance'
-        ? 'Étape 1/4 • Analyse de la photo et retouche HD...'
-        : "Étape 1/4 • Préparation et génération de l'image..."
+        ? 'Analyse de la photo et préparation de la retouche...'
+        : payload.toolType === 'image-generation'
+        ? "Préparation et génération de l'image..."
+        : isVisual
+        ? 'Préparation de la création...'
+        : 'Analyse du sujet et structuration du contenu...'
     );
 
     window.dispatchEvent(
@@ -1164,7 +1187,7 @@ export function RightMenu({
     }
     return (
       <div className="flex items-center justify-center w-5 h-5 text-orange-400">
-        <Sparkles className="w-4 h-4" />
+        <Layers className="w-4 h-4" />
       </div>
     );
   };
@@ -1792,13 +1815,12 @@ export function RightMenu({
         {/* Centre : Titre repoussé vers le milieu, sans logo étoile */}
         <div className="absolute left-1/2 -translate-x-1/2 flex items-center justify-center pointer-events-none text-xs sm:text-[13px] font-semibold text-zinc-200 select-none max-w-[55%] truncate text-center">
           {creationPhase === 'thinking' ? (
-            <span className="text-orange-300 truncate font-medium flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
-              Réflexion en cours...
+            <span className="text-zinc-200 truncate font-medium">
+              Préparation en cours...
             </span>
           ) : creationPhase === 'creating' ? (
-            <span className="text-orange-400 truncate font-medium">
-              {getCreationBadgeLabel(generatingToolTitle)}
+            <span className="text-zinc-200 truncate font-medium">
+              {generatingToolTitle || 'Création en cours'}
             </span>
           ) : activeCreation ? (
             <span className="text-zinc-200 truncate">
@@ -1856,54 +1878,26 @@ export function RightMenu({
         {/* Grille des cartes carrées proposées par l'IA */}
         {!activeCreation && creationPhase === 'idle' && (
           <div className="absolute inset-0 z-10 overflow-y-auto px-4 py-6 flex flex-col items-center justify-center custom-scrollbar animate-fadeIn select-none">
-            {/* Titre spontané écrit par l'IA + Indicateur live d'indexation / mémoire de session */}
+            {/* Titre spontané écrit par l'IA */}
             <div className="w-full max-w-[420px] mb-4 text-left space-y-2">
               <p className="text-xs sm:text-[13px] font-medium text-zinc-300 min-h-[22px] flex items-center">
                 <span>{displayedSubtitle}</span>
                 {isTypingSubtitle && (
-                  <span className="inline-block w-0.5 h-3.5 bg-orange-400 ml-1 animate-pulse" />
+                  <span className="inline-block w-0.5 h-3.5 bg-zinc-400 ml-1 animate-pulse" />
                 )}
               </p>
 
               {isActiveDocIndexing && (
-                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-medium">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
-                  <span>
-                    {activeDocSessionState?.status === 'indexing'
-                      ? "Indexation du document en mémoire IA..."
-                      : "Extraction et lecture du document en cours..."}
-                  </span>
+                <div className="inline-flex items-center gap-2 text-zinc-400 text-[11px] font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-300 shrink-0" />
+                  <span>Préparation du document...</span>
                 </div>
               )}
 
               {!isActiveDocIndexing && activeDocSessionState?.status === 'error' && (
-                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px] font-medium">
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px] font-medium">
                   <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                   <span>Document illisible — utilisez le bouton réessayer dans le chat.</span>
-                </div>
-              )}
-
-              {!isActiveDocIndexing && activeDocSessionState?.status === 'ready' && (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>
-                    Document analysé et prêt
-                    {sessionDocSnap.readyDocuments.length > 1
-                      ? ` · ${sessionDocSnap.readyDocuments.length} docs en mémoire`
-                      : ''}
-                  </span>
-                </div>
-              )}
-
-              {!isActiveDocIndexing && !resolvedDocName && sessionDocSnap.readyDocuments.length > 0 && (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
-                  <Brain className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span className="truncate max-w-[340px]">
-                    Mémoire active : {sessionDocSnap.readyDocuments[0].fileName}
-                    {sessionDocSnap.readyDocuments.length > 1
-                      ? ` (+${sessionDocSnap.readyDocuments.length - 1})`
-                      : ''}
-                  </span>
                 </div>
               )}
             </div>
@@ -1935,10 +1929,11 @@ export function RightMenu({
           </div>
         )}
 
-        {/* ÉCRAN DE VÉRIFICATION OBLIGATOIRE AVANT GÉNÉRATION VISUELLE (Infographie / Image / Retouche) */}
+        {/* FENÊTRE DE CRÉATION / VÉRIFICATION (tous les modèles) */}
         {pendingVisualVerify && (
           <VisualCreationVerifyModal
             toolType={pendingVisualVerify.toolType}
+            cardTitle={pendingVisualVerify.cardTitle}
             initialPrompt={pendingVisualVerify.initialPrompt}
             initialSourceMode={pendingVisualVerify.initialSourceMode}
             effectiveDocName={effectiveDocName}
@@ -1950,163 +1945,120 @@ export function RightMenu({
           />
         )}
 
-        {/* ÉCRAN DE RÉFLEXION EN COURS */}
-        {creationPhase === 'thinking' && (
-          <div className="absolute inset-0 z-30 bg-black/95 backdrop-blur-md flex flex-col items-center justify-center overflow-hidden animate-fadeIn select-none p-6 text-center">
-            <div className="relative flex flex-col items-center max-w-sm w-full px-6 py-8 rounded-3xl bg-[#18181b]/90 border border-orange-500/25 shadow-[0_0_50px_rgba(249,115,22,0.15)]">
-              {/* Effet d'aura lumineuse pulsante */}
-              <div className="absolute -top-10 -bottom-10 left-1/2 -translate-x-1/2 w-48 bg-orange-600/15 rounded-full blur-3xl pointer-events-none animate-pulse" />
+        {/* ÉCRAN D'AVANCEMENT PROFESSIONNEL ET ÉPURÉ */}
+        {(creationPhase === 'thinking' || creationPhase === 'creating') && (() => {
+          const isQueued = activeCreation?.status === 'queued';
+          const isThinking = creationPhase === 'thinking';
+          const displayPercent = isThinking ? 12 : Math.min(99, Math.max(12, livePercent));
+          const steps = [
+            { n: 1, label: 'Analyse du sujet et des sources' },
+            { n: 2, label: 'Structuration pédagogique' },
+            { n: 3, label: 'Conception et mise en forme' },
+            { n: 4, label: 'Contrôle et finalisation' },
+          ];
+          const cleanStatus = (liveStatusText || '')
+            .replace(/^Étape\s*\d+\/\d+\s*[•·\-]\s*/i, '')
+            .trim();
 
-              {/* Icône d'intelligence avec pulsation douce */}
-              <div className="relative mb-4 flex items-center justify-center">
-                <div className="absolute w-20 h-20 bg-orange-500/20 rounded-full blur-xl animate-pulse" />
-                <div className="relative w-14 h-14 rounded-2xl bg-gradient-to-tr from-orange-500/20 to-amber-500/20 border border-orange-500/30 flex items-center justify-center shadow-inner">
-                  <Sparkles className="w-7 h-7 text-orange-300 animate-pulse" />
-                </div>
-              </div>
-
-              {/* Badge discret de l'action ciblée */}
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-500/15 border border-orange-500/30 mb-3">
-                <Brain className="w-3.5 h-3.5 text-orange-300" />
-                <span className="text-[11px] font-bold text-orange-200 uppercase tracking-wider">
-                  {generatingToolTitle || "Studio IA"}
-                </span>
-              </div>
-
-              {/* Titre : Réflexion en cours */}
-              <h3 className="text-base sm:text-lg font-bold text-white mb-2 flex items-center gap-2">
-                <span>Réflexion en cours</span>
-                <span className="flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400 animate-bounce" />
-                </span>
-              </h3>
-
-              {/* Sous-texte explicatif */}
-              <p className="text-xs sm:text-sm text-zinc-300/90 leading-relaxed max-w-xs mb-5">
-                L'IA analyse votre document et décide de la meilleure création pédagogique...
-              </p>
-
-              {/* Bouton Annuler */}
-              <button
-                type="button"
-                onClick={handleCancelGeneration}
-                className="pointer-events-auto flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white text-xs font-medium border border-zinc-800 hover:border-zinc-700 transition-colors cursor-pointer active:scale-95 shadow-xs"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>Annuler</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* ÉCRAN NOIR PENDANT LA CRÉATION AVEC ANIMATION MAGICRINGS */}
-        {creationPhase === 'creating' && (
-          <div className="absolute inset-0 z-30 bg-black flex flex-col items-center justify-center overflow-hidden animate-fadeIn">
-            <div style={{ width: '100%', height: '500px', position: 'relative' }}>
-              <MagicRings
-                color="#F97316"
-                colorTwo="#FBBF24"
-                motion="pulse"
-                ringCount={6}
-                speed={1}
-                lineThickness={2}
-                glow={1}
-                hoverScale={1.2}
-                clickBurst
-                baseRadius={0.35}
-                radiusStep={0.1}
-                expansion={0.1}
-                taper={1.5}
-                rotation={0}
-                spin={0}
-                tilt={0}
-                dispersion={0}
-                grain={0}
-                opacity={1}
-                followMouse={false}
-                mouseInfluence={0.2}
-                hoverIntensity={1}
-                parallax={0.05}
-                intro
-              />
-
-              {/* Ce que l'IA fait en direct au milieu de l'écran (Phase 3 : Progression Cloud 4 étapes) */}
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none z-20">
-                <div className="flex flex-col items-center gap-3 max-w-md w-full px-6 py-5 rounded-3xl bg-black/80 backdrop-blur-md border border-orange-500/30 shadow-[0_0_35px_rgba(249,115,22,0.22)]">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/20 border border-orange-500/30">
-                    <span className="text-[11px] font-bold text-orange-300 uppercase tracking-wider">
-                      {activeCreation?.status === 'queued' ? 'EN ATTENTE' : getCreationBadgeLabel(generatingToolTitle)}
+          return (
+            <div className="absolute inset-0 z-30 bg-white dark:bg-[#0D1017] flex flex-col items-center justify-center p-6 sm:p-8 overflow-y-auto animate-fadeIn select-none">
+              <div className="w-full max-w-md space-y-6">
+                {/* En-tête minimaliste */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      {isQueued ? 'En file d’attente' : 'Génération en cours'}
                     </span>
-                    {activeCreation?.status !== 'queued' && (
-                      <span className="text-[10px] font-mono font-bold text-amber-300">
-                        {Math.min(99, Math.max(12, livePercent))}%
+                    {!isQueued && (
+                      <span className="text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                        {displayPercent}%
                       </span>
                     )}
                   </div>
-
-                  {/* Statut dynamique en temps réel envoyé par le serveur Cloudflare */}
-                  <p className="text-sm sm:text-[15px] font-semibold text-white tracking-wide leading-snug">
-                    {liveStatusText || "Étape 1/4 • Analyse du document..."}
+                  <h3 className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-950 dark:text-white leading-snug">
+                    {generatingToolTitle || 'Création en cours'}
+                  </h3>
+                  <p className="text-xs sm:text-[13px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                    {isQueued
+                      ? 'Démarrage automatique dès qu’une place se libère.'
+                      : isThinking
+                      ? 'Analyse de votre demande et préparation du contenu…'
+                      : cleanStatus || 'Préparation de votre support…'}
                   </p>
+                </div>
 
-                  {/* Barre de progression 4 étapes en temps réel */}
-                  {activeCreation?.status !== 'queued' && (
-                    <div className="w-full space-y-2 pt-0.5">
-                      <div className="w-full h-1.5 rounded-full bg-zinc-800/90 overflow-hidden">
+                {/* Barre de progression fine et nette */}
+                <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-zinc-950 dark:bg-white transition-all duration-700 ease-out ${
+                      isQueued ? 'w-1/4 animate-pulse' : ''
+                    }`}
+                    style={isQueued ? undefined : { width: `${displayPercent}%` }}
+                  />
+                </div>
+
+                {/* Progression par étapes sobre (sans cartes ni badges gadgets) */}
+                {!isQueued && (
+                  <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/80 border-y border-zinc-200/80 dark:border-zinc-800/80">
+                    {steps.map((step) => {
+                      const effectiveStage = isThinking ? 1 : (liveStage || 1);
+                      const isDone = effectiveStage > step.n;
+                      const isCurrent = effectiveStage === step.n;
+                      return (
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-orange-500 via-amber-400 to-orange-400 transition-all duration-700 ease-out"
-                          style={{ width: `${Math.min(100, Math.max(12, livePercent))}%` }}
-                        />
-                      </div>
-                      <div className="grid grid-cols-4 gap-1.5 text-[10px]">
-                        {[
-                          { n: 1, label: 'Analyse' },
-                          { n: 2, label: 'Plan' },
-                          { n: 3, label: 'Rédaction' },
-                          { n: 4, label: 'Qualité QA' },
-                        ].map((step) => {
-                          const isDone = liveStage > step.n;
-                          const isCurrent = liveStage === step.n || (liveStage === 0 && step.n === 1);
-                          return (
-                            <div
-                              key={step.n}
-                              className={`px-1.5 py-1 rounded-lg border font-semibold transition-all ${
+                          key={step.n}
+                          className="flex items-center justify-between py-2.5 text-xs sm:text-[13px]"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 transition-colors ${
                                 isDone
-                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
                                   : isCurrent
-                                  ? 'bg-orange-500/20 border-orange-500/45 text-orange-200 animate-pulse'
-                                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-500'
+                                  ? 'border-2 border-zinc-950 text-zinc-950 dark:border-white dark:text-white'
+                                  : 'border border-zinc-300 text-zinc-400 dark:border-zinc-700 dark:text-zinc-600'
                               }`}
                             >
-                              {isDone ? '✓ ' : `${step.n}. `}
+                              {isDone ? <Check className="w-3 h-3" /> : step.n}
+                            </span>
+                            <span
+                              className={`truncate ${
+                                isDone
+                                  ? 'text-zinc-500 dark:text-zinc-400'
+                                  : isCurrent
+                                  ? 'font-semibold text-zinc-950 dark:text-white'
+                                  : 'text-zinc-400 dark:text-zinc-600'
+                              }`}
+                            >
                               {step.label}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                            </span>
+                          </div>
+                          {isCurrent && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-900 dark:text-zinc-100 shrink-0" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
-                  <p className="text-[11px] text-zinc-400 leading-snug">
-                    Vous pouvez continuer à travailler ou verrouiller votre téléphone : une notification vous avertira dès que c'est prêt.
+                {/* Pied discret + bouton Annuler noir/blanc */}
+                <div className="flex items-center justify-between gap-4 pt-1">
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-500 leading-snug">
+                    Vous pouvez continuer à naviguer, la création se poursuit en arrière-plan.
                   </p>
-
-                  {/* Bouton Annuler au centre */}
                   <button
                     type="button"
                     onClick={handleCancelGeneration}
-                    className="mt-0.5 pointer-events-auto flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white text-xs border border-zinc-800 hover:border-zinc-700 transition-colors cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
                   >
-                    <X className="w-3 h-3" />
-                    <span>Annuler</span>
+                    Annuler
                   </button>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Si une création active a échoué / été rejetée par le contrôle qualité : message honnête + 0 crédit prélevé */}
         {activeCreation && creationPhase === 'idle' && (activeCreation.status === 'error' || activeCreation.status === 'failed' || activeCreation.content?.status === 'failed') && (

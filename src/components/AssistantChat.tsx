@@ -8611,7 +8611,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       }
     }
 
-    if (targetDocs.length === 0 && !requestedDocName && !(isVisualTool && detail?.verifiedByUser)) {
+    if (targetDocs.length === 0 && !requestedDocName && !(detail?.verifiedByUser && isCustomSource)) {
       // Aucun document actif : basculer vers le dialogue normal pour demander le sujet
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
@@ -8711,8 +8711,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
     const confirmMsg: Message = {
       id: confirmMsgId,
       text: willQueuePreview
-        ? `⏳ **${formatTitle}** sur **« ${mainDocName} »** ajouté à la file d'attente du Studio de Créations.`
-        : `✨ Création de **${formatTitle}** lancée sur **« ${mainDocName} »**. Suivez l'avancement en direct dans le Studio de Créations !`,
+        ? `**${formatTitle}** sur **« ${mainDocName} »** ajouté à la file d'attente du Studio de Créations.`
+        : `Création de **${formatTitle}** lancée sur **« ${mainDocName} »**. Suivez l'avancement en direct dans le Studio de Créations.`,
       sender: 'ai',
       isStreaming: false,
       model: currentModelDisplay || 'Agent Delmas',
@@ -9611,34 +9611,16 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
-                              {isDocProcessing ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
-                              ) : (
-                                <FileIconBadge fileName={resolvedActiveName} size={16} />
-                              )}
+                              <FileIconBadge fileName={resolvedActiveName} size={16} />
                             </div>
                             <span className="text-[10px] sm:text-[11px] font-bold text-orange-300 truncate">
                               {resolvedActiveName}
                             </span>
-                            <span
-                              className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
-                                isDocError
-                                  ? 'bg-rose-500/25 text-rose-300'
-                                  : isDocReady && !isDocProcessing
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-orange-500/25 text-orange-300'
-                              }`}
-                            >
-                              {isDocProcessing
-                                ? activeDocState?.status === 'indexing'
-                                  ? 'Indexation...'
-                                  : 'Analyse...'
-                                : isDocError
-                                ? 'Illisible'
-                                : isDocReady
-                                ? 'Prioritaire ✓'
-                                : 'En tête'}
-                            </span>
+                            {isDocError && (
+                              <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 bg-rose-500/25 text-rose-300">
+                                Illisible
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={(e) => handleFastDownloadIndividualFile(resolvedActiveItem, e)}
@@ -9693,23 +9675,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             title="Cliquer pour voir ce fichier individuellement et le placer en tête"
                           >
                             <div className="shrink-0 flex items-center justify-center">
-                              {isResProcessing ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                              ) : (
-                                <FileIconBadge fileName={res.name} size={16} />
-                              )}
+                              <FileIconBadge fileName={res.name} size={16} />
                             </div>
                             <span className="text-[10px] sm:text-[11px] font-bold text-blue-300 truncate">
                               {res.name}
-                            </span>
-                            <span
-                              className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
-                                isResReady && !isResProcessing
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-blue-500/25 text-blue-300'
-                              }`}
-                            >
-                              {isResProcessing ? 'Analyse...' : isResReady ? 'Prêt ✓' : desc.labelCap}
                             </span>
                             <button
                               type="button"
@@ -9754,17 +9723,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                 : `Fichier connu par l'IA — cliquez pour l'ouvrir individuellement ou le remettre en priorité`
                             }
                           >
-                            {isMemProcessing ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
-                            ) : (
-                              <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
-                            )}
+                            <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
                             <span className="text-[10px] font-semibold truncate">
                               {memDoc.fileName}
                             </span>
-                            <span className="text-[8px] font-bold uppercase px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
-                              {isMemProcessing ? 'Index...' : isMemError ? 'Erreur' : 'Mémoire'}
-                            </span>
+                            {isMemError && (
+                              <span className="text-[8px] font-bold uppercase px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 shrink-0">
+                                Erreur
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={(e) => handleFastDownloadIndividualFile(memDoc, e)}

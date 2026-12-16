@@ -14,6 +14,7 @@ import { storeFileBlob, deleteFileBlob } from './localFileStorage';
 import { invalidateCloudQueries } from './queryClient';
 import { StudyCloudAPI } from './api';
 import { getCurrentUserId } from './userSync';
+import { getActiveSessionConversationId, ingestFileIntoSession } from './sessionDocumentService';
 import {
   generatePdfThumbnail,
   generateDocumentThumbnail,
@@ -685,6 +686,59 @@ class UploadQueueManager {
         CloudStorageAPI.saveMediaThumbnail(id, category, previewDataUrl, fileName).catch(() => { });
       }
 
+      // Identification stricte des imports d'étude, création et Mes fichiers (qui ne doivent JAMAIS polluer CloudDataStore / Espace Cloud)
+      const isStudyOrCreationImport = task.uploadSource === 'left-menu-study' ||
+        category === 'study' ||
+        task.uploadSource === 'study' ||
+        Boolean((task.fileItem as any)?.isLeftMenuImport) ||
+        Boolean((task.fileItem as any)?.isStudyImport) ||
+        Boolean((task.fileItem as any)?.isStudySession);
+
+      // Pour les fichiers d'étude : terminer silencieusement toute l'extraction / préparation
+      // AVANT de marquer le fichier comme prêt (terminé), afin que l'élève n'ait jamais
+      // d'extraction qui tourne après l'annonce « fichier prêt ».
+      if (isStudyOrCreationImport && !this.cancelledIds.has(id)) {
+        const studyConvId =
+          String((task.fileItem as any)?.conversationId || (task.fileItem as any)?.conversation_id || '').trim() ||
+          getActiveSessionConversationId() ||
+          (typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_active_conv_id') || '' : '');
+        if (studyConvId) {
+          task.progress = Math.max(task.progress || 0, 94);
+          this.notify();
+          const studyUserId =
+            getCurrentUserId() ||
+            (typeof localStorage !== 'undefined'
+              ? localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || ''
+              : '') ||
+            'default-user';
+          try {
+            await Promise.race([
+              ingestFileIntoSession({
+                conversationId: studyConvId,
+                userId: studyUserId,
+                item: {
+                  ...(task.fileItem || {}),
+                  id: serverFileId || id,
+                  name: fileName,
+                  url: uploadUrl || task.fileItem?.url,
+                  r2Key: r2Key || task.fileItem?.r2Key,
+                  file: task.file,
+                  blob: task.file,
+                  isUploading: false,
+                },
+                isSelected: false,
+              }),
+              new Promise((resolve) => setTimeout(resolve, 25000)),
+            ]);
+          } catch {}
+        }
+      }
+
+      if (this.cancelledIds.has(id)) {
+        StudyCloudAPI.purgeAbortedUpload(serverFileId || id, r2Key, category).catch(() => {});
+        return;
+      }
+
       // Étape C : Succès - mise à jour définitive du CloudDataStore et nettoyage du tampon local
       task.status = 'completed';
       task.progress = 100;
@@ -710,14 +764,6 @@ class UploadQueueManager {
           }
         }, 60000);
       }
-
-      // Identification stricte des imports d'étude, création et Mes fichiers (qui ne doivent JAMAIS polluer CloudDataStore / Espace Cloud)
-      const isStudyOrCreationImport = task.uploadSource === 'left-menu-study' ||
-        category === 'study' ||
-        task.uploadSource === 'study' ||
-        Boolean((task.fileItem as any)?.isLeftMenuImport) ||
-        Boolean((task.fileItem as any)?.isStudyImport) ||
-        Boolean((task.fileItem as any)?.isStudySession);
 
       const isMesFichiersUpload = !isStudyOrCreationImport && (
         category === 'mes-fichiers' ||

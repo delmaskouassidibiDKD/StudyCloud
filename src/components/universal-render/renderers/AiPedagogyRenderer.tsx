@@ -31,19 +31,29 @@ export function AiPedagogyRenderer({ type, data, title, sourceFileName }: AiPeda
   );
 
   if (isGenerating) {
+    const isQueued = data?.status === 'queued' || data?.content?.status === 'queued';
+    const rawProgressText = String(data?.progressText || data?.content?.progressText || '')
+      .replace(/^Étape\s*\d+\/\d+\s*[•·\-]\s*/i, '')
+      .trim();
     return (
-      <div className="w-full h-full flex items-center justify-center p-6 bg-[#131417]">
-        <div className="flex flex-col items-center gap-4 max-w-sm px-8 py-7 rounded-3xl bg-zinc-900/90 backdrop-blur-md border border-orange-500/25 shadow-[0_0_30px_rgba(249,115,22,0.18)] text-center animate-pulse">
-          <div className="inline-flex items-center px-3 py-1 rounded-full bg-orange-500/20 border border-orange-500/30">
-            <span className="text-[11px] font-bold text-orange-300 uppercase tracking-wider">
-              {data?.status === 'queued' || data?.content?.status === 'queued' ? 'EN ATTENTE' : 'CONCEPTION EN COURS'}
+      <div className="w-full h-full flex items-center justify-center p-6 bg-white dark:bg-[#0D1017]">
+        <div className="w-full max-w-md space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              {isQueued ? 'En file d’attente' : 'Génération en cours'}
             </span>
+            <Loader2 className="w-4 h-4 animate-spin text-zinc-900 dark:text-zinc-100" />
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-center text-orange-400">
-            <Loader2 className="w-6 h-6 animate-spin" />
+          {title && (
+            <h3 className="text-base sm:text-lg font-semibold tracking-tight text-zinc-950 dark:text-white leading-snug">
+              {title}
+            </h3>
+          )}
+          <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+            <div className="h-full w-1/2 rounded-full bg-zinc-950 dark:bg-white animate-pulse" />
           </div>
-          <p className="text-sm font-semibold text-white tracking-wide">
-            {data?.progressText || data?.content?.progressText || "L'agent IA conçoit actuellement votre support en arrière-plan..."}
+          <p className="text-xs sm:text-[13px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+            {rawProgressText || 'Préparation de votre support en cours…'}
           </p>
         </div>
       </div>

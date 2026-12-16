@@ -2,20 +2,33 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   FileText,
-  Sparkles,
   Image as ImageIcon,
-  Wand2,
-  ShieldCheck,
   Upload,
+  PenLine,
+  Check,
   AlertCircle,
-  CheckCircle2,
-  LayoutGrid,
 } from 'lucide-react';
 
-export type VisualToolType = 'infographie-image' | 'image-generation' | 'image-enhance';
+export type CreationVerifyToolType =
+  | 'infographie-image'
+  | 'image-generation'
+  | 'image-enhance'
+  | 'questionnaire'
+  | 'questionnaire-test'
+  | 'vrai-ou-faux'
+  | 'vrai-ou-faux-test'
+  | 'carte-mentale'
+  | 'carte-mentale-2'
+  | 'carte-memoire'
+  | 'resume'
+  | 'exercices-ecrits'
+  | 'devoir-complet';
+
+// Alias rétro-compatible
+export type VisualToolType = CreationVerifyToolType;
 
 export interface VisualVerifyConfirmPayload {
-  toolType: VisualToolType;
+  toolType: CreationVerifyToolType;
   sourceMode: 'file' | 'custom';
   userPrompt: string;
   docName: string;
@@ -24,7 +37,8 @@ export interface VisualVerifyConfirmPayload {
 }
 
 interface VisualCreationVerifyModalProps {
-  toolType: VisualToolType;
+  toolType: CreationVerifyToolType;
+  cardTitle?: string;
   initialPrompt?: string;
   initialSourceMode?: 'file' | 'custom';
   effectiveDocName: string;
@@ -48,8 +62,90 @@ const FILE_IMAGE_SUGGESTIONS = [
   'Scène concrète illustrant une application pratique du cours',
 ];
 
+const TOOL_LABELS: Record<CreationVerifyToolType, { title: string; confirmLabel: string; placeholderFree: string; placeholderFile: string }> = {
+  'infographie-image': {
+    title: 'Infographie',
+    confirmLabel: 'Créer l’infographie',
+    placeholderFree: 'Décrivez précisément le sujet ou le chapitre à illustrer (ex : Les canalisations électriques domestiques, La photosynthèse, Le cycle de l’eau…)',
+    placeholderFile: 'Laissez vide pour couvrir l’ensemble du document, ou indiquez un chapitre précis…',
+  },
+  'image-generation': {
+    title: 'Créer une image',
+    confirmLabel: 'Créer l’image',
+    placeholderFree: 'Décrivez en détail l’image souhaitée (sujet, style, décor, lumière, ambiance…)',
+    placeholderFile: 'Précisez l’élément ou le schéma du document que vous souhaitez illustrer…',
+  },
+  'image-enhance': {
+    title: 'Améliorer une image',
+    confirmLabel: 'Lancer la retouche',
+    placeholderFree: 'Indiquez les améliorations souhaitées (netteté, lumière, couleurs, arrière-plan…)',
+    placeholderFile: 'Indiquez les améliorations souhaitées (netteté, lumière, couleurs, arrière-plan…)',
+  },
+  questionnaire: {
+    title: 'Questionnaire QCM',
+    confirmLabel: 'Créer le QCM',
+    placeholderFree: 'Indiquez le sujet, le chapitre ou le niveau souhaité (ex : Les lois de Newton en Terminale, La Révolution française…)',
+    placeholderFile: 'Précisez éventuellement un chapitre ou un niveau de difficulté…',
+  },
+  'questionnaire-test': {
+    title: 'Test Noté QCM',
+    confirmLabel: 'Créer le test noté',
+    placeholderFree: 'Indiquez le sujet de l’évaluation notée, le niveau ou les chapitres à couvrir…',
+    placeholderFile: 'Précisez éventuellement les chapitres ou le niveau de l’épreuve…',
+  },
+  'vrai-ou-faux': {
+    title: 'Vrai ou Faux',
+    confirmLabel: 'Créer le Vrai ou Faux',
+    placeholderFree: 'Indiquez le thème ou le cours sur lequel créer les affirmations Vrai ou Faux…',
+    placeholderFile: 'Précisez éventuellement un chapitre particulier…',
+  },
+  'vrai-ou-faux-test': {
+    title: 'Épreuve Vrai ou Faux',
+    confirmLabel: 'Créer l’épreuve',
+    placeholderFree: 'Indiquez le sujet et le niveau de l’épreuve Vrai ou Faux…',
+    placeholderFile: 'Précisez éventuellement un chapitre particulier…',
+  },
+  'carte-mentale': {
+    title: 'Carte Mentale',
+    confirmLabel: 'Créer la carte mentale',
+    placeholderFree: 'Indiquez le thème central et les notions à organiser en carte mentale…',
+    placeholderFile: 'Précisez éventuellement les axes à développer…',
+  },
+  'carte-mentale-2': {
+    title: 'Carte Conceptuelle',
+    confirmLabel: 'Créer la carte conceptuelle',
+    placeholderFree: 'Indiquez le concept ou le système à modéliser avec ses liens logiques…',
+    placeholderFile: 'Précisez éventuellement les concepts à relier…',
+  },
+  'carte-memoire': {
+    title: 'Cartes Mémoires',
+    confirmLabel: 'Créer les cartes mémoires',
+    placeholderFree: 'Indiquez le sujet, les formules ou le vocabulaire à mémoriser…',
+    placeholderFile: 'Précisez éventuellement les notions prioritaires à réviser…',
+  },
+  resume: {
+    title: 'Fiche de Résumé',
+    confirmLabel: 'Créer la fiche de résumé',
+    placeholderFree: 'Indiquez le cours, le thème ou le chapitre à synthétiser en détail…',
+    placeholderFile: 'Précisez éventuellement les parties prioritaires à résumer…',
+  },
+  'exercices-ecrits': {
+    title: 'Exercices Écrits',
+    confirmLabel: 'Créer les exercices',
+    placeholderFree: 'Indiquez le sujet, le niveau et le type d’exercices souhaités…',
+    placeholderFile: 'Précisez éventuellement le niveau ou les notions à travailler…',
+  },
+  'devoir-complet': {
+    title: 'Devoir Complet',
+    confirmLabel: 'Créer le devoir',
+    placeholderFree: 'Indiquez la matière, le niveau et les chapitres au programme du devoir…',
+    placeholderFile: 'Précisez éventuellement les chapitres ou le niveau de l’examen…',
+  },
+};
+
 export function VisualCreationVerifyModal({
   toolType,
+  cardTitle,
   initialPrompt = '',
   initialSourceMode,
   effectiveDocName,
@@ -67,11 +163,10 @@ export function VisualCreationVerifyModal({
       if (initialSourceMode === 'file' && !hasDoc) return 'custom';
       return initialSourceMode;
     }
-    if (toolType === 'infographie-image') return hasDoc ? 'file' : 'custom';
     if (toolType === 'image-enhance') return 'file';
-    // Pour image-generation : laisser le choix libre par défaut si un prompt libre est fourni ou si pas de doc,
-    // sinon proposer clairement les 2 options (Idée libre vs Fichier joint).
-    return hasDoc && !initialPrompt.trim() ? 'file' : 'custom';
+    if (!hasDoc) return 'custom';
+    if (toolType === 'image-generation') return initialPrompt.trim() ? 'custom' : 'file';
+    return 'file';
   })();
 
   const [sourceMode, setSourceMode] = useState<'file' | 'custom'>(defaultSourceMode);
@@ -118,16 +213,15 @@ export function VisualCreationVerifyModal({
   const trimmedPrompt = promptText.trim();
 
   const canConfirm = (() => {
-    if (toolType === 'infographie-image') {
-      if (sourceMode === 'file') return hasDoc;
-      return trimmedPrompt.length >= 3;
+    if (toolType === 'image-enhance') {
+      return hasPhotoForEnhance && trimmedPrompt.length >= 3;
     }
     if (toolType === 'image-generation') {
       if (sourceMode === 'file') return hasDoc && trimmedPrompt.length >= 3;
       return trimmedPrompt.length >= 3;
     }
-    // image-enhance
-    return hasPhotoForEnhance && trimmedPrompt.length >= 3;
+    if (sourceMode === 'file') return hasDoc;
+    return trimmedPrompt.length >= 3;
   })();
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -143,89 +237,74 @@ export function VisualCreationVerifyModal({
     });
   };
 
-  const meta =
-    toolType === 'infographie-image'
-      ? {
-          title: 'Vérifier avant de créer l’infographie',
-          subtitle: 'Grande affiche illustrée HD (1024×1408) • 1 seule génération après votre validation',
-          icon: <LayoutGrid className="w-5 h-5 text-sky-400" />,
-          confirmLabel: 'Confirmer et générer l’affiche',
-          accentRing: 'border-sky-500/35 bg-sky-500/10',
-        }
-      : toolType === 'image-enhance'
-      ? {
-          title: 'Vérifier avant de retoucher la photo',
-          subtitle: 'Retouche HD sur votre photo • rien ne démarre sans votre confirmation',
-          icon: <Wand2 className="w-5 h-5 text-pink-400" />,
-          confirmLabel: 'Confirmer et retoucher',
-          accentRing: 'border-pink-500/35 bg-pink-500/10',
-        }
-      : {
-          title: 'Vérifier avant de créer l’image',
-          subtitle: 'Choisissez entre une idée libre ou le fichier ouvert avant de lancer',
-          icon: <ImageIcon className="w-5 h-5 text-violet-400" />,
-          confirmLabel: 'Confirmer et générer l’image',
-          accentRing: 'border-violet-500/35 bg-violet-500/10',
-        };
+  const config = TOOL_LABELS[toolType] || {
+    title: cardTitle || 'Nouvelle création',
+    confirmLabel: 'Lancer la création',
+    placeholderFree: 'Décrivez le sujet de votre création…',
+    placeholderFile: 'Précisez éventuellement un chapitre ou une consigne…',
+  };
+
+  const displayTitle = cardTitle && !['Créer une infographie de mon cours'].includes(cardTitle)
+    ? cardTitle
+    : config.title;
+
+  const fieldLabel =
+    toolType === 'image-enhance'
+      ? 'Modifications souhaitées'
+      : sourceMode === 'file'
+      ? toolType === 'image-generation'
+        ? 'Élément à illustrer'
+        : 'Précision (optionnel)'
+      : 'Sujet ou description';
 
   return (
-    <div className="absolute inset-0 z-40 bg-[#0D1017]/95 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fadeIn">
+    <div className="absolute inset-0 z-40 bg-zinc-950/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-fadeIn">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-2xl bg-[#161923] border border-zinc-700/80 shadow-2xl overflow-hidden flex flex-col my-auto"
+        className="w-full max-w-xl rounded-xl bg-white dark:bg-[#111318] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col my-auto"
       >
-        {/* En-tête */}
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-zinc-800 bg-[#1B1F2C]">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${meta.accentRing}`}>
-              {meta.icon}
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm sm:text-[15px] font-bold text-white leading-snug">
-                {meta.title}
-              </h3>
-              <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                {meta.subtitle}
-              </p>
-            </div>
-          </div>
+        {/* En-tête sobre et net */}
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800">
+          <h3 className="text-[15px] sm:text-base font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
+            {displayTitle}
+          </h3>
           <button
             type="button"
             onClick={onCancel}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
-            title="Annuler"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            aria-label="Fermer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Corps */}
-        <div className="p-5 space-y-4 text-xs">
-          {/* Choix de la source pour Infographie & Création d'image */}
+        {/* Corps structuré */}
+        <div className="p-6 space-y-5">
+          {/* Choix de la source (pour tous les modèles sauf retouche photo) */}
           {toolType !== 'image-enhance' && (
-            <div className="space-y-2">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                1. Sur quoi doit porter cette création ?
+            <div className="space-y-2.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Source du contenu
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
                   disabled={!hasDoc}
                   onClick={() => setSourceMode('file')}
-                  className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  className={`p-3.5 rounded-lg border text-left transition-all flex items-start gap-3 ${
                     !hasDoc
-                      ? 'bg-zinc-900/40 border-zinc-800/80 text-zinc-500 cursor-not-allowed opacity-65'
+                      ? 'bg-zinc-50 dark:bg-zinc-900/40 border-zinc-200 dark:border-zinc-800/80 text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
                       : sourceMode === 'file'
-                      ? 'bg-orange-500/15 border-orange-500/60 text-white ring-1 ring-orange-500/35 cursor-pointer'
-                      : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:border-zinc-700 cursor-pointer'
+                      ? 'bg-zinc-950/[0.04] dark:bg-white/[0.07] border-zinc-950 dark:border-white text-zinc-950 dark:text-white cursor-pointer'
+                      : 'bg-white dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
                   }`}
                 >
-                  <FileText className={`w-4 h-4 mt-0.5 shrink-0 ${sourceMode === 'file' && hasDoc ? 'text-orange-400' : 'text-zinc-500'}`} />
-                  <div className="min-w-0">
-                    <div className="font-bold text-xs">
-                      {toolType === 'infographie-image' ? 'Mon cours ouvert / lié' : 'À partir du fichier joint'}
+                  <FileText className="w-4 h-4 mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-xs leading-snug">
+                      Document ouvert
                     </div>
-                    <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                       {hasDoc
                         ? `${effectiveDocName}${extraFilesCount > 0 ? ` (+${extraFilesCount})` : ''}`
                         : 'Aucun fichier ouvert'}
@@ -236,31 +315,31 @@ export function VisualCreationVerifyModal({
                 <button
                   type="button"
                   onClick={() => setSourceMode('custom')}
-                  className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 cursor-pointer ${
+                  className={`p-3.5 rounded-lg border text-left transition-all flex items-start gap-3 cursor-pointer ${
                     sourceMode === 'custom'
-                      ? 'bg-orange-500/15 border-orange-500/60 text-white ring-1 ring-orange-500/35'
-                      : 'bg-zinc-900/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      ? 'bg-zinc-950/[0.04] dark:bg-white/[0.07] border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                      : 'bg-white dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                   }`}
                 >
-                  <Sparkles className={`w-4 h-4 mt-0.5 shrink-0 ${sourceMode === 'custom' ? 'text-orange-400' : 'text-zinc-500'}`} />
-                  <div className="min-w-0">
-                    <div className="font-bold text-xs">
-                      {toolType === 'infographie-image' ? 'Un sujet libre (sans fichier)' : 'Idée libre / imaginaire'}
+                  <PenLine className="w-4 h-4 mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-xs leading-snug">
+                      Sujet libre
                     </div>
-                    <div className="text-[11px] text-zinc-400 mt-0.5">
-                      {toolType === 'infographie-image'
-                        ? 'Décrivez le thème à illustrer'
-                        : 'Produit à vendre, scène, visuel…'}
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      {toolType === 'image-generation'
+                        ? 'Scène, objet ou visuel libre'
+                        : 'Sans fichier joint'}
                     </div>
                   </div>
                 </button>
               </div>
 
-              {!hasDoc && toolType === 'infographie-image' && (
-                <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px]">
-                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              {!hasDoc && (
+                <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 text-xs leading-relaxed">
+                  <AlertCircle className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
                   <span>
-                    Aucun document de cours n’est ouvert actuellement. Précisez ci-dessous le sujet exact de votre infographie, ou ouvrez d’abord votre fichier de cours.
+                    Aucun fichier n’est ouvert. Précisez votre sujet ci-dessous ou ouvrez d’abord un document.
                   </span>
                 </div>
               )}
@@ -270,8 +349,8 @@ export function VisualCreationVerifyModal({
           {/* Zone photo source pour Améliorer une image */}
           {toolType === 'image-enhance' && (
             <div className="space-y-2.5">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                1. Photo à retoucher (obligatoire)
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Photo à retoucher
               </label>
 
               <input
@@ -282,35 +361,37 @@ export function VisualCreationVerifyModal({
                 className="hidden"
               />
 
-              <div className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800 flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   {pickedImagePreview || detectedImagePreviewUrl ? (
                     <img
                       src={pickedImagePreview || detectedImagePreviewUrl}
                       alt="Aperçu"
-                      className="w-12 h-12 rounded-lg object-cover border border-zinc-700 shrink-0"
+                      className="w-12 h-12 rounded-md object-cover border border-zinc-300 dark:border-zinc-700 shrink-0"
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-500 shrink-0">
+                    <div className="w-12 h-12 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-zinc-400 shrink-0">
                       <ImageIcon className="w-5 h-5" />
                     </div>
                   )}
                   <div className="min-w-0">
                     {hasPhotoForEnhance ? (
                       <>
-                        <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Photo prête à retoucher</span>
+                        <div className="text-xs font-semibold text-zinc-900 dark:text-white flex items-center gap-1.5">
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>Photo sélectionnée</span>
                         </div>
-                        <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                           {pickedImageName || detectedImageName}
                         </p>
                       </>
                     ) : (
                       <>
-                        <div className="text-xs font-bold text-amber-300">Aucune photo sélectionnée</div>
-                        <p className="text-[11px] text-zinc-400 mt-0.5">
-                          Choisissez une photo sur votre appareil ou ouvrez-en une.
+                        <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          Aucune photo sélectionnée
+                        </div>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                          Importez une image depuis votre appareil.
                         </p>
                       </>
                     )}
@@ -320,82 +401,63 @@ export function VisualCreationVerifyModal({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
                 >
-                  <Upload className="w-3.5 h-3.5 text-pink-400" />
-                  <span>{hasPhotoForEnhance ? 'Changer' : 'Choisir photo'}</span>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{hasPhotoForEnhance ? 'Changer' : 'Choisir'}</span>
                 </button>
               </div>
 
               {uploadError && (
-                <p className="text-[11px] text-rose-400 font-medium">{uploadError}</p>
+                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{uploadError}</p>
               )}
             </div>
           )}
 
-          {/* Champ de description / précision */}
+          {/* Champ texte agrandi */}
           <div className="space-y-2">
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-              {toolType === 'infographie-image'
-                ? sourceMode === 'file'
-                  ? '2. Précision souhaitée (optionnel)'
-                  : '2. Sur quoi doit porter l’infographie ? (obligatoire)'
-                : toolType === 'image-enhance'
-                ? '2. Quelles retouches voulez-vous appliquer ? (obligatoire)'
-                : sourceMode === 'file'
-                ? '2. Que voulez-vous illustrer depuis ce fichier ? (obligatoire)'
-                : '2. Décrivez votre image (obligatoire)'}
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              {fieldLabel}
             </label>
 
             <textarea
-              rows={3}
+              rows={5}
               value={promptText}
               onChange={(e) => setPromptText(e.target.value)}
-              placeholder={
-                toolType === 'infographie-image'
-                  ? sourceMode === 'file'
-                    ? 'Laissez vide pour couvrir tout le cours, ou précisez un chapitre particulier…'
-                    : 'Ex : Les canalisations électriques domestiques, La photosynthèse, Le cycle de l’eau…'
-                  : toolType === 'image-enhance'
-                  ? 'Ex : Rendre la photo plus nette, éclaircir le visage, fond plus propre, couleurs naturelles…'
-                  : sourceMode === 'file'
-                  ? 'Ex : Schéma visuel du montage électrique décrit dans le fichier…'
-                  : 'Ex : Flacon de parfum doré sur marbre blanc pour affiche publicitaire, lumière douce…'
-              }
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0F121A] border border-zinc-700/80 focus:border-orange-500 focus:outline-none text-zinc-100 placeholder-zinc-500 text-xs leading-relaxed resize-none"
+              placeholder={sourceMode === 'file' ? config.placeholderFile : config.placeholderFree}
+              className="w-full min-h-[136px] px-4 py-3 rounded-lg bg-zinc-50 dark:bg-[#0A0C10] border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-white focus:outline-none text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-sm leading-relaxed resize-y transition-colors"
             />
 
-            {/* Raccourcis utiles */}
             {toolType === 'image-enhance' && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="flex flex-wrap gap-1.5 pt-1">
                 {ENHANCE_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => setPromptText(preset)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
                       trimmedPrompt === preset
-                        ? 'bg-pink-500/20 border-pink-500/50 text-pink-200'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                        : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-600'
                     }`}
                   >
-                    {preset.length > 36 ? preset.slice(0, 35) + '…' : preset}
+                    {preset.length > 40 ? preset.slice(0, 39) + '…' : preset}
                   </button>
                 ))}
               </div>
             )}
 
             {toolType === 'image-generation' && sourceMode === 'file' && hasDoc && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="flex flex-wrap gap-1.5 pt-1">
                 {FILE_IMAGE_SUGGESTIONS.map((s) => (
                   <button
                     key={s}
                     type="button"
                     onClick={() => setPromptText(s)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-medium border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
                       trimmedPrompt === s
-                        ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                        : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-600'
                     }`}
                   >
                     {s}
@@ -404,32 +466,23 @@ export function VisualCreationVerifyModal({
               </div>
             )}
           </div>
-
-          {/* Bandeau de protection anti-lancement accidentel */}
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 text-[11px]">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>
-              Votre création sera enregistrée sur votre compte, zoomable en plein écran et téléchargeable.
-            </span>
-          </div>
         </div>
 
-        {/* Pied de confirmation */}
-        <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 border-t border-zinc-800 bg-[#1B1F2C]">
+        {/* Pied avec boutons noir/blanc selon le thème */}
+        <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0F14]">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+            className="px-4 py-2.5 rounded-lg bg-white hover:bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
           >
             Annuler
           </button>
           <button
             type="submit"
             disabled={!canConfirm}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed text-white text-xs font-bold shadow-md transition-all cursor-pointer"
+            className="px-5 py-2.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 disabled:cursor-not-allowed text-xs font-semibold transition-colors cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{meta.confirmLabel}</span>
+            {config.confirmLabel}
           </button>
         </div>
       </form>

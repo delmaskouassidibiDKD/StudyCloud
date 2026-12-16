@@ -10,7 +10,7 @@ import { SmartScrollToTopButton } from './components/SmartScrollToTopButton';
 import { CreateShareLinkModal } from './components/CreateShareLinkModal';
 import { INITIAL_FOLDERS } from './data/initialData';
 import { SharedFolder, NavigationTab } from './types';
-import { X, FolderPlus, Upload, ArrowLeft, Download, Share2, ArrowLeftRight, Maximize, Minimize, Dna, Menu, Clock, Mic, Loader2, Smartphone, Folder, FileText, Sparkles, Pause, Play, CloudOff } from 'lucide-react';
+import { X, FolderPlus, Upload, ArrowLeft, Download, Share2, ArrowLeftRight, Maximize, Minimize, Dna, Menu, Clock, Mic, Loader2, Smartphone, Folder, FileText, Layers, Pause, Play, CloudOff } from 'lucide-react';
 import { FileIconBadge } from './components/FileIconBadge';
 import { DnaLogo } from './components/DnaLogo';
 import { HeaderMelodyControl } from './components/HeaderMelodyControl';
@@ -3120,7 +3120,7 @@ export default function App() {
                     }`}
                   title="Studio de création"
                 >
-                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <Layers className="w-3 h-3 shrink-0" />
                   <span>Studio</span>
                 </button>
               </div>
