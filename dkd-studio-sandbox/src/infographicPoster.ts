@@ -591,7 +591,8 @@ async function generatePosterIllustrations(
     env,
     `${blueprint.heroIllustrationPrompt}. ${noTextGuard}`,
     { width: 768, height: 512 },
-    "illustration"
+    "illustration",
+    { timeoutMs: 20_000 }
   )
     .then(toDataUrl)
     .catch(() => "");
@@ -601,7 +602,8 @@ async function generatePosterIllustrations(
       env,
       `${p.illustrationPrompt}. ${noTextGuard}`,
       { width: 512, height: 512 },
-      "illustration"
+      "illustration",
+      { skipSlowFallback: true, timeoutMs: 16_000 }
     )
       .then((res) => ({ idx, url: toDataUrl(res) }))
       .catch(() => ({ idx, url: "" }))

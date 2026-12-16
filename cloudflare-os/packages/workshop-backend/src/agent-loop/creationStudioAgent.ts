@@ -423,9 +423,13 @@ export async function runCreationStudioAgentLoop(
         lastValidFallbackCreation = formatted;
       }
 
-      // Zéro tolérance : si fuite d'instruction OU 0 élément -> TOUJOURS rejeter (même au 2e essai) !
-      // Pour les autres défauts mineurs de quantité, on exige l'auto-correction au 1er essai.
-      if (hasPromptLeak || itemCount === 0 || (errors.length > 0 && submitAttempts < 2)) {
+      // Zéro tolérance : si fuite d'instruction OU < 5 éléments sur un quiz/flashcards -> rejeter et auto-corriger.
+      // En revanche, si on a déjà >= 8 vrais éléments propres sans fuite (seul un écart mineur de 1-2 items), accepter sans doubler le temps !
+      const hasCriticalDefect =
+        hasPromptLeak ||
+        itemCount === 0 ||
+        ((targetType === "questionnaire" || targetType === "questionnaire-test" || targetType === "vrai-ou-faux" || targetType === "vrai-ou-faux-test" || targetType === "carte-memoire") && itemCount < 8);
+      if (hasCriticalDefect || (errors.length > 0 && submitAttempts < 2 && itemCount < 8)) {
         return {
           ok: false,
           error: hasPromptLeak
@@ -451,8 +455,9 @@ export async function runCreationStudioAgentLoop(
     },
   });
 
-  // 2. Outil de lecture documentaire (utile pour inspecter un passage précis d'un long cours PDF/Word)
-  if (docContent && docContent.trim().length > 200) {
+  // 2. Outil de lecture documentaire : uniquement en chat libre ou si le cours dépasse l'extrait déjà injecté (> 48K car.)
+  // En mode création ciblée sur un cours déjà complet dans le prompt, éviter cet outil supprime un aller-retour LLM inutile (+10-15s).
+  if (docContent && docContent.trim().length > (isAgentCreationTask ? 48_000 : 200)) {
     tools.push({
       name: "inspect_source_document",
       description:
@@ -550,8 +555,8 @@ export async function runCreationStudioAgentLoop(
       models: groupModels,
       initialMessages,
       tools,
-      maxSteps: isAgentCreationTask ? (gIdx === 0 ? 3 : 2) : 2,
-      maxTokens: 8192,
+      maxSteps: isAgentCreationTask ? (gIdx === 0 ? 2 : 1) : 2,
+      maxTokens: isAgentCreationTask ? 4600 : 4096,
       firstStepToolChoice: isAgentCreationTask
         ? { type: "function", function: { name: "submit_creation_module" } }
         : "auto",
@@ -569,7 +574,7 @@ export async function runCreationStudioAgentLoop(
           if (parsedFallback.mode === "creation" && parsedFallback.creation_data) {
             const audit = auditCreationQuality(parsedFallback, explicitCount);
             const hasLeak = detectPromptOrInstructionLeaks(parsedFallback.creation_data).length > 0;
-            if (audit.errors.length === 0 && !hasLeak && audit.itemCount > 0) {
+            if (!hasLeak && (audit.errors.length === 0 || audit.itemCount >= 8)) {
               verifiedCreation = parsedFallback;
               return null;
             }

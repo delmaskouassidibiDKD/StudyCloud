@@ -242,7 +242,7 @@ async function callStructuredMicroAgent<T = any>(params: {
     toolDescription,
     toolParameters,
     maxTokens = 3600,
-    timeoutMs = 38000,
+    timeoutMs = 26000,
     cfToken,
     accountId,
     stripReasoning,
@@ -1306,8 +1306,8 @@ export async function runSpecializedCreationPole(
     roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
   ];
   const ecoStructuredModels = [
-    roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
     OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+    roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
     roleConfig.role_structured_model || OPTION_B_MODELS.STRUCTURED_FAST,
   ];
 

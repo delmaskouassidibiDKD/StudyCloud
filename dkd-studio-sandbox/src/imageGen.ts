@@ -154,7 +154,8 @@ export async function generateWorkspaceImageBase64(
   env: Env,
   prompt: string,
   size?: { width: number; height: number },
-  style: "photo" | "illustration" | "infographic" = "photo"
+  style: "photo" | "illustration" | "infographic" = "photo",
+  options?: { skipSlowFallback?: boolean; timeoutMs?: number }
 ): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; modelUsed?: string; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
@@ -197,23 +198,23 @@ export async function generateWorkspaceImageBase64(
           prompt: posterPrompt,
           width: targetW,
           height: targetH,
-          num_steps: 22,
+          num_steps: 20,
           guidance: 5.5,
         }),
-        timeoutMs: 45_000,
+        timeoutMs: 36_000,
       },
       {
         model: "@cf/black-forest-labs/flux-2-dev",
         buildPayload: buildFlux2Multipart,
-        timeoutMs: 45_000,
+        timeoutMs: 36_000,
       },
       {
         model: "@cf/black-forest-labs/flux-1-schnell",
         buildPayload: () => ({
           prompt: posterPrompt.slice(0, 1200),
-          steps: 6,
+          steps: 4,
         }),
-        timeoutMs: 28_000,
+        timeoutMs: 20_000,
       },
     ];
 
@@ -237,27 +238,32 @@ export async function generateWorkspaceImageBase64(
       ? `${cleanPrompt}, modern clean flat editorial vector illustration, vibrant harmonious colors, crisp geometric icons and visual diagrams, bright studio lighting, no watermark`
       : `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`;
 
+  const fluxTimeout = options?.timeoutMs || (style === "illustration" ? 18_000 : 24_000);
   const attempts: Array<{ model: string; payload: Record<string, any>; timeoutMs: number }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
       payload: {
         prompt: styledPrompt,
-        steps: 6,
+        // FLUX.1-schnell est distillé pour 4 étapes : qualité quasi identique à 6 étapes mais ~33 % plus rapide
+        steps: style === "illustration" ? 4 : 5,
       },
-      timeoutMs: 28_000,
+      timeoutMs: fluxTimeout,
     },
-    {
+  ];
+
+  if (!options?.skipSlowFallback) {
+    attempts.push({
       model: "@cf/leonardo/lucid-origin",
       payload: {
         prompt: styledPrompt,
         width: 1024,
         height: 1024,
-        num_steps: 18,
+        num_steps: 16,
         guidance: 4.5,
       },
-      timeoutMs: 40_000,
-    },
-  ];
+      timeoutMs: 32_000,
+    });
+  }
 
   let lastErr = "Aucune image valide retournée par Workers AI.";
   for (const att of attempts) {

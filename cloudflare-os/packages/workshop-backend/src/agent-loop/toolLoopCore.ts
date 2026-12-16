@@ -159,7 +159,7 @@ export function createCloudflareOpenAiRequester(params: {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 48_000);
+    const timeoutId = setTimeout(() => controller.abort(), 28_000);
     let res: Response;
     try {
       res = await fetch(endpoint, {
@@ -177,7 +177,7 @@ export function createCloudflareOpenAiRequester(params: {
         ok: false,
         status: 504,
         unsupportedTools: false,
-        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (48s)" : String(fetchErr || "Erreur réseau"),
+        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (28s)" : String(fetchErr || "Erreur réseau"),
       };
     }
     clearTimeout(timeoutId);
