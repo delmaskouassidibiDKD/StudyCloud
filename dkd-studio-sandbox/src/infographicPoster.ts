@@ -8,6 +8,25 @@ export interface CourseImageInput {
   name?: string;
 }
 
+interface FormulaItem {
+  name: string;
+  expression: string;
+  variables: string;
+  usage: string;
+}
+
+interface SolutionStep {
+  step: string;
+  action: string;
+  detail: string;
+}
+
+interface ConceptLink {
+  from: string;
+  relation: string;
+  to: string;
+}
+
 interface PosterBlueprint {
   title: string;
   subject: string;
@@ -24,8 +43,20 @@ interface PosterBlueprint {
     keyPoints: string[];
     formulaOrRule?: string;
     concreteExample?: string;
+    linkToNext?: string;
     illustrationPrompt: string;
   }>;
+  formulasAndRules: FormulaItem[];
+  workedMethod?: {
+    title: string;
+    problem: string;
+    steps: SolutionStep[];
+    finalAnswer: string;
+  } | null;
+  conceptMap: {
+    centerNode: string;
+    links: ConceptLink[];
+  };
   comparison?: {
     title: string;
     headers: string[];
@@ -60,6 +91,59 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/**
+ * Formate proprement les formules (fractions \frac{a}{b} ou \dfrac{a}{b},
+ * exposants ^, indices _, symboles grecs/math) en HTML typographique net.
+ */
+function formatFormulaHtml(raw: string): string {
+  let s = escapeHtml(String(raw || "").trim());
+  // Retirer délimiteurs $ / $$ éventuels
+  s = s.replace(/\$\$/g, "").replace(/\$/g, "");
+  // Fractions LaTeX simples
+  s = s.replace(
+    /\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g,
+    '<span class="math-frac"><span class="math-num">$1</span><span class="math-den">$2</span></span>'
+  );
+  // Symboles mathématiques courants
+  const symbols: Array<[RegExp, string]> = [
+    [/\\times\b/g, "×"],
+    [/\\cdot\b/g, "·"],
+    [/\\div\b/g, "÷"],
+    [/\\pm\b/g, "±"],
+    [/\\leq?\b/g, "≤"],
+    [/\\geq?\b/g, "≥"],
+    [/\\neq\b/g, "≠"],
+    [/\\approx\b/g, "≈"],
+    [/\\rightarrow\b|\\to\b/g, "→"],
+    [/\\Rightarrow\b/g, "⇒"],
+    [/\\sqrt\{([^{}]+)\}/g, "√($1)"],
+    [/\\alpha\b/g, "α"],
+    [/\\beta\b/g, "β"],
+    [/\\gamma\b/g, "γ"],
+    [/\\delta\b/g, "δ"],
+    [/\\Delta\b/g, "Δ"],
+    [/\\theta\b/g, "θ"],
+    [/\\lambda\b/g, "λ"],
+    [/\\mu\b/g, "μ"],
+    [/\\pi\b/g, "π"],
+    [/\\rho\b/g, "ρ"],
+    [/\\sigma\b/g, "σ"],
+    [/\\Sigma\b/g, "Σ"],
+    [/\\phi\b|\\varphi\b/g, "φ"],
+    [/\\omega\b/g, "ω"],
+    [/\\Omega\b/g, "Ω"],
+  ];
+  for (const [rx, rep] of symbols) s = s.replace(rx, rep);
+  // Exposants et indices
+  s = s.replace(/\^\{([^{}]+)\}/g, "<sup>$1</sup>");
+  s = s.replace(/\^([a-zA-Z0-9+-])/g, "<sup>$1</sup>");
+  s = s.replace(/_\{([^{}]+)\}/g, "<sub>$1</sub>");
+  s = s.replace(/_([a-zA-Z0-9])/g, "<sub>$1</sub>");
+  // Nettoyer commandes LaTeX résiduelles \text{...}
+  s = s.replace(/\\(?:text|mathrm|mathbf)\{([^{}]+)\}/g, "$1");
+  return s;
+}
+
 function stripPdfNoise(raw: string): string {
   return String(raw || "")
     .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, "\n")
@@ -69,14 +153,10 @@ function stripPdfNoise(raw: string): string {
     .trim();
 }
 
-/**
- * Échantillonne intelligemment début + milieu + fin d'un long cours pour que
- * l'infographie couvre l'intégralité du document (pas uniquement les 3 premières pages).
- */
-function sampleFullCourseText(rawText: string, maxChars = 26_000): string {
+function sampleFullCourseText(rawText: string, maxChars = 28_000): string {
   const clean = stripPdfNoise(rawText);
   if (clean.length <= maxChars) return clean;
-  const headSize = Math.floor(maxChars * 0.42);
+  const headSize = Math.floor(maxChars * 0.4);
   const midSize = Math.floor(maxChars * 0.32);
   const tailSize = maxChars - headSize - midSize;
   const midStart = Math.max(headSize, Math.floor((clean.length - midSize) / 2));
@@ -90,10 +170,6 @@ function sampleFullCourseText(rawText: string, maxChars = 26_000): string {
   ].join("");
 }
 
-/**
- * Analyse les images/schémas extraits du cours via Cloudflare Workers AI Vision
- * afin d'intégrer leurs schémas, tableaux et légendes dans la réflexion pédagogique.
- */
 async function analyzeCourseImagesWithVision(
   env: Env,
   images: CourseImageInput[]
@@ -137,9 +213,7 @@ async function analyzeCourseImagesWithVision(
         if (text.length >= 20) {
           descriptions.push(`Image du cours #${idx + 1}${img.name ? ` (${img.name})` : ""} : ${text}`);
         }
-      } catch {
-        // Non-bloquant si une image ne passe pas en vision
-      }
+      } catch {}
     })
   );
 
@@ -167,9 +241,10 @@ function parseJsonObjectLoose(raw: string): any | null {
 }
 
 /**
- * Étape 1 : Réflexion pédagogique approfondie sur TOUT le cours + images.
- * Extrait l'essentiel véritablement utile à apprendre (définitions, mécanismes,
- * normes, formules, exemples concrets, comparatifs, pièges d'examen).
+ * Étape 1 : Réflexion pédagogique approfondie — exactement avec la profondeur d'une
+ * Carte Mentale Masterclass + Enseignement complet (objectif, 6 piliers illustrés,
+ * TOUTES les formules/lois avec unités, méthode de résolution pas à pas avec solution,
+ * carte des liens entre notions, tableau comparatif et pièges d'examen).
  */
 async function buildDeepPedagogicalBlueprint(
   env: Env,
@@ -180,70 +255,97 @@ async function buildDeepPedagogicalBlueprint(
   }
 ): Promise<PosterBlueprint> {
   const cleanSubject = /^DOC-\d/i.test(params.subject) ? "" : params.subject.trim();
-  const sampledCourse = sampleFullCourseText(params.courseText, 25_000);
+  const sampledCourse = sampleFullCourseText(params.courseText, 27_000);
 
-  const systemPrompt = `Tu es un Professeur Agrégé, Pédagogue d'Élite et Directeur Artistique d'affiches éducatives (style DK Eyewitness / Kurzgesagt / manuels de référence).
-Ta mission : analyser en profondeur TOUT le contenu du cours (début, milieu, fin, ainsi que les images/schémas du cours) pour en extraire L'ESSENTIEL VÉRITABLE — ce que l'élève DOIT absolument comprendre, visualiser et retenir pour maîtriser le sujet et réussir son examen.
+  const systemPrompt = `Tu es un Professeur Agrégé, Concepteur de Cartes Mentales Masterclass et Directeur Artistique d'infographies éducatives de référence.
+Ta mission : analyser EN PROFONDEUR l'intégralité du cours (début, milieu, fin + schémas/images) et concevoir une GRANDE INFOGRAPHIE D'ENSEIGNEMENT COMPLET :
+1. D'abord l'objectif et la vue globale du cours.
+2. Ensuite le parcours d'enseignement complet en 6 étapes illustrées qui expliquent VRAIMENT le cours (définitions exactes, mécanismes, classifications, règles, exemples concrets et lien logique vers l'étape suivante).
+3. Ensuite la boîte à outils complète des FORMULES, LOIS ET NORMES À CONNAÎTRE (avec signification des symboles/unités et quand les utiliser).
+4. Ensuite une MÉTHODE DE RÉSOLUTION / APPLICATION PAS À PAS (problème concret tiré du cours + étapes de résolution numérotées + solution finale expliquée) pour que l'étudiant sache résoudre et appliquer le cours tout seul.
+5. Ensuite la CARTE DES LIENS entre les notions clés (comment chaque concept agit sur les autres : cause, condition, protection, calcul, conséquence).
 
-RÈGLES ABSOLUES :
-1. ZÉRO banalité, ZÉRO blabla vague, ZÉRO référence à des numéros de page ou à des noms de fichier technique (jamais "DOC-2025...", jamais "Page 1/49").
-2. Chaque pilier doit réellement ENSEIGNER : définitions rigoureuses, classifications exactes, règles/normes/valeurs réelles du cours, mécanismes cause→effet, formules exactes et exemples concrets tirés du cours.
-3. Rédige TOUT le contenu pédagogique dans un français impeccable, clair, structuré et facile à retenir.
-4. Les champs "heroIllustrationPrompt" et "illustrationPrompt" sont en ANGLAIS et décrivent une scène illustrée concrète avec des petits personnages dessinés sympathiques (friendly little drawn characters / bonhommes: students, engineers, technicians, scientists) et de vrais objets/schémas visuels du sujet sur un fond clair doux — MAIS AVEC STRICTEMENT ZÉRO TEXTE, ZÉRO LETTRE ET ZÉRO CHIFFRE dans les dessins ("STRICTLY NO TEXT, NO LETTERS, NO WORDS, NO NUMBERS").
-5. Retourne UNIQUEMENT un objet JSON valide, sans texte avant ni après.`;
+RÈGLES STRICTES :
+- ZÉRO banalité, ZÉRO blabla générique, ZÉRO nom de fichier technique ("DOC-2025...") ni numéro de page ("Page 1/49").
+- Français irréprochable, pédagogique, précis et profond.
+- Dans "heroIllustrationPrompt" et "illustrationPrompt" (en anglais), décris une illustration vivante avec des petits personnages dessinés sympathiques (friendly little drawn characters / bonhommes) et des schémas/objets réels du cours sur fond clair pastel — AVEC STRICTEMENT ZÉRO TEXTE, ZÉRO LETTRE ET ZÉRO CHIFFRE ("STRICTLY NO TEXT, NO LETTERS, NO WORDS, NO NUMBERS").
+- Retourne UNIQUEMENT un JSON valide.`;
 
-  const userPrompt = `Conçois le plan pédagogique complet d'une GRANDE AFFICHE D'INFOGRAPHIE ÉDUCATIVE qui enseigne vraiment tout ce cours en profondeur.
-
-Structure JSON EXACTE attendue :
+  const userPrompt = `Génère le plan complet d'une grande infographie d'enseignement approfondi respectant exactement cette structure JSON :
 {
-  "title": "Vrai titre clair et précis du cours en français (4 à 10 mots, JAMAIS un nom de fichier)",
-  "subject": "Matière / Discipline (ex: Électrotechnique, Biologie, Physique, Droit, Histoire...)",
-  "subtitle": "En 1 à 2 phrases limpides : le but global du cours et l'enjeu concret à comprendre",
-  "coreTakeaway": "L'IDÉE MAÎTRESSE du cours expliquée simplement en 2-3 phrases riches pour tout comprendre immédiatement",
-  "heroIllustrationPrompt": "Vibrant flat editorial book illustration (STRICTLY NO TEXT, NO LETTERS, NO NUMBERS) showing friendly little drawn characters demonstrating the core theme of this course with concrete visual objects on a soft warm cream background",
+  "title": "Vrai titre clair du cours en français (4 à 10 mots, JAMAIS un nom de fichier)",
+  "subject": "Discipline (ex: Électrotechnique, Physique, Biologie, Mathématiques, Droit...)",
+  "subtitle": "L'objectif exact du cours et ce que l'élève saura maîtriser à la fin (1 à 2 phrases)",
+  "coreTakeaway": "L'idée maîtresse du cours expliquée limpide en 2 à 3 phrases",
+  "heroIllustrationPrompt": "Vibrant flat editorial book illustration (STRICTLY NO TEXT, NO LETTERS, NO NUMBERS) showing friendly little drawn characters demonstrating the core theme with accurate visual objects on a soft warm cream background",
   "keyMetrics": [
-    { "value": "Valeur / Norme / Loi / Principe clé court (max 18 car.)", "label": "Explication concrète et utile (max 70 car.)" }
+    { "value": "Valeur / Norme / Loi clé (max 20 car.)", "label": "Signification concrète (max 75 car.)" }
   ],
   "flowSteps": [
-    { "step": "1", "title": "Étape logique clé (2-4 mots)", "caption": "Rôle ou résultat essentiel (4-8 mots)" }
+    { "step": "1", "title": "Étape logique (2-4 mots)", "caption": "Rôle clé (4-8 mots)" }
   ],
   "pillars": [
     {
       "number": 1,
-      "badge": "Partie / Thème 1",
-      "title": "Titre pédagogique clair de cette grande notion",
-      "essentialIdea": "Ce qu'il faut absolument comprendre sur cette partie en 1 à 2 phrases très claires",
+      "badge": "Étape / Notion 1",
+      "title": "Titre clair de cette grande partie du cours",
+      "essentialIdea": "Explication pédagogique claire du mécanisme ou de la règle en 1 à 2 phrases",
       "keyPoints": [
-        "Connaissance précise #1 (terme exact, définition, règle ou mécanisme tiré du cours)",
-        "Connaissance précise #2 (classification, valeur, condition ou propriété réelle)",
-        "Connaissance précise #3 (fonctionnement, protection, application ou conséquence)"
+        "Connaissance précise #1 tirée du cours (définition, norme, classification ou propriété)",
+        "Connaissance précise #2 (fonctionnement, conditions, valeurs exactes)",
+        "Connaissance précise #3 (conséquence, protection, mise en œuvre ou règle clé)"
       ],
-      "formulaOrRule": "Formule exacte, norme ou règle clé à retenir (laisser vide si non pertinent)",
-      "concreteExample": "Exemple concret ou cas pratique réel qui fait comprendre instantanément",
-      "illustrationPrompt": "Clean flat editorial vector illustration (STRICTLY NO TEXT, NO LETTERS, NO NUMBERS) showing cute little drawn characters and an accurate visual scene/diagram of this exact concept on a clean soft pastel background"
+      "formulaOrRule": "Formule, loi ou norme exacte liée à cette partie (ou vide)",
+      "concreteExample": "Exemple concret réel issu du cours",
+      "linkToNext": "Lien logique court vers la notion suivante (ex: Pour dimensionner cela, on passe à...)",
+      "illustrationPrompt": "Clean flat editorial book illustration (STRICTLY NO TEXT, NO LETTERS, NO NUMBERS) showing cute little drawn characters and an accurate visual scene of this concept on a soft pastel background"
     }
   ],
+  "formulasAndRules": [
+    {
+      "name": "Nom de la formule, loi ou norme exacte du cours",
+      "expression": "Formule mathématique (ex: I = \\frac{P}{U \\times \\cos\\varphi} ou règle technique exacte)",
+      "variables": "Signification des symboles et unités (ex: I en A, P en W, U en V) ou conditions d'application",
+      "usage": "Quand et pourquoi l'utiliser dans un exercice ou un cas réel"
+    }
+  ],
+  "workedMethod": {
+    "title": "Méthode & Application pas à pas (Comment résoudre / choisir)",
+    "problem": "Cas pratique ou problème type issu du cours à résoudre",
+    "steps": [
+      { "step": "1", "action": "Identifier les données / conditions", "detail": "Ce qu'on repère et vérifie en premier" },
+      { "step": "2", "action": "Appliquer la formule ou la règle", "detail": "Démarche exacte / calcul ou sélection normée" },
+      { "step": "3", "action": "Vérifier et conclure", "detail": "Contrôle de sécurité, unité ou validation du choix" }
+    ],
+    "finalAnswer": "Résultat concret et règle de validation finale à retenir"
+  },
+  "conceptMap": {
+    "centerNode": "Concept central du cours (2-5 mots)",
+    "links": [
+      { "from": "Concept A", "relation": "verbe de lien court (ex: protège, alimente, détermine, nécessite)", "to": "Concept B" }
+    ]
+  },
   "comparison": {
-    "title": "Tableau comparatif / Distinction essentielle du cours (ou null si sans objet)",
-    "headers": ["Critère", "Catégorie / Type 1", "Catégorie / Type 2"],
+    "title": "Distinction / Comparatif essentiel du cours (ou null)",
+    "headers": ["Critère", "Type / Cas A", "Type / Cas B"],
     "rows": [["...", "...", "..."], ["...", "...", "..."], ["...", "...", "..."]]
   },
   "examTips": [
-    { "kind": "memo", "title": "Astuce Mémo", "text": "Repère concret pour retenir facilement le cours" },
-    { "kind": "trap", "title": "Piège d'examen", "text": "Erreur fréquente à éviter absolument et pourquoi" }
+    { "kind": "memo", "title": "Astuce Mémo", "text": "Repère concret pour retenir sans erreur" },
+    { "kind": "trap", "title": "Piège classique", "text": "Erreur fréquente à éviter absolument" }
   ],
-  "finalSynthesis": "Phrase de synthèse finale mémorable qui relie tous les piliers du cours"
+  "finalSynthesis": "Synthèse finale puissante qui relie l'objectif, les méthodes et les formules du cours"
 }
 
-EXIGENCES DE RICHESSE :
-- Exactement 4 keyMetrics (vraies valeurs, normes, lois ou concepts chiffrés du cours).
-- 4 à 5 flowSteps formant une chaîne logique claire du début à la fin du cours.
-- Exactement 6 pillars couvrant TOUT le cours (début, milieu, fin et tous les fichiers) avec 3 à 4 keyPoints riches par pilier.
-- 1 tableau comparison pertinent (3 à 4 lignes) dès que le cours distingue plusieurs types, catégories, méthodes ou modes.
-- 2 à 3 examTips (au moins 1 "memo" et 1 "trap").
-${cleanSubject ? `\nSUJET / ANGLE DEMANDÉ PAR L'ÉTUDIANT : ${cleanSubject}` : ""}
+EXIGENCES :
+- 4 keyMetrics, 4 à 5 flowSteps, 6 pillars riches couvrant TOUT le cours.
+- 3 à 5 formulasAndRules (si le cours n'a pas de maths, mets les 3 à 5 lois, règles d'or, codifications ou principes fondamentaux à connaître par cœur !).
+- 1 workedMethod concret avec 3 à 4 étapes de résolution détaillées et la solution.
+- 6 conceptMap.links montrant les VRAIES relations entre les notions du cours (comme une carte mentale !).
+- 1 comparison pertinent (3 à 4 lignes) + 2 à 3 examTips.
+${cleanSubject ? `\nSUJET / ANGLE DEMANDÉ : ${cleanSubject}` : ""}
 ${params.visionNotes ? `\nSCHÉMAS ET IMAGES EXTRAITS DU COURS :\n${params.visionNotes}` : ""}
-${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fichier joint — rédige une synthèse pédagogique de niveau universitaire / lycée irréprochable sur le sujet demandé : « ${cleanSubject || "le sujet demandé"} ».`}`;
+${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nSujet libre sans fichier : enseigne en profondeur tout ce qu'il faut maîtriser sur « ${cleanSubject || "ce sujet"} ».`}`;
 
   const models = [
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
@@ -260,10 +362,10 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
               { role: "system", content: systemPrompt },
               { role: "user", content: userPrompt },
             ],
-            max_tokens: 2600,
-            temperature: 0.3,
+            max_tokens: 3400,
+            temperature: 0.28,
           }),
-          32_000,
+          38_000,
           `blueprint-${model}`
         );
         const raw = String(res?.response || res?.choices?.[0]?.message?.content || "").trim();
@@ -272,31 +374,27 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
           parsed = obj;
           break;
         }
-      } catch {
-        // Essayer le modèle suivant
-      }
+      } catch {}
     }
   }
 
-  // Normalisation stricte et sûre
   const fallbackTitle = cleanSubject || "Synthèse visuelle du cours";
   const title = String(parsed?.title || fallbackTitle).trim().slice(0, 110);
-  const subject = String(parsed?.subject || "Cours & Synthèse").trim().slice(0, 48);
+  const subject = String(parsed?.subject || "Cours").trim().slice(0, 48);
   const subtitle = String(
     parsed?.subtitle ||
-      `Vue globale pédagogique et structurée pour comprendre et maîtriser l'essentiel de « ${title} ».`
+      `Comprendre les principes fondamentaux, maîtriser les méthodes et savoir appliquer « ${title} ».`
   )
     .trim()
-    .slice(0, 240);
+    .slice(0, 250);
   const coreTakeaway = String(
     parsed?.coreTakeaway ||
-      "Cette affiche rassemble les principes fondamentaux, les mécanismes clés, les exemples concrets et les points de vigilance indispensables à la réussite."
+      "Cette infographie rassemble l'objectif global, les notions essentielles, les formules et règles clés, une méthode de résolution pas à pas ainsi que les liens entre chaque concept."
   )
     .trim()
     .slice(0, 380);
 
-  const rawMetrics = Array.isArray(parsed?.keyMetrics) ? parsed.keyMetrics : [];
-  const keyMetrics = rawMetrics
+  const keyMetrics = (Array.isArray(parsed?.keyMetrics) ? parsed.keyMetrics : [])
     .slice(0, 4)
     .map((m: any) => ({
       value: String(m?.value || "").trim().slice(0, 34),
@@ -304,34 +402,34 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
     }))
     .filter((m: any) => m.value && m.label);
 
-  const rawFlow = Array.isArray(parsed?.flowSteps) ? parsed.flowSteps : [];
-  const flowSteps = rawFlow
+  const flowSteps = (Array.isArray(parsed?.flowSteps) ? parsed.flowSteps : [])
     .slice(0, 5)
     .map((f: any, idx: number) => ({
       step: String(f?.step || idx + 1).trim().slice(0, 4),
       title: String(f?.title || `Étape ${idx + 1}`).trim().slice(0, 46),
-      caption: String(f?.caption || "").trim().slice(0, 80),
+      caption: String(f?.caption || "").trim().slice(0, 82),
     }))
     .filter((f: any) => f.title);
 
-  const rawPillars = Array.isArray(parsed?.pillars) ? parsed.pillars : [];
-  const pillars = rawPillars.slice(0, 6).map((p: any, idx: number) => ({
-    number: idx + 1,
-    badge: String(p?.badge || `Pilier ${idx + 1}`).trim().slice(0, 36),
-    title: String(p?.title || `Notion clé ${idx + 1}`).trim().slice(0, 88),
-    essentialIdea: String(p?.essentialIdea || p?.summary || "").trim().slice(0, 240),
-    keyPoints: (Array.isArray(p?.keyPoints) ? p.keyPoints : [])
-      .map((pt: any) => String(pt || "").trim().slice(0, 190))
-      .filter(Boolean)
-      .slice(0, 4),
-    formulaOrRule: String(p?.formulaOrRule || p?.formula || "").trim().slice(0, 130) || undefined,
-    concreteExample: String(p?.concreteExample || p?.example || "").trim().slice(0, 170) || undefined,
-    illustrationPrompt:
-      String(p?.illustrationPrompt || "").trim() ||
-      `Clean flat editorial educational illustration depicting "${String(p?.title || title)}" with friendly little drawn characters and clear visual objects, soft pastel background, STRICTLY NO TEXT, NO LETTERS, NO NUMBERS`,
-  }));
+  const pillars: PosterBlueprint["pillars"] = (Array.isArray(parsed?.pillars) ? parsed.pillars : [])
+    .slice(0, 6)
+    .map((p: any, idx: number) => ({
+      number: idx + 1,
+      badge: String(p?.badge || `Étape ${idx + 1}`).trim().slice(0, 36),
+      title: String(p?.title || `Notion clé ${idx + 1}`).trim().slice(0, 90),
+      essentialIdea: String(p?.essentialIdea || p?.summary || "").trim().slice(0, 250),
+      keyPoints: (Array.isArray(p?.keyPoints) ? p.keyPoints : [])
+        .map((pt: any) => String(pt || "").trim().slice(0, 200))
+        .filter(Boolean)
+        .slice(0, 4),
+      formulaOrRule: String(p?.formulaOrRule || p?.formula || "").trim().slice(0, 140) || undefined,
+      concreteExample: String(p?.concreteExample || p?.example || "").trim().slice(0, 180) || undefined,
+      linkToNext: String(p?.linkToNext || "").trim().slice(0, 120) || undefined,
+      illustrationPrompt:
+        String(p?.illustrationPrompt || "").trim() ||
+        `Clean flat editorial educational book illustration depicting "${String(p?.title || title)}" with friendly little drawn characters and accurate visual objects, soft pastel background, STRICTLY NO TEXT, NO LETTERS, NO NUMBERS`,
+    }));
 
-  // Sécurité : si aucun pilier n'a pu être parsé (cas exceptionnel), découper proprement le texte nettoyé
   if (pillars.length === 0) {
     const cleanFallback = stripPdfNoise(params.courseText);
     const segments = cleanFallback
@@ -345,12 +443,76 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
         number: idx + 1,
         badge: `Partie ${idx + 1}`,
         title: (lines[0] || `Notion essentielle ${idx + 1}`).slice(0, 80),
-        essentialIdea: (lines[1] || seg).slice(0, 210),
-        keyPoints: lines.slice(1, 4).map((l) => l.slice(0, 170)),
+        essentialIdea: (lines[1] || seg).slice(0, 220),
+        keyPoints: lines.slice(1, 4).map((l) => l.slice(0, 180)),
         illustrationPrompt: `Clean flat educational book illustration for "${title}" section ${idx + 1}, friendly little drawn characters, warm pastel background, STRICTLY NO TEXT, NO LETTERS, NO NUMBERS`,
       });
     });
   }
+
+  const formulasAndRules: FormulaItem[] = (Array.isArray(parsed?.formulasAndRules) ? parsed.formulasAndRules : [])
+    .slice(0, 6)
+    .map((f: any) => ({
+      name: String(f?.name || "Règle essentielle").trim().slice(0, 72),
+      expression: String(f?.expression || "").trim().slice(0, 150),
+      variables: String(f?.variables || "").trim().slice(0, 170),
+      usage: String(f?.usage || "").trim().slice(0, 160),
+    }))
+    .filter((f: FormulaItem) => f.expression || f.variables);
+
+  // Compléter à partir des formulaOrRule des piliers si la liste principale est vide
+  if (formulasAndRules.length === 0) {
+    pillars.forEach((p) => {
+      if (p.formulaOrRule) {
+        formulasAndRules.push({
+          name: p.title.slice(0, 60),
+          expression: p.formulaOrRule,
+          variables: p.essentialIdea.slice(0, 140),
+          usage: p.concreteExample || "À appliquer directement dans les exercices et situations pratiques du cours.",
+        });
+      }
+    });
+  }
+
+  const rawMethod = parsed?.workedMethod;
+  const workedMethod =
+    rawMethod && typeof rawMethod === "object" && Array.isArray(rawMethod.steps) && rawMethod.steps.length >= 2
+      ? {
+          title: String(rawMethod.title || "Méthode de résolution pas à pas").trim().slice(0, 96),
+          problem: String(rawMethod.problem || "").trim().slice(0, 240),
+          steps: rawMethod.steps
+            .slice(0, 4)
+            .map((st: any, idx: number) => ({
+              step: String(st?.step || idx + 1).trim().slice(0, 4),
+              action: String(st?.action || `Étape ${idx + 1}`).trim().slice(0, 80),
+              detail: String(st?.detail || "").trim().slice(0, 210),
+            }))
+            .filter((st: SolutionStep) => st.action || st.detail),
+          finalAnswer: String(rawMethod.finalAnswer || "").trim().slice(0, 240),
+        }
+      : null;
+
+  const rawLinks = Array.isArray(parsed?.conceptMap?.links) ? parsed.conceptMap.links : [];
+  const conceptLinks: ConceptLink[] = rawLinks
+    .slice(0, 6)
+    .map((l: any) => ({
+      from: String(l?.from || "").trim().slice(0, 40),
+      relation: String(l?.relation || "agit sur").trim().slice(0, 34),
+      to: String(l?.to || "").trim().slice(0, 40),
+    }))
+    .filter((l: ConceptLink) => l.from && l.to);
+
+  const conceptMap = {
+    centerNode: String(parsed?.conceptMap?.centerNode || title.slice(0, 36)).trim().slice(0, 46),
+    links:
+      conceptLinks.length >= 3
+        ? conceptLinks
+        : pillars.slice(0, 6).map((p, idx) => ({
+            from: p.title.slice(0, 34),
+            relation: idx % 2 === 0 ? "s'appuie sur" : "permet de",
+            to: pillars[(idx + 1) % pillars.length]?.title.slice(0, 34) || title.slice(0, 34),
+          })),
+  };
 
   const comparison =
     parsed?.comparison &&
@@ -360,24 +522,23 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
     Array.isArray(parsed.comparison.rows) &&
     parsed.comparison.rows.length >= 1
       ? {
-          title: String(parsed.comparison.title || "Tableau comparatif clé").trim().slice(0, 90),
+          title: String(parsed.comparison.title || "Distinctions essentielles").trim().slice(0, 90),
           headers: parsed.comparison.headers.slice(0, 4).map((h: any) => String(h || "").trim().slice(0, 42)),
           rows: parsed.comparison.rows
             .slice(0, 5)
             .map((r: any) =>
-              Array.isArray(r) ? r.slice(0, 4).map((cell: any) => String(cell || "").trim().slice(0, 95)) : []
+              Array.isArray(r) ? r.slice(0, 4).map((cell: any) => String(cell || "").trim().slice(0, 100)) : []
             )
             .filter((r: string[]) => r.length >= 2),
         }
       : null;
 
-  const rawTips = Array.isArray(parsed?.examTips) ? parsed.examTips : [];
-  const examTips = rawTips
+  const examTips = (Array.isArray(parsed?.examTips) ? parsed.examTips : [])
     .slice(0, 3)
     .map((t: any, idx: number) => ({
       kind: (String(t?.kind || "").toLowerCase() === "trap" || idx === 1 ? "trap" : "memo") as "memo" | "trap",
-      title: String(t?.title || (idx === 1 ? "Piège d'examen" : "Astuce Mémo")).trim().slice(0, 46),
-      text: String(t?.text || "").trim().slice(0, 185),
+      title: String(t?.title || (idx === 1 ? "Piège d'examen" : "Astuce Mémo")).trim().slice(0, 48),
+      text: String(t?.text || "").trim().slice(0, 195),
     }))
     .filter((t: any) => t.text);
 
@@ -399,21 +560,20 @@ ${sampledCourse ? `\nCONTENU COMPLET DU COURS :\n${sampledCourse}` : `\nAucun fi
             caption: p.badge,
           })),
     pillars,
+    formulasAndRules,
+    workedMethod,
+    conceptMap,
     comparison,
     examTips,
     finalSynthesis: String(
       parsed?.finalSynthesis ||
-        `En reliant ces ${pillars.length} piliers essentiels, vous disposez d'une vision complète et opérationnelle de « ${title} ».`
+        `En combinant ces ${pillars.length} piliers, les formules clés et la méthode pas à pas, vous maîtrisez l'ensemble de « ${title} ».`
     )
       .trim()
-      .slice(0, 260),
+      .slice(0, 270),
   };
 }
 
-/**
- * Étape 2 : Génère en parallèle des illustrations sur-mesure SANS AUCUN TEXTE
- * (zéro lettre déformée !) : 1 grande scène héroïque + 1 dessin par pilier.
- */
 async function generatePosterIllustrations(
   env: Env,
   blueprint: PosterBlueprint
@@ -456,9 +616,133 @@ async function generatePosterIllustrations(
 }
 
 /**
- * Étape 3 : Compose UNE VRAIE GRANDE AFFICHE ÉDITORIALE IMPRIMÉE (1600px de large)
- * aux couleurs lumineuses, flèches vectorielles SVG, dessins personnalisés et
- * typographie française parfaitement lisible.
+ * Construit un vrai schéma SVG organique (carte radiale des liens entre notions)
+ * avec courbes de Bézier, pointes de flèches et étiquettes de relations.
+ */
+function buildConceptLinksSvg(bp: PosterBlueprint): string {
+  const links = bp.conceptMap.links.slice(0, 6);
+  if (links.length === 0) return "";
+
+  const W = 1480;
+  const H = 560;
+  const cx = W / 2;
+  const cy = H / 2;
+  const colors = ["#EA580C", "#0284C7", "#059669", "#7C3AED", "#DB2777", "#D97706"];
+
+  // Positions organiques équilibrées autour du nœud central (3 à gauche, 3 à droite)
+  const anchors = [
+    { x: 255, y: 105 },
+    { x: 215, y: 280 },
+    { x: 255, y: 455 },
+    { x: 1225, y: 105 },
+    { x: 1265, y: 280 },
+    { x: 1225, y: 455 },
+  ];
+
+  const defs = colors
+    .map(
+      (col, i) =>
+        `<marker id="arr-${i}" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+          <path d="M1,1 L9,5 L1,9 Z" fill="${col}" />
+        </marker>`
+    )
+    .join("");
+
+  const nodesAndPaths = links
+    .map((lnk, idx) => {
+      const pos = anchors[idx % anchors.length];
+      const col = colors[idx % colors.length];
+      const isLeft = pos.x < cx;
+      const startX = isLeft ? cx - 155 : cx + 155;
+      const startY = cy + (pos.y - cy) * 0.28;
+      const endX = isLeft ? pos.x + 195 : pos.x - 195;
+      const endY = pos.y;
+      const ctrl1X = isLeft ? startX - 90 : startX + 90;
+      const ctrl2X = isLeft ? endX + 90 : endX - 90;
+      const midX = (startX + endX) / 2;
+      const midY = (startY + endY) / 2 - 14;
+
+      const wrapText = (txt: string, maxLen = 24): string[] => {
+        const words = String(txt || "").split(/\s+/);
+        const lines: string[] = [];
+        let cur = "";
+        for (const w of words) {
+          if ((cur + " " + w).trim().length > maxLen && cur) {
+            lines.push(cur);
+            cur = w;
+          } else {
+            cur = (cur + " " + w).trim();
+          }
+        }
+        if (cur) lines.push(cur);
+        return lines.slice(0, 2);
+      };
+
+      const fromLines = wrapText(lnk.from, 24);
+      const toLines = wrapText(lnk.to, 26);
+
+      return `
+        <path d="M ${startX} ${startY} C ${ctrl1X} ${startY}, ${ctrl2X} ${endY}, ${endX} ${endY}"
+              fill="none" stroke="${col}" stroke-width="3.5" stroke-dasharray="8 6" marker-end="url(#arr-${idx})" opacity="0.9" />
+        <g transform="translate(${midX}, ${midY})">
+          <rect x="-86" y="-15" width="172" height="30" rx="15" fill="#FFFFFF" stroke="${col}" stroke-width="2" />
+          <text x="0" y="5" text-anchor="middle" font-size="13" font-weight="800" fill="${col}">${escapeHtml(lnk.relation.slice(0, 24))}</text>
+        </g>
+        <g transform="translate(${pos.x}, ${pos.y})">
+          <rect x="-195" y="-54" width="390" height="108" rx="54" fill="#FFFFFF" stroke="${col}" stroke-width="3" />
+          <circle cx="${isLeft ? -145 : 145}" cy="0" r="24" fill="${col}" />
+          <text x="${isLeft ? -145 : 145}" y="7" text-anchor="middle" font-size="18" font-weight="900" fill="#FFFFFF">${idx + 1}</text>
+          <text x="${isLeft ? 22 : -22}" y="${fromLines.length > 1 ? -18 : -10}" text-anchor="middle" font-size="16" font-weight="900" fill="#0F172A">
+            ${fromLines.map((l, li) => `<tspan x="${isLeft ? 22 : -22}" dy="${li === 0 ? 0 : 18}">${escapeHtml(l)}</tspan>`).join("")}
+          </text>
+          <text x="${isLeft ? 22 : -22}" y="${fromLines.length > 1 ? 26 : 18}" text-anchor="middle" font-size="14" font-weight="700" fill="${col}">
+            → ${escapeHtml(toLines.join(" ").slice(0, 32))}
+          </text>
+        </g>`;
+    })
+    .join("");
+
+  const centerTitleLines = (() => {
+    const words = bp.conceptMap.centerNode.split(/\s+/);
+    const lines: string[] = [];
+    let cur = "";
+    for (const w of words) {
+      if ((cur + " " + w).trim().length > 16 && cur) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur = (cur + " " + w).trim();
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines.slice(0, 3);
+  })();
+
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      ${defs}
+      <linearGradient id="centerGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0F172A" />
+        <stop offset="100%" stop-color="#312E81" />
+      </linearGradient>
+    </defs>
+    ${nodesAndPaths}
+    <g transform="translate(${cx}, ${cy})">
+      <circle r="158" fill="#F97316" opacity="0.14" />
+      <circle r="136" fill="url(#centerGrad)" stroke="#F97316" stroke-width="5" />
+      <text x="0" y="${centerTitleLines.length === 1 ? 8 : centerTitleLines.length === 2 ? -6 : -20}" text-anchor="middle" font-size="22" font-weight="900" fill="#FFFFFF">
+        ${centerTitleLines.map((l, i) => `<tspan x="0" dy="${i === 0 ? 0 : 28}">${escapeHtml(l)}</tspan>`).join("")}
+      </text>
+    </g>
+  </svg>`;
+}
+
+/**
+ * Étape 3 : Compose UNE VRAIE GRANDE AFFICHE INFOGRAPHIQUE ORGANIQUE & FLUIDE
+ * (1600px de large, parcours illustré en S-curve avec flèches courbes, médaillons
+ * illustrés circulaires, zéro "carré en carré", enseignement complet avec formules,
+ * méthode résolue pas à pas et schéma SVG des liens entre notions — SANS badge
+ * "Affiche Pédagogique Complète" ni mention "StudyCloud HD").
  */
 function buildPosterHtml(
   bp: PosterBlueprint,
@@ -466,35 +750,39 @@ function buildPosterHtml(
   pillarDataUrls: Record<number, string>
 ): string {
   const PALETTE = [
-    { accent: "#EA580C", soft: "#FFF7ED", border: "#FDBA74", badgeBg: "#EA580C" }, // Orange
-    { accent: "#0284C7", soft: "#F0F9FF", border: "#7DD3FC", badgeBg: "#0284C7" }, // Bleu ciel
-    { accent: "#059669", soft: "#ECFDF5", border: "#6EE7B7", badgeBg: "#059669" }, // Émeraude
-    { accent: "#7C3AED", soft: "#F5F3FF", border: "#C4B5FD", badgeBg: "#7C3AED" }, // Violet
-    { accent: "#DB2777", soft: "#FDF2F8", border: "#F9A8D4", badgeBg: "#DB2777" }, // Rose
-    { accent: "#D97706", soft: "#FFFBEB", border: "#FCD34D", badgeBg: "#D97706" }, // Ambre
+    { accent: "#EA580C", soft: "#FFF7ED", border: "#FDBA74" },
+    { accent: "#0284C7", soft: "#F0F9FF", border: "#7DD3FC" },
+    { accent: "#059669", soft: "#ECFDF5", border: "#6EE7B7" },
+    { accent: "#7C3AED", soft: "#F5F3FF", border: "#C4B5FD" },
+    { accent: "#DB2777", soft: "#FDF2F8", border: "#F9A8D4" },
+    { accent: "#D97706", soft: "#FFFBEB", border: "#FCD34D" },
   ];
 
+  // 1. Repères clés en rubans/médaillons infographiques (non carrés)
   const metricsHtml =
     bp.keyMetrics.length > 0
-      ? `<section class="metrics-strip">
+      ? `<section class="medallions-strip">
           ${bp.keyMetrics
             .map((m, i) => {
               const p = PALETTE[i % PALETTE.length];
-              return `<div class="metric-card" style="border-top: 6px solid ${p.accent}; background: ${p.soft}; border-color: ${p.border};">
-                <div class="metric-value" style="color: ${p.accent};">${escapeHtml(m.value)}</div>
-                <div class="metric-label">${escapeHtml(m.label)}</div>
+              return `<div class="medallion-item">
+                <div class="medallion-ring" style="border-color: ${p.accent}; background: ${p.soft}; color: ${p.accent};">
+                  <span>${escapeHtml(m.value)}</span>
+                </div>
+                <p class="medallion-caption">${escapeHtml(m.label)}</p>
               </div>`;
             })
             .join("")}
         </section>`
       : "";
 
+  // 2. Chaîne logique en ruban courbe (objectif → mécanisme → maîtrise)
   const flowHtml =
     bp.flowSteps.length >= 2
-      ? `<section class="flow-section">
-          <div class="section-kicker">
-            <span class="kicker-dot"></span>
-            LOGIQUE D'ENSEMBLE DU COURS — DU PRINCIPE À LA MAÎTRISE
+      ? `<section class="flow-ribbon">
+          <div class="band-heading">
+            <span class="band-pill" style="background:#EA580C;">PARCOURS LOGIQUE</span>
+            <span>Comment le cours s'enchaîne du début à la fin</span>
           </div>
           <div class="flow-track">
             ${bp.flowSteps
@@ -502,17 +790,17 @@ function buildPosterHtml(
                 const p = PALETTE[idx % PALETTE.length];
                 const arrow =
                   idx < bp.flowSteps.length - 1
-                    ? `<div class="flow-arrow" aria-hidden="true">
-                        <svg width="46" height="28" viewBox="0 0 46 28" fill="none">
-                          <path d="M2 14 H36" stroke="${p.accent}" stroke-width="4" stroke-linecap="round"/>
-                          <path d="M28 5 L40 14 L28 23" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                    ? `<div class="flow-curve-arrow" aria-hidden="true">
+                        <svg width="58" height="36" viewBox="0 0 58 36" fill="none">
+                          <path d="M4 24 Q28 4 50 18" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" fill="none"/>
+                          <path d="M42 10 L53 19 L40 24" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
                         </svg>
                       </div>`
                     : "";
-                return `<div class="flow-node" style="border-color: ${p.border}; background: #FFFFFF;">
-                    <div class="flow-step-num" style="background: ${p.badgeBg};">${escapeHtml(st.step)}</div>
-                    <div class="flow-step-title">${escapeHtml(st.title)}</div>
-                    ${st.caption ? `<div class="flow-step-cap">${escapeHtml(st.caption)}</div>` : ""}
+                return `<div class="flow-bubble" style="background: ${p.soft}; border-color: ${p.border};">
+                    <div class="flow-dot" style="background: ${p.accent};">${escapeHtml(st.step)}</div>
+                    <div class="flow-title">${escapeHtml(st.title)}</div>
+                    ${st.caption ? `<div class="flow-cap">${escapeHtml(st.caption)}</div>` : ""}
                   </div>${arrow}`;
               })
               .join("")}
@@ -520,78 +808,205 @@ function buildPosterHtml(
         </section>`
       : "";
 
-  const pillarsHtml = bp.pillars
+  // 3. Parcours d'enseignement illustré en ZIG-ZAG fluide (S-curve infographique, PAS carré en carré !)
+  const windingPathHtml = bp.pillars
     .map((pillar, idx) => {
       const p = PALETTE[idx % PALETTE.length];
       const imgUrl = pillarDataUrls[idx] || "";
+      const isReversed = idx % 2 === 1;
+      const isLast = idx === bp.pillars.length - 1;
       const numStr = String(pillar.number).padStart(2, "0");
-      return `<article class="pillar-card" style="border-color: ${p.border};">
-        <div class="pillar-head" style="background: ${p.soft}; border-bottom: 2px solid ${p.border};">
-          <div class="pillar-num" style="background: ${p.badgeBg};">${numStr}</div>
-          <div class="pillar-head-text">
-            <div class="pillar-badge" style="color: ${p.accent};">${escapeHtml(pillar.badge)}</div>
-            <h2 class="pillar-title">${escapeHtml(pillar.title)}</h2>
-          </div>
-        </div>
-        <div class="pillar-body">
-          <div class="pillar-top-row">
+
+      const connectorSvg = !isLast
+        ? `<div class="winding-connector">
+            <svg width="100%" height="78" viewBox="0 0 1400 78" fill="none" preserveAspectRatio="none">
+              ${
+                isReversed
+                  ? `<path d="M 1020 4 C 1020 52, 380 26, 380 72" stroke="${p.accent}" stroke-width="5" stroke-dasharray="10 8" stroke-linecap="round" />
+                     <polygon points="370,62 380,77 390,62" fill="${p.accent}" />`
+                  : `<path d="M 380 4 C 380 52, 1020 26, 1020 72" stroke="${p.accent}" stroke-width="5" stroke-dasharray="10 8" stroke-linecap="round" />
+                     <polygon points="1010,62 1020,77 1030,62" fill="${p.accent}" />`
+              }
+            </svg>
             ${
-              imgUrl
-                ? `<div class="pillar-illus-frame" style="border-color: ${p.border}; background: ${p.soft};">
-                    <img src="${imgUrl}" alt="" />
-                  </div>`
+              pillar.linkToNext
+                ? `<div class="connector-label" style="border-color:${p.border}; color:${p.accent};">${escapeHtml(pillar.linkToNext)}</div>`
                 : ""
             }
-            <div class="pillar-summary-col">
-              <div class="essential-box" style="border-left: 5px solid ${p.accent}; background: ${p.soft};">
-                <div class="essential-tag" style="color: ${p.accent};">À COMPRENDRE</div>
-                <p class="essential-text">${escapeHtml(pillar.essentialIdea)}</p>
-              </div>
+          </div>`
+        : "";
+
+      return `<div class="stage-wrap">
+        <article class="stage-row ${isReversed ? "stage-reversed" : ""}">
+          <!-- Médaillon visuel circulaire + numéro géant -->
+          <div class="stage-visual-col">
+            <div class="stage-orbit" style="border-color: ${p.border}; background: ${p.soft};">
+              <div class="stage-num-badge" style="background: ${p.accent};">${numStr}</div>
+              ${
+                imgUrl
+                  ? `<div class="stage-circle-img" style="border-color: ${p.accent};">
+                      <img src="${imgUrl}" alt="" />
+                    </div>`
+                  : `<div class="stage-circle-placeholder" style="background:${p.accent};">${numStr}</div>`
+              }
+              <div class="stage-orbit-tag" style="color: ${p.accent};">${escapeHtml(pillar.badge)}</div>
+            </div>
+          </div>
+
+          <!-- Flèche organique entre le dessin et l'enseignement -->
+          <div class="stage-side-arrow" aria-hidden="true">
+            <svg width="64" height="36" viewBox="0 0 64 36" fill="none">
+              ${
+                isReversed
+                  ? `<path d="M58 18 H10" stroke="${p.accent}" stroke-width="4" stroke-linecap="round"/>
+                     <path d="M20 8 L8 18 L20 28" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`
+                  : `<path d="M6 18 H54" stroke="${p.accent}" stroke-width="4" stroke-linecap="round"/>
+                     <path d="M44 8 L56 18 L44 28" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`
+              }
+            </svg>
+          </div>
+
+          <!-- Enseignement détaillé ouvert et aéré -->
+          <div class="stage-teach-col" style="border-left: ${isReversed ? "none" : `7px solid ${p.accent}`}; border-right: ${isReversed ? `7px solid ${p.accent}` : "none"}; background: linear-gradient(${isReversed ? "270deg" : "90deg"}, ${p.soft} 0%, #FFFFFF 34%);">
+            <h2 class="stage-title" style="color: #0F172A;">${escapeHtml(pillar.title)}</h2>
+            <p class="stage-essential">${escapeHtml(pillar.essentialIdea)}</p>
+
+            ${
+              pillar.keyPoints.length > 0
+                ? `<ul class="stage-points">
+                    ${pillar.keyPoints
+                      .map(
+                        (pt) => `<li>
+                          <span class="stage-dot" style="background:${p.accent};"></span>
+                          <span>${escapeHtml(pt)}</span>
+                        </li>`
+                      )
+                      .join("")}
+                  </ul>`
+                : ""
+            }
+
+            <div class="stage-callouts">
               ${
                 pillar.formulaOrRule
-                  ? `<div class="formula-box">
-                      <span class="formula-tag">RÈGLE / FORMULE CLÉ</span>
-                      <div class="formula-val">${escapeHtml(pillar.formulaOrRule)}</div>
+                  ? `<div class="inline-formula">
+                      <span class="inline-tag">LOI / FORMULE</span>
+                      <span class="inline-math">${formatFormulaHtml(pillar.formulaOrRule)}</span>
+                    </div>`
+                  : ""
+              }
+              ${
+                pillar.concreteExample
+                  ? `<div class="inline-example" style="border-color: ${p.border}; background: ${p.soft};">
+                      <span class="inline-ex-tag" style="background:${p.accent};">EXEMPLE</span>
+                      <span>${escapeHtml(pillar.concreteExample)}</span>
                     </div>`
                   : ""
               }
             </div>
           </div>
-
-          ${
-            pillar.keyPoints.length > 0
-              ? `<ul class="points-list">
-                  ${pillar.keyPoints
-                    .map(
-                      (pt) => `<li>
-                        <span class="pt-bullet" style="background: ${p.accent};"></span>
-                        <span>${escapeHtml(pt)}</span>
-                      </li>`
-                    )
-                    .join("")}
-                </ul>`
-              : ""
-          }
-
-          ${
-            pillar.concreteExample
-              ? `<div class="example-box">
-                  <span class="example-pill" style="background: ${p.badgeBg};">EXEMPLE CONCRET</span>
-                  <span class="example-text">${escapeHtml(pillar.concreteExample)}</span>
-                </div>`
-              : ""
-          }
-        </div>
-      </article>`;
+        </article>
+        ${connectorSvg}
+      </div>`;
     })
     .join("");
 
+  // 4. ENSEIGNEMENT PRATIQUE : FORMULES, LOIS & NORMES À CONNAÎTRE
+  const formulasHtml =
+    bp.formulasAndRules.length > 0
+      ? `<section class="formulas-band">
+          <div class="band-heading">
+            <span class="band-pill" style="background:#0F172A;">FORMULES &amp; RÈGLES À MAÎTRISER</span>
+            <span>Les relations exactes, unités et conditions d'application du cours</span>
+          </div>
+          <div class="formulas-ribbon-list">
+            ${bp.formulasAndRules
+              .map((f, idx) => {
+                const p = PALETTE[idx % PALETTE.length];
+                return `<div class="formula-row" style="border-left: 7px solid ${p.accent};">
+                  <div class="formula-row-left">
+                    <div class="formula-row-name" style="color:${p.accent};">${escapeHtml(f.name)}</div>
+                    ${f.expression ? `<div class="formula-row-expr">${formatFormulaHtml(f.expression)}</div>` : ""}
+                  </div>
+                  <div class="formula-row-right">
+                    ${f.variables ? `<div class="formula-row-var"><strong>Paramètres &amp; unités :</strong> ${escapeHtml(f.variables)}</div>` : ""}
+                    ${f.usage ? `<div class="formula-row-use"><strong>Quand l'appliquer :</strong> ${escapeHtml(f.usage)}</div>` : ""}
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+  // 5. MÉTHODE DE RÉSOLUTION & SOLUTION PAS À PAS
+  const methodHtml =
+    bp.workedMethod && bp.workedMethod.steps.length >= 2
+      ? `<section class="method-band">
+          <div class="band-heading">
+            <span class="band-pill" style="background:#059669;">MÉTHODE &amp; SOLUTION PAS À PAS</span>
+            <span>${escapeHtml(bp.workedMethod.title)}</span>
+          </div>
+          ${
+            bp.workedMethod.problem
+              ? `<div class="method-problem">
+                  <strong>Situation / Exercice type :</strong> ${escapeHtml(bp.workedMethod.problem)}
+                </div>`
+              : ""
+          }
+          <div class="method-timeline">
+            ${bp.workedMethod.steps
+              .map((st, idx) => {
+                const p = PALETTE[idx % PALETTE.length];
+                const arrow =
+                  idx < bp.workedMethod!.steps.length - 1
+                    ? `<div class="method-arrow" aria-hidden="true">
+                        <svg width="42" height="28" viewBox="0 0 42 28" fill="none">
+                          <path d="M2 14 H32" stroke="${p.accent}" stroke-width="4" stroke-linecap="round"/>
+                          <path d="M24 6 L36 14 L24 22" stroke="${p.accent}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </div>`
+                    : "";
+                return `<div class="method-step">
+                    <div class="method-step-circle" style="background:${p.accent};">${escapeHtml(st.step)}</div>
+                    <div class="method-step-title">${escapeHtml(st.action)}</div>
+                    <div class="method-step-detail">${formatFormulaHtml(st.detail)}</div>
+                  </div>${arrow}`;
+              })
+              .join("")}
+          </div>
+          ${
+            bp.workedMethod.finalAnswer
+              ? `<div class="method-solution">
+                  <span class="solution-tag">SOLUTION &amp; VALIDATION</span>
+                  <span class="solution-text">${formatFormulaHtml(bp.workedMethod.finalAnswer)}</span>
+                </div>`
+              : ""
+          }
+        </section>`
+      : "";
+
+  // 6. SCHÉMA SVG ORGANIQUE DES LIENS ENTRE NOTIONS
+  const conceptMapSvg = buildConceptLinksSvg(bp);
+  const conceptMapHtml = conceptMapSvg
+    ? `<section class="map-band">
+        <div class="band-heading">
+          <span class="band-pill" style="background:#7C3AED;">CARTE DES LIENS DU COURS</span>
+          <span>Comment toutes les notions se relient et interagissent entre elles</span>
+        </div>
+        <div class="map-canvas">
+          ${conceptMapSvg}
+        </div>
+      </section>`
+    : "";
+
+  // 7. COMPARATIF & PIÈGES D'EXAMEN
   const comparisonHtml =
     bp.comparison && bp.comparison.rows.length > 0
-      ? `<section class="comparison-section">
-          <div class="section-kicker">
-            <span class="kicker-dot" style="background:#0284C7;"></span>
-            ${escapeHtml(bp.comparison.title.toUpperCase())}
+      ? `<section class="comparison-band">
+          <div class="band-heading">
+            <span class="band-pill" style="background:#0284C7;">COMPARATIF CLÉ</span>
+            <span>${escapeHtml(bp.comparison.title)}</span>
           </div>
           <table class="comp-table">
             <thead>
@@ -614,12 +1029,12 @@ function buildPosterHtml(
 
   const tipsHtml =
     bp.examTips.length > 0
-      ? `<section class="tips-grid">
+      ? `<section class="tips-band">
           ${bp.examTips
             .map((tip) => {
               const isTrap = tip.kind === "trap";
-              return `<div class="tip-card ${isTrap ? "tip-trap" : "tip-memo"}">
-                <div class="tip-badge">${isTrap ? "PIÈGE D'EXAMEN À ÉVITER" : "ASTUCE MÉMO"}</div>
+              return `<div class="tip-ribbon ${isTrap ? "tip-trap" : "tip-memo"}">
+                <div class="tip-tag">${isTrap ? "PIÈGE D'EXAMEN À ÉVITER" : "ASTUCE MÉMO"}</div>
                 <div class="tip-title">${escapeHtml(tip.title)}</div>
                 <p class="tip-text">${escapeHtml(tip.text)}</p>
               </div>`;
@@ -637,63 +1052,68 @@ function buildPosterHtml(
   body {
     width: 1600px;
     background-color: #FFFBF2;
-    background-image: radial-gradient(#E7DEC8 1.3px, transparent 1.3px);
-    background-size: 26px 26px;
+    background-image: radial-gradient(#E7DEC8 1.25px, transparent 1.25px);
+    background-size: 28px 28px;
     font-family: system-ui, -apple-system, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans', Arial, sans-serif;
     color: #18181B;
-    padding: 44px;
+    padding: 36px;
     -webkit-font-smoothing: antialiased;
   }
-  .poster-frame {
+
+  .poster-canvas {
     background: #FFFFFF;
-    border-radius: 34px;
-    border: 3px solid #E5D9C3;
-    box-shadow: 0 22px 60px rgba(24, 24, 27, 0.10);
+    border-radius: 36px;
+    border: 2.5px solid #E5D9C3;
+    box-shadow: 0 20px 60px rgba(24, 24, 27, 0.08);
     overflow: hidden;
   }
 
-  /* HERO BANNER */
+  /* TYPOGRAPHIE MATHÉMATIQUE */
+  .math-frac {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    vertical-align: middle;
+    margin: 0 4px;
+    line-height: 1.1;
+  }
+  .math-num {
+    border-bottom: 2px solid currentColor;
+    padding: 0 5px 2px;
+    font-size: 0.92em;
+  }
+  .math-den {
+    padding: 2px 5px 0;
+    font-size: 0.92em;
+  }
+
+  /* HERO (Épuré : SANS "Affiche Pédagogique Complète") */
   .hero {
     background: linear-gradient(135deg, #0F172A 0%, #1E293B 58%, #312E81 100%);
     color: #FFFFFF;
-    padding: 48px 52px;
+    padding: 50px 54px 56px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 42px;
+    gap: 44px;
     position: relative;
   }
   .hero-left { flex: 1; min-width: 0; }
-  .hero-top-tags {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 18px;
-  }
   .tag-subject {
+    display: inline-block;
     background: #F97316;
     color: #FFFFFF;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    padding: 8px 18px;
+    padding: 8px 20px;
     border-radius: 999px;
-  }
-  .tag-kind {
-    background: rgba(255,255,255,0.14);
-    border: 1.5px solid rgba(255,255,255,0.28);
-    color: #FDE68A;
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    padding: 7px 16px;
-    border-radius: 999px;
+    margin-bottom: 18px;
   }
   .hero-title {
-    font-size: 52px;
-    line-height: 1.12;
+    font-size: 54px;
+    line-height: 1.1;
     font-weight: 900;
     letter-spacing: -0.02em;
     color: #FFFFFF;
@@ -707,14 +1127,13 @@ function buildPosterHtml(
     margin-bottom: 24px;
   }
   .core-takeaway {
-    background: rgba(255, 255, 255, 0.10);
-    border: 2px solid rgba(251, 191, 36, 0.55);
-    border-left: 8px solid #F59E0B;
-    border-radius: 18px;
-    padding: 18px 22px;
+    background: rgba(255, 255, 255, 0.09);
+    border-left: 7px solid #F59E0B;
+    border-radius: 0 20px 20px 0;
+    padding: 18px 24px;
   }
   .core-takeaway-label {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 800;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -728,12 +1147,12 @@ function buildPosterHtml(
     font-weight: 500;
   }
   .hero-visual {
-    width: 460px;
-    height: 310px;
-    border-radius: 26px;
+    width: 470px;
+    height: 325px;
+    border-radius: 42% 58% 54% 46% / 44% 46% 54% 56%;
     overflow: hidden;
-    border: 4px solid rgba(255,255,255,0.25);
-    box-shadow: 0 18px 40px rgba(0,0,0,0.35);
+    border: 5px solid rgba(255,255,255,0.28);
+    box-shadow: 0 22px 46px rgba(0,0,0,0.36);
     flex-shrink: 0;
     background: #FFFBF2;
   }
@@ -744,299 +1163,498 @@ function buildPosterHtml(
     display: block;
   }
 
-  .poster-content {
-    padding: 40px 44px 44px;
+  .poster-body {
+    padding: 44px 48px 52px;
     display: flex;
     flex-direction: column;
-    gap: 34px;
+    gap: 44px;
   }
 
-  /* METRICS */
-  .metrics-strip {
+  /* HEADINGS DE BANDES */
+  .band-heading {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 22px;
+    font-weight: 900;
+    color: #0F172A;
+    margin-bottom: 22px;
+  }
+  .band-pill {
+    color: #FFFFFF;
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    padding: 7px 16px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  /* MÉDAILLONS CLÉS (non carrés) */
+  .medallions-strip {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 20px;
+    gap: 24px;
+    padding: 6px 10px;
   }
-  .metric-card {
-    border: 2px solid #E4E4E7;
-    border-radius: 20px;
-    padding: 20px 22px;
+  .medallion-item {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    align-items: center;
+    text-align: center;
+    gap: 12px;
   }
-  .metric-value {
-    font-size: 28px;
+  .medallion-ring {
+    width: 100%;
+    min-height: 82px;
+    border-radius: 999px;
+    border: 3.5px solid;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 22px;
+    font-size: 25px;
     font-weight: 900;
     line-height: 1.15;
+    box-shadow: 0 8px 20px rgba(15,23,42,0.06);
   }
-  .metric-label {
+  .medallion-caption {
     font-size: 16px;
     line-height: 1.38;
     color: #3F3F46;
     font-weight: 600;
+    max-width: 290px;
   }
 
-  /* FLOW CHAIN */
-  .section-kicker {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 16px;
-    font-weight: 900;
-    letter-spacing: 0.08em;
-    color: #0F172A;
-    margin-bottom: 18px;
-  }
-  .kicker-dot {
-    width: 13px;
-    height: 13px;
-    border-radius: 4px;
-    background: #EA580C;
-    display: inline-block;
-  }
-  .flow-section {
-    background: #FAF8F3;
-    border: 2px solid #E7DEC8;
-    border-radius: 24px;
-    padding: 24px 28px;
+  /* RUBAN LOGIQUE */
+  .flow-ribbon {
+    background: linear-gradient(180deg, #FAF8F3 0%, #FFFFFF 100%);
+    border-top: 2px dashed #E2D5BE;
+    border-bottom: 2px dashed #E2D5BE;
+    padding: 28px 18px;
   }
   .flow-track {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px;
   }
-  .flow-node {
+  .flow-bubble {
     flex: 1;
-    border: 2.5px solid #CBD5E1;
-    border-radius: 18px;
-    padding: 16px 16px 18px;
+    border: 2.5px solid;
+    border-radius: 999px;
+    padding: 18px 22px;
     display: flex;
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 8px;
-    min-height: 128px;
+    gap: 6px;
+    min-height: 126px;
     justify-content: center;
   }
-  .flow-step-num {
-    width: 36px;
-    height: 36px;
+  .flow-dot {
+    width: 34px;
+    height: 34px;
     border-radius: 999px;
     color: #FFFFFF;
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 900;
     display: flex;
     align-items: center;
     justify-content: center;
   }
-  .flow-step-title {
-    font-size: 17px;
-    font-weight: 800;
+  .flow-title {
+    font-size: 16px;
+    font-weight: 900;
     color: #0F172A;
-    line-height: 1.25;
+    line-height: 1.2;
   }
-  .flow-step-cap {
-    font-size: 14px;
+  .flow-cap {
+    font-size: 13.5px;
     color: #52525B;
     line-height: 1.3;
-    font-weight: 500;
+    font-weight: 600;
   }
-  .flow-arrow { flex-shrink: 0; display: flex; align-items: center; }
+  .flow-curve-arrow { flex-shrink: 0; display: flex; align-items: center; }
 
-  /* PILLARS GRID (2 LARGE COLUMNS) */
-  .pillars-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 28px;
-  }
-  .pillar-card {
-    background: #FFFFFF;
-    border: 2.5px solid #E4E4E7;
-    border-radius: 26px;
-    overflow: hidden;
+  /* PARCOURS D'ENSEIGNEMENT FLUIDE EN S-CURVE (Zéro grille carrée) */
+  .winding-section {
     display: flex;
     flex-direction: column;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+    gap: 4px;
   }
-  .pillar-head {
-    padding: 20px 24px;
+  .stage-wrap {
+    display: flex;
+    flex-direction: column;
+  }
+  .stage-row {
     display: flex;
     align-items: center;
     gap: 18px;
   }
-  .pillar-num {
-    width: 54px;
-    height: 54px;
-    border-radius: 16px;
+  .stage-reversed {
+    flex-direction: row-reverse;
+  }
+  .stage-visual-col {
+    width: 320px;
+    flex-shrink: 0;
+    display: flex;
+    justify-content: center;
+  }
+  .stage-orbit {
+    width: 288px;
+    border-radius: 160px;
+    border: 3px dashed;
+    padding: 20px 18px 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    position: relative;
+  }
+  .stage-num-badge {
+    position: absolute;
+    top: -16px;
+    left: 26px;
+    width: 56px;
+    height: 56px;
+    border-radius: 999px;
     color: #FFFFFF;
-    font-size: 24px;
+    font-size: 23px;
     font-weight: 900;
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-shrink: 0;
+    box-shadow: 0 8px 18px rgba(15, 23, 42, 0.22);
+    border: 4px solid #FFFFFF;
   }
-  .pillar-badge {
-    font-size: 13px;
-    font-weight: 800;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    margin-bottom: 3px;
-  }
-  .pillar-title {
-    font-size: 24px;
-    line-height: 1.2;
-    font-weight: 900;
-    color: #0F172A;
-  }
-  .pillar-body {
-    padding: 22px 24px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    flex: 1;
-  }
-  .pillar-top-row {
-    display: flex;
-    gap: 18px;
-    align-items: stretch;
-  }
-  .pillar-illus-frame {
-    width: 196px;
-    height: 196px;
-    border-radius: 20px;
-    border: 2px solid #E4E4E7;
+  .stage-circle-img {
+    width: 224px;
+    height: 224px;
+    border-radius: 999px;
+    border: 5px solid;
     overflow: hidden;
-    flex-shrink: 0;
+    background: #FFFFFF;
+    box-shadow: 0 12px 28px rgba(15,23,42,0.12);
   }
-  .pillar-illus-frame img {
+  .stage-circle-img img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
   }
-  .pillar-summary-col {
-    flex: 1;
+  .stage-circle-placeholder {
+    width: 224px;
+    height: 224px;
+    border-radius: 999px;
+    color: #FFFFFF;
+    font-size: 64px;
+    font-weight: 900;
     display: flex;
-    flex-direction: column;
-    gap: 12px;
+    align-items: center;
     justify-content: center;
   }
-  .essential-box {
-    border-radius: 14px;
-    padding: 14px 16px;
-  }
-  .essential-tag {
-    font-size: 12px;
+  .stage-orbit-tag {
+    font-size: 13px;
     font-weight: 900;
-    letter-spacing: 0.09em;
-    margin-bottom: 5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: center;
   }
-  .essential-text {
-    font-size: 17px;
-    line-height: 1.42;
+  .stage-side-arrow {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+  }
+  .stage-teach-col {
+    flex: 1;
+    padding: 26px 32px;
+    border-radius: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .stage-title {
+    font-size: 28px;
+    line-height: 1.18;
+    font-weight: 900;
+  }
+  .stage-essential {
+    font-size: 19px;
+    line-height: 1.46;
     color: #18181B;
-    font-weight: 600;
+    font-weight: 700;
   }
-  .formula-box {
-    background: #0F172A;
-    color: #F8FAFC;
-    border-radius: 14px;
-    padding: 12px 16px;
-  }
-  .formula-tag {
-    display: block;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.09em;
-    color: #FBBF24;
-    margin-bottom: 4px;
-  }
-  .formula-val {
-    font-size: 17px;
-    font-weight: 800;
-    color: #FFFFFF;
-    line-height: 1.35;
-  }
-  .points-list {
+  .stage-points {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 11px;
+    gap: 10px;
+    margin-top: 2px;
   }
-  .points-list li {
+  .stage-points li {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    font-size: 17px;
-    line-height: 1.44;
+    font-size: 17.5px;
+    line-height: 1.45;
     color: #27272A;
     font-weight: 500;
   }
-  .pt-bullet {
+  .stage-dot {
     width: 10px;
     height: 10px;
     border-radius: 999px;
-    margin-top: 8px;
+    margin-top: 9px;
     flex-shrink: 0;
   }
-  .example-box {
-    margin-top: auto;
-    background: #F8FAFC;
-    border: 1.5px dashed #CBD5E1;
-    border-radius: 14px;
-    padding: 12px 15px;
+  .stage-callouts {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 4px;
   }
-  .example-pill {
+  .inline-formula {
+    background: #0F172A;
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 10px 20px;
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .inline-tag {
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: #FCD34D;
+  }
+  .inline-math {
+    font-size: 18px;
+    font-weight: 800;
+    color: #FFFFFF;
+  }
+  .inline-example {
+    border: 2px dashed;
+    border-radius: 18px;
+    padding: 10px 18px;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 16px;
+    line-height: 1.38;
+    color: #1E293B;
+    font-weight: 600;
+  }
+  .inline-ex-tag {
     color: #FFFFFF;
     font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.06em;
+    font-weight: 900;
     padding: 4px 10px;
-    border-radius: 8px;
+    border-radius: 999px;
     flex-shrink: 0;
-    margin-top: 2px;
   }
-  .example-text {
+  .winding-connector {
+    position: relative;
+    height: 78px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .connector-label {
+    position: absolute;
+    background: #FFFFFF;
+    border: 2px solid;
+    border-radius: 999px;
+    padding: 6px 20px;
+    font-size: 14.5px;
+    font-weight: 800;
+    box-shadow: 0 4px 12px rgba(15,23,42,0.06);
+  }
+
+  /* FORMULES & LOIS */
+  .formulas-band {
+    background: #F8FAFC;
+    border-radius: 30px;
+    padding: 32px 36px;
+    border: 2px solid #CBD5E1;
+  }
+  .formulas-ribbon-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .formula-row {
+    background: #FFFFFF;
+    border-radius: 0 22px 22px 0;
+    padding: 18px 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 32px;
+    box-shadow: 0 4px 14px rgba(15,23,42,0.04);
+  }
+  .formula-row-left {
+    width: 42%;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .formula-row-name {
     font-size: 16px;
-    line-height: 1.4;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .formula-row-expr {
+    background: #0F172A;
+    color: #FFFFFF;
+    padding: 12px 18px;
+    border-radius: 14px;
+    font-size: 21px;
+    font-weight: 800;
+    line-height: 1.35;
+    display: inline-block;
+    width: fit-content;
+    max-width: 100%;
+  }
+  .formula-row-right {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 16.5px;
+    line-height: 1.44;
+    color: #27272A;
+  }
+
+  /* MÉTHODE & SOLUTION PAS À PAS */
+  .method-band {
+    background: linear-gradient(135deg, #ECFDF5 0%, #F0F9FF 100%);
+    border: 2.5px solid #6EE7B7;
+    border-radius: 30px;
+    padding: 32px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  .method-problem {
+    background: #FFFFFF;
+    border-left: 6px solid #059669;
+    border-radius: 0 18px 18px 0;
+    padding: 16px 22px;
+    font-size: 18px;
+    line-height: 1.45;
+    color: #0F172A;
+  }
+  .method-timeline {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .method-step {
+    flex: 1;
+    background: #FFFFFF;
+    border-radius: 24px;
+    padding: 20px 20px 22px;
+    border: 2px solid #D1FAE5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+  }
+  .method-step-circle {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    color: #FFFFFF;
+    font-size: 20px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .method-step-title {
+    font-size: 17.5px;
+    font-weight: 900;
+    color: #0F172A;
+    line-height: 1.25;
+  }
+  .method-step-detail {
+    font-size: 16px;
+    line-height: 1.42;
     color: #334155;
     font-weight: 500;
   }
+  .method-arrow {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .method-solution {
+    background: #065F46;
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 16px 28px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .solution-tag {
+    background: #34D399;
+    color: #064E3B;
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    padding: 6px 14px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .solution-text {
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.38;
+  }
 
-  /* COMPARISON TABLE */
-  .comparison-section {
-    background: #F8FAFC;
-    border: 2px solid #CBD5E1;
-    border-radius: 24px;
-    padding: 26px 28px;
+  /* CARTE DES LIENS SVG */
+  .map-band {
+    background: #FAF8F3;
+    border: 2px dashed #D6C7AC;
+    border-radius: 30px;
+    padding: 30px 28px 22px;
+  }
+  .map-canvas {
+    width: 100%;
+    overflow: hidden;
+  }
+
+  /* COMPARATIF */
+  .comparison-band {
+    padding: 4px 4px;
   }
   .comp-table {
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    border-radius: 16px;
+    border-radius: 22px;
     overflow: hidden;
-    border: 1.5px solid #CBD5E1;
+    border: 2px solid #CBD5E1;
     background: #FFFFFF;
   }
   .comp-table th {
     background: #0F172A;
     color: #FFFFFF;
     text-align: left;
-    padding: 15px 18px;
-    font-size: 17px;
+    padding: 16px 20px;
+    font-size: 17.5px;
     font-weight: 800;
   }
   .comp-table td {
-    padding: 14px 18px;
-    font-size: 16px;
-    line-height: 1.4;
+    padding: 15px 20px;
+    font-size: 16.5px;
+    line-height: 1.42;
     border-top: 1.5px solid #E2E8F0;
     color: #27272A;
     font-weight: 500;
@@ -1044,33 +1662,33 @@ function buildPosterHtml(
   .comp-table tr:nth-child(even) td { background: #F8FAFC; }
   .comp-first { font-weight: 800 !important; color: #0F172A !important; background: #FFF7ED !important; }
 
-  /* EXAM TIPS */
-  .tips-grid {
+  /* ASTUCES & PIÈGES */
+  .tips-band {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-    gap: 22px;
+    grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+    gap: 24px;
   }
-  .tip-card {
-    border-radius: 22px;
-    padding: 22px 26px;
-    border: 2.5px solid;
+  .tip-ribbon {
+    border-radius: 28px;
+    padding: 24px 28px;
+    border-left: 8px solid;
   }
   .tip-memo {
     background: #ECFDF5;
-    border-color: #6EE7B7;
+    border-color: #059669;
   }
   .tip-trap {
     background: #FFF1F2;
-    border-color: #FDA4AF;
+    border-color: #E11D48;
   }
-  .tip-badge {
-    font-size: 13px;
+  .tip-tag {
+    font-size: 12.5px;
     font-weight: 900;
     letter-spacing: 0.08em;
     margin-bottom: 6px;
   }
-  .tip-memo .tip-badge { color: #047857; }
-  .tip-trap .tip-badge { color: #BE123C; }
+  .tip-memo .tip-tag { color: #047857; }
+  .tip-trap .tip-tag { color: #BE123C; }
   .tip-title {
     font-size: 21px;
     font-weight: 900;
@@ -1079,20 +1697,16 @@ function buildPosterHtml(
   }
   .tip-text {
     font-size: 17px;
-    line-height: 1.44;
+    line-height: 1.46;
     color: #27272A;
     font-weight: 500;
   }
 
-  /* FOOTER SYNTHESIS */
+  /* PIED DE SYNTHÈSE (Épuré : SANS "StudyCloud HD") */
   .poster-footer {
     background: linear-gradient(90deg, #EA580C 0%, #D97706 100%);
     color: #FFFFFF;
-    padding: 28px 44px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 28px;
+    padding: 32px 52px;
   }
   .footer-label {
     font-size: 13px;
@@ -1100,91 +1714,70 @@ function buildPosterHtml(
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: #FEF3C7;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
   }
   .footer-text {
-    font-size: 20px;
-    line-height: 1.38;
+    font-size: 21px;
+    line-height: 1.42;
     font-weight: 700;
     color: #FFFFFF;
-  }
-  .footer-brand {
-    flex-shrink: 0;
-    background: rgba(15, 23, 42, 0.28);
-    border: 1.5px solid rgba(255,255,255,0.3);
-    border-radius: 14px;
-    padding: 10px 18px;
-    font-size: 15px;
-    font-weight: 800;
-    letter-spacing: 0.05em;
   }
 </style>
 </head>
 <body>
-  <div class="poster-frame">
+  <div class="poster-canvas">
     <header class="hero">
       <div class="hero-left">
-        <div class="hero-top-tags">
-          <span class="tag-subject">${escapeHtml(bp.subject)}</span>
-          <span class="tag-kind">Affiche Pédagogique Complète</span>
-        </div>
+        <span class="tag-subject">${escapeHtml(bp.subject)}</span>
         <h1 class="hero-title">${escapeHtml(bp.title)}</h1>
         <p class="hero-subtitle">${escapeHtml(bp.subtitle)}</p>
         <div class="core-takeaway">
-          <div class="core-takeaway-label">L'ESSENTIEL À RETENIR D'UN SEUL COUP D'ŒIL</div>
+          <div class="core-takeaway-label">L'ESSENTIEL À COMPRENDRE</div>
           <p class="core-takeaway-text">${escapeHtml(bp.coreTakeaway)}</p>
         </div>
       </div>
-      ${
-        heroDataUrl
-          ? `<div class="hero-visual"><img src="${heroDataUrl}" alt="" /></div>`
-          : ""
-      }
+      ${heroDataUrl ? `<div class="hero-visual"><img src="${heroDataUrl}" alt="" /></div>` : ""}
     </header>
 
-    <main class="poster-content">
+    <main class="poster-body">
       ${metricsHtml}
       ${flowHtml}
-      <section>
-        <div class="section-kicker">
-          <span class="kicker-dot"></span>
-          LES NOTIONS FONDAMENTALES À MAÎTRISER EN DÉTAIL
+
+      <section class="winding-section">
+        <div class="band-heading">
+          <span class="band-pill" style="background:#0284C7;">ENSEIGNEMENT COMPLET</span>
+          <span>Toutes les notions expliquées, illustrées et reliées étape par étape</span>
         </div>
-        <div class="pillars-grid">
-          ${pillarsHtml}
-        </div>
+        ${windingPathHtml}
       </section>
+
+      ${formulasHtml}
+      ${methodHtml}
+      ${conceptMapHtml}
       ${comparisonHtml}
       ${tipsHtml}
     </main>
 
     <footer class="poster-footer">
-      <div>
-        <div class="footer-label">SYNTHÈSE FINALE</div>
-        <div class="footer-text">${escapeHtml(bp.finalSynthesis)}</div>
-      </div>
-      <div class="footer-brand">StudyCloud HD</div>
+      <div class="footer-label">À RETENIR POUR TOUT MAÎTRISER</div>
+      <div class="footer-text">${escapeHtml(bp.finalSynthesis)}</div>
     </footer>
   </div>
 </body>
 </html>`;
 }
 
-/**
- * Étape 4 : Capture en UNE VRAIE GRANDE IMAGE PNG ULTRA-HD (2000 px de large,
- * texte vectoriel net à 100 %, illustrations dessinées intégrées) via Cloudflare Browser Rendering.
- */
 async function renderPosterHtmlToPng(env: Env, html: string): Promise<Uint8Array | null> {
   if (!env.BROWSER) return null;
   let browser: any = null;
   try {
     browser = await runWithTimeout(puppeteer.launch(env.BROWSER), 18_000, "poster-browser-launch");
     const page = await browser.newPage();
-    await page.setViewport({ width: 1600, height: 2200, deviceScaleFactor: 1.25 });
-    await runWithTimeout(page.setContent(html, { waitUntil: "load" }), 14_000, "poster-set-content");
+    await page.setViewport({ width: 1600, height: 2400, deviceScaleFactor: 1.25 });
+    await runWithTimeout(page.setContent(html, { waitUntil: "load" }), 16_000, "poster-set-content");
     const shot: any = await runWithTimeout(
       page.screenshot({ type: "png", fullPage: true }),
-      18_000,
+      26_000,
       "poster-screenshot"
     );
     if (shot instanceof Uint8Array && shot.byteLength > 2000) return shot;
@@ -1219,20 +1812,16 @@ export async function generateEducationalInfographicPosterPng(
   modelUsed: string;
   error?: string;
 }> {
-  // 1. Vision sur les schémas/images du cours (si fournis)
   const visionNotes = await analyzeCourseImagesWithVision(env, params.courseImages || []);
 
-  // 2. Réflexion pédagogique approfondie sur TOUT le cours + images
   const blueprint = await buildDeepPedagogicalBlueprint(env, {
     subject: params.subject,
     courseText: params.courseText,
     visionNotes,
   });
 
-  // 3. Illustrations personnalisées SANS TEXTE (zéro faute d'orthographe !) en parallèle
   const { heroDataUrl, pillarDataUrls } = await generatePosterIllustrations(env, blueprint);
 
-  // 4. Composition de la grande affiche Ultra-HD (2000px wide PNG) via Cloudflare Browser Rendering
   const html = buildPosterHtml(blueprint, heroDataUrl, pillarDataUrls);
   const pngBytes = await renderPosterHtmlToPng(env, html);
   if (pngBytes && pngBytes.byteLength > 2000) {
@@ -1241,11 +1830,10 @@ export async function generateEducationalInfographicPosterPng(
       bytes: pngBytes,
       ext: "png",
       title: blueprint.title,
-      modelUsed: "studycloud-poster-hd (llama-3.3 + flux/lucid + browser-hd)",
+      modelUsed: "studycloud-poster-hd-v2 (llama-3.3 + flux/lucid + browser-hd)",
     };
   }
 
-  // Repli de sécurité si Browser Rendering est momentanément indisponible : affiche directe Lucid Origin / FLUX.2
   const fallbackPoster = await generateWorkspaceImageBase64(
     env,
     `Complete bright vertical educational infographic poster titled "${blueprint.title}". ${blueprint.coreTakeaway}. Sections: ${blueprint.pillars
