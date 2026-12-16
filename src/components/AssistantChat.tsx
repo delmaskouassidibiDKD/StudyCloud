@@ -1538,6 +1538,9 @@ const CREATION_NAME_MAP: Record<string, string> = {
   'devoir-complet': 'Devoir Complet',
   'devoir': 'Devoir Complet',
   'infographie': 'Infographie',
+  'infographie-image': 'Infographie',
+  'image-generation': 'Image',
+  'image-enhance': "Amélioration d'image",
 };
 
 
@@ -8799,11 +8802,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
     // 3. Journaliser une confirmation claire et concise dans le chat (0 crédit IA gaspillé !)
     const confirmMsgId = 'ai-card-' + Date.now();
+    const targetSuffix = mainDocName ? ` sur **« ${mainDocName} »**` : '';
     const confirmMsg: Message = {
       id: confirmMsgId,
       text: willQueuePreview
-        ? `**${formatTitle}** sur **« ${mainDocName} »** ajouté à la file d'attente du Studio de Créations.`
-        : `Création de **${formatTitle}** lancée sur **« ${mainDocName} »**. Suivez l'avancement en direct dans le Studio de Créations.`,
+        ? `**${formatTitle}**${targetSuffix} ajouté à la file d'attente du Studio de Créations.`
+        : normFmt === ('image-enhance' as any)
+        ? `**${formatTitle}** en cours${targetSuffix}. Suivez l'avancement en direct dans le Studio de Créations.`
+        : `**${formatTitle}** en cours de création${targetSuffix}. Suivez l'avancement en direct dans le Studio de Créations.`,
       sender: 'ai',
       isStreaming: false,
       model: currentModelDisplay || 'Agent Delmas',

@@ -942,7 +942,7 @@ export function RightMenu({
     },
     {
       id: 'infographie-image',
-      title: 'Créer une infographie de mon cours',
+      title: 'Infographie',
       badge: 'Image',
       iconColor: '#38bdf8',
       icon: (

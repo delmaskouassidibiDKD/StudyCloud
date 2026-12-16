@@ -417,13 +417,14 @@ export function VisualCreationVerifyModal({
                 <button
                   type="button"
                   disabled={!hasDoc}
+                  aria-pressed={hasDoc && sourceMode === 'file'}
                   onClick={() => setSourceMode('file')}
-                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border text-left transition-all flex items-start gap-2.5 ${
+                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border-2 text-left transition-all flex items-start gap-2.5 ${
                     !hasDoc
-                      ? 'bg-zinc-50 dark:bg-zinc-900/40 border-zinc-200 dark:border-zinc-800/80 text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
+                      ? 'bg-zinc-50 dark:bg-zinc-900/30 border-zinc-200 dark:border-zinc-800/70 text-zinc-400 dark:text-zinc-600 cursor-not-allowed opacity-60'
                       : sourceMode === 'file'
-                      ? 'bg-zinc-950/[0.04] dark:bg-white/[0.07] border-zinc-950 dark:border-white text-zinc-950 dark:text-white cursor-pointer'
-                      : 'bg-white dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
+                      ? 'bg-zinc-950 dark:bg-white border-zinc-950 dark:border-white text-white dark:text-zinc-950 shadow-md cursor-pointer'
+                      : 'bg-zinc-50/80 dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer'
                   }`}
                 >
                   <FileText className="w-4 h-4 mt-0.5 shrink-0" />
@@ -432,22 +433,40 @@ export function VisualCreationVerifyModal({
                       Document ouvert
                     </div>
                     {!isMobileKeyboardOpen && (
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                      <div
+                        className={`text-[11px] truncate mt-0.5 ${
+                          hasDoc && sourceMode === 'file'
+                            ? 'text-zinc-300 dark:text-zinc-600'
+                            : 'text-zinc-500 dark:text-zinc-500'
+                        }`}
+                      >
                         {hasDoc
                           ? `${effectiveDocName}${extraFilesCount > 0 ? ` (+${extraFilesCount})` : ''}`
                           : 'Aucun fichier ouvert'}
                       </div>
                     )}
                   </div>
+                  {hasDoc && (
+                    <span
+                      className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5 border ${
+                        sourceMode === 'file'
+                          ? 'bg-white dark:bg-zinc-950 border-white dark:border-zinc-950 text-zinc-950 dark:text-white'
+                          : 'border-zinc-300 dark:border-zinc-700 bg-transparent'
+                      }`}
+                    >
+                      {sourceMode === 'file' && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                  )}
                 </button>
 
                 <button
                   type="button"
+                  aria-pressed={sourceMode === 'custom'}
                   onClick={() => setSourceMode('custom')}
-                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border text-left transition-all flex items-start gap-2.5 cursor-pointer ${
+                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border-2 text-left transition-all flex items-start gap-2.5 cursor-pointer ${
                     sourceMode === 'custom'
-                      ? 'bg-zinc-950/[0.04] dark:bg-white/[0.07] border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
-                      : 'bg-white dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
+                      ? 'bg-zinc-950 dark:bg-white border-zinc-950 dark:border-white text-white dark:text-zinc-950 shadow-md'
+                      : 'bg-zinc-50/80 dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <PenLine className="w-4 h-4 mt-0.5 shrink-0" />
@@ -456,13 +475,28 @@ export function VisualCreationVerifyModal({
                       Sujet libre
                     </div>
                     {!isMobileKeyboardOpen && (
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          sourceMode === 'custom'
+                            ? 'text-zinc-300 dark:text-zinc-600'
+                            : 'text-zinc-500 dark:text-zinc-500'
+                        }`}
+                      >
                         {toolType === 'image-generation'
                           ? 'Scène, objet ou visuel libre'
                           : 'Sans fichier joint'}
                       </div>
                     )}
                   </div>
+                  <span
+                    className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5 border ${
+                      sourceMode === 'custom'
+                        ? 'bg-white dark:bg-zinc-950 border-white dark:border-zinc-950 text-zinc-950 dark:text-white'
+                        : 'border-zinc-300 dark:border-zinc-700 bg-transparent'
+                    }`}
+                  >
+                    {sourceMode === 'custom' && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
                 </button>
               </div>
 
