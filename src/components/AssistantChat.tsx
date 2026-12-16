@@ -4138,7 +4138,7 @@ export function AssistantChat({
   const [typingConvIds, setTypingConvIds] = useState<Record<string, boolean>>({});
   const [aiActivityByConv, setAiActivityByConv] = useState<Record<string, string>>({});
   const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
-  const inFlightConvsRef = useRef<Record<string, boolean>>({});
+  const inFlightConvsRef = useRef<Record<string, number>>({});
   const lastSendTextRef = useRef<string>('');
   const lastSendTimeRef = useRef<number>(0);
 
@@ -4199,7 +4199,7 @@ export function AssistantChat({
     },
     set current(val: boolean) {
       if (val) {
-        inFlightConvsRef.current[currentConversationIdRef.current] = true;
+        inFlightConvsRef.current[currentConversationIdRef.current] = Date.now();
       } else {
         delete inFlightConvsRef.current[currentConversationIdRef.current];
       }
@@ -5763,6 +5763,160 @@ export function AssistantChat({
         '';
     }
 
+    // --- Créations IMAGE / INFOGRAPHIE-IMAGE / RETOUCHE PHOTO ---
+    // Même circuit agent que les autres créations (même tâche en arrière-plan,
+    // même enregistrement lié compte+conversation, même ID de tâche pour que
+    // le menu remplace l'élément « en cours »), mais le rendu est une IMAGE
+    // générée après analyse du document par le modèle sélectionné. Sans
+    // fichier inclus ni sujet précis : on demande d'abord, jamais de
+    // génération au hasard (le nom de fichier seul n'est pas un sujet).
+    const rawExplicitType = String((params.explicitToolType as any) || '').replace(/_/g, '-');
+    if (rawExplicitType === 'image-generation' || rawExplicitType === 'infographie-image' || rawExplicitType === 'image-enhance') {
+      const finishImageBranchCreation = async (content: any, title: string) => {
+        const branchCreation: AiCreation = {
+          id: params.creationId,
+          userId: params.targetUserId,
+          fileId: params.activePreviewItem?.id,
+          conversationId: params.targetConvId,
+          toolType: rawExplicitType as any,
+          title,
+          content,
+          sourceFileName: params.mainDocName,
+          createdAt: new Date().toISOString(),
+          version: 1,
+          status: 'ready',
+        };
+        try {
+          const localConvCreasRaw = safeGetItem(`studycloud_conv_creations_${params.targetConvId}`);
+          let localConvCreas: AiCreation[] = [];
+          if (localConvCreasRaw) {
+            try { localConvCreas = JSON.parse(localConvCreasRaw) || []; } catch { }
+          }
+          safeSetItem(`studycloud_conv_creations_${params.targetConvId}`, JSON.stringify([branchCreation, ...localConvCreas.filter(c => c.id !== branchCreation.id)]));
+          const cachedRaw = localStorage.getItem('studycloud_saved_creations_cache');
+          let currentList = cachedRaw ? JSON.parse(cachedRaw) : [];
+          if (!Array.isArray(currentList)) currentList = [];
+          const updatedList = [branchCreation, ...currentList.filter((c: any) => c.id !== branchCreation.id)].slice(0, 50);
+          localStorage.setItem('studycloud_saved_creations_cache', JSON.stringify(updatedList));
+          localStorage.setItem('unifolder_ai_history', JSON.stringify(updatedList));
+        } catch { }
+        const branchWithMeta = { ...branchCreation, persistedToCloud: true } as AiCreation & { persistedToCloud?: boolean };
+        StudyCloudAPI.saveAiCreationRecord({
+          id: branchCreation.id,
+          conversationId: params.targetConvId,
+          type: rawExplicitType,
+          title,
+          content,
+        }).catch(() => { });
+        if (params.targetUserId && params.targetUserId !== 'default-user') {
+          await StudyCloudAPI.saveAiContent({
+            id: branchCreation.id,
+            userId: params.targetUserId,
+            fileId: params.activePreviewItem?.id || null,
+            conversationId: params.targetConvId,
+            toolType: rawExplicitType,
+            title,
+            contentJson: content,
+            sourceFileName: params.mainDocName || undefined,
+            isPinned: false,
+          }).catch(() => { });
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: branchCreation.id, creation: branchWithMeta } }));
+          window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', { detail: { creationId: branchCreation.id, status: 'ready', creation: branchWithMeta } }));
+          window.dispatchEvent(new CustomEvent('ai-creation-ready', { detail: { creation: branchWithMeta } }));
+        }
+        return { response: 'Création terminée', creation: branchWithMeta };
+      };
+
+      if (rawExplicitType === 'image-enhance') {
+        let enhanceSourceB64 = activeImageInfo?.base64 || '';
+        if (!enhanceSourceB64) {
+          const sessionImgDoc: any = (sessionDocs || []).find(
+            (d: any) => d && (String(d.mimeType || d.type || '').startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(d.fileName || d.name || '')))
+          );
+          if (sessionImgDoc) {
+            enhanceSourceB64 = await resolveImageBase64(sessionImgDoc).catch(() => '');
+          }
+        }
+        if (!enhanceSourceB64) {
+          throw new Error("Pour améliorer une photo, sélectionnez-la d'abord ou joignez-la au message, puis relancez « Améliorer une image ».");
+        }
+        const enhancedUrl = await generateStudyImage({ prompt: params.userText, mode: 'enhance', imageBase64: enhanceSourceB64 });
+        return await finishImageBranchCreation({ imageUrl: enhancedUrl, prompt: params.userText, kind: 'enhance' }, 'Image améliorée');
+      }
+
+      const docTextForImage = (resolvedAttachedText || '').trim();
+      const subjectMatch = String(params.userText || '').match(/Sujet\s*:\s*([^\n]+)/i);
+      const explicitSubject = (subjectMatch?.[1] || '').trim();
+      const isFilenameOnlySubject = !explicitSubject || explicitSubject === params.mainDocName || /^DOC-/i.test(explicitSubject);
+      if (!docTextForImage && isFilenameOnlySubject) {
+        throw new Error(
+          rawExplicitType === 'infographie-image'
+            ? "Avant de créer l'infographie, sélectionnez d'abord votre document de cours (ou joignez-le ici), ou décrivez-moi le sujet en quelques mots."
+            : "Avant de générer l'image, décrivez-moi le sujet précis (par exemple : « un schéma du cœur humain »), ou sélectionnez d'abord le document à partir duquel la créer."
+        );
+      }
+
+      let imagePrompt = '';
+      let branchTitle = params.creationTitle;
+      try {
+        const analysisPrompt =
+          rawExplicitType === 'infographie-image'
+            ? `Analyse ce cours et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé d'une grande infographie-affiche (sections, personnages dessinés, schémas, flèches) reprenant UNIQUEMENT les concepts, définitions et formules réellement présents dans le cours ci-dessous, sans rien inventer.${explicitSubject ? ` Sujet demandé : ${explicitSubject}.` : ''}\nCours:\n${docTextForImage.slice(0, 9000)}`
+            : `Analyse ce cours (s'il existe) et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé pour une image fidèle au sujet${explicitSubject ? ` « ${explicitSubject} »` : ''} et au contenu réel du cours ci-dessous, sans rien inventer d'étranger au cours.\nCours:\n${docTextForImage.slice(0, 9000)}`;
+        const analysisRes: any = await sendChatMessageToAi({
+          messages: [{ role: 'user', content: analysisPrompt }],
+          prompt: analysisPrompt,
+          message: analysisPrompt,
+          userId: params.targetUserId,
+          sessionId: params.targetConvId,
+          conversationId: params.targetConvId,
+          creationId: params.creationId,
+          creationTitle: params.creationTitle,
+          model: params.selectedModel,
+          selectedModel: params.selectedModel,
+          delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
+          apiKey: getGeminiApiKey() || undefined,
+          requested_type: rawExplicitType as any,
+          isAgentCreationTask: true,
+          mode: 'agent_creation',
+          attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
+          attachedFileName: params.mainDocName,
+          attachedFileContent: docTextForImage ? docTextForImage.slice(0, 20000) : undefined,
+          primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
+          primaryFileName: params.mainDocName || undefined,
+          sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
+        }).catch(() => null);
+        const rawAnalysis = String(analysisRes?.raw_response || analysisRes?.rawResponse || analysisRes?.response || analysisRes?.chat_response || '');
+        const jsonMatch = rawAnalysis.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsedAnalysis = JSON.parse(jsonMatch[0]);
+          if (parsedAnalysis?.imagePrompt && String(parsedAnalysis.imagePrompt).trim().length >= 12) {
+            imagePrompt = String(parsedAnalysis.imagePrompt).trim().slice(0, 1100);
+            if (parsedAnalysis?.title && String(parsedAnalysis.title).trim()) {
+              branchTitle = String(parsedAnalysis.title).trim().slice(0, 140);
+            }
+          }
+        }
+      } catch { }
+      if (!imagePrompt) {
+        const excerpt = docTextForImage.replace(/\s+/g, ' ').slice(0, 500);
+        imagePrompt =
+          rawExplicitType === 'infographie-image'
+            ? `Large clean educational infographic poster summarizing the lesson "${params.mainDocName}". Lesson content: ${excerpt}. Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, sharp details, no watermark.`
+            : `Educational illustration about "${explicitSubject || params.mainDocName}". Lesson content inspiration: ${excerpt}. Clean modern flat design, drawn characters, simple diagrams and icons, bright friendly colors, sharp details, no watermark.`;
+      }
+      const generatedUrl = await generateStudyImage({
+        prompt: imagePrompt,
+        kind: rawExplicitType === 'infographie-image' ? 'infographic' : 'image',
+      });
+      return await finishImageBranchCreation(
+        { imageUrl: generatedUrl, prompt: imagePrompt, kind: rawExplicitType === 'infographie-image' ? 'infographic' : 'image' },
+        branchTitle
+      );
+    }
+
     const getAgentRoleDescription = (type: string): string => {
       switch (type) {
         case 'resume':
@@ -6334,9 +6488,15 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       }
     }
 
-    if (inFlightConvsRef.current[targetConvId]) {
+    const inFlightSince = Number(inFlightConvsRef.current[targetConvId] || 0);
+    if (inFlightSince && now - inFlightSince < 90_000) {
       console.warn(`[AssistantChat] Une requête est déjà en cours de traitement pour la conversation ${targetConvId}, envoi ignoré.`);
       return;
+    }
+    if (inFlightSince) {
+      // Requête précédente coincée (>90s sans réponse) : on débloque proprement
+      // au lieu d'ignorer silencieusement tous les envois suivants.
+      delete inFlightConvsRef.current[targetConvId];
     }
     if (userText === lastSendTextRef.current && (now - lastSendTimeRef.current) < 1200) {
       console.warn('[AssistantChat] Double soumission détectée dans un intervalle < 1200ms, envoi ignoré.');
@@ -6345,7 +6505,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
     lastSendTimeRef.current = now;
     lastSendTextRef.current = userText;
     lastSendTimestampRef.current = now;
-    inFlightConvsRef.current[targetConvId] = true;
+    inFlightConvsRef.current[targetConvId] = now;
     setConversationWaiting(targetConvId, true);
     setConversationTyping(targetConvId, true);
 
@@ -6398,7 +6558,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
     const updatedMessages = [...convBaseMessages, newUserMsg];
     const updatedMessagesWithPending = [...updatedMessages, initialAiMsg];
     safeSetItem(`studycloud_conv_msgs_${targetConvId}`, JSON.stringify(updatedMessages));
-    inFlightConvsRef.current[targetConvId] = true;
+    inFlightConvsRef.current[targetConvId] = now;
 
     if (currentConversationIdRef.current === targetConvId) {
       messagesRef.current = updatedMessages;
@@ -6439,7 +6599,19 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         let finalText = '';
         let finalUrl: string | undefined;
         if (activeImageMode === 'image-enhance') {
-          const sourceB64 = attachedImgItemForImage ? await resolveImageBase64(attachedImgItemForImage).catch(() => '') : '';
+          const sessionImgDocForEnhance: any =
+            attachedImgItemForImage ||
+            (activePreviewItem &&
+            (String((activePreviewItem as any).type || (activePreviewItem as any).mimeType || '').startsWith('image/') ||
+              /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String((activePreviewItem as any).name || (activePreviewItem as any).fileName || '')))
+              ? activePreviewItem
+              : (sessionDocs || []).find(
+                  (d: any) =>
+                    d &&
+                    (String(d.mimeType || d.type || '').startsWith('image/') ||
+                      /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(d.fileName || d.name || '')))
+                ));
+          const sourceB64 = sessionImgDocForEnhance ? await resolveImageBase64(sessionImgDocForEnhance).catch(() => '') : '';
           if (!sourceB64) {
             finalText = "Joignez une photo à améliorer avec ce message (pièce jointe), puis renvoyez-le : je corrigerai la netteté, les couleurs et l'éclairage de l'image.";
             setPendingImageMode('image-enhance');
@@ -6471,8 +6643,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
               : sessionPrimaryDoc && targetConvId
                 ? getCachedSessionExtractedText(targetConvId, sessionPrimaryDoc.fileId)
                 : '';
+          let docContextText = primaryCachedText;
+          if (!docContextText && sessionPrimaryDoc) {
+            try {
+              const extractedPrimary = await extractDocumentDetails(sessionPrimaryDoc);
+              if (extractedPrimary?.textContent && !isPlaceholderExtractedText(extractedPrimary.textContent)) {
+                docContextText = extractedPrimary.textContent;
+              }
+            } catch { }
+          }
           const docContextName = primaryAttached?.name || sessionPrimaryDoc?.fileName || '';
-          const docContext = primaryCachedText ? primaryCachedText.slice(0, 12000) : docContextName;
+          const docContext = docContextText ? docContextText.slice(0, 12000) : docContextName;
           const promptWords = strippedPrompt.split(/\s+/).filter(Boolean);
           const isVague =
             promptWords.length < 2 ||
@@ -8277,6 +8458,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       targetDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
     } else if (Array.isArray(attachedResources) && attachedResources.length > 0) {
       targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
+    }
+
+    if (targetDocs.length === 0) {
+      const sessionPrimary = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
+      if (sessionPrimary) {
+        targetDocs.push({ ...sessionPrimary, isSessionSelected: true });
+      }
     }
 
     if (targetDocs.length === 0 && !requestedDocName) {

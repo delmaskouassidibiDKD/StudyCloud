@@ -842,7 +842,7 @@ export function RightMenu({
         </div>
       ),
       toolType: 'image-enhance',
-      getPrompt: () => "Améliore la photo jointe à ce message"
+      getPrompt: () => "Améliore et corrige la photo sélectionnée ou jointe (netteté, couleurs, éclairage) sans changer le sujet."
     }
   ], []);
 
@@ -865,7 +865,7 @@ export function RightMenu({
 
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
-    if (card.id === 'pdf' || card.id === 'image-enhance') {
+    if (card.id === 'pdf') {
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
