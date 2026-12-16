@@ -5865,7 +5865,8 @@ export function AssistantChat({
           rawExplicitType === 'infographie-image'
             ? `Analyse ce cours et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé d'une grande infographie-affiche (sections, personnages dessinés, schémas, flèches) reprenant UNIQUEMENT les concepts, définitions et formules réellement présents dans le cours ci-dessous, sans rien inventer.${explicitSubject ? ` Sujet demandé : ${explicitSubject}.` : ''}\nCours:\n${docTextForImage.slice(0, 9000)}`
             : `Analyse ce cours (s'il existe) et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé pour une image fidèle au sujet${explicitSubject ? ` « ${explicitSubject} »` : ''} et au contenu réel du cours ci-dessous, sans rien inventer d'étranger au cours.\nCours:\n${docTextForImage.slice(0, 9000)}`;
-        const analysisRes: any = await sendChatMessageToAi({
+        const analysisRes: any = await Promise.race([
+          sendChatMessageToAi({
           messages: [{ role: 'user', content: analysisPrompt }],
           prompt: analysisPrompt,
           message: analysisPrompt,
@@ -5887,7 +5888,9 @@ export function AssistantChat({
           primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
           primaryFileName: params.mainDocName || undefined,
           sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
-        }).catch(() => null);
+          }).catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 40_000)),
+        ]);
         const rawAnalysis = String(analysisRes?.raw_response || analysisRes?.rawResponse || analysisRes?.response || analysisRes?.chat_response || '');
         const jsonMatch = rawAnalysis.match(/\{[\s\S]*\}/);
         if (jsonMatch) {

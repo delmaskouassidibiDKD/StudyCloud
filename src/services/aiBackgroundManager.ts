@@ -48,6 +48,7 @@ const memoryExecutors = new Map<string, TaskExecutor>();
 const notifiedCompletedCreations = new Set<string>();
 let cloudPollerTimer: any = null;
 let isQueuePausedForCredits = false;
+let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
 function notifyCreationCompleted(creationId: string, title: string, resultCreation?: any): void {
   if (typeof window === 'undefined' || !creationId) return;
@@ -414,9 +415,40 @@ export const aiBackgroundManager = {
   },
 
   /**
+   * Coupe-circuit anti-tâches figées : une tâche « running » sans activité
+   * depuis trop longtemps (exécuteur perdu après rechargement de la page,
+   * appel réseau bloqué, relance cloud sans réponse du serveur) est mise en
+   * échec propre et visible au lieu de rester « en cours » indéfiniment
+   * (et de bloquer les emplacements de la file pour les créations suivantes).
+   */
+  checkStuckTasks(): void {
+    try {
+      const now = Date.now();
+      const tasks = safeGetStorage();
+      for (const task of tasks) {
+        if (task.status !== 'running') continue;
+        const updatedAt = Number(task.lastUpdated || task.startedAt || 0);
+        if (!updatedAt) continue;
+        const hasExecutor = memoryExecutors.has(task.taskId);
+        const limitMs = hasExecutor ? 6 * 60_000 : 3 * 60_000;
+        if (now - updatedAt > limitMs) {
+          console.warn('[aiBackgroundManager] Tâche figée détectée, échec propre:', task.taskId);
+          this.failAiTask(task.taskId, 'La création a pris trop de temps et a été interrompue. Relancez-la depuis le menu Création.');
+        }
+      }
+    } catch { }
+  },
+
+  /**
    * Vérifie la file d'attente et lance la tâche suivante si un slot est libre
    */
   processNextInQueue(): void {
+    if (!watchdogTimer && typeof setInterval !== 'undefined') {
+      watchdogTimer = setInterval(() => {
+        try { aiBackgroundManager.checkStuckTasks(); } catch { }
+      }, 30_000);
+    }
+    this.checkStuckTasks();
     if (isQueuePausedForCredits) {
       console.warn('[aiBackgroundManager] File d\'attente suspendue : crédits insuffisants.');
       return;
@@ -545,6 +577,10 @@ export const aiBackgroundManager = {
   failAiTask(taskIdOrConvId: string, errorText?: string): void {
     const tasks = safeGetStorage();
     let targetCreationId: string | undefined;
+    let targetUserId: string | undefined;
+    let targetToolType: string | undefined;
+    let targetTitle: string | undefined;
+    let targetConvId: string | undefined;
 
     const updated = tasks.map(t => {
       const match =
@@ -554,6 +590,10 @@ export const aiBackgroundManager = {
       if (match) {
         if (!targetCreationId) {
           targetCreationId = t.creationId;
+          targetUserId = t.userId;
+          targetToolType = t.toolType || t.requestedType;
+          targetTitle = t.title;
+          targetConvId = t.conversationId;
         }
         return {
           ...t,
@@ -566,6 +606,21 @@ export const aiBackgroundManager = {
     });
 
     safeSetStorage(updated);
+
+    // Persister l'échec en base : sans cela, le menu ressuscite l'ancien
+    // statut « en cours » depuis D1 à chaque rafraîchissement (tâche fantôme).
+    if (targetCreationId && targetUserId && targetUserId !== 'default-user') {
+      StudyCloudAPI.saveAiContent({
+        id: targetCreationId,
+        userId: targetUserId,
+        fileId: null,
+        conversationId: targetConvId || null,
+        toolType: targetToolType || 'creation',
+        title: targetTitle || 'Création Studio',
+        contentJson: { status: 'failed', error: errorText || 'Erreur lors de la génération' },
+        isPinned: false,
+      }).catch(() => { });
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', {

@@ -379,6 +379,7 @@ export function RightMenu({
           if (!task.creationId || (task.status !== 'running' && task.status !== 'queued')) return;
           const mappedStatus = task.status === 'running' ? 'generating' : 'queued';
           if (!map.has(task.creationId)) {
+            if (now - Number(task.enqueuedAt || now) > 10 * 60 * 1000) return;
             map.set(task.creationId, {
               id: task.creationId,
               conversationId: task.conversationId,
