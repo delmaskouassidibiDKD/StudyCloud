@@ -5656,6 +5656,12 @@ export function AssistantChat({
       fileName?: string;
     } | null = params.activeDocumentInfo || null;
 
+    aiBackgroundManager.reportProgress(params.creationId, {
+      stage: 1,
+      progressPercent: 14,
+      progressText: 'Analyse du sujet et lecture des documents sources…',
+    });
+
     if (!activeDocumentInfo && !activeImageInfo && !activeAudioInfo && !activeVideoInfo) {
       if (params.resolvedActiveItem && (params.resolvedActiveItem.name || params.resolvedActiveItem.title || params.resolvedActiveItem.fileName)) {
         if (isVideoItem(params.resolvedActiveItem)) {
@@ -5838,6 +5844,11 @@ export function AssistantChat({
         safeGetItem('unifolder_user_id', '');
 
       const finishImageBranchCreation = async (content: any, title: string) => {
+        aiBackgroundManager.reportProgress(params.creationId, {
+          stage: 4,
+          progressPercent: 97,
+          progressText: 'Finalisation et enregistrement…',
+        });
         const branchCreation: AiCreation = {
           id: params.creationId,
           userId: resolvedAccountUserId || params.targetUserId,
@@ -5907,7 +5918,17 @@ export function AssistantChat({
         if (!enhanceSourceB64) {
           throw new Error("Pour améliorer une photo, sélectionnez-la d'abord ou choisissez-la dans l'écran de vérification.");
         }
-        const enhancedUrl = await generateStudyImage({ prompt: params.userText, mode: 'enhance', imageBase64: enhanceSourceB64 });
+        aiBackgroundManager.reportProgress(params.creationId, {
+          stage: 2,
+          progressPercent: 34,
+          progressText: 'Préparation de la photo pour retouche HD…',
+        });
+        const enhancedUrl = await generateStudyImage({
+          prompt: params.userText,
+          mode: 'enhance',
+          imageBase64: enhanceSourceB64,
+          creationId: params.creationId,
+        });
         return await finishImageBranchCreation(
           { imageUrl: stripSandboxImageToken(enhancedUrl), prompt: params.userText, kind: 'enhance' },
           'Photo retouchée HD'
@@ -5987,10 +6008,16 @@ export function AssistantChat({
             ? explicitSubject
             : allFileNames[0] || params.mainDocName || params.creationTitle || 'Infographie du cours';
 
+        aiBackgroundManager.reportProgress(params.creationId, {
+          stage: 1,
+          progressPercent: 20,
+          progressText: 'Analyse approfondie du cours et des illustrations…',
+        });
         const poster = await generateStudyInfographicPoster({
           prompt: subjectForPoster,
           context: multiFileContext || undefined,
           images: !isCustomFreeMode && collectedCreationImages.length > 0 ? collectedCreationImages.slice(0, 3) : undefined,
+          creationId: params.creationId,
         });
 
         const cleanFallbackTitle = String(
@@ -6071,9 +6098,15 @@ export function AssistantChat({
           imagePrompt = `Educational illustration about "${explicitSubject || params.mainDocName}". Lesson content inspiration: ${excerpt}. Clean modern flat design, drawn characters, simple diagrams and icons, bright friendly colors, sharp details, no watermark.`;
         }
       }
+      aiBackgroundManager.reportProgress(params.creationId, {
+        stage: 3,
+        progressPercent: 60,
+        progressText: "Génération de l'image haute définition…",
+      });
       const generatedUrl = await generateStudyImage({
         prompt: imagePrompt,
         kind: 'image',
+        creationId: params.creationId,
       });
       return await finishImageBranchCreation(
         { imageUrl: stripSandboxImageToken(generatedUrl), prompt: imagePrompt, kind: 'image' },
@@ -6198,6 +6231,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       ? 'image'
       : undefined;
 
+    aiBackgroundManager.reportProgress(params.creationId, {
+      stage: 2,
+      progressPercent: 34,
+      progressText: 'Structuration pédagogique et envoi à l’agent…',
+    });
+
     const aiResult = await sendChatMessageToAi({
       messages: chatHistory,
       prompt: agentExplicitPrompt,
@@ -6269,6 +6308,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         response: aiResult.response || aiResult.chat_response || 'Création en cours sur nos serveurs...',
       };
     }
+
+    aiBackgroundManager.reportProgress(params.creationId, {
+      stage: 3,
+      progressPercent: 76,
+      progressText: 'Mise en forme et contrôle qualité du contenu…',
+    });
 
     const rawResponseText = (aiResult as any).raw_response || (aiResult as any).rawResponse || aiResult.response || "";
     let finalContent: any = aiResult.creation_data;
@@ -6575,6 +6620,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       localStorage.setItem('studycloud_saved_creations_cache', JSON.stringify(updatedList));
       localStorage.setItem('unifolder_ai_history', JSON.stringify(updatedList));
     } catch { }
+
+    aiBackgroundManager.reportProgress(params.creationId, {
+      stage: 4,
+      progressPercent: 94,
+      progressText: 'Contrôle final et enregistrement…',
+    });
 
     // LOT 4 : Déduplication des écritures D1 (le backend persiste déjà dans ai_creations + ai_generated_contents)
     const serverAlreadyPersisted = Boolean((aiResult as any)?.persistedToCloud);

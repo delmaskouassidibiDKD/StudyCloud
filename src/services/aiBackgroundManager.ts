@@ -299,6 +299,8 @@ export const aiBackgroundManager = {
     }
 
     const executor = memoryExecutors.get(taskId);
+    // Démarrer immédiatement le suivi temps réel (D1 + /api/ai/creation-status) pendant toute l'exécution
+    this.ensureCloudPollerStarted();
     if (executor) {
       executor()
         .then((res: any) => {
@@ -810,6 +812,60 @@ export const aiBackgroundManager = {
   },
 
   /**
+   * Publie immédiatement un palier réel d'avancement (monotone, ne recule jamais)
+   */
+  reportProgress(
+    creationId: string,
+    update: { stage: number; progressPercent: number; progressText: string; stageKey?: string }
+  ): void {
+    if (!creationId) return;
+    const stored = safeGetStorage();
+    const target = stored.find((t) => t.creationId === creationId || t.taskId === creationId);
+    const nextStage = Math.max(Number(target?.stage || 0), Math.min(4, Math.max(1, Math.round(update.stage))));
+    const nextPercent = Math.max(
+      Number(target?.progressPercent || 0),
+      Math.min(99, Math.max(8, Math.round(update.progressPercent)))
+    );
+    const nextText = (update.progressText || target?.progressText || 'Création en cours...').trim();
+
+    if (target) {
+      const updatedTasks = stored.map((t) =>
+        t.taskId === target.taskId
+          ? {
+              ...t,
+              stage: nextStage,
+              totalStages: 4,
+              progressPercent: nextPercent,
+              stageKey: update.stageKey || t.stageKey,
+              progressText: nextText,
+              lastUpdated: Date.now(),
+            }
+          : t
+      );
+      safeSetStorage(updatedTasks);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('studycloud-creation-status-changed', {
+          detail: {
+            creationId,
+            taskId: target?.taskId,
+            status: 'generating',
+            title: target?.title,
+            toolType: target?.toolType,
+            stage: nextStage,
+            totalStages: 4,
+            progressPercent: nextPercent,
+            stageKey: update.stageKey,
+            progressText: nextText,
+          },
+        })
+      );
+    }
+  },
+
+  /**
    * Démarre la vérification périodique des créations en arrière-plan sur Cloudflare D1
    */
   ensureCloudPollerStarted(): void {
@@ -817,10 +873,10 @@ export const aiBackgroundManager = {
     if (!cloudPollerTimer) {
       cloudPollerTimer = setInterval(() => {
         this.syncCloudTasksFromD1();
-      }, 3500);
+      }, 1500);
     }
     // Lancer une première vérification rapide
-    setTimeout(() => this.syncCloudTasksFromD1(), 1000);
+    setTimeout(() => this.syncCloudTasksFromD1(), 700);
   },
 
   /**
@@ -935,24 +991,66 @@ export const aiBackgroundManager = {
               this.handleInsufficientCredits(task.taskId, match.content?.error || 'Crédit insuffisant');
             } else if (isFailed) {
               this.failAiTask(task.taskId, match.content?.error || 'Échec de la génération sur le serveur');
-            } else if (match.content && typeof match.content === 'object') {
-              // Phase 3 : Synchroniser en direct la progression 4 étapes écrite côté serveur (D1)
-              const srvStage = Number(match.content.stage || 0);
-              const srvPercent = Number(match.content.progressPercent || 0);
-              const srvText = typeof match.content.progressText === 'string' ? match.content.progressText : '';
-              const srvStageKey = typeof match.content.stageKey === 'string' ? match.content.stageKey : undefined;
+            } else {
+              // Toujours interroger BOTH `ai_generated_contents` (match.content) ET `/api/ai/creation-status`
+              // (`ai_creation_runs`) afin de récupérer en direct les vrais paliers 1 → 2 → 3 → 4 et le % réel !
+              let bestStage = Number(match.content && typeof match.content === 'object' ? match.content.stage || 0 : 0);
+              let bestPercent = Number(match.content && typeof match.content === 'object' ? match.content.progressPercent || 0 : 0);
+              let bestText =
+                match.content && typeof match.content === 'object' && typeof match.content.progressText === 'string'
+                  ? match.content.progressText
+                  : '';
+              let bestStageKey =
+                match.content && typeof match.content === 'object' && typeof match.content.stageKey === 'string'
+                  ? match.content.stageKey
+                  : undefined;
 
-              if (srvStage > 0 && (srvStage !== task.stage || srvText !== task.progressText)) {
+              if (task.creationId) {
+                try {
+                  const statusRes = await StudyCloudAPI.getAiCreationStatus(task.creationId);
+                  if (statusRes?.success) {
+                    if (statusRes.status === 'insufficient_credits') {
+                      this.handleInsufficientCredits(task.taskId, statusRes.error || 'Crédit insuffisant');
+                      continue;
+                    }
+                    if (statusRes.status === 'failed' || statusRes.status === 'refunded') {
+                      this.failAiTask(task.taskId, statusRes.error || statusRes.progressText || 'Échec de la génération (crédits remboursés)');
+                      continue;
+                    }
+                    const apiStage = Number(statusRes.stage || 0);
+                    const apiPercent = Number(statusRes.progressPercent || (apiStage > 0 ? apiStage * 22 : 0));
+                    if (apiStage > bestStage || apiPercent > bestPercent) {
+                      if (apiStage > bestStage) bestStage = apiStage;
+                      if (apiPercent > bestPercent) bestPercent = apiPercent;
+                      if (statusRes.progressText) bestText = statusRes.progressText;
+                      if (statusRes.stageKey) bestStageKey = statusRes.stageKey;
+                    } else if (!bestText && statusRes.progressText) {
+                      bestText = statusRes.progressText;
+                    }
+                  }
+                } catch {}
+              }
+
+              const curStage = Number(task.stage || 0);
+              const curPercent = Number(task.progressPercent || 0);
+              const nextStage = Math.max(curStage, bestStage);
+              const nextPercent = Math.max(curPercent, bestPercent || (bestStage > 0 ? bestStage * 22 : 0));
+              const hasRealUpdate =
+                (nextStage > 0 && nextStage !== curStage) ||
+                (nextPercent > 0 && nextPercent !== curPercent) ||
+                (bestText && bestText !== task.progressText);
+
+              if (hasRealUpdate) {
                 const stored = safeGetStorage();
                 const updatedTasks = stored.map((t) =>
                   t.taskId === task.taskId
                     ? {
                         ...t,
-                        stage: srvStage,
-                        totalStages: Number(match.content.totalStages || 4),
-                        progressPercent: srvPercent || srvStage * 22,
-                        stageKey: srvStageKey,
-                        progressText: srvText || t.progressText,
+                        stage: nextStage || t.stage,
+                        totalStages: Number(match.content?.totalStages || 4),
+                        progressPercent: nextPercent || t.progressPercent,
+                        stageKey: bestStageKey || t.stageKey,
+                        progressText: bestText || t.progressText,
                         lastUpdated: Date.now(),
                       }
                     : t
@@ -968,11 +1066,11 @@ export const aiBackgroundManager = {
                         status: 'generating',
                         title: task.title,
                         toolType: task.toolType,
-                        stage: srvStage,
-                        totalStages: Number(match.content.totalStages || 4),
-                        progressPercent: srvPercent || srvStage * 22,
-                        stageKey: srvStageKey,
-                        progressText: srvText || task.progressText,
+                        stage: nextStage || 1,
+                        totalStages: Number(match.content?.totalStages || 4),
+                        progressPercent: nextPercent || 18,
+                        stageKey: bestStageKey,
+                        progressText: bestText || task.progressText,
                       },
                     })
                   );
@@ -988,39 +1086,53 @@ export const aiBackgroundManager = {
                   this.handleInsufficientCredits(task.taskId, statusRes.error || 'Crédit insuffisant');
                 } else if (statusRes.status === 'failed' || statusRes.status === 'refunded') {
                   this.failAiTask(task.taskId, statusRes.error || statusRes.progressText || 'Échec de la génération (crédits remboursés)');
-                } else if (statusRes.stage && statusRes.stage > 0 && (statusRes.stage !== task.stage || statusRes.progressText !== task.progressText)) {
-                  const stored = safeGetStorage();
-                  const updatedTasks = stored.map((t) =>
-                    t.taskId === task.taskId
-                      ? {
-                          ...t,
-                          stage: statusRes.stage,
-                          totalStages: statusRes.totalStages || 4,
-                          progressPercent: statusRes.progressPercent || statusRes.stage! * 22,
-                          stageKey: statusRes.stageKey,
-                          progressText: statusRes.progressText || t.progressText,
-                          lastUpdated: Date.now(),
-                        }
-                      : t
+                } else if (
+                  (statusRes.stage && statusRes.stage > 0) ||
+                  (statusRes.progressPercent && statusRes.progressPercent > 0)
+                ) {
+                  const nextStage = Math.max(Number(task.stage || 0), Number(statusRes.stage || 0));
+                  const nextPercent = Math.max(
+                    Number(task.progressPercent || 0),
+                    Number(statusRes.progressPercent || (statusRes.stage ? statusRes.stage * 22 : 0))
                   );
-                  safeSetStorage(updatedTasks);
-                  if (typeof window !== 'undefined') {
-                    window.dispatchEvent(
-                      new CustomEvent('studycloud-creation-status-changed', {
-                        detail: {
-                          creationId: task.creationId,
-                          taskId: task.taskId,
-                          status: 'generating',
-                          title: task.title,
-                          toolType: task.toolType,
-                          stage: statusRes.stage,
-                          totalStages: statusRes.totalStages || 4,
-                          progressPercent: statusRes.progressPercent || statusRes.stage! * 22,
-                          stageKey: statusRes.stageKey,
-                          progressText: statusRes.progressText || task.progressText,
-                        },
-                      })
+                  if (
+                    nextStage !== Number(task.stage || 0) ||
+                    nextPercent !== Number(task.progressPercent || 0) ||
+                    (statusRes.progressText && statusRes.progressText !== task.progressText)
+                  ) {
+                    const stored = safeGetStorage();
+                    const updatedTasks = stored.map((t) =>
+                      t.taskId === task.taskId
+                        ? {
+                            ...t,
+                            stage: nextStage || t.stage,
+                            totalStages: statusRes.totalStages || 4,
+                            progressPercent: nextPercent || t.progressPercent,
+                            stageKey: statusRes.stageKey || t.stageKey,
+                            progressText: statusRes.progressText || t.progressText,
+                            lastUpdated: Date.now(),
+                          }
+                        : t
                     );
+                    safeSetStorage(updatedTasks);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(
+                        new CustomEvent('studycloud-creation-status-changed', {
+                          detail: {
+                            creationId: task.creationId,
+                            taskId: task.taskId,
+                            status: 'generating',
+                            title: task.title,
+                            toolType: task.toolType,
+                            stage: nextStage || 1,
+                            totalStages: statusRes.totalStages || 4,
+                            progressPercent: nextPercent || 18,
+                            stageKey: statusRes.stageKey,
+                            progressText: statusRes.progressText || task.progressText,
+                          },
+                        })
+                      );
+                    }
                   }
                 }
               }

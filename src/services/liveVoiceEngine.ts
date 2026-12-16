@@ -2030,6 +2030,7 @@ export async function generateStudyImage(options: {
   mode?: 'generate' | 'enhance';
   imageBase64?: string;
   context?: string;
+  creationId?: string;
   signal?: AbortSignal;
 }): Promise<string> {
   const sessionToken = getStudyCloudSessionToken();
@@ -2048,6 +2049,7 @@ export async function generateStudyImage(options: {
       mode: options.mode || 'generate',
       imageBase64: options.imageBase64,
       context: options.context,
+      creationId: options.creationId,
     }),
     signal,
   });
@@ -2068,6 +2070,7 @@ export async function generateStudyInfographicPoster(options: {
   prompt: string;
   context?: string;
   images?: Array<{ base64: string; mimeType?: string; name?: string }>;
+  creationId?: string;
   signal?: AbortSignal;
 }): Promise<{ url: string; title?: string; modelUsed?: string }> {
   const sessionToken = getStudyCloudSessionToken();
@@ -2087,6 +2090,7 @@ export async function generateStudyInfographicPoster(options: {
       mode: 'generate',
       context: options.context,
       images: Array.isArray(options.images) && options.images.length > 0 ? options.images.slice(0, 3) : undefined,
+      creationId: options.creationId,
     }),
     signal,
   });

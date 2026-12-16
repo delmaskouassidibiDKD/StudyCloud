@@ -1497,10 +1497,12 @@ export function RightMenu({
       setActiveCreation(prev => {
         if (!prev || prev.status === 'generating' || prev.status === 'queued' || !prev.content) {
           setGeneratingToolTitle(placeholder.title);
+          setLiveStage(placeholder.status === 'queued' ? 0 : 1);
+          setLivePercent(placeholder.status === 'queued' ? 6 : 12);
           setLiveStatusText(
             placeholder.status === 'queued'
               ? "En attente... Démarrage dès qu'une création se termine"
-              : (placeholder.progressText || 'Création en cours...')
+              : (placeholder.progressText || 'Analyse du sujet et des sources…')
           );
           setCreationPhase('creating');
           return placeholder;
@@ -1513,8 +1515,10 @@ export function RightMenu({
       const { creationId, status, progressText, stage, progressPercent, creation, title, toolType, errorText } = e.detail || {};
       if (!creationId) return;
 
-      const resolvedStage = typeof stage === 'number' ? stage : (status === 'ready' ? 4 : status === 'generating' ? 1 : 0);
-      const resolvedPercent = typeof progressPercent === 'number' ? progressPercent : (status === 'ready' ? 100 : status === 'generating' ? 18 : 0);
+      const hasExplicitStage = typeof stage === 'number' && stage > 0;
+      const hasExplicitPercent = typeof progressPercent === 'number' && progressPercent > 0;
+      const resolvedStage = hasExplicitStage ? stage : (status === 'ready' ? 4 : 0);
+      const resolvedPercent = hasExplicitPercent ? progressPercent : (status === 'ready' ? 100 : 0);
 
       setSavedCreations(prev => {
         const exists = prev.some(c => c.id === creationId);
@@ -1523,15 +1527,19 @@ export function RightMenu({
           updated = prev.map(c => {
             if (c.id === creationId) {
               const newContent = creation?.content || creation?.data || c.content;
+              const nextStage = status === 'ready' ? 4 : Math.max(Number(c.stage || 0), resolvedStage);
+              const nextPercent = status === 'ready' ? 100 : Math.max(Number(c.progressPercent || 0), resolvedPercent);
               return {
                 ...c,
                 title: title || creation?.title || c.title,
                 status,
-                stage: resolvedStage || c.stage,
-                progressPercent: resolvedPercent || c.progressPercent,
+                stage: nextStage || c.stage,
+                progressPercent: nextPercent || c.progressPercent,
                 tokens: creation?.tokens || (creation?.content && creation.content.tokens) || c.tokens,
                 credits: creation?.credits || (creation?.content && (creation.content.credits || creation.content.tokens)) || c.credits,
-                progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Échec • 0 crédit'),
+                progressText: (hasExplicitStage || hasExplicitPercent || status !== 'generating')
+                  ? (progressText || (status === 'queued' ? 'En attente...' : status === 'ready' ? 'Prêt' : status === 'generating' ? c.progressText : 'Échec • 0 crédit'))
+                  : (c.progressText || progressText || 'Analyse du sujet et des sources…'),
                 errorText: errorText || c.errorText,
                 content: status === 'ready' ? (newContent || c.content) : status === 'error' ? { ...(c.content || {}), status: 'failed', refunded: true, credits: 0, error: errorText || c.content?.error } : c.content,
               };
@@ -1548,11 +1556,11 @@ export function RightMenu({
             sourceFileName: creation?.sourceFileName || resolvedDocName || undefined,
             createdAt: creation?.createdAt || new Date().toISOString(),
             status,
-            stage: resolvedStage,
-            progressPercent: resolvedPercent,
+            stage: resolvedStage || (status === 'generating' ? 1 : 0),
+            progressPercent: resolvedPercent || (status === 'generating' ? 12 : 0),
             tokens: creation?.tokens || (creation?.content && creation.content.tokens),
             credits: creation?.credits || (creation?.content && (creation.content.credits || creation.content.tokens)),
-            progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Erreur'),
+            progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Analyse du sujet et des sources…' : status === 'ready' ? 'Prêt' : 'Erreur'),
             content: status === 'ready' ? newContent : null,
           };
           updated = [newItem, ...prev];
@@ -1570,22 +1578,26 @@ export function RightMenu({
         if (prev && prev.id === creationId) {
           if (status === 'generating') {
             setCreationPhase('creating');
-            setGeneratingToolTitle(title || prev.title);
-            if (resolvedStage > 0) setLiveStage(resolvedStage);
-            if (resolvedPercent > 0) setLivePercent(resolvedPercent);
-            setLiveStatusText(progressText || 'Étape 1/4 • Analyse du document...');
+            if (title) setGeneratingToolTitle(title);
+            const nextStage = Math.max(Number(prev.stage || 0), resolvedStage || 1);
+            const nextPercent = Math.max(Number(prev.progressPercent || 0), resolvedPercent || 12);
+            setLiveStage((cur) => Math.max(cur, nextStage));
+            setLivePercent((cur) => Math.max(cur, nextPercent));
+            if (progressText && (hasExplicitStage || hasExplicitPercent || !prev.progressText || prev.progressText === 'Création en cours...')) {
+              setLiveStatusText(progressText);
+            }
             return {
               ...prev,
               status: 'generating',
-              stage: resolvedStage || prev.stage,
-              progressPercent: resolvedPercent || prev.progressPercent,
-              progressText: progressText || 'Étape 1/4 • Analyse du document...',
+              stage: nextStage,
+              progressPercent: nextPercent,
+              progressText: (hasExplicitStage || hasExplicitPercent) ? (progressText || prev.progressText) : (prev.progressText || progressText),
             };
           } else if (status === 'queued') {
             setCreationPhase('creating');
             setGeneratingToolTitle(title || prev.title);
             setLiveStage(0);
-            setLivePercent(8);
+            setLivePercent(6);
             setLiveStatusText(progressText || "En attente... Démarrage dès qu'une création se termine");
             return { ...prev, status: 'queued', progressText: progressText || 'En attente...' };
           } else if (status === 'ready') {

@@ -178,11 +178,111 @@ export function VisualCreationVerifyModal({
   const [pickedImagePreview, setPickedImagePreview] = useState<string>('');
   const [pickedImageName, setPickedImageName] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  const [viewportBox, setViewportBox] = useState<{
+    height: number;
+    offsetTop: number;
+    keyboardInset: number;
+  }>(() => ({
+    height: typeof window !== 'undefined' ? window.innerHeight : 0,
+    offsetTop: 0,
+    keyboardInset: 0,
+  }));
+  const [isTextareaFocused, setIsTextareaFocused] = useState<boolean>(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setSourceMode(defaultSourceMode);
   }, [toolType, hasDoc]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let baselineHeight = window.innerHeight;
+
+    const updateViewportMetrics = () => {
+      const vv = window.visualViewport;
+      const winW = window.innerWidth;
+      const winH = window.innerHeight;
+      setIsMobileViewport(winW < 640);
+
+      if (vv) {
+        const vvHeight = Math.round(vv.height);
+        const vvTop = Math.round(vv.offsetTop);
+        if (winH > baselineHeight) baselineHeight = winH;
+        const insetFromInner = Math.max(0, Math.round(winH - vv.height - vv.offsetTop));
+        const insetFromBaseline = Math.max(0, Math.round(baselineHeight - vv.height - vv.offsetTop));
+        const keyboardInset = Math.max(insetFromInner, insetFromBaseline > 110 ? insetFromBaseline : 0);
+        setViewportBox({
+          height: vvHeight,
+          offsetTop: vvTop,
+          keyboardInset,
+        });
+      } else {
+        setViewportBox({
+          height: winH,
+          offsetTop: 0,
+          keyboardInset: 0,
+        });
+      }
+    };
+
+    updateViewportMetrics();
+    const vv = window.visualViewport;
+    window.addEventListener('resize', updateViewportMetrics);
+    if (vv) {
+      vv.addEventListener('resize', updateViewportMetrics);
+      vv.addEventListener('scroll', updateViewportMetrics);
+    }
+    return () => {
+      window.removeEventListener('resize', updateViewportMetrics);
+      if (vv) {
+        vv.removeEventListener('resize', updateViewportMetrics);
+        vv.removeEventListener('scroll', updateViewportMetrics);
+      }
+      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+    };
+  }, []);
+
+  const isMobileKeyboardOpen =
+    isMobileViewport && (viewportBox.keyboardInset > 80 || isTextareaFocused);
+
+  const scrollTextareaIntoView = () => {
+    const run = () => {
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTo({
+          top: bodyScrollRef.current.scrollHeight,
+          behavior: 'smooth',
+        });
+      }
+      textareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    window.setTimeout(run, 80);
+    window.setTimeout(run, 280);
+  };
+
+  const handleTextareaFocus = () => {
+    if (blurTimerRef.current) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    setIsTextareaFocused(true);
+    if (isMobileViewport) {
+      scrollTextareaIntoView();
+    }
+  };
+
+  const handleTextareaBlur = () => {
+    if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+    blurTimerRef.current = window.setTimeout(() => {
+      setIsTextareaFocused(false);
+    }, 220);
+  };
 
   const handlePickLocalPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     setUploadError('');
@@ -257,14 +357,34 @@ export function VisualCreationVerifyModal({
         : 'Précision (optionnel)'
       : 'Sujet ou description';
 
+  const overlayStyle: React.CSSProperties | undefined = isMobileKeyboardOpen && viewportBox.height > 0
+    ? {
+        top: `${viewportBox.offsetTop}px`,
+        height: `${viewportBox.height}px`,
+      }
+    : undefined;
+
   return (
-    <div className="absolute inset-0 z-40 bg-zinc-950/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-fadeIn">
+    <div
+      style={overlayStyle}
+      className={
+        isMobileKeyboardOpen
+          ? 'fixed left-0 right-0 z-[120] bg-zinc-950/65 dark:bg-black/85 backdrop-blur-sm flex items-start justify-center p-2.5 overflow-hidden animate-fadeIn'
+          : 'absolute inset-0 z-40 bg-zinc-950/60 dark:bg-black/80 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-6 overflow-y-auto animate-fadeIn'
+      }
+    >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-xl rounded-xl bg-white dark:bg-[#111318] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col my-auto"
+        className={`w-full max-w-xl rounded-xl bg-white dark:bg-[#111318] border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col ${
+          isMobileKeyboardOpen ? 'max-h-full' : 'my-auto max-h-full'
+        }`}
       >
         {/* En-tête sobre et net */}
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800">
+        <div
+          className={`flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 shrink-0 ${
+            isMobileKeyboardOpen ? 'px-4 py-2.5' : 'px-6 py-4'
+          }`}
+        >
           <h3 className="text-[15px] sm:text-base font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
             {displayTitle}
           </h3>
@@ -278,20 +398,27 @@ export function VisualCreationVerifyModal({
           </button>
         </div>
 
-        {/* Corps structuré */}
-        <div className="p-6 space-y-5">
+        {/* Corps structuré et scrollable */}
+        <div
+          ref={bodyScrollRef}
+          className={`flex-1 min-h-0 overflow-y-auto overscroll-contain ${
+            isMobileKeyboardOpen ? 'px-4 py-3 space-y-3' : 'p-5 sm:p-6 space-y-5'
+          }`}
+        >
           {/* Choix de la source (pour tous les modèles sauf retouche photo) */}
           {toolType !== 'image-enhance' && (
-            <div className="space-y-2.5">
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Source du contenu
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={isMobileKeyboardOpen ? 'space-y-1.5' : 'space-y-2.5'}>
+              {!isMobileKeyboardOpen && (
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Source du contenu
+                </label>
+              )}
+              <div className={`grid gap-2.5 ${isMobileKeyboardOpen ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 sm:gap-3'}`}>
                 <button
                   type="button"
                   disabled={!hasDoc}
                   onClick={() => setSourceMode('file')}
-                  className={`p-3.5 rounded-lg border text-left transition-all flex items-start gap-3 ${
+                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border text-left transition-all flex items-start gap-2.5 ${
                     !hasDoc
                       ? 'bg-zinc-50 dark:bg-zinc-900/40 border-zinc-200 dark:border-zinc-800/80 text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
                       : sourceMode === 'file'
@@ -301,21 +428,23 @@ export function VisualCreationVerifyModal({
                 >
                   <FileText className="w-4 h-4 mt-0.5 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-xs leading-snug">
+                    <div className="font-semibold text-xs leading-snug truncate">
                       Document ouvert
                     </div>
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                      {hasDoc
-                        ? `${effectiveDocName}${extraFilesCount > 0 ? ` (+${extraFilesCount})` : ''}`
-                        : 'Aucun fichier ouvert'}
-                    </div>
+                    {!isMobileKeyboardOpen && (
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                        {hasDoc
+                          ? `${effectiveDocName}${extraFilesCount > 0 ? ` (+${extraFilesCount})` : ''}`
+                          : 'Aucun fichier ouvert'}
+                      </div>
+                    )}
                   </div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSourceMode('custom')}
-                  className={`p-3.5 rounded-lg border text-left transition-all flex items-start gap-3 cursor-pointer ${
+                  className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border text-left transition-all flex items-start gap-2.5 cursor-pointer ${
                     sourceMode === 'custom'
                       ? 'bg-zinc-950/[0.04] dark:bg-white/[0.07] border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
                       : 'bg-white dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
@@ -323,19 +452,21 @@ export function VisualCreationVerifyModal({
                 >
                   <PenLine className="w-4 h-4 mt-0.5 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-xs leading-snug">
+                    <div className="font-semibold text-xs leading-snug truncate">
                       Sujet libre
                     </div>
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      {toolType === 'image-generation'
-                        ? 'Scène, objet ou visuel libre'
-                        : 'Sans fichier joint'}
-                    </div>
+                    {!isMobileKeyboardOpen && (
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        {toolType === 'image-generation'
+                          ? 'Scène, objet ou visuel libre'
+                          : 'Sans fichier joint'}
+                      </div>
+                    )}
                   </div>
                 </button>
               </div>
 
-              {!hasDoc && (
+              {!hasDoc && !isMobileKeyboardOpen && (
                 <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 text-xs leading-relaxed">
                   <AlertCircle className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
                   <span>
@@ -348,10 +479,12 @@ export function VisualCreationVerifyModal({
 
           {/* Zone photo source pour Améliorer une image */}
           {toolType === 'image-enhance' && (
-            <div className="space-y-2.5">
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Photo à retoucher
-              </label>
+            <div className={isMobileKeyboardOpen ? 'space-y-1.5' : 'space-y-2.5'}>
+              {!isMobileKeyboardOpen && (
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Photo à retoucher
+                </label>
+              )}
 
               <input
                 ref={fileInputRef}
@@ -361,17 +494,17 @@ export function VisualCreationVerifyModal({
                 className="hidden"
               />
 
-              <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+              <div className={`${isMobileKeyboardOpen ? 'p-2.5' : 'p-3.5'} rounded-lg bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3`}>
                 <div className="flex items-center gap-3 min-w-0">
                   {pickedImagePreview || detectedImagePreviewUrl ? (
                     <img
                       src={pickedImagePreview || detectedImagePreviewUrl}
                       alt="Aperçu"
-                      className="w-12 h-12 rounded-md object-cover border border-zinc-300 dark:border-zinc-700 shrink-0"
+                      className={`${isMobileKeyboardOpen ? 'w-9 h-9' : 'w-12 h-12'} rounded-md object-cover border border-zinc-300 dark:border-zinc-700 shrink-0`}
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-zinc-400 shrink-0">
-                      <ImageIcon className="w-5 h-5" />
+                    <div className={`${isMobileKeyboardOpen ? 'w-9 h-9' : 'w-12 h-12'} rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-zinc-400 shrink-0`}>
+                      <ImageIcon className="w-4 h-4" />
                     </div>
                   )}
                   <div className="min-w-0">
@@ -390,9 +523,11 @@ export function VisualCreationVerifyModal({
                         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                           Aucune photo sélectionnée
                         </div>
-                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                          Importez une image depuis votre appareil.
-                        </p>
+                        {!isMobileKeyboardOpen && (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                            Importez une image depuis votre appareil.
+                          </p>
+                        )}
                       </>
                     )}
                   </div>
@@ -401,7 +536,7 @@ export function VisualCreationVerifyModal({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shrink-0 cursor-pointer transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>{hasPhotoForEnhance ? 'Changer' : 'Choisir'}</span>
@@ -414,21 +549,26 @@ export function VisualCreationVerifyModal({
             </div>
           )}
 
-          {/* Champ texte agrandi */}
-          <div className="space-y-2">
+          {/* Champ texte agrandi et toujours visible au-dessus du clavier sur mobile */}
+          <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               {fieldLabel}
             </label>
 
             <textarea
-              rows={5}
+              ref={textareaRef}
+              rows={isMobileKeyboardOpen ? 3 : 5}
               value={promptText}
+              onFocus={handleTextareaFocus}
+              onBlur={handleTextareaBlur}
               onChange={(e) => setPromptText(e.target.value)}
               placeholder={sourceMode === 'file' ? config.placeholderFile : config.placeholderFree}
-              className="w-full min-h-[136px] px-4 py-3 rounded-lg bg-zinc-50 dark:bg-[#0A0C10] border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-white focus:outline-none text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-sm leading-relaxed resize-y transition-colors"
+              className={`w-full px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-[#0A0C10] border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-white focus:outline-none text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-base sm:text-sm leading-relaxed resize-y transition-colors ${
+                isMobileKeyboardOpen ? 'min-h-[88px]' : 'min-h-[136px] px-4 py-3'
+              }`}
             />
 
-            {toolType === 'image-enhance' && (
+            {toolType === 'image-enhance' && !isMobileKeyboardOpen && (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {ENHANCE_PRESETS.map((preset) => (
                   <button
@@ -447,7 +587,7 @@ export function VisualCreationVerifyModal({
               </div>
             )}
 
-            {toolType === 'image-generation' && sourceMode === 'file' && hasDoc && (
+            {toolType === 'image-generation' && sourceMode === 'file' && hasDoc && !isMobileKeyboardOpen && (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {FILE_IMAGE_SUGGESTIONS.map((s) => (
                   <button
@@ -468,19 +608,23 @@ export function VisualCreationVerifyModal({
           </div>
         </div>
 
-        {/* Pied avec boutons noir/blanc selon le thème */}
-        <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0F14]">
+        {/* Pied toujours visible avec boutons noir/blanc selon le thème */}
+        <div
+          className={`flex items-center justify-end gap-2.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0F14] shrink-0 ${
+            isMobileKeyboardOpen ? 'px-4 py-2.5' : 'px-6 py-4'
+          }`}
+        >
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2.5 rounded-lg bg-white hover:bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
           >
             Annuler
           </button>
           <button
             type="submit"
             disabled={!canConfirm}
-            className="px-5 py-2.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 disabled:cursor-not-allowed text-xs font-semibold transition-colors cursor-pointer"
+            className="px-5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 disabled:cursor-not-allowed text-xs font-semibold transition-colors cursor-pointer"
           >
             {config.confirmLabel}
           </button>

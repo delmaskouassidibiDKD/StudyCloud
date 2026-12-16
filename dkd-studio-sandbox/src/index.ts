@@ -568,8 +568,32 @@ export default {
       }
       const promptRaw = String(body?.prompt || "").trim().slice(0, 520);
       const kind = String(body?.kind || "image").trim().toLowerCase();
+      const creationId = typeof body?.creationId === "string" ? body.creationId.trim().slice(0, 120) : "";
       if (!promptRaw) return json({ success: false, error: "Description d'image vide." }, 400, cors);
       const mode = String(body?.mode || (kind === "enhance" ? "enhance" : "generate")).trim().toLowerCase();
+
+      const reportD1Stage = async (stage: number, progressPercent: number, progressText: string) => {
+        if (!creationId || !env.DB) return;
+        try {
+          const payload = JSON.stringify({
+            status: "generating",
+            stage,
+            totalStages: 4,
+            progressPercent,
+            progressText,
+            updatedAt: Date.now(),
+          });
+          await env.DB.prepare(
+            `UPDATE ai_generated_contents
+             SET content_json = ?
+             WHERE id = ? AND user_id = ?
+               AND (content_json LIKE '%"status":"generating"%' OR content_json LIKE '%"status":"queued"%' OR content_json IS NULL)`
+          )
+            .bind(payload, creationId, auth.userId)
+            .run();
+        } catch {}
+      };
+
       let generated: Awaited<ReturnType<typeof generateWorkspaceImageBase64>>;
       if (mode === "enhance") {
         const sourceB64 = stripDataUrlBase64Prefix(String(body?.imageBase64 || ""));
@@ -579,10 +603,12 @@ export default {
         if (sourceB64.length > 11_000_000) {
           return json({ success: false, error: "Image trop lourde à améliorer (8 Mo max)." }, 400, cors);
         }
+        await reportD1Stage(2, 42, "Analyse de la photo et préparation des corrections…");
         const enhancePrompt =
           promptRaw && !/^(améliore|améliorer|corrige|embellis|retouche)/i.test(promptRaw)
             ? promptRaw
             : "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
+        await reportD1Stage(3, 72, "Retouche HD et équilibrage des couleurs…");
         generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
       } else {
         if (kind === "infographic") {
@@ -601,6 +627,7 @@ export default {
             subject: promptRaw,
             courseText: String(body?.context || ""),
             courseImages: incomingImages,
+            onProgress: reportD1Stage,
           });
           if (!posterRes.ok || !posterRes.bytes) {
             return json(
@@ -613,6 +640,7 @@ export default {
             );
           }
 
+          await reportD1Stage(4, 96, "Enregistrement de l'affiche HD…");
           const imgId = crypto.randomUUID();
           const ext = posterRes.ext;
           const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
@@ -638,6 +666,8 @@ export default {
         }
 
         const effectivePrompt = promptRaw;
+        await reportD1Stage(2, 44, "Préparation de la composition visuelle…");
+        await reportD1Stage(3, 68, "Génération de l'image haute définition…");
         generated = await generateWorkspaceImageBase64(
           env,
           effectivePrompt,
@@ -654,6 +684,7 @@ export default {
             cors
           );
         }
+        await reportD1Stage(4, 94, "Enregistrement de l'image…");
         const imgId = crypto.randomUUID();
         const ext = generated.ext;
         const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
@@ -678,6 +709,7 @@ export default {
       if (!generated.ok || !generated.base64) {
         return json({ success: false, error: "La génération d'image est temporairement indisponible. Réessayez dans quelques instants." }, 502, cors);
       }
+      await reportD1Stage(4, 94, "Enregistrement de la photo retouchée…");
       const imgId = crypto.randomUUID();
       const ext = generated.ext;
       const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;

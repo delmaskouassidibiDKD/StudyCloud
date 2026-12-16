@@ -1803,6 +1803,7 @@ export async function generateEducationalInfographicPosterPng(
     subject: string;
     courseText: string;
     courseImages?: CourseImageInput[];
+    onProgress?: (stage: number, progressPercent: number, progressText: string) => Promise<void> | void;
   }
 ): Promise<{
   ok: boolean;
@@ -1812,16 +1813,26 @@ export async function generateEducationalInfographicPosterPng(
   modelUsed: string;
   error?: string;
 }> {
+  const report = async (stage: number, progressPercent: number, progressText: string) => {
+    try {
+      await params.onProgress?.(stage, progressPercent, progressText);
+    } catch {}
+  };
+
+  await report(1, 22, "Lecture approfondie du cours et analyse visuelle…");
   const visionNotes = await analyzeCourseImagesWithVision(env, params.courseImages || []);
 
+  await report(2, 46, "Structuration des notions, formules et carte des liens…");
   const blueprint = await buildDeepPedagogicalBlueprint(env, {
     subject: params.subject,
     courseText: params.courseText,
     visionNotes,
   });
 
+  await report(3, 70, "Création des illustrations pédagogiques sur mesure…");
   const { heroDataUrl, pillarDataUrls } = await generatePosterIllustrations(env, blueprint);
 
+  await report(4, 90, "Mise en page HD et rendu final de l'affiche…");
   const html = buildPosterHtml(blueprint, heroDataUrl, pillarDataUrls);
   const pngBytes = await renderPosterHtmlToPng(env, html);
   if (pngBytes && pngBytes.byteLength > 2000) {

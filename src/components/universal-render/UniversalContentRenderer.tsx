@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, Component, useState, useEffect } from 'react';
+import React, { Suspense, lazy, Component, useState, useEffect, useRef, useLayoutEffect, useCallback } from 'react';
 import { UniversalItem } from './types';
 import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download, Sun, Moon } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
@@ -465,14 +465,57 @@ function StandaloneImageViewer({
   title: string;
   isInfographic?: boolean;
 }) {
+  const MIN_ZOOM = 50;
+  const MAX_ZOOM = 400;
+
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
-  const [zoom, setZoom] = useState(100);
-  const [isFull, setIsFull] = useState(false);
-  const [lightBackdrop, setLightBackdrop] = useState(isInfographic);
+  const [zoom, setZoom] = useState<number>(100);
+  const [isFull, setIsFull] = useState<boolean>(false);
+  const [lightBackdrop, setLightBackdrop] = useState<boolean>(isInfographic);
+  const [viewportWidth, setViewportWidth] = useState<number>(0);
+  const [isDraggingMouse, setIsDraggingMouse] = useState<boolean>(false);
+  const [isPinching, setIsPinching] = useState<boolean>(false);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef<number>(100);
+  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const pinchStateRef = useRef<{
+    active: boolean;
+    initialDist: number;
+    initialZoom: number;
+    contentX: number;
+    contentY: number;
+  }>({
+    active: false,
+    initialDist: 0,
+    initialZoom: 100,
+    contentX: 0,
+    contentY: 0,
+  });
+  const mouseDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    startScrollLeft: 0,
+    startScrollTop: 0,
+  });
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const touchMovedRef = useRef<boolean>(false);
+
+  zoomRef.current = zoom;
 
   useEffect(() => {
     setStatus('loading');
     setZoom(100);
+    if (viewportRef.current) {
+      viewportRef.current.scrollTo({ left: 0, top: 0 });
+    }
   }, [src]);
 
   useEffect(() => {
@@ -487,6 +530,205 @@ function StandaloneImageViewer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isFull]);
+
+  // Mesurer dynamiquement la largeur réelle du conteneur pour calculer un rendu 2D sans rognage gauche/droite
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      setViewportWidth(el.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [isFull]);
+
+  // Appliquer immédiatement le recalage de scroll après un changement de zoom pour éviter tout saut visuel
+  useLayoutEffect(() => {
+    if (!pendingScrollRef.current || !viewportRef.current) return;
+    const { left, top } = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    viewportRef.current.scrollLeft = Math.max(0, left);
+    viewportRef.current.scrollTop = Math.max(0, top);
+  }, [zoom]);
+
+  const applyZoomAtClientPoint = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoomRaw)));
+      const prevZoom = zoomRef.current;
+      if (nextZoom === prevZoom) return;
+
+      const vp = viewportRef.current;
+      if (vp) {
+        const rect = vp.getBoundingClientRect();
+        const localX = clientX !== undefined ? clientX - rect.left : vp.clientWidth / 2;
+        const localY = clientY !== undefined ? clientY - rect.top : vp.clientHeight / 2;
+        const contentX = vp.scrollLeft + localX;
+        const contentY = vp.scrollTop + localY;
+        const ratio = nextZoom / prevZoom;
+        pendingScrollRef.current = {
+          left: Math.max(0, contentX * ratio - localX),
+          top: Math.max(0, contentY * ratio - localY),
+        };
+      }
+      setZoom(nextZoom);
+    },
+    []
+  );
+
+  // Gestion tactile mobile : zoom fluide à 2 doigts (pinch-to-zoom) + double-tap zoom + glissement libre 2D
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+
+    const getTouchDistance = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = getTouchDistance(t1, t2);
+        if (dist <= 0) return;
+        const rect = vp.getBoundingClientRect();
+        const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+        const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+        pinchStateRef.current = {
+          active: true,
+          initialDist: dist,
+          initialZoom: zoomRef.current,
+          contentX: vp.scrollLeft + midX,
+          contentY: vp.scrollTop + midY,
+        };
+        touchMovedRef.current = true;
+        setIsPinching(true);
+      } else if (e.touches.length === 1) {
+        touchMovedRef.current = false;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStateRef.current.active) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = getTouchDistance(t1, t2);
+        if (dist <= 0 || pinchStateRef.current.initialDist <= 0) return;
+
+        const rect = vp.getBoundingClientRect();
+        const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+        const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(
+            MAX_ZOOM,
+            Math.round(pinchStateRef.current.initialZoom * (dist / pinchStateRef.current.initialDist))
+          )
+        );
+        const ratio = nextZoom / pinchStateRef.current.initialZoom;
+        pendingScrollRef.current = {
+          left: Math.max(0, pinchStateRef.current.contentX * ratio - midX),
+          top: Math.max(0, pinchStateRef.current.contentY * ratio - midY),
+        };
+        if (nextZoom !== zoomRef.current) {
+          setZoom(nextZoom);
+        } else {
+          vp.scrollLeft = Math.max(0, pinchStateRef.current.contentX * ratio - midX);
+          vp.scrollTop = Math.max(0, pinchStateRef.current.contentY * ratio - midY);
+        }
+      } else if (e.touches.length === 1) {
+        touchMovedRef.current = true;
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (pinchStateRef.current.active && e.touches.length < 2) {
+        pinchStateRef.current.active = false;
+        setIsPinching(false);
+        return;
+      }
+
+      // Double-tap rapide pour zoomer/dézoomer à l'endroit touché
+      if (e.touches.length === 0 && !touchMovedRef.current && e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0];
+        const now = Date.now();
+        const prev = lastTapRef.current;
+        if (
+          prev &&
+          now - prev.time < 280 &&
+          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 32
+        ) {
+          lastTapRef.current = null;
+          const targetZoom = zoomRef.current > 115 ? 100 : 200;
+          applyZoomAtClientPoint(targetZoom, touch.clientX, touch.clientY);
+        } else {
+          lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
+        }
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 15 : -15;
+      applyZoomAtClientPoint(zoomRef.current + delta, e.clientX, e.clientY);
+    };
+
+    vp.addEventListener('touchstart', onTouchStart, { passive: true });
+    vp.addEventListener('touchmove', onTouchMove, { passive: false });
+    vp.addEventListener('touchend', onTouchEnd, { passive: true });
+    vp.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    vp.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      vp.removeEventListener('touchstart', onTouchStart);
+      vp.removeEventListener('touchmove', onTouchMove);
+      vp.removeEventListener('touchend', onTouchEnd);
+      vp.removeEventListener('touchcancel', onTouchEnd);
+      vp.removeEventListener('wheel', onWheel);
+    };
+  }, [applyZoomAtClientPoint]);
+
+  // Glisser-déplacer à la souris sur ordinateur lorsque l'image est agrandie
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!mouseDragRef.current.active || !viewportRef.current) return;
+      const dx = e.clientX - mouseDragRef.current.startX;
+      const dy = e.clientY - mouseDragRef.current.startY;
+      viewportRef.current.scrollLeft = mouseDragRef.current.startScrollLeft - dx;
+      viewportRef.current.scrollTop = mouseDragRef.current.startScrollTop - dy;
+    };
+    const onMouseUp = () => {
+      if (!mouseDragRef.current.active) return;
+      mouseDragRef.current.active = false;
+      setIsDraggingMouse(false);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (zoom <= 100 || e.button !== 0 || !viewportRef.current) return;
+    e.preventDefault();
+    mouseDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: viewportRef.current.scrollLeft,
+      startScrollTop: viewportRef.current.scrollTop,
+    };
+    setIsDraggingMouse(true);
+  };
 
   const handleDownload = async () => {
     try {
@@ -509,6 +751,15 @@ function StandaloneImageViewer({
     }
   };
 
+  const horizontalPad = viewportWidth >= 640 ? 48 : 24;
+  const availableWidth = Math.max(240, (viewportWidth || 360) - horizontalPad);
+  const baseWidth = Math.min(
+    availableWidth,
+    isFull ? 1380 : isInfographic ? 1080 : 920
+  );
+  const displayWidthPx = Math.round(baseWidth * (zoom / 100));
+  const canvasWidthPx = Math.max(viewportWidth || availableWidth, displayWidthPx + horizontalPad);
+
   return (
     <div
       className={
@@ -519,7 +770,7 @@ function StandaloneImageViewer({
     >
       {/* Barre d'actions image / affiche */}
       <div
-        className={`flex items-center justify-between gap-2 px-4 py-2.5 border-b shrink-0 ${
+        className={`flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b shrink-0 ${
           lightBackdrop
             ? 'bg-white border-zinc-200 text-zinc-900'
             : 'bg-[#151A28] border-zinc-800 text-zinc-100'
@@ -528,7 +779,7 @@ function StandaloneImageViewer({
         <span className={`text-xs font-bold truncate ${lightBackdrop ? 'text-zinc-900' : 'text-zinc-200'}`}>
           {title}
         </span>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setLightBackdrop((v) => !v)}
@@ -543,7 +794,7 @@ function StandaloneImageViewer({
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(50, z - 20))}
+            onClick={() => applyZoomAtClientPoint(zoom - 25)}
             className={`p-1.5 rounded-lg cursor-pointer ${
               lightBackdrop
                 ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
@@ -555,7 +806,12 @@ function StandaloneImageViewer({
           </button>
           <button
             type="button"
-            onClick={() => setZoom(100)}
+            onClick={() => {
+              setZoom(100);
+              if (viewportRef.current) {
+                viewportRef.current.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+              }
+            }}
             className={`text-[11px] font-mono min-w-[40px] text-center cursor-pointer rounded px-1 py-0.5 ${
               lightBackdrop ? 'text-zinc-700 hover:bg-zinc-100' : 'text-zinc-300 hover:bg-zinc-800'
             }`}
@@ -565,7 +821,7 @@ function StandaloneImageViewer({
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(250, z + 20))}
+            onClick={() => applyZoomAtClientPoint(zoom + 25)}
             className={`p-1.5 rounded-lg cursor-pointer ${
               lightBackdrop
                 ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
@@ -598,30 +854,56 @@ function StandaloneImageViewer({
         </div>
       </div>
 
-      {/* Zone de rendu grande image zoomable */}
-      <div className="flex-1 w-full min-h-[320px] overflow-auto flex items-start justify-center p-3 sm:p-6">
+      {/* Zone de rendu grande image zoomable (pincement 2 doigts + glissement libre gauche/droite/haut/bas) */}
+      <div
+        ref={viewportRef}
+        onMouseDown={handleMouseDown}
+        onDoubleClick={(e) => {
+          const targetZoom = zoom > 115 ? 100 : 200;
+          applyZoomAtClientPoint(targetZoom, e.clientX, e.clientY);
+        }}
+        style={{
+          touchAction: isPinching ? 'none' : 'pan-x pan-y',
+          WebkitOverflowScrolling: 'touch',
+        }}
+        className={`flex-1 w-full min-h-[320px] overflow-auto select-none ${
+          zoom > 100
+            ? isDraggingMouse
+              ? 'cursor-grabbing'
+              : 'cursor-grab'
+            : 'cursor-default'
+        }`}
+      >
         {status === 'error' ? (
-          <div className="my-auto flex flex-col items-center justify-center text-center max-w-sm p-6 rounded-2xl bg-[#181D2B] border border-zinc-700/80 space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
-              <AlertCircle className="w-6 h-6" />
+          <div className="w-full h-full min-h-[300px] flex items-center justify-center p-4">
+            <div className="flex flex-col items-center justify-center text-center max-w-sm p-6 rounded-2xl bg-[#181D2B] border border-zinc-700/80 space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <h4 className="text-sm font-bold text-white">Image non disponible</h4>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Le fichier image n'a pas pu être chargé. Vérifiez votre connexion ou relancez la création depuis le menu Création.
+              </p>
+              <button
+                type="button"
+                onClick={() => setStatus('loading')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Réessayer</span>
+              </button>
             </div>
-            <h4 className="text-sm font-bold text-white">Image non disponible</h4>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              Le fichier image n'a pas pu être chargé. Vérifiez votre connexion ou relancez la création depuis le menu Création.
-            </p>
-            <button
-              type="button"
-              onClick={() => setStatus('loading')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Réessayer</span>
-            </button>
           </div>
         ) : (
-          <div className="relative flex items-center justify-center min-h-[260px] w-full">
+          <div
+            style={{
+              width: `${canvasWidthPx}px`,
+              minHeight: '100%',
+            }}
+            className="relative flex items-start justify-center p-3 sm:p-6 box-border"
+          >
             {status === 'loading' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-500">
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-500 pointer-events-none">
                 <Loader2 className="w-7 h-7 animate-spin text-orange-500" />
                 <span className="text-xs font-medium">Chargement de l'affiche HD...</span>
               </div>
@@ -629,19 +911,13 @@ function StandaloneImageViewer({
             <img
               src={src}
               alt={title}
+              draggable={false}
               crossOrigin="anonymous"
               style={{
-                width:
-                  zoom === 100
-                    ? isFull
-                      ? 'min(96vw, 1380px)'
-                      : isInfographic
-                      ? 'min(100%, 1080px)'
-                      : 'min(100%, 920px)'
-                    : `${zoom}%`,
-                maxWidth: zoom <= 100 ? '100%' : 'none',
+                width: `${displayWidthPx}px`,
+                maxWidth: 'none',
               }}
-              className={`h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${
+              className={`block h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${
                 lightBackdrop ? 'border border-zinc-200 bg-white' : 'border border-white/10'
               } ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
               onLoad={() => setStatus('loaded')}
