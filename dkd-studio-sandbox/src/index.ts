@@ -366,7 +366,7 @@ export default {
               const pcmBytes = base64ToUint8Array(inline.data);
               const mime = String(inline.mimeType || "").toLowerCase();
               if (mime.includes("mpeg") || mime.includes("mp3") || mime.includes("wav") || mime.includes("ogg")) {
-                return new Response(pcmBytes, {
+                return new Response(pcmBytes as unknown as BodyInit, {
                   status: 200,
                   headers: audioHeaders(mime, "gemini-tts"),
                 });
@@ -392,7 +392,7 @@ export default {
               writeStr(36, "data");
               view.setUint32(40, pcmBytes.length, true);
               wav.set(pcmBytes, 44);
-              return new Response(wav, {
+              return new Response(wav as unknown as BodyInit, {
                 status: 200,
                 headers: audioHeaders("audio/wav", "gemini-tts"),
               });
@@ -426,7 +426,7 @@ export default {
             });
           }
           if (cfAudioRes instanceof Uint8Array || cfAudioRes instanceof ArrayBuffer) {
-            return new Response(cfAudioRes, {
+            return new Response(cfAudioRes as unknown as BodyInit, {
               status: 200,
               headers: audioHeaders("audio/mpeg", cfModel),
             });
@@ -543,7 +543,14 @@ export default {
       const contentType =
         obj.httpMetadata?.contentType ||
         (imageFileMatch[2].toLowerCase() === "png" ? "image/png" : imageFileMatch[2].toLowerCase() === "webp" ? "image/webp" : "image/jpeg");
-      return new Response(obj.body, { headers: { "Content-Type": contentType, "Cache-Control": "private, max-age=3600" } });
+      return new Response(obj.body, {
+        headers: {
+          ...cors,
+          "Content-Type": contentType,
+          "Cache-Control": "private, max-age=3600",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+      });
     }
 
     if (url.pathname === "/api/images/generate" && request.method === "POST") {
@@ -602,7 +609,8 @@ export default {
         generated = await generateWorkspaceImageBase64(
           env,
           effectivePrompt,
-          kind === "infographic" ? { width: 768, height: 1024 } : { width: 1024, height: 1024 }
+          kind === "infographic" ? { width: 768, height: 1024 } : { width: 1024, height: 1024 },
+          kind === "infographic" || kind === "illustration" ? "illustration" : "photo"
         );
       }
       if (!generated.ok || !generated.base64) {

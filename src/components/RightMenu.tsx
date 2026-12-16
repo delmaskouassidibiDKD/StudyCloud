@@ -66,7 +66,10 @@ const CREATION_NAME_MAP: Record<string, string> = {
   'devoir': 'Devoir Complet',
   'devoir-complet': 'Devoir Complet',
   'infographie': 'Infographie',
-  'infographic': 'Infographie'
+  'infographic': 'Infographie',
+  'infographie-image': 'Infographie Visuelle',
+  'image-generation': 'Image IA',
+  'image-enhance': 'Image Améliorée'
 };
 
 function getCreationBadgeLabel(title?: string): string {

@@ -153,7 +153,8 @@ async function runAiWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Prom
 export async function generateWorkspaceImageBase64(
   env: Env,
   prompt: string,
-  size?: { width: number; height: number }
+  size?: { width: number; height: number },
+  style: "photo" | "illustration" | "infographic" = "photo"
 ): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
@@ -166,17 +167,27 @@ export async function generateWorkspaceImageBase64(
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
 
-  // Même moteur que l'outil generate_image du Studio : Flux 1 Schnell en
-  // payload minimal (prompt + steps). NE PAS ajouter width/height : l'API
-  // rejette ces propriétés (HTTP 400 vérifié) et les anciens modèles SDXL
-  // de secours ont été décommissionnés par Cloudflare (2026-11-20).
+  // Même moteur prouvé que le Studio (Flux 1 Schnell, payload minimal sans width/height
+  // pour éviter les HTTP 400). Style adapté selon qu'il s'agit d'une photo ou d'une
+  // illustration pédagogique (sans texte déformé incrusté par le modèle de diffusion).
   void size;
+  const styledPrompt =
+    style === "illustration" || style === "infographic"
+      ? `${cleanPrompt}, modern clean flat editorial vector illustration, vibrant harmonious colors, crisp geometric icons and visual diagrams, bright studio lighting, strictly no text, no letters, no numbers, no watermark`
+      : `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`;
+
   const attempts: Array<{ model: string; payload: Record<string, any> }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
       payload: {
-        prompt: `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`,
+        prompt: styledPrompt,
         steps: 4,
+      },
+    },
+    {
+      model: "@cf/black-forest-labs/flux-2-klein-4b",
+      payload: {
+        prompt: styledPrompt,
       },
     },
   ];

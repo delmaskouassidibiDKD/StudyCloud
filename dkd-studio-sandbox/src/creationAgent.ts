@@ -1513,45 +1513,116 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
 
         create_infographic_image: tool({
           description:
-            "Génère une INFOGRAPHIE EN IMAGE (grande affiche visuelle du cours : sections, personnages dessinés, schémas, flèches, icônes) fidèle au document analysé, et l'affiche dans Mes Créations.",
+            "Génère une GRANDE INFOGRAPHIE VISUELLE COMPLÈTE du cours (bannière illustrée IA, chiffres clés, chaîne visuelle à flèches animées, toutes les sections du cours avec points clés, formules, exemples, pièges d'examen et synthèse) dans Mes Créations.",
           inputSchema: z.object({
-            title: z.string().min(2).max(140),
+            title: z.string().min(2).max(160),
+            subtitle: z.string().optional(),
             sourceFileName: z.string().optional(),
+            heroImagePrompt: z
+              .string()
+              .optional()
+              .describe("Description visuelle courte EN ANGLAIS (sans texte) pour l'illustration de couverture"),
+            metrics: z
+              .array(z.object({ value: z.string(), label: z.string(), color: z.string().optional() }))
+              .optional(),
+            flowChain: z
+              .array(z.object({ label: z.string(), detail: z.string().optional() }))
+              .optional(),
             sections: z
               .array(
                 z.object({
-                  heading: z.string().min(2).max(80),
-                  points: z.array(z.string().min(2).max(160)).min(1).max(5),
+                  heading: z.string().min(2).max(120),
+                  badge: z.string().optional(),
+                  icon: z.string().optional(),
+                  summary: z.string().optional(),
+                  points: z.array(z.string().min(2).max(260)).min(1).max(7),
+                  formula: z.string().optional(),
+                  example: z.string().optional(),
+                  connectionLabel: z.string().optional(),
                 })
               )
               .min(3)
-              .max(8)
-              .describe("Sections pensées à partir du contenu réel du cours lu avec tes outils"),
+              .max(10)
+              .describe("Sections détaillées couvrant TOUTES les parties réelles du cours et de tous les fichiers"),
+            highlights: z
+              .array(z.object({ type: z.enum(["tip", "warning", "info"]).optional(), title: z.string().optional(), text: z.string() }))
+              .optional(),
+            conclusion: z.string().optional(),
           }),
-          execute: async ({ title, sourceFileName, sections }) => {
-            const outlineText = sections.map((s) => `${s.heading}: ${s.points.join("; ")}`).join(" | ");
-            const effectivePrompt = `Large clean educational infographic poster about "${title}". Sections of the lesson: ${outlineText}. Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, high resolution, sharp details, no watermark.`;
-            const generated = await generateWorkspaceImageBase64(this.env, effectivePrompt);
-            if (!generated.ok || !generated.base64) {
-              return { ok: false, error: generated.error || "Génération de l'infographie impossible pour le moment." };
-            }
-            const ownerId = this.getMeta("owner_user_id") || "shared";
-            const imgId = crypto.randomUUID();
-            const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
-            const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
-            await this.env.BUCKET.put(imgKey, bytes, {
-              httpMetadata: {
-                contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
-              },
-            });
-            const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
-            if (!storedHead) {
-              return { ok: false, error: "Stockage de l'image générée impossible. Réessayez la création." };
-            }
+          execute: async ({
+            title,
+            subtitle,
+            sourceFileName,
+            heroImagePrompt,
+            metrics,
+            flowChain,
+            sections,
+            highlights,
+            conclusion,
+          }) => {
+            const visualSubject =
+              (heroImagePrompt && heroImagePrompt.trim()) ||
+              `Educational visual scene illustrating "${title}" with friendly scientific icons, clean diagrams, geometric arrows, light modern palette`;
+
+            let heroImageUrl = "";
+            try {
+              const generated = await generateWorkspaceImageBase64(this.env, visualSubject, undefined, "illustration");
+              if (generated.ok && generated.base64) {
+                const ownerId = this.getMeta("owner_user_id") || "shared";
+                const imgId = crypto.randomUUID();
+                const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
+                const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+                await this.env.BUCKET.put(imgKey, bytes, {
+                  httpMetadata: {
+                    contentType:
+                      generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
+                  },
+                });
+                const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
+                if (storedHead) {
+                  heroImageUrl = `/api/images/file/${imgId}.${generated.ext}`;
+                }
+              }
+            } catch {}
+
+            const sourceFiles = allFiles.map((f) => f.fileName).filter(Boolean);
+            const normalizedSections = sections.map((s, idx) => ({
+              number: idx + 1,
+              title: s.heading,
+              heading: s.heading,
+              badge: s.badge || `Partie ${idx + 1}`,
+              icon: s.icon || "",
+              summary: s.summary || "",
+              points: s.points,
+              description: [s.summary, ...s.points.map((p) => `• ${p}`)].filter(Boolean).join("\n"),
+              formula: s.formula || "",
+              example: s.example || "",
+              connectionLabel: s.connectionLabel || "",
+            }));
+
+            const contentPayload = {
+              title,
+              mainTitle: title,
+              subtitle: subtitle || `Vue globale visuelle et détaillée — ${sourceFileName || defaultSourceName || title}`,
+              kind: "infographic",
+              heroImageUrl: heroImageUrl || undefined,
+              imageUrl: heroImageUrl || undefined,
+              sourceFiles,
+              metrics: Array.isArray(metrics) ? metrics : [],
+              flowChain:
+                Array.isArray(flowChain) && flowChain.length > 0
+                  ? flowChain
+                  : normalizedSections.slice(0, 6).map((s) => ({ label: s.title, detail: s.badge })),
+              steps: normalizedSections,
+              sections: normalizedSections,
+              highlights: Array.isArray(highlights) ? highlights : [],
+              conclusion: conclusion || "",
+            };
+
             const artifact = this.recordCreationArtifact(
               "infographie-image",
               title,
-              { imageUrl: `/api/images/file/${imgId}.${generated.ext}`, prompt: effectivePrompt, kind: "infographic", outline: sections },
+              contentPayload,
               sourceFileName || defaultSourceName
             );
             return { ok: true, creationId: artifact.id, toolType: "infographie-image", title: artifact.title };

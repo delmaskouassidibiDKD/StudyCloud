@@ -1993,13 +1993,40 @@ export async function streamDirectVoiceChat(options: {
 }
 
 /**
- * Génération d'image à la demande via le worker sandbox (Flux/SDXL Workers AI,
+ * Retire le jeton éphémère `?token=` pour persister une URL propre en base D1 / cache local.
+ */
+export function stripSandboxImageToken(rawUrl: string): string {
+  const s = String(rawUrl || '').trim();
+  const idx = s.indexOf('/api/images/');
+  if (idx < 0) return s;
+  return s.slice(idx).split('?')[0];
+}
+
+/**
+ * Re-signe dynamiquement toute URL `/api/images/...` avec le jeton de session
+ * StudyCloud ACTUEL (évite les 401 et les écrans noirs après reconnexion).
+ */
+export function resolveFreshSandboxImageUrl(rawUrl: string): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  const idx = s.indexOf('/api/images/');
+  if (idx < 0) return s;
+  const cleanPath = s.slice(idx).split('?')[0];
+  const token = getStudyCloudSessionToken() || '';
+  if (!SANDBOX_WORKER_URL) return cleanPath;
+  return token
+    ? `${SANDBOX_WORKER_URL}${cleanPath}?token=${encodeURIComponent(token)}`
+    : `${SANDBOX_WORKER_URL}${cleanPath}`;
+}
+
+/**
+ * Génération d'image à la demande via le worker sandbox (Flux Workers AI,
  * stockée en R2 privé). Retourne une URL signée par le jeton de session,
  * utilisable telle quelle dans un `<img src>`.
  */
 export async function generateStudyImage(options: {
   prompt: string;
-  kind?: 'image' | 'infographic';
+  kind?: 'image' | 'infographic' | 'illustration';
   mode?: 'generate' | 'enhance';
   imageBase64?: string;
   context?: string;

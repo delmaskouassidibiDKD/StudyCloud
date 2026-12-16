@@ -81,6 +81,7 @@ export function AiPedagogyRenderer({ type, data, title, sourceFileName }: AiPeda
         return <PdfCreation data={data} title={title} />;
       case 'infographie':
       case 'infographic':
+      case 'infographie-image':
         return <Infographie data={data} title={title} />;
       case 'exercices-ecrits':
       case 'exercices':

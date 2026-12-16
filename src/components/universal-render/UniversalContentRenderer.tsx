@@ -1,8 +1,8 @@
-import React, { Suspense, lazy, Component } from 'react';
+import React, { Suspense, lazy, Component, useState, useEffect } from 'react';
 import { UniversalItem } from './types';
-import { Loader2, X, Sparkles, RefreshCw, AlertCircle } from 'lucide-react';
+import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
-import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from '../dkd-studio/sandboxClient';
+import { resolveFreshSandboxImageUrl } from '../../services/liveVoiceEngine';
 
 function safeLazy<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T } | any>
@@ -85,10 +85,19 @@ interface UniversalContentRendererProps {
 export function UniversalContentRenderer({ item, onClose }: UniversalContentRendererProps) {
   if (!item) return null;
 
-  // Normalisation du type et des données
+  // Normalisation du type et des données (gère aussi content JSON stringifié depuis D1)
   const rawType = (item.type || item.toolType || '').toString().toLowerCase().trim();
   const title = item.title || item.name || 'Création';
-  const data = item.data || item.content || item;
+  const rawDataCandidate = item.data || item.content || item;
+  const data = (() => {
+    if (typeof rawDataCandidate === 'string') {
+      try {
+        const parsed = JSON.parse(rawDataCandidate);
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {}
+    }
+    return rawDataCandidate;
+  })();
 
   // Détection automatique du type si non spécifié explicitement
   let detectedType = rawType;
@@ -202,30 +211,47 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
       case 'image-generation':
       case 'infographie-image':
       case 'image-enhance': {
-        let imgUrl = data?.imageUrl || data?.url || '';
-        const imgIdx = typeof imgUrl === 'string' ? imgUrl.indexOf('/api/images/') : -1;
-        if (imgIdx >= 0 && !imgUrl.includes('?token=')) {
-          const imgPath = imgUrl.slice(imgIdx).split('?')[0];
-          imgUrl = `${SANDBOX_WORKER_URL}${imgPath}?token=${encodeURIComponent(getStudyCloudSessionToken() || '')}`;
+        // Si cette infographie contient le plan structuré complet (sections / étapes / chiffres clés / chaîne visuelle),
+        // on l'affiche dans notre grande affiche visuelle animée plein écran (avec ses illustrations IA intégrées) !
+        const innerData = data?.content && typeof data.content === 'object' ? data.content : data;
+        const hasStructuredInfographic =
+          detectedType === 'infographie-image' &&
+          Boolean(
+            (Array.isArray(innerData?.sections) && innerData.sections.length > 0) ||
+              (Array.isArray(innerData?.steps) && innerData.steps.length > 0) ||
+              (Array.isArray(innerData?.keyConcepts) && innerData.keyConcepts.length > 0) ||
+              (Array.isArray(innerData?.outline) && innerData.outline.length > 0) ||
+              (Array.isArray(innerData?.metrics) && innerData.metrics.length > 0)
+          );
+        if (hasStructuredInfographic) {
+          return (
+            <AiPedagogyRenderer
+              type="infographie"
+              data={innerData}
+              title={title}
+              sourceFileName={item.sourceFileName}
+            />
+          );
         }
-        if (!imgUrl) return <TextCodeRenderer data={data} title={title} />;
-        return (
-          <div className="w-full h-full overflow-auto flex items-start justify-center p-4 bg-black/40">
-            <div className="relative w-full flex justify-center">
-              <p className="absolute inset-0 flex items-center justify-center text-center text-sm text-zinc-400 px-6">
-                Image indisponible pour le moment — si elle ne s'affiche pas, relancez la création depuis le menu Création.
-              </p>
-              <img
-                src={imgUrl}
-                alt={title}
-                className="relative max-w-full h-auto object-contain rounded-xl shadow-2xl"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).style.display = 'none';
-                }}
-              />
+
+        const rawImgUrl = innerData?.imageUrl || innerData?.heroImageUrl || innerData?.url || '';
+        const freshUrl = resolveFreshSandboxImageUrl(rawImgUrl);
+        if (!freshUrl) {
+          return (
+            <div className="w-full h-full min-h-[320px] flex flex-col items-center justify-center p-6 text-center bg-[#121622] text-zinc-200 space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-sm">
+                <h4 className="text-sm font-bold text-white">Aperçu image non disponible</h4>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Cette ancienne création ne contient pas d'image exploitable. Relancez la création depuis le menu Création pour générer la nouvelle version complète.
+                </p>
+              </div>
             </div>
-          </div>
-        );
+          );
+        }
+        return <StandaloneImageViewer src={freshUrl} title={title} />;
       }
 
       default:
@@ -291,4 +317,143 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
     </div>
   );
 }
+
+function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [zoom, setZoom] = useState(100);
+  const [isFull, setIsFull] = useState(false);
+
+  useEffect(() => {
+    setStatus('loading');
+    setZoom(100);
+  }, [src]);
+
+  useEffect(() => {
+    if (!isFull) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFull(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFull]);
+
+  const handleDownload = async () => {
+    try {
+      const resp = await fetch(src);
+      if (!resp.ok) throw new Error('download failed');
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `${(title || 'image-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } catch {
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = `${(title || 'image-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
+      a.click();
+    }
+  };
+
+  return (
+    <div
+      className={
+        isFull
+          ? 'fixed inset-0 z-[9999] bg-[#0B0E17] flex flex-col'
+          : 'w-full h-full flex flex-col bg-[#111521]'
+      }
+    >
+      {/* Barre d'actions image */}
+      <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-800 bg-[#151A28] shrink-0">
+        <span className="text-xs font-bold text-zinc-200 truncate">{title}</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(50, z - 15))}
+            className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+            title="Réduire"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="text-[11px] font-mono text-zinc-300 min-w-[38px] text-center">{zoom}%</span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(200, z + 15))}
+            className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+            title="Agrandir"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsFull((f) => !f)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/20 border border-orange-500/40 hover:bg-orange-500/30 text-orange-200 text-xs font-bold cursor-pointer"
+            title={isFull ? 'Quitter le plein écran' : 'Afficher en plein écran'}
+          >
+            {isFull ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{isFull ? 'Réduire' : 'Plein écran'}</span>
+          </button>
+          {status === 'loaded' && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+              title="Télécharger l'image"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">PNG</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Zone de rendu image */}
+      <div className="flex-1 w-full min-h-[300px] overflow-auto flex items-center justify-center p-4 sm:p-6">
+        {status === 'error' ? (
+          <div className="flex flex-col items-center justify-center text-center max-w-sm p-6 rounded-2xl bg-[#181D2B] border border-zinc-700/80 space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <h4 className="text-sm font-bold text-white">Image non disponible</h4>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Le fichier image n'a pas pu être chargé. Vérifiez votre connexion ou relancez la création depuis le menu Création.
+            </p>
+            <button
+              type="button"
+              onClick={() => setStatus('loading')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Réessayer</span>
+            </button>
+          </div>
+        ) : (
+          <div className="relative flex items-center justify-center min-h-[240px] w-full">
+            {status === 'loading' && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-400">
+                <Loader2 className="w-7 h-7 animate-spin text-orange-400" />
+                <span className="text-xs font-medium">Chargement de l'image...</span>
+              </div>
+            )}
+            <img
+              src={src}
+              alt={title}
+              crossOrigin="anonymous"
+              style={{ width: `${zoom}%`, maxWidth: zoom <= 100 ? '100%' : 'none' }}
+              className={`h-auto object-contain rounded-2xl shadow-2xl border border-white/10 transition-opacity duration-300 ${
+                status === 'loaded' ? 'opacity-100' : 'opacity-0'
+              }`}
+              onLoad={() => setStatus('loaded')}
+              onError={() => setStatus('error')}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default UniversalContentRenderer;
