@@ -155,50 +155,117 @@ export async function generateWorkspaceImageBase64(
   prompt: string,
   size?: { width: number; height: number },
   style: "photo" | "illustration" | "infographic" = "photo"
-): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
+): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; modelUsed?: string; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
   }
   const cleanPrompt = String(prompt || "")
     .replace(/[\r\n]+/g, " ")
+    .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, " ")
+    .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 1400);
+    .slice(0, 1800);
   if (!cleanPrompt) {
     return { ok: false, base64: "", ext: "jpg", error: "Description d'image vide." };
   }
 
-  // Même moteur prouvé que le Studio (Flux 1 Schnell, payload minimal sans width/height
-  // pour éviter les HTTP 400). Style adapté selon qu'il s'agit d'une photo ou d'une
-  // illustration pédagogique (sans texte déformé incrusté par le modèle de diffusion).
-  void size;
+  const targetW = Math.min(1536, Math.max(512, Number(size?.width) || (style === "infographic" ? 1024 : 1024)));
+  const targetH = Math.min(1536, Math.max(512, Number(size?.height) || (style === "infographic" ? 1408 : 1024)));
+
+  if (style === "infographic") {
+    const posterPrompt = `${cleanPrompt}. Complete illustrated educational infographic poster on a clean bright warm-white cream paper background, crisp flat editorial vector illustration style, friendly little drawn characters explaining concepts, clear visual diagrams, colorful arrows and numbered zones, bold legible short headings, balanced magazine layout, high resolution, sharp details, no dark background, no watermark`;
+
+    const buildFlux2Multipart = () => {
+      const form = new FormData();
+      form.append("prompt", posterPrompt);
+      form.append("width", String(targetW));
+      form.append("height", String(targetH));
+      form.append("steps", "20");
+      const req = new Request("http://internal", { method: "POST", body: form });
+      return {
+        multipart: {
+          body: req.body,
+          contentType: req.headers.get("content-type") || "multipart/form-data",
+        },
+      };
+    };
+
+    const infographicAttempts: Array<{ model: string; buildPayload: () => any; timeoutMs: number }> = [
+      {
+        model: "@cf/leonardo/lucid-origin",
+        buildPayload: () => ({
+          prompt: posterPrompt,
+          width: targetW,
+          height: targetH,
+          num_steps: 22,
+          guidance: 5.5,
+        }),
+        timeoutMs: 45_000,
+      },
+      {
+        model: "@cf/black-forest-labs/flux-2-dev",
+        buildPayload: buildFlux2Multipart,
+        timeoutMs: 45_000,
+      },
+      {
+        model: "@cf/black-forest-labs/flux-1-schnell",
+        buildPayload: () => ({
+          prompt: posterPrompt.slice(0, 1200),
+          steps: 6,
+        }),
+        timeoutMs: 28_000,
+      },
+    ];
+
+    let lastErr = "Aucune affiche infographique valide retournée par Cloudflare Workers AI.";
+    for (const att of infographicAttempts) {
+      try {
+        const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.buildPayload()), att.timeoutMs);
+        const extracted = await extractVerifiedImageBase64(res);
+        if (extracted) {
+          return { ok: true, base64: extracted.base64, ext: extracted.ext, modelUsed: att.model };
+        }
+      } catch (err: any) {
+        lastErr = err?.message || lastErr;
+      }
+    }
+    return { ok: false, base64: "", ext: "png", error: lastErr };
+  }
+
   const styledPrompt =
-    style === "illustration" || style === "infographic"
-      ? `${cleanPrompt}, modern clean flat editorial vector illustration, vibrant harmonious colors, crisp geometric icons and visual diagrams, bright studio lighting, strictly no text, no letters, no numbers, no watermark`
+    style === "illustration"
+      ? `${cleanPrompt}, modern clean flat editorial vector illustration, vibrant harmonious colors, crisp geometric icons and visual diagrams, bright studio lighting, no watermark`
       : `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`;
 
-  const attempts: Array<{ model: string; payload: Record<string, any> }> = [
+  const attempts: Array<{ model: string; payload: Record<string, any>; timeoutMs: number }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
       payload: {
         prompt: styledPrompt,
-        steps: 4,
+        steps: 6,
       },
+      timeoutMs: 28_000,
     },
     {
-      model: "@cf/black-forest-labs/flux-2-klein-4b",
+      model: "@cf/leonardo/lucid-origin",
       payload: {
         prompt: styledPrompt,
+        width: 1024,
+        height: 1024,
+        num_steps: 18,
+        guidance: 4.5,
       },
+      timeoutMs: 40_000,
     },
   ];
 
   let lastErr = "Aucune image valide retournée par Workers AI.";
   for (const att of attempts) {
     try {
-      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), 28_000);
+      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), att.timeoutMs);
       const extracted = await extractVerifiedImageBase64(res);
       if (extracted) {
-        return { ok: true, base64: extracted.base64, ext: extracted.ext };
+        return { ok: true, base64: extracted.base64, ext: extracted.ext, modelUsed: att.model };
       }
     } catch (err: any) {
       lastErr = err?.message || lastErr;

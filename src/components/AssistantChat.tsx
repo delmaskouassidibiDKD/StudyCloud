@@ -24,7 +24,7 @@ import {
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
-import { generateStudyImage, stripSandboxImageToken, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
+import { generateStudyImage, generateStudyInfographicPoster, stripSandboxImageToken, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
 import { registerImageCreation } from '../services/imageCreationStore';
 import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from './dkd-studio/sandboxClient';
 import {
@@ -5920,11 +5920,11 @@ export function AssistantChat({
       }
 
       // ------------------------------------------------------------------
-      // BRANCHE MAÎTRE : INFOGRAPHIE VISUELLE GLOBALE & ANIMÉE DU COURS
-      // Utilise le modèle choisi dans le tableau de bord pour analyser
-      // TOUS les fichiers et concevoir une grande affiche visuelle détaillée
-      // (flèches animées, chiffres clés, toutes les parties, formules,
-      // comparatifs + vraies illustrations IA générées en parallèle).
+      // BRANCHE MAÎTRE : GRANDE AFFICHE D'INFOGRAPHIE ILLUSTRÉE (IMAGE HD)
+      // Lit TOUS les fichiers du cours, nettoie les marqueurs de pages PDF,
+      // puis génère UNE VRAIE grande image d'affiche pédagogique illustrée
+      // (bonhommes, schémas, flèches, zones numérotées, fond clair) via
+      // Cloudflare Workers AI (Leonardo Lucid Origin / FLUX.2) sans clé externe.
       // ------------------------------------------------------------------
       if (rawExplicitType === 'infographie-image') {
         const allFileNames = Array.from(
@@ -5937,326 +5937,56 @@ export function AssistantChat({
           )
         );
 
-        // Budget proportionnel multi-fichiers (jusqu'à 24 000 caractères répartis sur TOUS les fichiers)
+        const stripPdfPageMarkers = (raw: string): string =>
+          String(raw || '')
+            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, '\n')
+            .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, ' ')
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+
+        // Budget proportionnel multi-fichiers (jusqu'à 18 000 caractères répartis sur TOUS les fichiers)
         let multiFileContext = '';
         if (collectedDocsList.length > 1) {
-          const perDocBudget = Math.max(2500, Math.floor(24000 / collectedDocsList.length));
+          const perDocBudget = Math.max(2200, Math.floor(18000 / collectedDocsList.length));
           multiFileContext = collectedDocsList
-            .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : « ${d.name} »] ===\n${d.text.slice(0, perDocBudget)}`)
+            .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${stripPdfPageMarkers(d.text).slice(0, perDocBudget)}`)
             .join('\n\n');
         } else {
-          multiFileContext = docTextForImage.slice(0, 22000);
+          multiFileContext = stripPdfPageMarkers(docTextForImage).slice(0, 18000);
         }
 
-        const blueprintPrompt = `Tu es un Directeur Artistique & Pédagogue Expert. Tu dois concevoir une GRANDE INFOGRAPHIE VISUELLE COMPLÈTE couvrant TOUTES LES PARTIES du cours et TOUS LES FICHIERS fournis.
-Retourne UNIQUEMENT un objet JSON valide (sans texte avant ni après, sans balises markdown) avec cette structure exacte :
-{
-  "title": "Titre accrocheur et exact du cours (max 90 caractères)",
-  "subtitle": "Vue globale synthétique qui explique en 1-2 phrases l'objectif de tout le cours",
-  "subject": "Discipline / Matière (ex: Électrotechnique, Biologie, Droit, Mathématiques...)",
-  "heroImagePrompt": "Detailed English visual illustration prompt (NO text/letters) showing the core visual scene of this course in clean flat editorial vector style",
-  "metrics": [
-    { "value": "Chiffre / Loi / Norme / Valeur clé", "label": "Explication courte", "color": "#F97316" }
-  ],
-  "flowChain": [
-    { "label": "Étape logique 1", "detail": "Mot-clé court" }
-  ],
-  "sections": [
-    {
-      "title": "Titre clair de la grande partie du cours",
-      "badge": "Partie 1 (ou nom du fichier / catégorie)",
-      "icon": "zap|cpu|circuit|flask|atom|book|scale|chart|wrench|shield|globe|brain|target|layers|compass|clock",
-      "summary": "Explication globale claire et pédagogique de cette partie",
-      "points": [
-        "Notion détaillée 1 tirée fidèlement du cours",
-        "Notion détaillée 2 avec définitions, règles ou valeurs exactes",
-        "Notion détaillée 3..."
-      ],
-      "formula": "Formule LaTeX ou règle technique exacte si présente dans cette partie (sinon chaîne vide)",
-      "example": "Exemple concret ou application pratique issue du cours",
-      "connectionLabel": "Flèche vers la suite (ex: Conduit directement à → ...)",
-      "visualPrompt": "Short English flat vector icon/scene prompt (NO text/letters) illustrating this exact section"
-    }
-  ],
-  "comparison": {
-    "title": "Tableau comparatif visuel (si le cours compare des types, méthodes ou catégories, sinon null)",
-    "columns": ["Critère", "Type A", "Type B"],
-    "rows": [["...", "...", "..."]]
-  },
-  "highlights": [
-    { "type": "tip", "title": "Astuce Mémo", "text": "..." },
-    { "type": "warning", "title": "Piège d'Examen", "text": "..." }
-  ],
-  "conclusion": "Synthèse globale finale reliant toutes les parties du cours"
-}
+        const subjectForPoster =
+          explicitSubject && !isFilenameOnlySubject
+            ? explicitSubject
+            : allFileNames[0] || params.mainDocName || params.creationTitle || 'Infographie du cours';
 
-RÈGLES STRICTES :
-- 4 à 6 metrics, 4 à 7 flowChain, 5 à 8 sections détaillées couvrant L'INTÉGRALITÉ du cours et TOUS les fichiers (${allFileNames.join(', ') || 'cours'}).
-- Chaque section doit contenir 3 à 6 points riches, précis et fidèles au contenu réel — jamais de généralités vides.
-- Rédige tout le contenu pédagogique en français (seuls heroImagePrompt et visualPrompt sont en anglais, sans jamais demander de texte dans l'image).
-${explicitSubject && !isFilenameOnlySubject ? `\nSujet ou angle demandé par l'utilisateur : ${explicitSubject}` : ''}
-${multiFileContext ? `\nCONTENU COMPLET DES FICHIERS DU COURS :\n${multiFileContext}` : `\nFichier(s) : ${allFileNames.join(', ')}`}`;
+        const poster = await generateStudyInfographicPoster({
+          prompt: subjectForPoster,
+          context: multiFileContext || undefined,
+        });
 
-        let parsedBlueprint: any = null;
-        let rawBlueprintText = '';
-        try {
-          const bpRes: any = await Promise.race([
-            sendChatMessageToAi({
-              messages: [{ role: 'user', content: blueprintPrompt }],
-              prompt: blueprintPrompt,
-              message: blueprintPrompt,
-              userId: params.targetUserId,
-              sessionId: params.targetConvId,
-              conversationId: params.targetConvId,
-              creationId: params.creationId,
-              creationTitle: params.creationTitle,
-              model: params.selectedModel,
-              selectedModel: params.selectedModel,
-              delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
-              apiKey: getGeminiApiKey() || undefined,
-              requested_type: 'infographie' as any,
-              isAgentCreationTask: true,
-              mode: 'agent_creation',
-              attachedFileId:
-                resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) ||
-                sessionDocs.find((d) => d.status === 'ready')?.fileId ||
-                undefined,
-              attachedFileName: params.mainDocName || allFileNames[0] || undefined,
-              attachedFileContent: multiFileContext || undefined,
-              primaryFileId:
-                resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) ||
-                sessionDocs.find((d) => d.status === 'ready')?.fileId ||
-                undefined,
-              primaryFileName: params.mainDocName || allFileNames[0] || undefined,
-              sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
-              images: collectedCreationImages.length > 0 ? collectedCreationImages.slice(0, 4) : undefined,
-            }).catch(() => null),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 75_000)),
-          ]);
-
-          // Récupérer le JSON qu'il soit dans bpRes.creation, bpRes.infographic, ou dans raw_response
-          const directObj =
-            bpRes?.creation?.content ||
-            bpRes?.infographic ||
-            (bpRes && typeof bpRes === 'object' && Array.isArray(bpRes.sections) ? bpRes : null);
-          if (directObj && typeof directObj === 'object' && (Array.isArray(directObj.sections) || Array.isArray(directObj.steps) || Array.isArray(directObj.keyConcepts))) {
-            parsedBlueprint = directObj;
-          } else {
-            rawBlueprintText = String(
-              bpRes?.raw_response || bpRes?.rawResponse || bpRes?.response || bpRes?.chat_response || ''
-            ).trim();
-            const cleanedJson = rawBlueprintText
-              .replace(/^```(?:json)?\s*/i, '')
-              .replace(/\s*```$/i, '')
-              .trim();
-            const firstBrace = cleanedJson.indexOf('{');
-            const lastBrace = cleanedJson.lastIndexOf('}');
-            if (firstBrace >= 0 && lastBrace > firstBrace) {
-              try {
-                parsedBlueprint = JSON.parse(cleanedJson.slice(firstBrace, lastBrace + 1));
-              } catch {
-                // Tentative de nettoyage des virgules traînantes
-                try {
-                  parsedBlueprint = JSON.parse(
-                    cleanedJson
-                      .slice(firstBrace, lastBrace + 1)
-                      .replace(/,\s*([}\]])/g, '$1')
-                  );
-                } catch {}
-              }
-            }
-          }
-        } catch {}
-
-        // Normalisation robuste + repli structuré garanti si le modèle a renvoyé du texte/markdown ou a dépassé le délai
-        const rawSections: any[] = Array.isArray(parsedBlueprint?.sections)
-          ? parsedBlueprint.sections
-          : Array.isArray(parsedBlueprint?.steps)
-          ? parsedBlueprint.steps
-          : Array.isArray(parsedBlueprint?.keyConcepts)
-          ? parsedBlueprint.keyConcepts
-          : [];
-
-        const normalizedSections: Array<{
-          number: number;
-          title: string;
-          heading: string;
-          badge: string;
-          icon: string;
-          summary: string;
-          points: string[];
-          description: string;
-          formula?: string;
-          example?: string;
-          connectionLabel?: string;
-          visualPrompt?: string;
-          imageUrl?: string;
-        }> = [];
-
-        if (rawSections.length > 0) {
-          rawSections.slice(0, 10).forEach((s: any, idx: number) => {
-            const pts: string[] = Array.isArray(s?.points)
-              ? s.points.map((p: any) => String(p || '').trim()).filter(Boolean)
-              : Array.isArray(s?.bulletPoints)
-              ? s.bulletPoints.map((p: any) => String(p || '').trim()).filter(Boolean)
-              : [];
-            const summary = String(s?.summary || s?.description || s?.desc || s?.body || '').trim();
-            const descCombined =
-              pts.length > 0
-                ? [summary, ...pts.map((p) => `• ${p}`)].filter(Boolean).join('\n')
-                : summary;
-            if (!String(s?.title || s?.heading || '').trim() && !descCombined) return;
-            normalizedSections.push({
-              number: idx + 1,
-              title: String(s?.title || s?.heading || `Partie ${idx + 1}`).trim(),
-              heading: String(s?.title || s?.heading || `Partie ${idx + 1}`).trim(),
-              badge: String(s?.badge || `Partie ${idx + 1}`).trim(),
-              icon: String(s?.icon || '').trim().toLowerCase(),
-              summary,
-              points: pts,
-              description: descCombined,
-              formula: String(s?.formula || '').trim() || undefined,
-              example: String(s?.example || '').trim() || undefined,
-              connectionLabel: String(s?.connectionLabel || '').trim() || undefined,
-              visualPrompt: String(s?.visualPrompt || '').trim() || undefined,
-            });
-          });
-        }
-
-        // Repli intelligent si le LLM a répondu en texte libre ou si le texte du cours doit être découpé proprement
-        if (normalizedSections.length === 0) {
-          const sourceTextToSlice = rawBlueprintText.length > 120 ? rawBlueprintText : multiFileContext;
-          const chunks = sourceTextToSlice
-            .split(/\n(?=#{1,3}\s+|\d+[\.\)]\s+|===\s*\[)/)
-            .map((c) => c.trim())
-            .filter((c) => c.length > 25)
-            .slice(0, 6);
-          chunks.forEach((chunk, idx) => {
-            const lines = chunk.split('\n').map((l) => l.trim()).filter(Boolean);
-            const heading = (lines[0] || `Partie ${idx + 1}`)
-              .replace(/^#+\s*/, '')
-              .replace(/^===\s*\[?|\]?\s*===$/g, '')
-              .slice(0, 100);
-            const bodyLines = lines.slice(1, 7).map((l) => l.replace(/^[-*•]\s*/, ''));
-            normalizedSections.push({
-              number: idx + 1,
-              title: heading || `Partie ${idx + 1}`,
-              heading: heading || `Partie ${idx + 1}`,
-              badge: `Partie ${idx + 1}`,
-              icon: ['book', 'layers', 'zap', 'compass', 'target', 'brain'][idx % 6],
-              summary: bodyLines[0] || chunk.slice(0, 220),
-              points: bodyLines.length > 1 ? bodyLines.slice(1) : [chunk.slice(0, 240)],
-              description: bodyLines.length > 0 ? bodyLines.join('\n') : chunk.slice(0, 360),
-            });
-          });
-        }
-
-        const cleanCourseTitle = String(
-          parsedBlueprint?.title ||
-            parsedBlueprint?.mainTitle ||
+        const cleanFallbackTitle = String(
+          poster.title ||
             (explicitSubject && !isFilenameOnlySubject ? explicitSubject : '') ||
-            (allFileNames[0] ? allFileNames[0].replace(/\.[a-z0-9]{1,6}$/i, '') : '') ||
-            params.creationTitle ||
+            (allFileNames[0] && !/^DOC-\d/i.test(allFileNames[0])
+              ? allFileNames[0].replace(/\.[a-z0-9]{1,6}$/i, '')
+              : '') ||
             'Infographie du cours'
         )
           .trim()
           .slice(0, 140);
 
-        // Génération PARALLÈLE et NON-BLOQUANTE des vraies illustrations IA (1 bannière + jusqu'à 3 vignettes)
-        const heroPrompt =
-          String(parsedBlueprint?.heroImagePrompt || '').trim() ||
-          `Visual educational overview illustration for the course "${cleanCourseTitle}", vibrant colorful flat vector diagram icons, arrows and geometric visual metaphors`;
-
-        const sectionIllustrationTargets = normalizedSections
-          .map((sec, idx) => ({
-            idx,
-            prompt:
-              sec.visualPrompt ||
-              `Clean flat educational vector spot illustration depicting "${sec.title}" in the context of "${cleanCourseTitle}", vivid colors, friendly geometric style`,
-          }))
-          .slice(0, 3);
-
-        const illustrationJobs: Array<Promise<{ kind: 'hero' | 'section'; idx: number; url: string } | null>> = [
-          generateStudyImage({
-            prompt: heroPrompt,
-            kind: 'illustration',
-            signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(26_000) : undefined,
-          })
-            .then((url) => ({ kind: 'hero' as const, idx: -1, url: stripSandboxImageToken(url) }))
-            .catch(() => null),
-          ...sectionIllustrationTargets.map((t) =>
-            generateStudyImage({
-              prompt: t.prompt,
-              kind: 'illustration',
-              signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(26_000) : undefined,
-            })
-              .then((url) => ({ kind: 'section' as const, idx: t.idx, url: stripSandboxImageToken(url) }))
-              .catch(() => null)
-          ),
-        ];
-
-        const settledIllustrations = await Promise.allSettled(illustrationJobs);
-        let heroImageUrl = '';
-        for (const item of settledIllustrations) {
-          if (item.status !== 'fulfilled' || !item.value?.url) continue;
-          if (item.value.kind === 'hero') {
-            heroImageUrl = item.value.url;
-          } else if (item.value.kind === 'section' && normalizedSections[item.value.idx]) {
-            normalizedSections[item.value.idx].imageUrl = item.value.url;
-          }
-        }
-
-        const metrics = Array.isArray(parsedBlueprint?.metrics) && parsedBlueprint.metrics.length > 0
-          ? parsedBlueprint.metrics.slice(0, 6)
-          : [
-              { value: `${normalizedSections.length}`, label: 'Grandes parties couvertes', color: '#F97316' },
-              { value: `${Math.max(1, allFileNames.length)}`, label: allFileNames.length > 1 ? 'Fichiers synthétisés' : 'Document analysé', color: '#3B82F6' },
-              {
-                value: `${normalizedSections.reduce((acc, s) => acc + Math.max(1, s.points.length), 0)}`,
-                label: 'Notions clés détaillées',
-                color: '#10B981',
-              },
-            ];
-
-        const flowChain =
-          Array.isArray(parsedBlueprint?.flowChain) && parsedBlueprint.flowChain.length >= 2
-            ? parsedBlueprint.flowChain.slice(0, 8)
-            : normalizedSections.slice(0, 6).map((s) => ({
-                label: s.title,
-                detail: s.badge,
-              }));
-
-        const comparison =
-          parsedBlueprint?.comparison &&
-          typeof parsedBlueprint.comparison === 'object' &&
-          Array.isArray(parsedBlueprint.comparison.columns) &&
-          parsedBlueprint.comparison.columns.length >= 2 &&
-          Array.isArray(parsedBlueprint.comparison.rows) &&
-          parsedBlueprint.comparison.rows.length >= 1
-            ? parsedBlueprint.comparison
-            : undefined;
-
-        const infographicPayload = {
-          kind: 'infographic',
-          title: cleanCourseTitle,
-          mainTitle: cleanCourseTitle,
-          subtitle:
-            String(parsedBlueprint?.subtitle || '').trim() ||
-            `Vue globale visuelle, animée et détaillée de tout le cours (${allFileNames.join(' • ') || cleanCourseTitle})`,
-          subject: String(parsedBlueprint?.subject || '').trim() || undefined,
-          sourceFiles: allFileNames,
-          heroImageUrl: heroImageUrl || undefined,
-          imageUrl: heroImageUrl || undefined,
-          metrics,
-          flowChain,
-          steps: normalizedSections,
-          sections: normalizedSections,
-          comparison,
-          highlights: Array.isArray(parsedBlueprint?.highlights) ? parsedBlueprint.highlights.slice(0, 6) : [],
-          conclusion: String(parsedBlueprint?.conclusion || '').trim() || undefined,
-        };
-
-        return await finishImageBranchCreation(infographicPayload, cleanCourseTitle);
+        return await finishImageBranchCreation(
+          {
+            imageUrl: poster.url,
+            kind: 'infographic',
+            posterOnly: true,
+            sourceFiles: allFileNames,
+            modelUsed: poster.modelUsed,
+          },
+          cleanFallbackTitle
+        );
       }
 
       // ------------------------------------------------------------------

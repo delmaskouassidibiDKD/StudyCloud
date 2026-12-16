@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, Component, useState, useEffect } from 'react';
 import { UniversalItem } from './types';
-import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download } from 'lucide-react';
+import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download, Sun, Moon } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import { resolveFreshSandboxImageUrl } from '../../services/liveVoiceEngine';
 
@@ -211,29 +211,7 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
       case 'image-generation':
       case 'infographie-image':
       case 'image-enhance': {
-        // Si cette infographie contient le plan structuré complet (sections / étapes / chiffres clés / chaîne visuelle),
-        // on l'affiche dans notre grande affiche visuelle animée plein écran (avec ses illustrations IA intégrées) !
         const innerData = data?.content && typeof data.content === 'object' ? data.content : data;
-        const hasStructuredInfographic =
-          detectedType === 'infographie-image' &&
-          Boolean(
-            (Array.isArray(innerData?.sections) && innerData.sections.length > 0) ||
-              (Array.isArray(innerData?.steps) && innerData.steps.length > 0) ||
-              (Array.isArray(innerData?.keyConcepts) && innerData.keyConcepts.length > 0) ||
-              (Array.isArray(innerData?.outline) && innerData.outline.length > 0) ||
-              (Array.isArray(innerData?.metrics) && innerData.metrics.length > 0)
-          );
-        if (hasStructuredInfographic) {
-          return (
-            <AiPedagogyRenderer
-              type="infographie"
-              data={innerData}
-              title={title}
-              sourceFileName={item.sourceFileName}
-            />
-          );
-        }
-
         const rawImgUrl = innerData?.imageUrl || innerData?.heroImageUrl || innerData?.url || '';
         const freshUrl = resolveFreshSandboxImageUrl(rawImgUrl);
         if (!freshUrl) {
@@ -245,13 +223,19 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
               <div className="space-y-1 max-w-sm">
                 <h4 className="text-sm font-bold text-white">Aperçu image non disponible</h4>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Cette ancienne création ne contient pas d'image exploitable. Relancez la création depuis le menu Création pour générer la nouvelle version complète.
+                  Cette ancienne création ne contient pas d'affiche image. Relancez la création depuis le menu Création pour générer la nouvelle grande infographie illustrée.
                 </p>
               </div>
             </div>
           );
         }
-        return <StandaloneImageViewer src={freshUrl} title={title} />;
+        return (
+          <StandaloneImageViewer
+            src={freshUrl}
+            title={title}
+            isInfographic={detectedType === 'infographie-image'}
+          />
+        );
       }
 
       default:
@@ -318,15 +302,28 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
   );
 }
 
-function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
+function StandaloneImageViewer({
+  src,
+  title,
+  isInfographic = false,
+}: {
+  src: string;
+  title: string;
+  isInfographic?: boolean;
+}) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [zoom, setZoom] = useState(100);
   const [isFull, setIsFull] = useState(false);
+  const [lightBackdrop, setLightBackdrop] = useState(isInfographic);
 
   useEffect(() => {
     setStatus('loading');
     setZoom(100);
   }, [src]);
+
+  useEffect(() => {
+    setLightBackdrop(isInfographic);
+  }, [isInfographic]);
 
   useEffect(() => {
     if (!isFull) return;
@@ -345,7 +342,7 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
-      a.download = `${(title || 'image-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
+      a.download = `${(title || 'infographie-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -353,7 +350,7 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
     } catch {
       const a = document.createElement('a');
       a.href = src;
-      a.download = `${(title || 'image-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
+      a.download = `${(title || 'infographie-studycloud').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}.png`;
       a.click();
     }
   };
@@ -362,27 +359,64 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
     <div
       className={
         isFull
-          ? 'fixed inset-0 z-[9999] bg-[#0B0E17] flex flex-col'
-          : 'w-full h-full flex flex-col bg-[#111521]'
+          ? `fixed inset-0 z-[9999] flex flex-col ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#0B0E17]'}`
+          : `w-full h-full flex flex-col ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#111521]'}`
       }
     >
-      {/* Barre d'actions image */}
-      <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-800 bg-[#151A28] shrink-0">
-        <span className="text-xs font-bold text-zinc-200 truncate">{title}</span>
+      {/* Barre d'actions image / affiche */}
+      <div
+        className={`flex items-center justify-between gap-2 px-4 py-2.5 border-b shrink-0 ${
+          lightBackdrop
+            ? 'bg-white border-zinc-200 text-zinc-900'
+            : 'bg-[#151A28] border-zinc-800 text-zinc-100'
+        }`}
+      >
+        <span className={`text-xs font-bold truncate ${lightBackdrop ? 'text-zinc-900' : 'text-zinc-200'}`}>
+          {title}
+        </span>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(50, z - 15))}
-            className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+            onClick={() => setLightBackdrop((v) => !v)}
+            className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+              lightBackdrop
+                ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200'
+            }`}
+            title={lightBackdrop ? 'Fond sombre' : 'Fond clair'}
+          >
+            {lightBackdrop ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(50, z - 20))}
+            className={`p-1.5 rounded-lg cursor-pointer ${
+              lightBackdrop
+                ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200'
+            }`}
             title="Réduire"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[11px] font-mono text-zinc-300 min-w-[38px] text-center">{zoom}%</span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(200, z + 15))}
-            className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+            onClick={() => setZoom(100)}
+            className={`text-[11px] font-mono min-w-[40px] text-center cursor-pointer rounded px-1 py-0.5 ${
+              lightBackdrop ? 'text-zinc-700 hover:bg-zinc-100' : 'text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title="Réinitialiser à 100%"
+          >
+            {zoom}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(220, z + 20))}
+            className={`p-1.5 rounded-lg cursor-pointer ${
+              lightBackdrop
+                ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200'
+            }`}
             title="Agrandir"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -390,7 +424,7 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
           <button
             type="button"
             onClick={() => setIsFull((f) => !f)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/20 border border-orange-500/40 hover:bg-orange-500/30 text-orange-200 text-xs font-bold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer shadow-sm"
             title={isFull ? 'Quitter le plein écran' : 'Afficher en plein écran'}
           >
             {isFull ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -400,20 +434,20 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
             <button
               type="button"
               onClick={handleDownload}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-              title="Télécharger l'image"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer shadow-sm"
+              title="Télécharger l'affiche en PNG HD"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">PNG</span>
+              <span className="hidden sm:inline">PNG HD</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Zone de rendu image */}
-      <div className="flex-1 w-full min-h-[300px] overflow-auto flex items-center justify-center p-4 sm:p-6">
+      {/* Zone de rendu grande image zoomable */}
+      <div className="flex-1 w-full min-h-[320px] overflow-auto flex items-start justify-center p-3 sm:p-6">
         {status === 'error' ? (
-          <div className="flex flex-col items-center justify-center text-center max-w-sm p-6 rounded-2xl bg-[#181D2B] border border-zinc-700/80 space-y-3">
+          <div className="my-auto flex flex-col items-center justify-center text-center max-w-sm p-6 rounded-2xl bg-[#181D2B] border border-zinc-700/80 space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
               <AlertCircle className="w-6 h-6" />
             </div>
@@ -431,21 +465,24 @@ function StandaloneImageViewer({ src, title }: { src: string; title: string }) {
             </button>
           </div>
         ) : (
-          <div className="relative flex items-center justify-center min-h-[240px] w-full">
+          <div className="relative flex items-center justify-center min-h-[260px] w-full">
             {status === 'loading' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-400">
-                <Loader2 className="w-7 h-7 animate-spin text-orange-400" />
-                <span className="text-xs font-medium">Chargement de l'image...</span>
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-500">
+                <Loader2 className="w-7 h-7 animate-spin text-orange-500" />
+                <span className="text-xs font-medium">Chargement de l'affiche HD...</span>
               </div>
             )}
             <img
               src={src}
               alt={title}
               crossOrigin="anonymous"
-              style={{ width: `${zoom}%`, maxWidth: zoom <= 100 ? '100%' : 'none' }}
-              className={`h-auto object-contain rounded-2xl shadow-2xl border border-white/10 transition-opacity duration-300 ${
-                status === 'loaded' ? 'opacity-100' : 'opacity-0'
-              }`}
+              style={{
+                width: zoom === 100 ? (isFull ? 'min(92vw, 1080px)' : 'min(100%, 880px)') : `${zoom}%`,
+                maxWidth: zoom <= 100 ? '100%' : 'none',
+              }}
+              className={`h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${
+                lightBackdrop ? 'border border-zinc-200 bg-white' : 'border border-white/10'
+              } ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
               onLoad={() => setStatus('loaded')}
               onError={() => setStatus('error')}
             />

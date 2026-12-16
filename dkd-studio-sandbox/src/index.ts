@@ -585,32 +585,118 @@ export default {
         generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
       } else {
         let effectivePrompt = promptRaw;
+        let resolvedTitle = "";
         if (kind === "infographic") {
-          const contextRaw = String(body?.context || "").trim().slice(0, 12000);
+          const contextRaw = String(body?.context || "")
+            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, "\n")
+            .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, " ")
+            .replace(/[ \t]{2,}/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim()
+            .slice(0, 18000);
+
+          const cleanSubject = /^DOC-\d/i.test(promptRaw) ? "" : promptRaw;
           let outline = "";
+
           if (contextRaw && env.AI) {
-            try {
-              const outlineRes: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-                messages: [
-                  { role: "system", content: "Tu écris des prompts d'infographie en anglais, concis, sans markdown, 120 mots maximum." },
-                  {
-                    role: "user",
-                    content: `À partir de ce cours, écris un prompt d'infographie éducative en anglais décrivant une grande affiche propre et structurée : titre, sections, personnages dessinés, schémas, flèches, icônes, couleurs vives. IMPORTANT : base-toi UNIQUEMENT sur les concepts, définitions, formules, étapes et exemples réellement présents dans le cours ci-dessous, sans en inventer d'autres ; reprends les termes exacts du cours. Cours : ${contextRaw.slice(0, 10000)}`,
-                  },
-                ],
-                max_tokens: 220,
-                temperature: 0.4,
-              });
-              outline = String(outlineRes?.response || outlineRes?.choices?.[0]?.message?.content || "").trim();
-            } catch {}
+            const plannerMessages = [
+              {
+                role: "system",
+                content:
+                  "You are an award-winning educational infographic illustrator and art director (like NotebookLM / Kurzgesagt / DK Eyewitness posters). You output ONLY valid JSON with two keys: {\"courseTitle\": \"...\", \"posterPrompt\": \"...\"}. Never mention page numbers or PDF filenames.",
+              },
+              {
+                role: "user",
+                content: `Read ALL parts of this student's course carefully and design ONE SINGLE LARGE ILLUSTRATED INFOGRAPHIC POSTER summarizing the ENTIRE lesson at a glance.
+
+Return ONLY valid JSON:
+{
+  "courseTitle": "Real concise French title of the course (3 to 8 words, NEVER a filename like DOC-2025...)",
+  "posterPrompt": "Rich visual art-direction prompt in English (180 to 240 words) describing ONE complete bright illustrated educational poster (vertical portrait 1024x1408) on a clean warm-white cream paper background. Include: (1) Top bold banner with the exact French title in quotes; (2) 4 to 6 clearly separated colorful visual sections connected by curved arrows and step numbers 1, 2, 3, 4, 5 covering ALL major chapters of the course; (3) Cute friendly little drawn characters (bonhommes: students/technicians/engineers/scientists) pointing, building, comparing or demonstrating each concept; (4) Concrete accurate technical diagrams and illustrations matching the EXACT real concepts from the course below; (5) Very short bold legible French labels (2-4 words each) for each section using the exact course vocabulary. Never put page numbers."
+}
+${cleanSubject ? `\nUser focus: ${cleanSubject}` : ""}
+\nFULL COURSE CONTENT:\n${contextRaw}`,
+              },
+            ];
+
+            const plannerModels = [
+              "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+              "@cf/google/gemma-4-26b-a4b-it",
+            ];
+            for (const pModel of plannerModels) {
+              try {
+                const outlineRes: any = await env.AI.run(pModel as any, {
+                  messages: plannerMessages,
+                  max_tokens: 520,
+                  temperature: 0.35,
+                });
+                const rawText = String(
+                  outlineRes?.response || outlineRes?.choices?.[0]?.message?.content || ""
+                ).trim();
+                if (!rawText) continue;
+                const jsonStart = rawText.indexOf("{");
+                const jsonEnd = rawText.lastIndexOf("}");
+                if (jsonStart >= 0 && jsonEnd > jsonStart) {
+                  try {
+                    const parsed = JSON.parse(rawText.slice(jsonStart, jsonEnd + 1));
+                    if (parsed?.courseTitle && String(parsed.courseTitle).trim().length >= 3) {
+                      resolvedTitle = String(parsed.courseTitle).trim().slice(0, 120);
+                    }
+                    if (parsed?.posterPrompt && String(parsed.posterPrompt).trim().length >= 40) {
+                      outline = String(parsed.posterPrompt).trim();
+                      break;
+                    }
+                  } catch {}
+                }
+                if (rawText.length >= 60) {
+                  outline = rawText.replace(/^```(?:json)?|```$/gi, "").trim();
+                  break;
+                }
+              } catch {}
+            }
           }
-          effectivePrompt = `Large clean educational infographic poster summarizing a lesson${promptRaw ? ` about "${promptRaw}"` : ""}. ${outline} Flat modern design, big title on top, multiple clear sections separated by lines, small drawn characters and icons illustrating each concept, simple diagrams, arrows and timelines, bright friendly colors, minimal short labels, high resolution, no watermark.`;
+
+          effectivePrompt = outline
+            ? outline
+            : `Complete vertical educational infographic poster about "${resolvedTitle || cleanSubject || "the lesson"}". Top bold header banner, 5 colorful clearly structured sections connected by curved arrows and numbered circles, friendly little drawn cartoon characters explaining each step, concrete educational diagrams and icons illustrating the real concepts, short bold French labels, bright warm cream paper background.`;
         }
+
         generated = await generateWorkspaceImageBase64(
           env,
           effectivePrompt,
-          kind === "infographic" ? { width: 768, height: 1024 } : { width: 1024, height: 1024 },
-          kind === "infographic" || kind === "illustration" ? "illustration" : "photo"
+          kind === "infographic" ? { width: 1024, height: 1408 } : { width: 1024, height: 1024 },
+          kind === "infographic" ? "infographic" : kind === "illustration" ? "illustration" : "photo"
+        );
+        if (!generated.ok || !generated.base64) {
+          return json(
+            {
+              success: false,
+              error: "La génération d'image est temporairement indisponible. Réessayez dans quelques instants.",
+            },
+            502,
+            cors
+          );
+        }
+        const imgId = crypto.randomUUID();
+        const ext = generated.ext;
+        const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
+        try {
+          const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+          await env.BUCKET.put(imgKey, bytes, {
+            httpMetadata: { contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" },
+          });
+        } catch {
+          return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
+        }
+        return json(
+          {
+            success: true,
+            url: `/api/images/file/${imgId}.${ext}`,
+            title: resolvedTitle || undefined,
+            modelUsed: generated.modelUsed || undefined,
+          },
+          200,
+          cors
         );
       }
       if (!generated.ok || !generated.base64) {
@@ -627,7 +713,7 @@ export default {
       } catch {
         return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
       }
-      return json({ success: true, url: `/api/images/file/${imgId}.${ext}` }, 200, cors);
+      return json({ success: true, url: `/api/images/file/${imgId}.${ext}`, modelUsed: generated.modelUsed || undefined }, 200, cors);
     }
 
     if (url.pathname === "/api/voice/chat" && request.method === "POST") {

@@ -2057,3 +2057,47 @@ export async function generateStudyImage(options: {
   }
   return `${SANDBOX_WORKER_URL}${data.url}?token=${encodeURIComponent(sessionToken)}`;
 }
+
+/**
+ * Génère UNE grande affiche d'infographie illustrée complète (1024×1408 HD)
+ * 100 % sur Cloudflare Workers AI (analyse complète de tout le cours +
+ * Leonardo Lucid Origin / FLUX.2), stockée en R2 privé.
+ * Retourne l'URL propre sans jeton éphémère + le vrai titre du cours détecté.
+ */
+export async function generateStudyInfographicPoster(options: {
+  prompt: string;
+  context?: string;
+  signal?: AbortSignal;
+}): Promise<{ url: string; title?: string; modelUsed?: string }> {
+  const sessionToken = getStudyCloudSessionToken();
+  if (!SANDBOX_WORKER_URL || !sessionToken) {
+    throw new Error('Reconnectez-vous à votre compte StudyCloud pour générer une infographie.');
+  }
+  const signal =
+    options.signal ||
+    (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(100_000) : undefined);
+
+  const res = await fetch(`${SANDBOX_WORKER_URL}/api/images/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+    body: JSON.stringify({
+      prompt: options.prompt,
+      kind: 'infographic',
+      mode: 'generate',
+      context: options.context,
+    }),
+    signal,
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.url) {
+    throw new Error(data?.error || `Erreur génération de l'infographie (${res.status}).`);
+  }
+
+  return {
+    url: stripSandboxImageToken(String(data.url)),
+    title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
+    modelUsed: typeof data.modelUsed === 'string' && data.modelUsed.trim() ? data.modelUsed.trim() : undefined,
+  };
+}
+
