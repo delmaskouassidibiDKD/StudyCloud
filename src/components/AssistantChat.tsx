@@ -5,6 +5,7 @@ import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
 import { MathText, stripAiReasoningScratchpad } from './MathText';
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
+import { getCurrentUserId } from '../services/userSync';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
 import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
@@ -5641,6 +5642,8 @@ export function AssistantChat({
     activeImageInfo?: any;
     activeAudioInfo?: { audioBase64: string; mimeType: string } | null;
     activeVideoInfo?: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null;
+    sourceMode?: 'file' | 'custom';
+    customImageBase64?: string;
   }): Promise<{ response?: string; creation?: any; async?: boolean; status?: string }> => {
     let activeImageInfo: { base64: string; mimeType: string } | null = params.activeImageInfo || null;
     let activeAudioInfo: { audioBase64: string; mimeType: string } | null = params.activeAudioInfo || null;
@@ -5828,16 +5831,22 @@ export function AssistantChat({
     // génération au hasard (le nom de fichier seul n'est pas un sujet).
     const rawExplicitType = String((params.explicitToolType as any) || '').replace(/_/g, '-');
     if (rawExplicitType === 'image-generation' || rawExplicitType === 'infographie-image' || rawExplicitType === 'image-enhance') {
+      const resolvedAccountUserId =
+        (params.targetUserId && params.targetUserId !== 'default-user' ? params.targetUserId : '') ||
+        getCurrentUserId() ||
+        safeGetItem('studycloud_user_id', '') ||
+        safeGetItem('unifolder_user_id', '');
+
       const finishImageBranchCreation = async (content: any, title: string) => {
         const branchCreation: AiCreation = {
           id: params.creationId,
-          userId: params.targetUserId,
-          fileId: params.activePreviewItem?.id,
+          userId: resolvedAccountUserId || params.targetUserId,
+          fileId: params.sourceMode === 'custom' ? undefined : params.activePreviewItem?.id,
           conversationId: params.targetConvId,
           toolType: rawExplicitType as any,
           title,
           content,
-          sourceFileName: params.mainDocName,
+          sourceFileName: params.sourceMode === 'custom' ? undefined : params.mainDocName,
           createdAt: new Date().toISOString(),
           version: 1,
           status: 'ready',
@@ -5864,16 +5873,16 @@ export function AssistantChat({
           title,
           content,
         }).catch(() => { });
-        if (params.targetUserId && params.targetUserId !== 'default-user') {
+        if (resolvedAccountUserId && resolvedAccountUserId !== 'default-user') {
           await StudyCloudAPI.saveAiContent({
             id: branchCreation.id,
-            userId: params.targetUserId,
-            fileId: params.activePreviewItem?.id || null,
+            userId: resolvedAccountUserId,
+            fileId: params.sourceMode === 'custom' ? null : params.activePreviewItem?.id || null,
             conversationId: params.targetConvId,
             toolType: rawExplicitType,
             title,
             contentJson: content,
-            sourceFileName: params.mainDocName || undefined,
+            sourceFileName: params.sourceMode === 'custom' ? undefined : params.mainDocName || undefined,
             isPinned: false,
           }).catch(() => { });
         }
@@ -5886,7 +5895,7 @@ export function AssistantChat({
       };
 
       if (rawExplicitType === 'image-enhance') {
-        let enhanceSourceB64 = activeImageInfo?.base64 || '';
+        let enhanceSourceB64 = params.customImageBase64 || activeImageInfo?.base64 || '';
         if (!enhanceSourceB64) {
           const sessionImgDoc: any = (sessionDocs || []).find(
             (d: any) => d && (String(d.mimeType || d.type || '').startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(d.fileName || d.name || '')))
@@ -5896,16 +5905,20 @@ export function AssistantChat({
           }
         }
         if (!enhanceSourceB64) {
-          throw new Error("Pour améliorer une photo, sélectionnez-la d'abord ou joignez-la au message, puis relancez « Améliorer une image ».");
+          throw new Error("Pour améliorer une photo, sélectionnez-la d'abord ou choisissez-la dans l'écran de vérification.");
         }
         const enhancedUrl = await generateStudyImage({ prompt: params.userText, mode: 'enhance', imageBase64: enhanceSourceB64 });
-        return await finishImageBranchCreation({ imageUrl: enhancedUrl, prompt: params.userText, kind: 'enhance' }, 'Image améliorée');
+        return await finishImageBranchCreation(
+          { imageUrl: stripSandboxImageToken(enhancedUrl), prompt: params.userText, kind: 'enhance' },
+          'Photo retouchée HD'
+        );
       }
 
-      const docTextForImage = (resolvedAttachedText || '').trim();
+      const isCustomFreeMode = params.sourceMode === 'custom';
+      const docTextForImage = isCustomFreeMode ? '' : (resolvedAttachedText || '').trim();
       const subjectMatch = String(params.userText || '').match(/Sujet\s*:\s*([^\n]+)/i);
       const explicitSubject = (subjectMatch?.[1] || '').trim();
-      const hasAnyKnownFileName = Boolean(
+      const hasAnyKnownFileName = !isCustomFreeMode && Boolean(
         collectedDocsList.length > 0 ||
           (sessionDocs && sessionDocs.length > 0) ||
           (params.mainDocName && params.mainDocName.trim())
@@ -5914,28 +5927,29 @@ export function AssistantChat({
       if (!docTextForImage && isFilenameOnlySubject && !hasAnyKnownFileName) {
         throw new Error(
           rawExplicitType === 'infographie-image'
-            ? "Avant de créer l'infographie, sélectionnez d'abord votre document de cours (ou joignez-le ici), ou décrivez-moi le sujet en quelques mots."
-            : "Avant de générer l'image, décrivez-moi le sujet précis (par exemple : « un schéma du cœur humain »), ou sélectionnez d'abord le document à partir duquel la créer."
+            ? "Avant de créer l'infographie, sélectionnez d'abord votre document de cours ou précisez le sujet exact dans l'écran de vérification."
+            : "Avant de générer l'image, décrivez précisément le sujet souhaité dans l'écran de vérification."
         );
       }
 
       // ------------------------------------------------------------------
       // BRANCHE MAÎTRE : GRANDE AFFICHE D'INFOGRAPHIE ILLUSTRÉE (IMAGE HD)
-      // Lit TOUS les fichiers du cours, nettoie les marqueurs de pages PDF,
-      // puis génère UNE VRAIE grande image d'affiche pédagogique illustrée
-      // (bonhommes, schémas, flèches, zones numérotées, fond clair) via
-      // Cloudflare Workers AI (Leonardo Lucid Origin / FLUX.2) sans clé externe.
+      // Lit TOUS les fichiers du cours (ou le sujet libre vérifié), nettoie
+      // les marqueurs de pages PDF, puis génère UNE VRAIE grande affiche HD
+      // 1024×1408 sur Cloudflare Workers AI (Lucid Origin / FLUX.2).
       // ------------------------------------------------------------------
       if (rawExplicitType === 'infographie-image') {
-        const allFileNames = Array.from(
-          new Set(
-            [
-              ...collectedDocsList.map((d) => d.name),
-              ...(sessionDocs || []).map((d) => d.fileName),
-              params.mainDocName,
-            ].filter((n): n is string => Boolean(n && String(n).trim()))
-          )
-        );
+        const allFileNames = isCustomFreeMode
+          ? []
+          : Array.from(
+              new Set(
+                [
+                  ...collectedDocsList.map((d) => d.name),
+                  ...(sessionDocs || []).map((d) => d.fileName),
+                  params.mainDocName,
+                ].filter((n): n is string => Boolean(n && String(n).trim()))
+              )
+            );
 
         const stripPdfPageMarkers = (raw: string): string =>
           String(raw || '')
@@ -5945,19 +5959,20 @@ export function AssistantChat({
             .replace(/\n{3,}/g, '\n\n')
             .trim();
 
-        // Budget proportionnel multi-fichiers (jusqu'à 18 000 caractères répartis sur TOUS les fichiers)
         let multiFileContext = '';
-        if (collectedDocsList.length > 1) {
-          const perDocBudget = Math.max(2200, Math.floor(18000 / collectedDocsList.length));
-          multiFileContext = collectedDocsList
-            .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${stripPdfPageMarkers(d.text).slice(0, perDocBudget)}`)
-            .join('\n\n');
-        } else {
-          multiFileContext = stripPdfPageMarkers(docTextForImage).slice(0, 18000);
+        if (!isCustomFreeMode) {
+          if (collectedDocsList.length > 1) {
+            const perDocBudget = Math.max(2200, Math.floor(18000 / collectedDocsList.length));
+            multiFileContext = collectedDocsList
+              .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${stripPdfPageMarkers(d.text).slice(0, perDocBudget)}`)
+              .join('\n\n');
+          } else {
+            multiFileContext = stripPdfPageMarkers(docTextForImage).slice(0, 18000);
+          }
         }
 
         const subjectForPoster =
-          explicitSubject && !isFilenameOnlySubject
+          explicitSubject && (!isFilenameOnlySubject || isCustomFreeMode)
             ? explicitSubject
             : allFileNames[0] || params.mainDocName || params.creationTitle || 'Infographie du cours';
 
@@ -5968,7 +5983,7 @@ export function AssistantChat({
 
         const cleanFallbackTitle = String(
           poster.title ||
-            (explicitSubject && !isFilenameOnlySubject ? explicitSubject : '') ||
+            (explicitSubject && (!isFilenameOnlySubject || isCustomFreeMode) ? explicitSubject : '') ||
             (allFileNames[0] && !/^DOC-\d/i.test(allFileNames[0])
               ? allFileNames[0].replace(/\.[a-z0-9]{1,6}$/i, '')
               : '') ||
@@ -5990,53 +6005,59 @@ export function AssistantChat({
       }
 
       // ------------------------------------------------------------------
-      // BRANCHE IMAGE SIMPLE (image-generation)
+      // BRANCHE IMAGE SIMPLE (image-generation : Idée libre OU Fichier joint)
       // ------------------------------------------------------------------
       let imagePrompt = '';
-      let branchTitle = params.creationTitle;
-      try {
-        const analysisPrompt = `Analyse ce cours (s'il existe) et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé pour une image fidèle au sujet${explicitSubject ? ` « ${explicitSubject} »` : ''} et au contenu réel du cours ci-dessous, sans rien inventer d'étranger au cours.\nCours:\n${docTextForImage.slice(0, 9000)}`;
-        const analysisRes: any = await Promise.race([
-          sendChatMessageToAi({
-            messages: [{ role: 'user', content: analysisPrompt }],
-            prompt: analysisPrompt,
-            message: analysisPrompt,
-            userId: params.targetUserId,
-            sessionId: params.targetConvId,
-            conversationId: params.targetConvId,
-            creationId: params.creationId,
-            creationTitle: params.creationTitle,
-            model: params.selectedModel,
-            selectedModel: params.selectedModel,
-            delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
-            apiKey: getGeminiApiKey() || undefined,
-            requested_type: rawExplicitType as any,
-            isAgentCreationTask: true,
-            mode: 'agent_creation',
-            attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-            attachedFileName: params.mainDocName,
-            attachedFileContent: docTextForImage ? docTextForImage.slice(0, 20000) : undefined,
-            primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-            primaryFileName: params.mainDocName || undefined,
-            sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
-          }).catch(() => null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 40_000)),
-        ]);
-        const rawAnalysis = String(analysisRes?.raw_response || analysisRes?.rawResponse || analysisRes?.response || analysisRes?.chat_response || '');
-        const jsonMatch = rawAnalysis.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsedAnalysis = JSON.parse(jsonMatch[0]);
-          if (parsedAnalysis?.imagePrompt && String(parsedAnalysis.imagePrompt).trim().length >= 12) {
-            imagePrompt = String(parsedAnalysis.imagePrompt).trim().slice(0, 1100);
-            if (parsedAnalysis?.title && String(parsedAnalysis.title).trim()) {
-              branchTitle = String(parsedAnalysis.title).trim().slice(0, 140);
+      let branchTitle = (explicitSubject && !isFilenameOnlySubject ? explicitSubject : params.creationTitle || 'Image IA').slice(0, 120);
+      if (isCustomFreeMode) {
+        // Mode idée libre / imaginaire : respecter strictement l'idée de l'utilisateur sans injecter de cours
+        const freeDesc = explicitSubject || String(params.userText || '').replace(/^Crée une image\.?\s*/i, '').trim();
+        imagePrompt = `${freeDesc}. High quality, crisp professional visual composition, vibrant natural lighting, rich details, no watermark.`;
+      } else {
+        try {
+          const analysisPrompt = `Analyse ce fichier et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé pour une image fidèle au sujet${explicitSubject ? ` « ${explicitSubject} »` : ''} et au contenu réel du fichier ci-dessous, sans rien inventer d'étranger au fichier.\nFichier:\n${docTextForImage.slice(0, 9000)}`;
+          const analysisRes: any = await Promise.race([
+            sendChatMessageToAi({
+              messages: [{ role: 'user', content: analysisPrompt }],
+              prompt: analysisPrompt,
+              message: analysisPrompt,
+              userId: resolvedAccountUserId || params.targetUserId,
+              sessionId: params.targetConvId,
+              conversationId: params.targetConvId,
+              creationId: params.creationId,
+              creationTitle: params.creationTitle,
+              model: params.selectedModel,
+              selectedModel: params.selectedModel,
+              delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
+              apiKey: getGeminiApiKey() || undefined,
+              requested_type: rawExplicitType as any,
+              isAgentCreationTask: true,
+              mode: 'agent_creation',
+              attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
+              attachedFileName: params.mainDocName,
+              attachedFileContent: docTextForImage ? docTextForImage.slice(0, 20000) : undefined,
+              primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
+              primaryFileName: params.mainDocName || undefined,
+              sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
+            }).catch(() => null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 40_000)),
+          ]);
+          const rawAnalysis = String(analysisRes?.raw_response || analysisRes?.rawResponse || analysisRes?.response || analysisRes?.chat_response || '');
+          const jsonMatch = rawAnalysis.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const parsedAnalysis = JSON.parse(jsonMatch[0]);
+            if (parsedAnalysis?.imagePrompt && String(parsedAnalysis.imagePrompt).trim().length >= 12) {
+              imagePrompt = String(parsedAnalysis.imagePrompt).trim().slice(0, 1100);
+              if (parsedAnalysis?.title && String(parsedAnalysis.title).trim()) {
+                branchTitle = String(parsedAnalysis.title).trim().slice(0, 140);
+              }
             }
           }
+        } catch { }
+        if (!imagePrompt) {
+          const excerpt = docTextForImage.replace(/\s+/g, ' ').slice(0, 500);
+          imagePrompt = `Educational illustration about "${explicitSubject || params.mainDocName}". Lesson content inspiration: ${excerpt}. Clean modern flat design, drawn characters, simple diagrams and icons, bright friendly colors, sharp details, no watermark.`;
         }
-      } catch { }
-      if (!imagePrompt) {
-        const excerpt = docTextForImage.replace(/\s+/g, ' ').slice(0, 500);
-        imagePrompt = `Educational illustration about "${explicitSubject || params.mainDocName}". Lesson content inspiration: ${excerpt}. Clean modern flat design, drawn characters, simple diagrams and icons, bright friendly colors, sharp details, no watermark.`;
       }
       const generatedUrl = await generateStudyImage({
         prompt: imagePrompt,
@@ -6727,102 +6748,58 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         : pendingImageMode || directTextImageKind;
     if (activeImageMode) {
       try {
-        let finalText = '';
-        let finalUrl: string | undefined;
-        if (activeImageMode === 'image-enhance') {
-          const sessionImgDocForEnhance: any =
-            attachedImgItemForImage ||
-            (activePreviewItem &&
-            (String((activePreviewItem as any).type || (activePreviewItem as any).mimeType || '').startsWith('image/') ||
-              /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String((activePreviewItem as any).name || (activePreviewItem as any).fileName || '')))
-              ? activePreviewItem
-              : (sessionDocs || []).find(
-                  (d: any) =>
-                    d &&
-                    (String(d.mimeType || d.type || '').startsWith('image/') ||
-                      /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(d.fileName || d.name || '')))
-                ));
-          const sourceB64 = sessionImgDocForEnhance ? await resolveImageBase64(sessionImgDocForEnhance).catch(() => '') : '';
-          if (!sourceB64) {
-            finalText = "Joignez une photo à améliorer avec ce message (pièce jointe), puis renvoyez-le : je corrigerai la netteté, les couleurs et l'éclairage de l'image.";
-            setPendingImageMode('image-enhance');
-          } else {
-            finalUrl = await generateStudyImage({ prompt: userText, mode: 'enhance', imageBase64: sourceB64 });
-            registerImageCreation({
-              id: `img-${Date.now()}`,
-              userId: targetUserId || currentUserId || '',
-              conversationId: targetConvId,
-              toolType: 'image-enhance',
-              title: 'Image améliorée',
-              imageUrl: finalUrl,
-              prompt: userText,
-              kind: 'enhance',
-              fileId: attachedImgItemForImage?.id || null,
-            });
-            finalText = "Voici votre image améliorée — retrouvez-la dans le menu Création (à droite).";
-            setPendingImageMode(null);
-          }
-        } else {
-          const strippedPrompt = userText
-            .replace(/^(?:peux-tu\s+|pourrais-tu\s+|je\s+veux\s+|je\s+voudrais\s+)?(?:tu\s+)?(?:génère|genere|crée|cree|dessine|fais|faire|produis)(?:-moi)?\s+(?:une\s+|un\s+|l['’]\s*)?(?:image|illustration|infographie|visuel)(?:\s+(?:de|du|des|sur|pour))?\s*/i, '')
-            .trim();
-          const primaryAttached: any = (attachedResources || [])[0];
-          const sessionPrimaryDoc: any = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
-          const primaryCachedText =
-            primaryAttached && targetConvId
-              ? getCachedSessionExtractedText(targetConvId, resolveItemStableFileId(primaryAttached))
-              : sessionPrimaryDoc && targetConvId
-                ? getCachedSessionExtractedText(targetConvId, sessionPrimaryDoc.fileId)
-                : '';
-          let docContextText = primaryCachedText;
-          if (!docContextText && sessionPrimaryDoc) {
-            try {
-              const extractedPrimary = await extractDocumentDetails(sessionPrimaryDoc);
-              if (extractedPrimary?.textContent && !isPlaceholderExtractedText(extractedPrimary.textContent)) {
-                docContextText = extractedPrimary.textContent;
-              }
-            } catch { }
-          }
-          const docContextName = primaryAttached?.name || (activePreviewItem as any)?.name || sessionPrimaryDoc?.fileName || '';
-          const docContext = docContextText ? docContextText.slice(0, 12000) : docContextName;
-          const promptWords = strippedPrompt.split(/\s+/).filter(Boolean);
-          const hasLoadedCourseDoc = Boolean(docContext || docContextName || (sessionDocs && sessionDocs.length > 0));
-          const isVague =
-            activeImageMode === 'infographie-image'
-              ? !hasLoadedCourseDoc &&
-                (promptWords.length < 2 || /^(une|un|la|le)?\s*(image|illustration|visuel|infographie)$/i.test(strippedPrompt))
-              : !hasLoadedCourseDoc &&
-                (promptWords.length < 2 || /^(une|un|la|le)?\s*(image|illustration|visuel|infographie)$/i.test(strippedPrompt));
-          if (isVague) {
-            finalText =
-              activeImageMode === 'infographie-image'
-                ? "Avec plaisir ! Sur quel cours ou sujet voulez-vous l'infographie ? Sélectionnez d'abord votre document ou décrivez-moi la leçon en quelques mots."
-                : "Avec plaisir ! Qu'est-ce que vous voulez comme image ? Décrivez-moi le sujet, le style ou l'idée (par exemple : un schéma du cœur humain, un paysage de montagne, un personnage…).";
-            setPendingImageMode(activeImageMode);
-          } else {
-            // Sujet précis et/ou document présent : on lance l'agent de
-            // création comme pour les autres formats (analyse du fichier par
-            // l'agent, progression dans le menu Création, résultat enregistré
-            // dans Mes Créations) au lieu de générer directement dans le chat.
-            const agentPrompt =
-              activeImageMode === 'infographie-image'
-                ? `Crée une infographie EN IMAGE (grande affiche) : analyse d'abord le document${docContextName ? ` « ${docContextName} »` : ''} en entier avec tes outils de lecture, pense les sections à partir de son contenu réel uniquement, puis appelle create_infographic_image. Sujet : ${strippedPrompt}`
-                : `Crée une image fidèle au sujet suivant : ${strippedPrompt}. Analyse d'abord le document lié s'il existe, puis génère l'image dans Mes Créations avec create_image.`;
-            launchDirectCardRef.current({
-              prompt: agentPrompt,
-              toolType: activeImageMode,
-              docName: docContextName || strippedPrompt,
-              cardTitle: activeImageMode === 'infographie-image' ? 'Créer une infographie de mon cours' : 'Créer une image',
-              source: 'right-menu-cards',
-            });
-            finalText =
-              activeImageMode === 'infographie-image'
-                ? "Je lance l'agent de création : il analyse votre cours et prépare l'infographie en image dans Mes Créations — cela peut prendre un moment."
-                : "Je lance l'agent de création : l'image sera prête dans Mes Créations (à droite) dans quelques instants.";
-            setPendingImageMode(null);
-          }
+        const strippedPrompt = userText
+          .replace(/^(?:peux-tu\s+|pourrais-tu\s+|je\s+veux\s+|je\s+voudrais\s+)?(?:tu\s+)?(?:génère|genere|crée|cree|dessine|fais|faire|produis|améliore|ameliore|retouche|corrige)(?:-moi)?\s+(?:une\s+|un\s+|l['’]\s*|ma\s+|cette\s+)?(?:image|illustration|infographie|visuel|photo)(?:\s+(?:de|du|des|sur|pour))?\s*/i, '')
+          .trim();
+        const primaryAttached: any = (attachedResources || [])[0];
+        const sessionPrimaryDoc: any = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
+        const docContextName = primaryAttached?.name || (activePreviewItem as any)?.name || sessionPrimaryDoc?.fileName || '';
+        const hasLoadedCourseDoc = Boolean(docContextName || (sessionDocs && sessionDocs.length > 0));
+        const hasExplicitText = strippedPrompt.length >= 3 && !/^(une|un|la|le)?\s*(image|illustration|visuel|infographie|photo)$/i.test(strippedPrompt);
+
+        // VÉRIFICATION OBLIGATOIRE : ne jamais lancer automatiquement une génération
+        // d'image, d'infographie ou de retouche photo depuis le chat sans confirmation !
+        const suggestedSourceMode: 'file' | 'custom' =
+          activeImageMode === 'image-enhance'
+            ? 'file'
+            : activeImageMode === 'infographie-image'
+            ? hasLoadedCourseDoc
+              ? 'file'
+              : 'custom'
+            : hasExplicitText && !/\b(cours|fichier|document|pdf)\b/i.test(userText)
+            ? 'custom'
+            : hasLoadedCourseDoc
+            ? 'file'
+            : 'custom';
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('studycloud-open-visual-verify', {
+              detail: {
+                toolType: activeImageMode,
+                initialPrompt: hasExplicitText ? strippedPrompt : '',
+                sourceMode: suggestedSourceMode,
+              },
+            })
+          );
+          window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 2 } }));
         }
-        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: finalText, imageUrl: finalUrl, isStreaming: false } : m));
+
+        let finalText = '';
+        if (activeImageMode === 'infographie-image') {
+          finalText = !hasLoadedCourseDoc && !hasExplicitText
+            ? "Sur quel cours ou sujet voulez-vous créer cette infographie ? Aucun document n'est ouvert actuellement : j'ai ouvert l'écran de vérification dans le Studio de Créations pour que vous précisiez le sujet (ou choisissiez votre cours) avant de confirmer."
+            : "Par sécurité avant de lancer la génération, j'ai préparé l'écran de vérification dans le Studio de Créations : vérifiez le cours ou le sujet puis cliquez sur « Confirmer et générer l’affiche ».";
+        } else if (activeImageMode === 'image-enhance') {
+          finalText = "Par sécurité avant de retoucher votre photo, j'ai ouvert l'écran de vérification dans le Studio de Créations : choisissez ou confirmez la photo à retoucher ainsi que les améliorations voulues, puis cliquez sur « Confirmer et retoucher ».";
+        } else {
+          finalText = !hasExplicitText
+            ? "Voulez-vous créer une image à partir d'une idée libre (imaginaire, produit, scène…) ou basée sur le fichier joint ? J'ai ouvert l'écran de vérification dans le Studio de Créations pour choisir et confirmer avant de générer."
+            : "Par sécurité avant de générer l'image, j'ai pré-rempli l'écran de vérification dans le Studio de Créations : vérifiez si elle doit porter sur une idée libre ou sur le fichier joint, puis cliquez sur « Confirmer et générer l’image ».";
+        }
+        setPendingImageMode(null);
+
+        const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: finalText, isStreaming: false } : m));
         messagesRef.current = finalMessages;
         if (currentConversationIdRef.current === targetConvId) {
           setMessages(finalMessages);
@@ -6833,7 +6810,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
         );
         StudyCloudAPI.saveAiMessage({ id: aiMsgId, conversationId: targetConvId, role: 'assistant', content: finalText, created_at: new Date().toISOString() }).catch(() => {});
       } catch (e: any) {
-        const errText = e?.message || "Je n'ai pas pu générer l'image pour le moment. Réessayez dans quelques instants.";
+        const errText = e?.message || "Je n'ai pas pu préparer la vérification pour le moment. Réessayez dans quelques instants.";
         const finalMessages = messagesRef.current.map((m) => (m.id === aiMsgId ? { ...m, text: errText, isStreaming: false } : m));
         messagesRef.current = finalMessages;
         if (currentConversationIdRef.current === targetConvId) {
@@ -8584,24 +8561,45 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
     }
 
     const normFmt = normalizeCreationType(rawToolType || 'questionnaire') as AiCreationType;
-    const formatTitle = CREATION_NAME_MAP[normFmt] || detail?.cardTitle || CREATION_FORMAT_LABELS[normFmt] || "Support d'apprentissage";
+    const isVisualTool =
+      normFmt === ('infographie-image' as any) ||
+      normFmt === ('image-generation' as any) ||
+      normFmt === ('image-enhance' as any);
 
-    // Cibler en priorité le document ouvert affiché dans le Studio de Créations
-    const targetDocs: any[] = [];
-    if (resolvedActiveItem && (resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName)) {
-      targetDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
-    } else if (Array.isArray(attachedResources) && attachedResources.length > 0) {
-      targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
+    // Double filet de sécurité : aucune génération visuelle ne démarre sans confirmation explicite
+    if (isVisualTool && !detail?.verifiedByUser) {
+      window.dispatchEvent(
+        new CustomEvent('studycloud-open-visual-verify', {
+          detail: {
+            toolType: normFmt,
+            initialPrompt: '',
+          },
+        })
+      );
+      return;
     }
 
-    if (targetDocs.length === 0) {
-      const sessionPrimary = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
-      if (sessionPrimary) {
-        targetDocs.push({ ...sessionPrimary, isSessionSelected: true });
+    const formatTitle = CREATION_NAME_MAP[normFmt] || detail?.cardTitle || CREATION_FORMAT_LABELS[normFmt] || "Support d'apprentissage";
+
+    // Cibler en priorité le document ouvert affiché dans le Studio de Créations (sauf en mode idée libre)
+    const isCustomSource = detail?.sourceMode === 'custom';
+    const targetDocs: any[] = [];
+    if (!isCustomSource) {
+      if (resolvedActiveItem && (resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName)) {
+        targetDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
+      } else if (Array.isArray(attachedResources) && attachedResources.length > 0) {
+        targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
+      }
+
+      if (targetDocs.length === 0) {
+        const sessionPrimary = (sessionDocs || []).find((d: any) => d?.isSelected) || (sessionDocs || [])[0];
+        if (sessionPrimary) {
+          targetDocs.push({ ...sessionPrimary, isSessionSelected: true });
+        }
       }
     }
 
-    if (targetDocs.length === 0 && !requestedDocName) {
+    if (targetDocs.length === 0 && !requestedDocName && !(isVisualTool && detail?.verifiedByUser)) {
       // Aucun document actif : basculer vers le dialogue normal pour demander le sujet
       window.dispatchEvent(new CustomEvent('open-assistant-chat'));
       window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
@@ -8610,34 +8608,39 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
     }
 
     const targetConvId = currentConversationIdRef.current;
-    const targetUserId = currentUserId;
-    const primaryDoc = targetDocs[0] || resolvedActiveItem || null;
+    const targetUserId =
+      (currentUserId && currentUserId !== 'default-user' ? currentUserId : '') ||
+      getCurrentUserId() ||
+      safeGetItem('studycloud_user_id', '') ||
+      currentUserId;
+    const primaryDoc = isCustomSource ? null : targetDocs[0] || resolvedActiveItem || null;
     const mainDocName =
       requestedDocName ||
       primaryDoc?.name ||
       primaryDoc?.title ||
       primaryDoc?.fileName ||
-      resolvedActiveName ||
+      (isCustomSource ? '' : resolvedActiveName) ||
       "Document d'étude";
 
     const currentCreationId = 'crea-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const currentTaskId = 'task-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-    const cTitle = `${formatTitle} : ${mainDocName}`;
+    const cTitle = mainDocName ? `${formatTitle} : ${mainDocName}` : formatTitle;
     const willQueuePreview = aiBackgroundManager.getRunningCount() >= 3;
 
     // 1. Informer immédiatement RightMenu (affiche le suivi live 4 étapes avec le vrai creationId)
     window.dispatchEvent(new CustomEvent('studycloud-creation-enqueued', {
       detail: {
         id: currentCreationId,
+        userId: targetUserId,
         conversationId: targetConvId,
         title: cTitle,
         toolType: normFmt,
-        sourceFileName: mainDocName,
+        sourceFileName: isCustomSource ? undefined : mainDocName,
         createdAt: new Date().toISOString(),
         status: willQueuePreview ? 'queued' : 'generating',
         progressText: willQueuePreview
           ? "En attente... Démarrage dès qu'une création se termine"
-          : "Étape 1/4 • Analyse du document...",
+          : "Étape 1/4 • Analyse et préparation...",
         isBackground: false,
       }
     }));
@@ -8650,7 +8653,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           isLoading: true,
           isCreation: true,
           toolType: normFmt,
-          statusText: "Étape 1/4 • Analyse du document..."
+          statusText: "Étape 1/4 • Analyse et préparation..."
         }
       }));
     }
@@ -8680,12 +8683,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         availableModels,
         currentConversationId: targetConvId,
         sessionCreations,
-        resolvedActiveItem: primaryDoc || resolvedActiveItem,
-        attachedResources,
-        activePreviewItem: primaryDoc || activePreviewItem,
+        resolvedActiveItem: isCustomSource ? null : primaryDoc || resolvedActiveItem,
+        attachedResources: isCustomSource ? [] : attachedResources,
+        activePreviewItem: isCustomSource ? null : primaryDoc || activePreviewItem,
         currentModelDisplay,
         activeDocumentInfo: null,
         activeImageInfo: null,
+        sourceMode: detail?.sourceMode,
+        customImageBase64: detail?.customImageBase64,
       });
     });
 

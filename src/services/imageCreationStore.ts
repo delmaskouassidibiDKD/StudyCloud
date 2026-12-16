@@ -1,4 +1,5 @@
 import { StudyCloudAPI } from './api';
+import { getCurrentUserId } from './userSync';
 
 /**
  * Enregistre une image générée (ou améliorée) comme création officielle
@@ -19,6 +20,13 @@ export function registerImageCreation(params: {
   sourceFileName?: string;
   fileId?: string | null;
 }): void {
+  const resolvedUserId =
+    (params.userId && params.userId !== 'default-user' ? params.userId : '') ||
+    getCurrentUserId() ||
+    (typeof window !== 'undefined'
+      ? localStorage.getItem('studycloud_user_id') || localStorage.getItem('unifolder_user_id') || ''
+      : '');
+
   const content = {
     imageUrl: params.imageUrl,
     prompt: params.prompt,
@@ -27,7 +35,7 @@ export function registerImageCreation(params: {
   };
   const creation: any = {
     id: params.id,
-    userId: params.userId,
+    userId: resolvedUserId || params.userId,
     fileId: params.fileId || undefined,
     conversationId: params.conversationId,
     toolType: params.toolType,
@@ -64,10 +72,10 @@ export function registerImageCreation(params: {
   const dispatchSaved = () => {
     window.dispatchEvent(new CustomEvent('studycloud-creation-saved', { detail: { id: params.id, creation: creationWithCloudFlag } }));
   };
-  if (params.userId && params.userId !== 'default-user') {
+  if (resolvedUserId && resolvedUserId !== 'default-user') {
     StudyCloudAPI.saveAiContent({
       id: params.id,
-      userId: params.userId,
+      userId: resolvedUserId,
       fileId: params.fileId || null,
       conversationId: params.conversationId,
       toolType: params.toolType,

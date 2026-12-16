@@ -3,6 +3,36 @@ import { UniversalItem } from './types';
 import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download, Sun, Moon } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import { resolveFreshSandboxImageUrl } from '../../services/liveVoiceEngine';
+import { downloadStudyCreation } from '../../utils/creationDownloader';
+
+const HUMAN_TYPE_LABELS: Record<string, string> = {
+  'infographie-image': 'Infographie HD',
+  'image-generation': 'Image IA',
+  'image-enhance': 'Photo retouchée',
+  'infographie': 'Infographie',
+  'infographic': 'Infographie',
+  'resume': 'Fiche de résumé',
+  'summary': 'Fiche de résumé',
+  'questionnaire': 'QCM',
+  'quiz': 'QCM',
+  'qcm': 'QCM',
+  'questionnaire-test': 'Test noté',
+  'vrai-ou-faux': 'Vrai / Faux',
+  'vrai-faux': 'Vrai / Faux',
+  'vrai-ou-faux-test': 'Test Vrai / Faux',
+  'carte-mentale': 'Carte mentale',
+  'mindmap': 'Carte mentale',
+  'carte-mentale-2': 'Carte conceptuelle',
+  'carte-mentale-conceptuelle': 'Carte conceptuelle',
+  'carte-memoire': 'Flashcards',
+  'flashcards': 'Flashcards',
+  'exercices-ecrits': 'Exercices',
+  'exercices': 'Exercices',
+  'devoir-complet': 'Devoir complet',
+  'devoir': 'Devoir complet',
+  'pdf': 'Document PDF',
+  'document': 'Document',
+};
 
 function safeLazy<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T } | any>
@@ -83,6 +113,23 @@ interface UniversalContentRendererProps {
 }
 
 export function UniversalContentRenderer({ item, onClose }: UniversalContentRendererProps) {
+  const [contentZoom, setContentZoom] = useState(100);
+  const [isViewerFullscreen, setIsViewerFullscreen] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+
+  useEffect(() => {
+    setContentZoom(100);
+  }, [item?.id]);
+
+  useEffect(() => {
+    if (!isViewerFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsViewerFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isViewerFullscreen]);
+
   if (!item) return null;
 
   // Normalisation du type et des données (gère aussi content JSON stringifié depuis D1)
@@ -254,37 +301,133 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
   };
 
   const isWhiteDoc = ['resume', 'summary'].includes(detectedType);
+  const isStandaloneImage = ['image-generation', 'infographie-image', 'image-enhance'].includes(detectedType);
+  const displayTypeLabel = HUMAN_TYPE_LABELS[detectedType] || detectedType;
+
+  const handleUniversalDownload = async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
+    try {
+      await downloadStudyCreation(item);
+    } finally {
+      setTimeout(() => setIsDownloading(false), 500);
+    }
+  };
 
   return (
-    <div className={`w-full h-full flex flex-col ${isWhiteDoc ? 'bg-white text-stone-900' : 'bg-[#0D1017] text-zinc-100'} overflow-hidden relative`}>
-      {/* Barre d'en-tête de la création avec bouton de fermeture */}
-      <div className={`w-full flex items-center justify-between px-4 py-2 ${isWhiteDoc ? 'bg-white border-b border-stone-200 text-stone-900' : 'bg-[#141824] border-b border-zinc-800 text-zinc-100'} shrink-0 z-10`}>
+    <div
+      className={`${
+        isViewerFullscreen ? 'fixed inset-0 z-[9998]' : 'w-full h-full relative'
+      } flex flex-col ${isWhiteDoc ? 'bg-white text-stone-900' : 'bg-[#0D1017] text-zinc-100'} overflow-hidden`}
+    >
+      {/* Barre d'en-tête propre avec Zoom, Plein écran et Téléchargement universel */}
+      <div
+        className={`w-full flex items-center justify-between gap-2 px-3 sm:px-4 py-2 ${
+          isWhiteDoc
+            ? 'bg-white border-b border-stone-200 text-stone-900'
+            : 'bg-[#141824] border-b border-zinc-800 text-zinc-100'
+        } shrink-0 z-10`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className={`w-3.5 h-3.5 ${isWhiteDoc ? 'text-indigo-600' : 'text-orange-400'} shrink-0`} />
-          <span className={`text-xs font-bold ${isWhiteDoc ? 'text-stone-900' : 'text-zinc-200'} truncate`}>
+          <span className={`text-xs font-bold ${isWhiteDoc ? 'text-stone-900' : 'text-zinc-100'} truncate`}>
             {title}
           </span>
-          {detectedType && (
-            <span className={`text-[9px] uppercase font-mono px-1.5 py-0.2 rounded ${isWhiteDoc ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-zinc-800 text-zinc-400 border border-zinc-700/80'} shrink-0`}>
-              {detectedType}
+          {displayTypeLabel && (
+            <span
+              className={`hidden sm:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                isWhiteDoc
+                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                  : 'bg-zinc-800/90 text-zinc-300 border border-zinc-700/80'
+              } shrink-0`}
+            >
+              {displayTypeLabel}
             </span>
           )}
         </div>
 
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className={`p-1 rounded-lg ${isWhiteDoc ? 'text-stone-500 hover:text-stone-900 hover:bg-stone-100' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'} transition-colors cursor-pointer shrink-0`}
-            title="Fermer la création"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {!isStandaloneImage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setContentZoom((z) => Math.max(70, z - 10))}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isWhiteDoc ? 'text-stone-600 hover:bg-stone-100' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+                title="Réduire le zoom"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setContentZoom(100)}
+                className={`text-[10px] font-mono px-1 py-0.5 rounded cursor-pointer ${
+                  isWhiteDoc ? 'text-stone-700 hover:bg-stone-100' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+                title="Réinitialiser à 100%"
+              >
+                {contentZoom}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setContentZoom((z) => Math.min(160, z + 10))}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isWhiteDoc ? 'text-stone-600 hover:bg-stone-100' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+                title="Agrandir le zoom"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsViewerFullscreen((f) => !f)}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isWhiteDoc ? 'text-stone-600 hover:bg-stone-100' : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+                title={isViewerFullscreen ? 'Quitter le plein écran' : 'Afficher en plein écran'}
+              >
+                {isViewerFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleUniversalDownload}
+                disabled={isDownloading}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60"
+                title="Télécharger cette création"
+              >
+                {isDownloading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">Télécharger</span>
+              </button>
+            </>
+          )}
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsViewerFullscreen(false);
+                onClose();
+              }}
+              className={`p-1.5 rounded-lg ${
+                isWhiteDoc
+                  ? 'text-stone-500 hover:text-stone-900 hover:bg-stone-100'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
+              } transition-colors cursor-pointer shrink-0`}
+              title="Fermer la création"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Corps du renderer avec StudioErrorBoundary et Suspense */}
-      <div className="flex-1 w-full min-h-0 overflow-hidden relative">
+      {/* Corps du renderer avec StudioErrorBoundary, Suspense et zoom universel */}
+      <div className="flex-1 w-full min-h-0 overflow-auto relative">
         <StudioErrorBoundary>
           <Suspense
             fallback={
@@ -294,7 +437,18 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
               </div>
             }
           >
-            {renderContent()}
+            {isStandaloneImage || contentZoom === 100 ? (
+              renderContent()
+            ) : (
+              <div
+                style={{
+                  zoom: contentZoom / 100,
+                }}
+                className="w-full min-h-full"
+              >
+                {renderContent()}
+              </div>
+            )}
           </Suspense>
         </StudioErrorBoundary>
       </div>

@@ -598,7 +598,7 @@ export default {
           const cleanSubject = /^DOC-\d/i.test(promptRaw) ? "" : promptRaw;
           let outline = "";
 
-          if (contextRaw && env.AI) {
+          if ((contextRaw || cleanSubject) && env.AI) {
             const plannerMessages = [
               {
                 role: "system",
@@ -607,15 +607,14 @@ export default {
               },
               {
                 role: "user",
-                content: `Read ALL parts of this student's course carefully and design ONE SINGLE LARGE ILLUSTRATED INFOGRAPHIC POSTER summarizing the ENTIRE lesson at a glance.
+                content: `Design ONE SINGLE LARGE ILLUSTRATED INFOGRAPHIC POSTER summarizing the ENTIRE topic at a glance${contextRaw ? " based strictly on ALL parts of the student's course below" : ""}.
 
 Return ONLY valid JSON:
 {
-  "courseTitle": "Real concise French title of the course (3 to 8 words, NEVER a filename like DOC-2025...)",
-  "posterPrompt": "Rich visual art-direction prompt in English (180 to 240 words) describing ONE complete bright illustrated educational poster (vertical portrait 1024x1408) on a clean warm-white cream paper background. Include: (1) Top bold banner with the exact French title in quotes; (2) 4 to 6 clearly separated colorful visual sections connected by curved arrows and step numbers 1, 2, 3, 4, 5 covering ALL major chapters of the course; (3) Cute friendly little drawn characters (bonhommes: students/technicians/engineers/scientists) pointing, building, comparing or demonstrating each concept; (4) Concrete accurate technical diagrams and illustrations matching the EXACT real concepts from the course below; (5) Very short bold legible French labels (2-4 words each) for each section using the exact course vocabulary. Never put page numbers."
+  "courseTitle": "Real concise French title of the topic (3 to 8 words, NEVER a filename like DOC-2025...)",
+  "posterPrompt": "Rich visual art-direction prompt in English (180 to 240 words) describing ONE complete bright illustrated educational poster (vertical portrait 1024x1408) on a clean warm-white cream paper background. Include: (1) Top bold banner with the exact French title in quotes; (2) 4 to 6 clearly separated colorful visual sections connected by curved arrows and step numbers 1, 2, 3, 4, 5 covering ALL major parts of the subject; (3) Cute friendly little drawn characters (bonhommes: students/technicians/engineers/scientists) pointing, building, comparing or demonstrating each concept; (4) Concrete accurate technical diagrams and illustrations matching the EXACT real concepts; (5) Very short bold legible French labels (2-4 words each) for each section using the exact vocabulary. Never put page numbers."
 }
-${cleanSubject ? `\nUser focus: ${cleanSubject}` : ""}
-\nFULL COURSE CONTENT:\n${contextRaw}`,
+${cleanSubject ? `\nUser topic / focus: ${cleanSubject}` : ""}${contextRaw ? `\n\nFULL COURSE CONTENT:\n${contextRaw}` : ""}`,
               },
             ];
 

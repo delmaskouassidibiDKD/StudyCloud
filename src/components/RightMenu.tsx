@@ -2,9 +2,11 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Maximize, Minimize, ArrowLeftRight, X, Menu, ChevronRight, History, Sparkles, Brain,
   Trash2, Search, RefreshCw, FolderOpen, AlertCircle, Clock, BookOpen, Layers, CheckCircle2,
-  FileText, Loader2, Zap, RotateCw, AlertTriangle, Pencil, Check, HardDrive
+  FileText, Loader2, Zap, RotateCw, AlertTriangle, Pencil, Check, HardDrive, Download
 } from 'lucide-react';
 import { UniversalContentRenderer } from './universal-render/UniversalContentRenderer';
+import { VisualCreationVerifyModal, type VisualToolType, type VisualVerifyConfirmPayload } from './VisualCreationVerifyModal';
+import { downloadStudyCreation } from '../utils/creationDownloader';
 import DotField from './DotField';
 import MagicRings from './MagicRings';
 import { getCurrentUserId } from '../services/userSync';
@@ -104,13 +106,38 @@ const normalizeCreationItem = (it: any) => {
   };
 };
 
+const getActiveAccountUserId = (): string => {
+  try {
+    const uid =
+      getCurrentUserId() ||
+      localStorage.getItem('studycloud_user_id') ||
+      localStorage.getItem('unifolder_user_id') ||
+      '';
+    return uid && uid !== 'default-user' ? uid : '';
+  } catch {
+    return '';
+  }
+};
+
 const getStoredCreations = (): any[] => {
+  const activeUid = getActiveAccountUserId();
+  const filterForUser = (list: any[]) =>
+    list
+      .map(normalizeCreationItem)
+      .filter((it: any) => {
+        if (!it) return false;
+        const itemUid = it.userId || it.user_id || '';
+        if (activeUid && itemUid && itemUid !== 'default-user' && itemUid !== activeUid) {
+          return false;
+        }
+        return true;
+      });
   try {
     const raw = localStorage.getItem(CREATIONS_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(normalizeCreationItem).filter(Boolean);
+        return filterForUser(parsed);
       }
     }
   } catch {}
@@ -119,7 +146,7 @@ const getStoredCreations = (): any[] => {
     if (historyRaw) {
       const parsed = JSON.parse(historyRaw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(normalizeCreationItem).filter(Boolean);
+        return filterForUser(parsed);
       }
     }
   } catch {}
@@ -128,7 +155,10 @@ const getStoredCreations = (): any[] => {
 
 const persistCreationsLocally = (items: any[]) => {
   try {
-    const trimmed = Array.isArray(items) ? items.slice(0, 50) : [];
+    const activeUid = getActiveAccountUserId();
+    const trimmed = (Array.isArray(items) ? items.slice(0, 50) : []).map((it) =>
+      activeUid && it && !it.userId ? { ...it, userId: activeUid } : it
+    );
     localStorage.setItem(CREATIONS_CACHE_KEY, JSON.stringify(trimmed));
     localStorage.setItem('unifolder_ai_history', JSON.stringify(trimmed));
     window.dispatchEvent(new Event('studycloud_creations_updated'));
@@ -182,6 +212,29 @@ export function RightMenu({
   const [openCreditsCreationIds, setOpenCreditsCreationIds] = useState<Set<string>>(new Set());
   const [retryingCreationId, setRetryingCreationId] = useState<string | null>(null);
   const [creditAlertCreationId, setCreditAlertCreationId] = useState<string | null>(null);
+  const [downloadingCreationId, setDownloadingCreationId] = useState<string | null>(null);
+  const [pendingVisualVerify, setPendingVisualVerify] = useState<{
+    toolType: VisualToolType;
+    initialPrompt?: string;
+    initialSourceMode?: 'file' | 'custom';
+  } | null>(null);
+
+  useEffect(() => {
+    const onOpenVisualVerify = (e: any) => {
+      const detail = e?.detail || {};
+      const t = detail.toolType as VisualToolType;
+      if (t !== 'infographie-image' && t !== 'image-generation' && t !== 'image-enhance') return;
+      setActiveCreation(null);
+      setCreationPhase('idle');
+      setPendingVisualVerify({
+        toolType: t,
+        initialPrompt: typeof detail.initialPrompt === 'string' ? detail.initialPrompt : '',
+        initialSourceMode: detail.sourceMode === 'file' || detail.sourceMode === 'custom' ? detail.sourceMode : undefined,
+      });
+    };
+    window.addEventListener('studycloud-open-visual-verify', onOpenVisualVerify as any);
+    return () => window.removeEventListener('studycloud-open-visual-verify', onOpenVisualVerify as any);
+  }, []);
 
   const handleRetryCreationWithCredits = async (item: any) => {
     const uid = getCurrentUserId() || (typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null) || 'default-user';
@@ -867,6 +920,23 @@ export function RightMenu({
     const promptToSend = card.getPrompt(effectiveDocName);
     const hasDoc = Boolean(effectiveDocName && effectiveDocName.trim().length > 0);
 
+    // VÉRIFICATION OBLIGATOIRE avant toute génération d'image / infographie / retouche photo :
+    // Ne jamais lancer automatiquement (évite toute dépense involontaire et permet de choisir
+    // entre fichier joint, idée libre / imaginaire ou photo à retoucher).
+    if (
+      card.toolType === 'infographie-image' ||
+      card.toolType === 'image-generation' ||
+      card.toolType === 'image-enhance'
+    ) {
+      setActiveCreation(null);
+      setCreationPhase('idle');
+      setPendingVisualVerify({
+        toolType: card.toolType,
+        initialPrompt: '',
+      });
+      return;
+    }
+
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
     if (card.id === 'pdf') {
@@ -929,6 +999,96 @@ export function RightMenu({
         source: 'right-menu-cards'
       }
     }));
+  };
+
+  // Confirmation explicite depuis l'écran de vérification (infographie, image libre/fichier, retouche photo)
+  const handleConfirmVisualVerify = (payload: VisualVerifyConfirmPayload) => {
+    setPendingVisualVerify(null);
+    const cardTitle =
+      payload.toolType === 'infographie-image'
+        ? 'Créer une infographie de mon cours'
+        : payload.toolType === 'image-enhance'
+        ? 'Améliorer une image'
+        : 'Créer une image';
+
+    const composedPrompt =
+      payload.toolType === 'infographie-image'
+        ? payload.sourceMode === 'file'
+          ? payload.userPrompt
+            ? `Crée une infographie EN IMAGE du cours « ${payload.docName} ». Sujet : ${payload.userPrompt}`
+            : `Crée une infographie EN IMAGE complète du cours « ${payload.docName} » couvrant toutes les parties.`
+          : `Crée une infographie EN IMAGE. Sujet : ${payload.userPrompt}`
+        : payload.toolType === 'image-enhance'
+        ? payload.userPrompt || "Améliorer la netteté, l'éclairage et les couleurs sans changer le sujet."
+        : payload.sourceMode === 'file'
+        ? `Crée une image fidèle au fichier « ${payload.docName} ». Sujet : ${payload.userPrompt}`
+        : `Crée une image. Sujet : ${payload.userPrompt}`;
+
+    setActiveCreation(null);
+    setCreationPhase('creating');
+    setGeneratingToolTitle(cardTitle);
+    setLiveStage(1);
+    setLivePercent(16);
+    setLiveStatusText(
+      payload.toolType === 'infographie-image'
+        ? "Étape 1/4 • Analyse du sujet et préparation de l'affiche HD..."
+        : payload.toolType === 'image-enhance'
+        ? 'Étape 1/4 • Analyse de la photo et retouche HD...'
+        : "Étape 1/4 • Préparation et génération de l'image..."
+    );
+
+    window.dispatchEvent(
+      new CustomEvent('studycloud-trigger-creation', {
+        detail: {
+          prompt: composedPrompt,
+          toolType: payload.toolType,
+          cardTitle,
+          docName: payload.sourceMode === 'file' ? payload.docName : payload.userPrompt.slice(0, 60),
+          sourceMode: payload.sourceMode,
+          customImageBase64: payload.customImageBase64,
+          customImageName: payload.customImageName,
+          verifiedByUser: true,
+          isCreation: true,
+          hasDocument: payload.sourceMode === 'file',
+          directLaunch: true,
+          source: 'right-menu-cards',
+        },
+      })
+    );
+  };
+
+  const detectedEnhanceImageInfo = useMemo(() => {
+    const isImg = (it: any) =>
+      Boolean(
+        it &&
+          (String(it.mimeType || it.type || '').startsWith('image/') ||
+            /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(it.name || it.fileName || '')))
+      );
+    if (isImg(activePreviewItem)) {
+      return {
+        name: String(activePreviewItem?.name || activePreviewItem?.fileName || 'Photo ouverte'),
+        previewUrl: String(activePreviewItem?.url || activePreviewItem?.previewUrl || ''),
+      };
+    }
+    const sessImg = (sessionDocSnap.documents || []).find((d: any) => isImg(d));
+    if (sessImg) {
+      return {
+        name: String(sessImg.fileName || 'Photo jointe'),
+        previewUrl: '',
+      };
+    }
+    return { name: '', previewUrl: '' };
+  }, [activePreviewItem, sessionDocSnap.documents]);
+
+  const handleDownloadCreationFromList = async (e: React.MouseEvent, item: any) => {
+    e.stopPropagation();
+    if (!item || downloadingCreationId === item.id) return;
+    setDownloadingCreationId(item.id);
+    try {
+      await downloadStudyCreation(item);
+    } finally {
+      setTimeout(() => setDownloadingCreationId(null), 500);
+    }
   };
 
   // Annulation manuelle de la création depuis l'écran de chargement (Bouton "✕ Annuler" de l'Image 2)
@@ -1775,6 +1935,21 @@ export function RightMenu({
           </div>
         )}
 
+        {/* ÉCRAN DE VÉRIFICATION OBLIGATOIRE AVANT GÉNÉRATION VISUELLE (Infographie / Image / Retouche) */}
+        {pendingVisualVerify && (
+          <VisualCreationVerifyModal
+            toolType={pendingVisualVerify.toolType}
+            initialPrompt={pendingVisualVerify.initialPrompt}
+            initialSourceMode={pendingVisualVerify.initialSourceMode}
+            effectiveDocName={effectiveDocName}
+            sessionFileNames={sessionDocSnap.readyDocuments.map((d) => d.fileName)}
+            detectedImageName={detectedEnhanceImageInfo.name}
+            detectedImagePreviewUrl={detectedEnhanceImageInfo.previewUrl}
+            onCancel={() => setPendingVisualVerify(null)}
+            onConfirm={handleConfirmVisualVerify}
+          />
+        )}
+
         {/* ÉCRAN DE RÉFLEXION EN COURS */}
         {creationPhase === 'thinking' && (
           <div className="absolute inset-0 z-30 bg-black/95 backdrop-blur-md flex flex-col items-center justify-center overflow-hidden animate-fadeIn select-none p-6 text-center">
@@ -2223,6 +2398,22 @@ export function RightMenu({
                     {/* Actions : Renommer & Supprimer en haut, Bouton Crédits en bas à droite (UNIQUEMENT pour créations terminées) */}
                     <div className="shrink-0 flex flex-col items-end justify-between self-stretch gap-1.5 ml-1">
                       <div className="flex items-center gap-0.5">
+                        {isReadyCard && !isRenamingThis && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleDownloadCreationFromList(e, item)}
+                            disabled={downloadingCreationId === item.id}
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-sky-300 hover:bg-sky-950/30 transition-colors cursor-pointer"
+                            title="Télécharger cette création"
+                            aria-label="Télécharger"
+                          >
+                            {downloadingCreationId === item.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         {isReadyCard && !isRenamingThis && (
                           <button
                             type="button"
