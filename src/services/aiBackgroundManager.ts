@@ -352,8 +352,8 @@ export const aiBackgroundManager = {
 
       sendChatMessageToAi({
         messages: [{ role: 'user', content: target.prompt }],
-        async: true,
-        isBackground: true,
+        async: false,
+        isBackground: false,
         isAgentCreationTask: true,
         skipChatHistory: true,
         mode: 'agent_creation',

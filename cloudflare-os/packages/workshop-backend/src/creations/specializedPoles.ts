@@ -160,7 +160,7 @@ function buildFocusedSourceContext(params: {
     blueprint,
     compactSessionMemory,
     userPrompt,
-    maxRawChars = 36000,
+    maxRawChars = blueprint ? 22000 : 34000,
   } = params;
 
   const parts: string[] = [];
@@ -242,7 +242,7 @@ async function callStructuredMicroAgent<T = any>(params: {
     toolDescription,
     toolParameters,
     maxTokens = 3600,
-    timeoutMs = 26000,
+    timeoutMs = 34000,
     cfToken,
     accountId,
     stripReasoning,
@@ -1555,12 +1555,15 @@ export async function runSpecializedCreationPole(
   // --------------------------------------------------------------------------
   if (creationType === "resume") {
     fanOutBranches = 3;
+    // Répartition optimale sans contention sur 3 branches parallèles :
+    // - Branche A (Synthèse & Sections) & Branche C (Tableau, Pièges, Cas & Recall) -> Llama 3.3 70B FP8 Fast (~9-12s, 0 thinking bloat, excellente qualité rédactionnelle)
+    // - Branche B (Définitions & Formules/Règles) -> GPT-OSS 120B si scientifique/math, sinon Llama 3.3 70B FP8 Fast
     const [resA, resB, resC] = await Promise.all([
       runResumePartABranch({
         sourceContext,
         disciplineGuard,
         uniqueHint,
-        models: fastRichModels,
+        models: ecoStructuredModels,
         cfToken,
         accountId,
         stripReasoning,
@@ -1571,7 +1574,7 @@ export async function runSpecializedCreationPole(
         disciplineGuard,
         isScientific,
         uniqueHint,
-        models: isScientific ? examModels : fastRichModels,
+        models: isScientific ? examModels : ecoStructuredModels,
         cfToken,
         accountId,
         stripReasoning,

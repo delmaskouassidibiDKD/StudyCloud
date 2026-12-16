@@ -181,8 +181,8 @@ export async function getOrCreateDocumentBlueprint(params: {
     )
   );
 
-  // Couverture stratifiée : pour un document très long (> 105k chars), conserver début (42%) + milieu (28%) + fin/TD (30%)
-  const sourceForBlueprint = buildStratifiedDocumentExcerpt(trimmed, 105000);
+  // Couverture stratifiée rapide : conserver début (42%) + milieu (28%) + fin/TD (30%) sur 45k chars max (~5-8s au lieu de 20s+)
+  const sourceForBlueprint = buildStratifiedDocumentExcerpt(trimmed, 45000);
 
   const systemPrompt = `Tu es l'Agent Analyste Documentaire d'Agent Delmas (StudyCloud).
 Ta mission est d'analyser l'INTÉGRALITÉ du document de l'étudiant (du début à la toute fin) et de produire sa CARTE MAÎTRESSE STRUCTURÉE en JSON strict, fidèle à 100 % au contenu réel.

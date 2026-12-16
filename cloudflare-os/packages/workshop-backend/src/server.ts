@@ -4488,7 +4488,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           };
         };
 
-        if (isAsync) {
+        // Cloudflare Workers coupe silencieusement ctx.waitUntil() après 30 secondes une fois la réponse envoyée.
+        // Pour les créations Studio (isAgentCreationTask), on garde la connexion HTTP ouverte (0 limite 30s)
+        // tout en continuant d'écrire les étapes 1 -> 2 -> 3 -> 4 en direct dans D1 pour le suivi temps réel !
+        if (isAsync && !isAgentCreationTask) {
           // OPTION 2 : Le worker répond en ~150ms au mobile et continue l'exécution + écriture D1 via ctx.waitUntil
           const bgPromise = executeGenerationAndPersist().catch(async (bgErr) => {
             logger.error("Erreur génération arrière-plan ctx.waitUntil", { event: "ai.creation.bg_error", error: bgErr });
@@ -5039,7 +5042,20 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           .catch(() => null);
 
         if (runRow) {
-          const st = String(runRow.status || "generating");
+          let st = String(runRow.status || "generating");
+          const updatedAtMs = Number(runRow.updated_at || 0);
+          const isStaleGenerating =
+            st === "generating" && updatedAtMs > 0 && Date.now() - updatedAtMs > 180_000;
+          if (isStaleGenerating) {
+            st = "failed";
+            await db
+              .prepare(
+                "UPDATE ai_creation_runs SET status = 'failed', stage_key = 'failed', progress_percent = 0, progress_text = 'Génération interrompue (délai dépassé). Veuillez relancer.', updated_at = ? WHERE id = ? AND user_id = ?"
+              )
+              .bind(Date.now(), id, scopedUserId)
+              .run()
+              .catch(() => {});
+          }
           const isTerminalErr = st === "failed" || st === "refunded" || st === "insufficient_credits";
           return new Response(
             JSON.stringify({
@@ -5049,12 +5065,18 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               title: runRow.title,
               status: st,
               refunded: st === "refunded" || st === "failed",
-              error: isTerminalErr ? (runRow.progress_text || "Échec de la génération (crédits remboursés)") : undefined,
+              error: isTerminalErr
+                ? (isStaleGenerating
+                    ? "La génération a pris trop de temps et a été interrompue. Veuillez relancer."
+                    : (runRow.progress_text || "Échec de la génération (crédits remboursés)"))
+                : undefined,
               stage: Number(runRow.stage || (st === "ready" ? 4 : 1)),
               totalStages: 4,
               stageKey: runRow.stage_key || (st === "ready" ? "done" : isTerminalErr ? "failed" : "analyzing"),
-              progressPercent: Number(runRow.progress_percent ?? (st === "ready" ? 100 : isTerminalErr ? 0 : 18)),
-              progressText: runRow.progress_text || (st === "ready" ? "Création prête !" : "Étape 1/4 • Analyse du document..."),
+              progressPercent: Number(isTerminalErr ? 0 : (runRow.progress_percent ?? (st === "ready" ? 100 : 18))),
+              progressText: isStaleGenerating
+                ? "Génération interrompue (délai dépassé). Veuillez relancer."
+                : (runRow.progress_text || (st === "ready" ? "Création prête !" : "Étape 1/4 • Analyse du document...")),
               qaScore: runRow.qa_score ?? undefined,
               updatedAt: runRow.updated_at,
             }),

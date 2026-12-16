@@ -340,37 +340,36 @@ export function routeAgentDelmasModel(params: {
       normCreation === "carte-mentale-2" ||
       normCreation === "infographie"
     ) {
-      // Synthèses profondes, Cartes Mentales & Infographies : 256K contexte idéal (Gemma 4), ou GPT-OSS si très math/code
-      if ((isStem || isCode) && docLen <= 55000 && normCreation === "resume") {
-        primaryModel = reasoning;
-        roleUsed = "reasoning_code";
-        fallbackChain = buildUniqueChain([reasoning, tutor, structured, fallback, legacy]);
-        reason = "Fiche de synthèse scientifique/code approfondie -> GPT-OSS 120B";
-      } else {
+      if (docLen > 95000) {
         primaryModel = tutor;
         roleUsed = "tutor_vision";
-        fallbackChain = buildUniqueChain([tutor, reasoning, structured, fallback, legacy]);
-        reason = "Synthèse / Carte mentale / Document long -> Gemma 4 26B (256K)";
+        fallbackChain = buildUniqueChain([tutor, reasoning, legacy, fallback, structured]);
+        reason = "Synthèse / Carte mentale sur très long document (256K) -> Gemma 4 puis GPT-OSS 120B";
+      } else {
+        primaryModel = reasoning;
+        roleUsed = "reasoning_code";
+        fallbackChain = buildUniqueChain([reasoning, legacy, tutor, fallback, structured]);
+        reason = "Synthèse / Carte mentale / Infographie rapide -> GPT-OSS 120B puis Llama 3.3 70B Fast";
       }
     } else {
       // QCM, QCM Test, Vrai/Faux, Vrai/Faux Test, Flashcards :
-      // GLM 4.7 Flash est ultra rapide et économique (~$0.06/$0.40) pour structurer le JSON,
-      // avec bascule automatique sur Gemma 4 26B pour très longs cours ou si l'auto-contrôle escalade.
-      if (docLen > 45000 || hasImageOrVisual) {
+      // Benchmarks D1 réels : GPT-OSS 120B (reasoning_effort:low) + Llama 3.3 70B Fast réussissent
+      // au 1er coup en 12-18s (QA 100), alors que Gemma 4 / GLM 4.7 Flash déclenchent souvent des timeouts/retries.
+      if (docLen > 95000) {
         primaryModel = tutor;
         roleUsed = "tutor_vision";
-        fallbackChain = buildUniqueChain([tutor, structured, reasoning, fallback, legacy]);
-        reason = "Quiz / Flashcards sur long cours ou document visuel -> Gemma 4 26B (256K)";
+        fallbackChain = buildUniqueChain([tutor, reasoning, legacy, fallback, structured]);
+        reason = "Quiz / Flashcards sur très long cours (256K) -> Gemma 4 26B puis GPT-OSS 120B";
       } else if (isStem || isCode) {
         primaryModel = reasoning;
         roleUsed = "reasoning_code";
-        fallbackChain = buildUniqueChain([reasoning, structured, tutor, fallback, legacy]);
-        reason = "Quiz / Flashcards scientifiques ou code -> GPT-OSS 120B puis GLM 4.7 Flash";
+        fallbackChain = buildUniqueChain([reasoning, legacy, fallback, structured, tutor]);
+        reason = "Quiz / Flashcards scientifiques ou code -> GPT-OSS 120B puis Llama 3.3 70B Fast";
       } else {
-        primaryModel = structured;
-        roleUsed = "structured_fast";
-        fallbackChain = buildUniqueChain([structured, reasoning, fallback, tutor, legacy]);
-        reason = "Quiz / Vrai-Faux / Flashcards structurés -> GLM 4.7 Flash puis GPT-OSS 120B";
+        primaryModel = reasoning;
+        roleUsed = "reasoning_code";
+        fallbackChain = buildUniqueChain([reasoning, legacy, structured, fallback, tutor]);
+        reason = "Quiz / Vrai-Faux / Flashcards structurés -> GPT-OSS 120B puis Llama 3.3 70B Fast";
       }
     }
   } else {

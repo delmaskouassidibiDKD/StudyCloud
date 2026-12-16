@@ -6231,8 +6231,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       ? 'image'
       : undefined;
 
-    const canUseAsyncCloud = Boolean(params.targetUserId && params.targetUserId !== 'default-user');
-
     aiBackgroundManager.reportProgress(params.creationId, {
       stage: 1,
       progressPercent: 18,
@@ -6257,8 +6255,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       apiKey: getGeminiApiKey() || undefined,
       requested_type: normTypeEarly,
       isAgentCreationTask: true,
-      async: canUseAsyncCloud,
-      isBackground: canUseAsyncCloud,
+      async: false,
+      isBackground: false,
       skipChatHistory: true,
       mode: 'agent_creation',
       attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
