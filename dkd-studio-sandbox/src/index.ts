@@ -241,6 +241,90 @@ export default {
     }
 
     // ------------------------------------------------------------------------
+    // 1A-ter. Correction orthographique & ponctuation rapide du texte dicté / saisi
+    //         Ne répond JAMAIS à la question : nettoie uniquement l'écriture.
+    // ------------------------------------------------------------------------
+    if (url.pathname === "/api/voice/proofread" && request.method === "POST") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+
+      const rate = checkRateLimit(`voice_proofread:${auth.userId}`, 45, 60_000);
+      if (!rate.allowed) {
+        return json({ success: false, error: "Trop de demandes de correction. Patientez quelques secondes." }, 429, cors);
+      }
+
+      if (!env.AI) {
+        return json({ success: false, error: "Service de correction indisponible." }, 503, cors);
+      }
+
+      let body: any = null;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ success: false, error: "Corps JSON invalide." }, 400, cors);
+      }
+
+      const rawText = String(body?.text || "").trim();
+      if (rawText.length < 2) {
+        return json({ success: false, error: "Texte trop court à corriger." }, 400, cors);
+      }
+      const boundedText = rawText.slice(0, 4000);
+
+      const sysPrompt =
+        "Tu es un correcteur orthographique, grammatical et de ponctuation strict pour des messages dictés à la voix. " +
+        "RÈGLES ABSOLUES : " +
+        "1. Corrige UNIQUEMENT les fautes d'orthographe, de grammaire, d'accords, de ponctuation, de majuscules et les erreurs évidentes de transcription vocale. " +
+        "2. Garde exactement la même langue, le même sens et le même ton que le texte original. " +
+        "3. Ne réponds JAMAIS à la question contenue dans le texte. " +
+        "4. N'ajoute aucun préambule, aucune explication, aucun guillemet autour du résultat. " +
+        "5. Renvoie EXCLUSIVEMENT le texte corrigé.";
+
+      const models = [
+        "@cf/meta/llama-3.1-8b-instruct-fast",
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      ];
+
+      for (const model of models) {
+        try {
+          const aiRes: any = await (env.AI as any).run(model, {
+            messages: [
+              { role: "system", content: sysPrompt },
+              { role: "user", content: boundedText },
+            ],
+            max_tokens: Math.min(1200, Math.max(180, Math.ceil(boundedText.length * 0.45) + 120)),
+            temperature: 0.1,
+          });
+          let corrected = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
+          if (
+            (corrected.startsWith('"') && corrected.endsWith('"') && !boundedText.startsWith('"')) ||
+            (corrected.startsWith("«") && corrected.endsWith("»") && !boundedText.startsWith("«"))
+          ) {
+            corrected = corrected.slice(1, -1).trim();
+          }
+          if (corrected && corrected.length <= boundedText.length * 2.2 + 80) {
+            return json(
+              {
+                success: true,
+                correctedText: corrected,
+                changed: corrected !== boundedText,
+                model,
+              },
+              200,
+              cors
+            );
+          }
+        } catch {}
+      }
+
+      return json({ success: true, correctedText: boundedText, changed: false, model: "fallback-unchanged" }, 200, cors);
+    }
+
+    // ------------------------------------------------------------------------
     // 1A-bis. Synthèse vocale neurale (<audio> compatible AEC matériel navigateur)
     //     Priorité : OpenAI TTS / Gemini TTS (si clé configurée en D1/env -> FR & 99 langues)
     //     -> Cloudflare Workers AI Deepgram Aura-2 (en/es natif)

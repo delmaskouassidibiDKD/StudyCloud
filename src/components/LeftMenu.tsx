@@ -204,7 +204,8 @@ export function LeftMenu({
   const [attachedResources, setAttachedResources] = useState<any[]>(() => {
     try {
       const raw = localStorage.getItem('studycloud_attached_resources');
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 1) : [];
     } catch {
       return [];
     }
@@ -1144,7 +1145,7 @@ export function LeftMenu({
       const isAttached = !isLocked && attachedResources.some(res => res.id === f.id);
       
       const totalContextCount = (activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length;
-      const isLimitReached = totalContextCount >= 3;
+      const isLimitReached = totalContextCount >= 2;
       const showMenuButton = !isLocked && !isSelectionMode && (isActive || isAttached || !isLimitReached);
       
       let containerClass = "border-2 border-transparent bg-transparent";
@@ -2042,7 +2043,7 @@ export function LeftMenu({
               Désélectionner
             </button>
           ) : (
-            (!attachedResources.filter(res => res.id !== activePreviewItem?.id).length || ((activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length < 3)) && (
+            (!attachedResources.filter(res => res.id !== activePreviewItem?.id).length || ((activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length < 2)) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -2050,10 +2051,11 @@ export function LeftMenu({
                     // Aucun fichier sélectionné en orange -> le sélectionner en orange comme principal
                     handleOpenPreviewFile(menuCoords.file, menuCoords.isImportedSection);
                   } else {
-                    // Déjà un fichier principal en orange -> l'ajouter comme pièce jointe secondaire en bleu
+                    // Déjà un fichier principal en orange -> l'ajouter comme second fichier actif en bleu (max 2 au total)
                     setAttachedResources(prev => {
-                      if (prev.some(res => res.id === menuCoords.file.id)) return prev;
-                      return [...prev, menuCoords.file];
+                      const withoutActive = prev.filter(res => res.id !== activePreviewItem.id);
+                      if (withoutActive.some(res => res.id === menuCoords.file.id)) return withoutActive;
+                      return [...withoutActive.slice(0, 0), menuCoords.file];
                     });
                   }
                   setOpenMenuId(null);

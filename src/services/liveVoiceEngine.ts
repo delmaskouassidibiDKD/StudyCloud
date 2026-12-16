@@ -1902,6 +1902,46 @@ export async function transcribeAudioBlobWithCloudflare(
 }
 
 /**
+ * Correction orthographique, grammaticale et ponctuation ultra-rapide
+ * du texte dicté ou saisi dans le champ chat (sans répondre à la question).
+ */
+export async function proofreadDictatedText(
+  text: string,
+  languageHint?: string | null
+): Promise<{ correctedText: string; changed: boolean }> {
+  const clean = String(text || '').trim();
+  if (clean.length < 2) {
+    return { correctedText: clean, changed: false };
+  }
+  const sessionToken = getStudyCloudSessionToken();
+  if (!SANDBOX_WORKER_URL || !sessionToken) {
+    return { correctedText: clean, changed: false };
+  }
+
+  const res = await fetch(`${SANDBOX_WORKER_URL}/api/voice/proofread`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({
+      text: clean,
+      language: languageHint || undefined,
+    }),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || typeof data?.correctedText !== 'string') {
+    throw new Error(data?.error || 'Correction indisponible pour le moment.');
+  }
+
+  return {
+    correctedText: data.correctedText.trim() || clean,
+    changed: Boolean(data.changed),
+  };
+}
+
+/**
  * Flux vocal direct ultra-rapide (`POST /api/voice/chat` en SSE sur dkd-studio-sandbox) :
  *  - Verrouille strictement la langue choisie (fini le mélange de langues)
  *  - Démarre le streaming en ~250-350 ms sans écran « Connexion à l'agent... »

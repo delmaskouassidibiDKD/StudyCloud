@@ -967,7 +967,7 @@ export async function loadSessionDocumentsContext(params: {
     primaryFileId = "",
     primaryFileName = "",
     preferPrimaryOnly = false,
-    maxTotalChars = 90_000,
+    maxTotalChars = 120_000,
   } = params;
 
   const empty: LoadedSessionDocumentsContext = {
@@ -1029,29 +1029,92 @@ export async function loadSessionDocumentsContext(params: {
   const validEntries = loadedTexts.filter((e) => e.text.length >= 20);
   if (validEntries.length === 0) return empty;
 
-  // Répartition équitable du budget de caractères (priorité 65% au document principal s'il y a plusieurs docs)
-  let remaining = maxTotalChars;
-  const blocks: string[] = [];
+  // Échantillonnage équilibré début / milieu / fin pour conserver l'essentiel d'un long document
+  const sampleBalanced = (raw: string, budget: number): string => {
+    if (raw.length <= budget) return raw;
+    if (budget < 1200) return raw.slice(0, budget);
+    const head = Math.floor(budget * 0.42);
+    const mid = Math.floor(budget * 0.33);
+    const tail = Math.max(200, budget - head - mid - 70);
+    const midStart = Math.max(head, Math.floor((raw.length - mid) / 2));
+    const tailStart = Math.max(midStart + mid, raw.length - tail);
+    return [
+      raw.slice(0, head).trim(),
+      "\n[... EXTRAIT CENTRAL DU DOCUMENT ...]\n",
+      raw.slice(midStart, midStart + mid).trim(),
+      "\n[... FIN DU DOCUMENT ...]\n",
+      raw.slice(tailStart).trim(),
+    ].join("");
+  };
 
+  // Répartition strictement ÉGALE (50/50 pour 2 fichiers actifs) avec redistribution du surplus si un fichier est plus court
+  const activeIndices: number[] = [];
+  const memoryIndices: number[] = [];
+  validEntries.forEach((entry, idx) => {
+    const isPrimary =
+      idx === 0 &&
+      (entry.doc.isSelected || Boolean(normPrimaryId) || Boolean(normPrimaryName));
+    if (isPrimary || entry.doc.isSelected) {
+      activeIndices.push(idx);
+    } else {
+      memoryIndices.push(idx);
+    }
+  });
+  const priorityIndices = activeIndices.length > 0 ? activeIndices : validEntries.map((_, i) => i);
+  const budgets = new Array<number>(validEntries.length).fill(0);
+
+  // Réserver 88 % du budget aux fichiers actifs (ou 100 % s'il n'y a pas d'anciens fichiers en mémoire)
+  const activePool =
+    memoryIndices.length > 0 && activeIndices.length > 0
+      ? Math.floor(maxTotalChars * 0.88)
+      : maxTotalChars;
+  let leftover = activePool;
+
+  // Attribution en 2 passes pour que les fichiers courts libèrent leur surplus aux fichiers longs
+  const needMore: number[] = [];
+  const equalShare = Math.floor(activePool / Math.max(1, priorityIndices.length));
+  for (const idx of priorityIndices) {
+    const len = validEntries[idx].text.length;
+    if (len <= equalShare) {
+      budgets[idx] = len;
+      leftover -= len;
+    } else {
+      needMore.push(idx);
+    }
+  }
+  if (needMore.length > 0 && leftover > 0) {
+    const shareLong = Math.floor(leftover / needMore.length);
+    for (const idx of needMore) {
+      const alloc = Math.min(validEntries[idx].text.length, shareLong);
+      budgets[idx] = alloc;
+      leftover -= alloc;
+    }
+  }
+
+  // Budget restant (12 % + surplus éventuel) réparti équitablement sur les documents en mémoire antérieure
+  if (memoryIndices.length > 0 && activeIndices.length > 0) {
+    const memPool = Math.max(0, maxTotalChars - activePool + Math.max(0, leftover));
+    const memShare = Math.floor(memPool / memoryIndices.length);
+    for (const idx of memoryIndices) {
+      budgets[idx] = Math.min(validEntries[idx].text.length, memShare);
+    }
+  }
+
+  const blocks: string[] = [];
   for (let i = 0; i < validEntries.length; i++) {
     const { doc, text } = validEntries[i];
-    if (remaining <= 200) break;
-    const docsLeft = validEntries.length - i;
-    const share =
-      i === 0 && validEntries.length > 1
-        ? Math.min(remaining, Math.max(Math.floor(maxTotalChars * 0.65), Math.floor(remaining / docsLeft)))
-        : Math.min(remaining, Math.floor(remaining / docsLeft));
-    const excerpt = text.slice(0, share);
-    remaining -= excerpt.length;
+    const budget = budgets[i];
+    if (budget < 120) continue;
+    const excerpt = sampleBalanced(text, budget);
 
     if (validEntries.length === 1) {
       blocks.push(excerpt);
     } else {
       const roleTag =
         i === 0 && (doc.isSelected || normPrimaryId || normPrimaryName)
-          ? "DOCUMENT PRINCIPAL ACTIF"
+          ? "DOCUMENT ACTIF PRINCIPAL"
           : doc.isSelected
-          ? "DOCUMENT SÉLECTIONNÉ"
+          ? "DOCUMENT ACTIF JOINT (TRAITEMENT ÉGAL)"
           : "DOCUMENT EN MÉMOIRE DE SESSION";
       blocks.push(`═══ [${roleTag} ${i + 1}/${validEntries.length} : « ${doc.fileName} »] ═══\n${excerpt}`);
     }

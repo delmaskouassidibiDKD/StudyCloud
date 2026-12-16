@@ -2134,7 +2134,7 @@ export default {
               primaryFileId: primaryFileId || undefined,
               primaryFileName: primaryFileName || undefined,
               preferPrimaryOnly,
-              maxTotalChars: 90_000,
+              maxTotalChars: 120_000,
             });
 
             if (hydratedSessionDocs.hasDocuments) {
@@ -2691,17 +2691,17 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
             const visionTasks: Array<Promise<string>> = [];
             const shouldExtractSingleImage =
               Boolean(imageBase64 && imageBase64.length > 50) &&
-              (isTeacherGradebook || isSellerCenter || includeSingleImageForAllContexts);
+              (isTeacherGradebook || isSellerCenter || includeSingleImageForAllContexts || documentImages.length > 0);
             if (shouldExtractSingleImage) {
               visionTasks.push(
                 runCloudflareVisionAnalysis({
                   targetImage: imageBase64,
-                  docName: docName || "",
+                  docName: docName || "Image 1",
                   mimeType,
                   assistantContext,
                   cfToken,
                   accountId,
-                })
+                }).then((rep) => (rep && documentImages.length > 0 ? `[${docName || "Image 1"}]\n${rep}` : rep))
               );
             }
             // Toujours lire visuellement les pages PDF transmises dans documentImages (PDF scannés, photos dans PDF, schémas, tableaux)

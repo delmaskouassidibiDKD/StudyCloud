@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines } from 'lucide-react';
+import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
@@ -25,7 +25,7 @@ import {
 } from '../services/sessionDocumentService';
 import { CreationAgentBridge, type CreationAgentController } from './CreationAgentBridge';
 import { LiveVoiceOverlay } from './LiveVoiceOverlay';
-import { generateStudyImage, generateStudyInfographicPoster, stripSandboxImageToken, unlockMobileVoiceAudio } from '../services/liveVoiceEngine';
+import { generateStudyImage, generateStudyInfographicPoster, stripSandboxImageToken, unlockMobileVoiceAudio, transcribeAudioBlobWithCloudflare, proofreadDictatedText, isNativeSpeechRecognitionSupported } from '../services/liveVoiceEngine';
 import { registerImageCreation } from '../services/imageCreationStore';
 import { getStudyCloudSessionToken, SANDBOX_WORKER_URL } from './dkd-studio/sandboxClient';
 import {
@@ -65,6 +65,60 @@ const safeLocalStorageRemove = (key: string): void => {
   try {
     localStorage.removeItem(key);
   } catch { }
+};
+
+/**
+ * Fusionne équitablement 1 ou 2 documents (50/50 avec redistribution du surplus si un fichier est court)
+ * et échantillonne début / milieu / fin lorsqu'un document est très long pour préserver un maximum de contenu.
+ */
+const sampleBalancedDocumentText = (raw: string, budget: number): string => {
+  const clean = String(raw || '').trim();
+  if (clean.length <= budget) return clean;
+  if (budget < 1200) return clean.slice(0, budget);
+  const head = Math.floor(budget * 0.42);
+  const mid = Math.floor(budget * 0.33);
+  const tail = Math.max(200, budget - head - mid - 70);
+  const midStart = Math.max(head, Math.floor((clean.length - mid) / 2));
+  const tailStart = Math.max(midStart + mid, clean.length - tail);
+  return `${clean.slice(0, head).trim()}\n\n[... EXTRAIT CENTRAL DU DOCUMENT ...]\n\n${clean.slice(midStart, midStart + mid).trim()}\n\n[... FIN DU DOCUMENT ...]\n\n${clean.slice(tailStart).trim()}`;
+};
+
+const mergeDocumentsEqually = (
+  docs: Array<{ name: string; text: string }>,
+  totalBudget = 120_000
+): string => {
+  if (!Array.isArray(docs) || docs.length === 0) return '';
+  if (docs.length === 1) {
+    return sampleBalancedDocumentText(docs[0].text, totalBudget);
+  }
+  const budgets = new Array<number>(docs.length).fill(0);
+  let remaining = totalBudget;
+  const equalShare = Math.floor(totalBudget / docs.length);
+  const longIndices: number[] = [];
+
+  docs.forEach((doc, idx) => {
+    const len = doc.text.trim().length;
+    if (len <= equalShare) {
+      budgets[idx] = len;
+      remaining -= len;
+    } else {
+      longIndices.push(idx);
+    }
+  });
+
+  if (longIndices.length > 0 && remaining > 0) {
+    const shareLong = Math.floor(remaining / longIndices.length);
+    for (const idx of longIndices) {
+      budgets[idx] = Math.min(docs[idx].text.trim().length, shareLong);
+    }
+  }
+
+  return docs
+    .map((doc, idx) => {
+      const sampled = sampleBalancedDocumentText(doc.text, Math.max(1200, budgets[idx]));
+      return `═══ [DOCUMENT ${idx + 1}/${docs.length} (TRAITEMENT ÉGAL) : « ${doc.name} »] ═══\n${sampled}`;
+    })
+    .join('\n\n');
 };
 import { parseOrBuildAiCreation } from '../services/aiCreationGenerator';
 import { AiCreation, AiCreationType, ModuleId } from './ai-creations/types';
@@ -4459,6 +4513,227 @@ export function AssistantChat({
   // Mode Discussion Vocale en Direct (Option 1 : voix personnalisable du navigateur + streaming temps réel)
   const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState<boolean>(false);
 
+  // Dictée vocale directe dans le champ de saisie + Correction rapide en 1 clic
+  const [isDictating, setIsDictating] = useState<boolean>(false);
+  const [isTranscribingDictation, setIsTranscribingDictation] = useState<boolean>(false);
+  const [isProofreadingInput, setIsProofreadingInput] = useState<boolean>(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const [preProofreadText, setPreProofreadText] = useState<string | null>(null);
+  const dictationRecRef = useRef<any>(null);
+  const dictationMediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const dictationStreamRef = useRef<MediaStream | null>(null);
+  const dictationChunksRef = useRef<Blob[]>([]);
+  const dictationBaseTextRef = useRef<string>('');
+  const dictationFinalTranscriptRef = useRef<string>('');
+  const dictationErrorTimerRef = useRef<number | null>(null);
+
+  const showTransientDictationError = useCallback((msg: string) => {
+    setDictationError(msg);
+    if (dictationErrorTimerRef.current) {
+      window.clearTimeout(dictationErrorTimerRef.current);
+    }
+    dictationErrorTimerRef.current = window.setTimeout(() => {
+      setDictationError(null);
+    }, 4200);
+  }, []);
+
+  const releaseDictationStream = useCallback(() => {
+    if (dictationStreamRef.current) {
+      try {
+        dictationStreamRef.current.getTracks().forEach((t) => t.stop());
+      } catch {}
+      dictationStreamRef.current = null;
+    }
+  }, []);
+
+  const stopDictation = useCallback(() => {
+    if (dictationRecRef.current) {
+      try {
+        dictationRecRef.current.onend = null;
+        dictationRecRef.current.onerror = null;
+        dictationRecRef.current.onresult = null;
+        dictationRecRef.current.stop();
+      } catch {}
+      dictationRecRef.current = null;
+      setIsDictating(false);
+    }
+    if (dictationMediaRecorderRef.current && dictationMediaRecorderRef.current.state !== 'inactive') {
+      try {
+        dictationMediaRecorderRef.current.stop();
+      } catch {
+        releaseDictationStream();
+        setIsDictating(false);
+      }
+      return;
+    }
+    releaseDictationStream();
+    setIsDictating(false);
+  }, [releaseDictationStream]);
+
+  const startWhisperFallbackDictation = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showTransientDictationError("Votre navigateur ne permet pas l'accès au micro.");
+      setIsDictating(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      dictationStreamRef.current = stream;
+      dictationChunksRef.current = [];
+
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+      const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      dictationMediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          dictationChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const chunks = dictationChunksRef.current.slice();
+        dictationChunksRef.current = [];
+        dictationMediaRecorderRef.current = null;
+        releaseDictationStream();
+        setIsDictating(false);
+
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: chosenMime || 'audio/webm' });
+        if (blob.size < 250) return;
+
+        setIsTranscribingDictation(true);
+        try {
+          const langHint = typeof chatLanguage === 'string' ? chatLanguage : 'fr';
+          const res = await transcribeAudioBlobWithCloudflare(blob, langHint);
+          const transcript = String(res?.text || '').trim();
+          if (transcript) {
+            const base = dictationBaseTextRef.current.trim();
+            setInputValue(base ? `${base} ${transcript}` : transcript);
+            setPreProofreadText(null);
+            setTimeout(() => textareaRef.current?.focus(), 40);
+          } else {
+            showTransientDictationError("Aucune parole détectée. Réessayez plus près du micro.");
+          }
+        } catch {
+          showTransientDictationError("Transcription vocale momentanément indisponible.");
+        } finally {
+          setIsTranscribingDictation(false);
+        }
+      };
+
+      setIsDictating(true);
+      recorder.start(250);
+    } catch {
+      releaseDictationStream();
+      setIsDictating(false);
+      showTransientDictationError("Autorisez l'accès au micro dans votre navigateur pour dicter.");
+    }
+  }, [releaseDictationStream, showTransientDictationError]);
+
+  const toggleDictation = useCallback(() => {
+    if (isTranscribingDictation) return;
+    if (isDictating) {
+      stopDictation();
+      return;
+    }
+
+    setDictationError(null);
+    setPreProofreadText(null);
+    dictationBaseTextRef.current = inputValue;
+    dictationFinalTranscriptRef.current = '';
+
+    if (isNativeSpeechRecognitionSupported()) {
+      try {
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        const rec = new SpeechRec();
+        const langCode = String(chatLanguage || 'fr').toLowerCase();
+        rec.lang = langCode.startsWith('en') ? 'en-US' : langCode.startsWith('es') ? 'es-ES' : 'fr-FR';
+        rec.continuous = true;
+        rec.interimResults = true;
+
+        rec.onresult = (ev: any) => {
+          let finalPart = '';
+          let interimPart = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const segment = String(ev.results[i]?.[0]?.transcript || '');
+            if (ev.results[i]?.isFinal) {
+              finalPart += segment;
+            } else {
+              interimPart += segment;
+            }
+          }
+          dictationFinalTranscriptRef.current = finalPart.trim();
+          const spoken = `${finalPart}${interimPart}`.replace(/\s+/g, ' ').trim();
+          const base = dictationBaseTextRef.current.trim();
+          setInputValue(base ? (spoken ? `${base} ${spoken}` : base) : spoken);
+        };
+
+        rec.onerror = (ev: any) => {
+          const errCode = String(ev?.error || '');
+          dictationRecRef.current = null;
+          if (errCode === 'not-allowed' || errCode === 'permission-denied') {
+            setIsDictating(false);
+            showTransientDictationError("Autorisez l'accès au micro dans votre navigateur pour dicter.");
+            return;
+          }
+          if (errCode === 'service-not-allowed' || errCode === 'network' || errCode === 'audio-capture') {
+            // Bascule automatique transparente vers Whisper Cloudflare
+            startWhisperFallbackDictation();
+            return;
+          }
+          setIsDictating(false);
+        };
+
+        rec.onend = () => {
+          dictationRecRef.current = null;
+          setIsDictating(false);
+          setTimeout(() => textareaRef.current?.focus(), 40);
+        };
+
+        dictationRecRef.current = rec;
+        setIsDictating(true);
+        rec.start();
+        return;
+      } catch {
+        dictationRecRef.current = null;
+      }
+    }
+
+    // Repli universel via MediaRecorder + Whisper Cloudflare
+    startWhisperFallbackDictation();
+  }, [isDictating, isTranscribingDictation, inputValue, stopDictation, startWhisperFallbackDictation, showTransientDictationError]);
+
+  const handleProofreadInput = useCallback(async () => {
+    const raw = inputValue.trim();
+    if (raw.length < 2 || isProofreadingInput || isDictating || isTranscribingDictation) return;
+    setDictationError(null);
+    setIsProofreadingInput(true);
+    try {
+      const langHint = typeof chatLanguage === 'string' ? chatLanguage : 'fr';
+      const res = await proofreadDictatedText(raw, langHint);
+      if (res.correctedText && res.correctedText !== raw) {
+        setPreProofreadText(inputValue);
+        setInputValue(res.correctedText);
+      }
+    } catch {
+      showTransientDictationError("Correction momentanément indisponible.");
+    } finally {
+      setIsProofreadingInput(false);
+      setTimeout(() => textareaRef.current?.focus(), 40);
+    }
+  }, [inputValue, isProofreadingInput, isDictating, isTranscribingDictation, showTransientDictationError]);
+
+  useEffect(() => {
+    return () => {
+      stopDictation();
+      if (dictationErrorTimerRef.current) {
+        window.clearTimeout(dictationErrorTimerRef.current);
+      }
+    };
+  }, [stopDictation]);
+
   // Modèles IA actifs chargés en arrière-plan pour l'orchestration interne d'Agent Delmas
   const [availableModels, setAvailableModels] = useState<Array<{
     id: string;
@@ -5695,8 +5970,27 @@ export function AssistantChat({
           } else if (!activeDocumentInfo && isDocumentItem(res)) {
             (res as any)._needsCanvas = true;
             activeDocumentInfo = await extractDocumentDetails(res);
-          } else if (!activeImageInfo && !isVideoItem(res) && !isAudioItem(res) && !isDocumentItem(res)) {
-            activeImageInfo = await extractImageBase64FromItem(res);
+          } else if (!isVideoItem(res) && !isAudioItem(res) && !isDocumentItem(res)) {
+            const extraImg = await extractImageBase64FromItem(res);
+            if (extraImg?.base64) {
+              if (!activeImageInfo) {
+                activeImageInfo = extraImg;
+              } else {
+                const existingDocImgs = activeDocumentInfo?.documentImages || [];
+                activeDocumentInfo = {
+                  textContent: activeDocumentInfo?.textContent || '',
+                  ...(activeDocumentInfo || {}),
+                  documentImages: [
+                    ...existingDocImgs,
+                    {
+                      base64: extraImg.base64,
+                      mimeType: extraImg.mimeType,
+                      name: res.name || res.title || res.fileName || 'Image jointe 2',
+                    },
+                  ],
+                };
+              }
+            }
           }
         }
       }
@@ -5823,12 +6117,8 @@ export function AssistantChat({
     }
 
     let resolvedAttachedText = '';
-    if (collectedDocsList.length === 1) {
-      resolvedAttachedText = collectedDocsList[0].text;
-    } else if (collectedDocsList.length > 1) {
-      resolvedAttachedText = collectedDocsList
-        .map((d, idx) => `=== [DOCUMENT ${idx + 1} : « ${d.name} »] ===\n${d.text}`)
-        .join('\n\n');
+    if (collectedDocsList.length >= 1) {
+      resolvedAttachedText = mergeDocumentsEqually(collectedDocsList, 120_000);
     } else {
       resolvedAttachedText =
         (agentMediaSig ? cachedDocumentTextRef.current[agentMediaSig] : '') ||
@@ -6004,12 +6294,12 @@ export function AssistantChat({
         let multiFileContext = '';
         if (!isCustomFreeMode) {
           if (collectedDocsList.length > 1) {
-            const perDocBudget = Math.max(2800, Math.floor(28000 / collectedDocsList.length));
-            multiFileContext = collectedDocsList
-              .map((d, idx) => `=== [FICHIER ${idx + 1}/${collectedDocsList.length} : ${d.name}] ===\n${sampleDocSpan(d.text, perDocBudget)}`)
-              .join('\n\n');
+            multiFileContext = mergeDocumentsEqually(
+              collectedDocsList.map((d) => ({ name: d.name, text: stripPdfPageMarkers(d.text) })),
+              40_000
+            );
           } else {
-            multiFileContext = sampleDocSpan(docTextForImage, 28000);
+            multiFileContext = sampleDocSpan(docTextForImage, 32_000);
           }
         }
 
@@ -6304,7 +6594,11 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       attachedFileContent: combinedCleanAttachedText,
       primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
       primaryFileName: params.mainDocName || undefined,
-      preferPrimaryOnly: Boolean(params.resolvedActiveItem || (params.allDocs && params.allDocs.length === 1)),
+      preferPrimaryOnly: Boolean(
+        (!params.attachedResources || params.attachedResources.length === 0) &&
+        (!params.allDocs || params.allDocs.length <= 1) &&
+        collectedDocsList.length <= 1
+      ),
       sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
       perceptionReport: undefined,
       imageBase64: activeImageInfo?.base64,
@@ -7140,16 +7434,32 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
                 ].slice(0, 4),
               };
             }
-          } else if (!activeImageInfo && (isImageItem(doc) || (!isVideoItem(doc) && !isAudioItem(doc) && !isDocumentItem(doc)))) {
+          } else if (isImageItem(doc) || (!isVideoItem(doc) && !isAudioItem(doc) && !isDocumentItem(doc))) {
             const foundImg = await extractImageBase64FromItem(doc);
-            if (foundImg) activeImageInfo = foundImg;
+            if (foundImg?.base64) {
+              if (!activeImageInfo) {
+                activeImageInfo = foundImg;
+              } else {
+                const existingImgs = activeDocumentInfo?.documentImages || [];
+                activeDocumentInfo = {
+                  textContent: activeDocumentInfo?.textContent || '',
+                  ...(activeDocumentInfo || {}),
+                  documentImages: [
+                    ...existingImgs,
+                    {
+                      base64: foundImg.base64,
+                      mimeType: foundImg.mimeType,
+                      name: doc.name || doc.title || doc.fileName || 'Image jointe 2',
+                    },
+                  ].slice(0, 6),
+                };
+              }
+            }
           }
         }
 
         if (extractedMultiDocParts.length > 1 && activeDocumentInfo) {
-          const mergedText = extractedMultiDocParts
-            .map((part, idx) => `═══ [DOCUMENT ${idx + 1}/${extractedMultiDocParts.length} : « ${part.name} »] ═══\n${part.text}`)
-            .join('\n\n');
+          const mergedText = mergeDocumentsEqually(extractedMultiDocParts, 120_000);
           activeDocumentInfo = {
             ...activeDocumentInfo,
             textContent: mergedText,
@@ -8879,6 +9189,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
   }, []);
 
   const handleSend = () => {
+    if (isDictating) {
+      stopDictation();
+    }
+    setPreProofreadText(null);
     if (isCreditInsufficient) {
       handleOpenAiSubscriptions();
       return;
@@ -9618,10 +9932,30 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             }}
             className="relative flex flex-col gap-2 bg-[#282a2f] rounded-[20px] sm:rounded-[22.5px] p-2.5 sm:p-3.5 transition-all w-full h-full max-w-full box-border"
           >
+            {(isDictating || isTranscribingDictation || dictationError) && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-zinc-900/80 border border-zinc-700/70 text-[11px]">
+                {dictationError ? (
+                  <span className="text-amber-300 font-medium truncate">{dictationError}</span>
+                ) : isTranscribingDictation ? (
+                  <span className="flex items-center gap-1.5 text-sky-300 font-medium">
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    Transcription de votre voix…
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-2 text-rose-300 font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                    Écoute en cours… parlez, puis appuyez sur le micro pour arrêter
+                  </span>
+                )}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
+              onChange={(e) => {
+                setInputValue(e.target.value);
+                if (preProofreadText !== null) setPreProofreadText(null);
+              }}
               onFocus={() => {
                 setIsKeyboardOpen(true);
                 window.scrollTo(0, 0);
@@ -9861,12 +10195,87 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0 self-end">
+                {/* Annuler la dernière correction orthographique */}
+                {preProofreadText !== null && !isDictating && !isTranscribingDictation && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setInputValue(preProofreadText);
+                      setPreProofreadText(null);
+                      setTimeout(() => textareaRef.current?.focus(), 30);
+                    }}
+                    className="p-2 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700"
+                    title="Revenir au texte avant correction"
+                    aria-label="Annuler la correction"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {/* Correction rapide orthographe & ponctuation (visible dès qu'un texte est présent) */}
+                {inputValue.trim().length >= 3 && !isDictating && !isTranscribingDictation && !isWaitingServer && !isTyping && (
+                  <button
+                    type="button"
+                    disabled={isProofreadingInput}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleProofreadInput();
+                    }}
+                    className="px-2.5 py-2 rounded-full flex items-center gap-1 transition-all active:scale-95 cursor-pointer disabled:opacity-60 shrink-0 bg-zinc-800 hover:bg-emerald-500/20 text-emerald-300 hover:text-emerald-200 border border-zinc-700 hover:border-emerald-500/40 text-[11px] font-semibold"
+                    title="Corriger l'orthographe et la ponctuation sans envoyer"
+                    aria-label="Corriger l'orthographe et la ponctuation"
+                  >
+                    {isProofreadingInput ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Wand2 className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">Corriger</span>
+                  </button>
+                )}
+
+                {/* Bouton Micro : Dictée vocale directe dans le champ de saisie */}
+                <button
+                  type="button"
+                  disabled={isTranscribingDictation || isProofreadingInput}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleDictation();
+                  }}
+                  className={`p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 border ${
+                    isDictating
+                      ? 'bg-rose-500/25 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.35)] animate-pulse'
+                      : 'bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 border-zinc-700 hover:border-amber-500/40'
+                  }`}
+                  title={
+                    isDictating
+                      ? "Arrêter la dictée vocale"
+                      : isTranscribingDictation
+                      ? "Transcription en cours…"
+                      : "Dicter votre message à la voix"
+                  }
+                  aria-label={isDictating ? "Arrêter la dictée vocale" : "Dicter votre message à la voix"}
+                >
+                  {isTranscribingDictation ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                  ) : isDictating ? (
+                    <MicOff className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
+                </button>
+
                 {/* Bouton Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
                 <button
                   type="button"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (isDictating) stopDictation();
                     if (isCreditInsufficient) {
                       handleOpenAiSubscriptions();
                       return;
