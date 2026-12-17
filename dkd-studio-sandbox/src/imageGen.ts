@@ -238,37 +238,66 @@ export async function generateWorkspaceImageBase64(
       ? `${cleanPrompt}, modern clean flat editorial vector illustration, vibrant harmonious colors, crisp geometric icons and visual diagrams, bright studio lighting, no watermark`
       : `${cleanPrompt}, clean modern commercial photography, crisp lighting, high resolution, sharp details, no text watermark`;
 
-  const fluxTimeout = options?.timeoutMs || (style === "illustration" ? 18_000 : 24_000);
-  const attempts: Array<{ model: string; payload: Record<string, any>; timeoutMs: number }> = [
+  const buildFlux2TextMultipart = (promptText: string, w: number, h: number, steps?: number) => {
+    const form = new FormData();
+    form.append("prompt", promptText);
+    form.append("width", String(w));
+    form.append("height", String(h));
+    if (steps) form.append("steps", String(steps));
+    const req = new Request("http://internal", { method: "POST", body: form });
+    return {
+      multipart: {
+        body: req.body,
+        contentType: req.headers.get("content-type") || "multipart/form-data",
+      },
+    };
+  };
+
+  const fluxTimeout = options?.timeoutMs || (style === "illustration" ? 20_000 : 26_000);
+  const attempts: Array<{ model: string; buildPayload: () => any; timeoutMs: number }> = [
     {
       model: "@cf/black-forest-labs/flux-1-schnell",
-      payload: {
+      buildPayload: () => ({
         prompt: styledPrompt,
         // FLUX.1-schnell est distillé pour 4 étapes : qualité quasi identique à 6 étapes mais ~33 % plus rapide
         steps: style === "illustration" ? 4 : 5,
-      },
+      }),
       timeoutMs: fluxTimeout,
     },
   ];
 
   if (!options?.skipSlowFallback) {
-    attempts.push({
-      model: "@cf/leonardo/lucid-origin",
-      payload: {
-        prompt: styledPrompt,
-        width: 1024,
-        height: 1024,
-        num_steps: 16,
-        guidance: 4.5,
+    attempts.push(
+      {
+        model: "@cf/black-forest-labs/flux-2-klein-9b",
+        buildPayload: () => buildFlux2TextMultipart(styledPrompt, targetW, targetH),
+        timeoutMs: 32_000,
       },
-      timeoutMs: 32_000,
-    });
+      {
+        model: "@cf/leonardo/lucid-origin",
+        buildPayload: () => ({
+          prompt: styledPrompt,
+          width: 1024,
+          height: 1024,
+          num_steps: 16,
+          guidance: 4.5,
+        }),
+        timeoutMs: 32_000,
+      },
+      {
+        model: "@cf/bytedance/stable-diffusion-xl-lightning",
+        buildPayload: () => ({
+          prompt: styledPrompt.slice(0, 1000),
+        }),
+        timeoutMs: 24_000,
+      }
+    );
   }
 
   let lastErr = "Aucune image valide retournée par Workers AI.";
   for (const att of attempts) {
     try {
-      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), att.timeoutMs);
+      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.buildPayload()), att.timeoutMs);
       const extracted = await extractVerifiedImageBase64(res);
       if (extracted) {
         return { ok: true, base64: extracted.base64, ext: extracted.ext, modelUsed: att.model };
@@ -281,16 +310,30 @@ export async function generateWorkspaceImageBase64(
   return { ok: false, base64: "", ext: "png", error: lastErr };
 }
 
+function base64ToUint8(cleanB64: string): Uint8Array | null {
+  try {
+    const bin = atob(cleanB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Amélioration d'une image existante (image -> image) via Workers AI :
- * 1. `@cf/black-forest-labs/flux-1-kontext-pro` (édition d'image par prompt)
- * 2. `@cf/runwayml/stable-diffusion-v1-5-img2img` (renforcement classique)
+ * Amélioration / retouche d'une photo existante (image -> image) via Cloudflare Workers AI :
+ * Les modèles FLUX.2 (`flux-2-klein-9b`, `flux-2-klein-4b`, `flux-2-dev`) exigent impérativement
+ * un corps `multipart/form-data` avec `input_image_0` en Blob binaire (selon la spec Cloudflare Workers AI),
+ * avec repli JSON `stable-diffusion-v1-5-img2img` si nécessaire.
  */
 export async function enhanceWorkspaceImageBase64(
   env: Env,
   imageBase64: string,
   prompt: string
-): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; error?: string }> {
+): Promise<{ ok: boolean; base64: string; ext: VerifiedImageExt; modelUsed?: string; error?: string }> {
   if (!env.AI) {
     return { ok: false, base64: "", ext: "jpg", error: "Binding Workers AI indisponible." };
   }
@@ -298,21 +341,69 @@ export async function enhanceWorkspaceImageBase64(
   if (cleanB64.length < 100) {
     return { ok: false, base64: "", ext: "jpg", error: "Image source illisible." };
   }
+  const imageBytes = base64ToUint8(cleanB64);
+  if (!imageBytes || imageBytes.byteLength < 64) {
+    return { ok: false, base64: "", ext: "jpg", error: "Image source invalide." };
+  }
+  const detectedExt = detectImageMagicExt(imageBytes) || "jpg";
+  const mime = detectedExt === "png" ? "image/png" : detectedExt === "webp" ? "image/webp" : "image/jpeg";
+
   const cleanPrompt =
     String(prompt || "").trim().slice(0, 520) ||
-    "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
-  const attempts: Array<{ model: string; payload: Record<string, any> }> = [
-    { model: "@cf/black-forest-labs/flux-1-kontext-pro", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
-    { model: "@cf/black-forest-labs/flux-2-klein-9b", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
-    { model: "@cf/black-forest-labs/flux-2-klein-4b", payload: { prompt: cleanPrompt, input_image: cleanB64 } },
+    "Enhance this photo from image 0: sharper details, balanced natural colors, improved lighting and clarity, strictly preserve the exact same subject, face, composition and identity.";
+
+  const buildFlux2EnhanceMultipart = (includeSteps?: number) => {
+    const form = new FormData();
+    form.append("prompt", cleanPrompt);
+    form.append("input_image_0", new Blob([imageBytes], { type: mime }), `source.${detectedExt}`);
+    form.append("width", "1024");
+    form.append("height", "1024");
+    if (includeSteps) form.append("steps", String(includeSteps));
+    const req = new Request("http://internal", { method: "POST", body: form });
+    return {
+      multipart: {
+        body: req.body,
+        contentType: req.headers.get("content-type") || "multipart/form-data",
+      },
+    };
+  };
+
+  const attempts: Array<{ model: string; buildPayload: () => any; timeoutMs: number }> = [
+    {
+      model: "@cf/black-forest-labs/flux-2-klein-9b",
+      buildPayload: () => buildFlux2EnhanceMultipart(),
+      timeoutMs: 42_000,
+    },
+    {
+      model: "@cf/black-forest-labs/flux-2-klein-4b",
+      buildPayload: () => buildFlux2EnhanceMultipart(),
+      timeoutMs: 38_000,
+    },
+    {
+      model: "@cf/black-forest-labs/flux-2-dev",
+      buildPayload: () => buildFlux2EnhanceMultipart(18),
+      timeoutMs: 45_000,
+    },
+    {
+      model: "@cf/runwayml/stable-diffusion-v1-5-img2img",
+      buildPayload: () => ({
+        prompt: cleanPrompt,
+        image_b64: cleanB64,
+        strength: 0.35,
+        guidance: 7.5,
+        num_steps: 20,
+      }),
+      timeoutMs: 36_000,
+    },
   ];
+
   let lastErr = "Aucune image améliorée retournée par Workers AI.";
   for (const att of attempts) {
     try {
-      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.payload), 45_000);
+      const res: any = await runAiWithTimeout(env.AI.run(att.model as any, att.buildPayload()), att.timeoutMs);
       const extracted = await extractVerifiedImageBase64(res);
       if (extracted) {
-        return { ok: true, base64: extracted.base64, ext: extracted.ext };
+        return { ok: true, base64: extracted.base64, ext: extracted.ext, modelUsed: att.model };
       }
     } catch (err: any) {
       lastErr = err?.message || lastErr;

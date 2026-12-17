@@ -4,12 +4,21 @@ import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolveServerPort(): number {
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+const PORT = resolveServerPort();
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const ALLOWED_GEMINI_MODELS = new Set<string>([
@@ -89,12 +98,13 @@ interface ChatTurn {
   parts: ContentPart[];
 }
 
-function getGeminiClient(): GoogleGenAI {
+async function getGeminiClient(): Promise<GoogleGenAI> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
-  return new GoogleGenAI({
+  const { GoogleGenAI: GoogleGenAICtor } = await import('@google/genai');
+  return new GoogleGenAICtor({
     apiKey,
     httpOptions: {
       headers: {
@@ -433,7 +443,7 @@ async function startServer() {
         res.status(400).json({ error: 'Requête vide : fournissez un message ou un média.' });
         return;
       }
-      const ai = getGeminiClient();
+      const ai = await getGeminiClient();
       const { model, contents, config } = buildGeminiRequest(req.body as GeminiProxyBody);
       const response = await generateWithRetry(ai, { model, contents, config });
       res.json({
@@ -463,7 +473,7 @@ async function startServer() {
 
     let ai: GoogleGenAI;
     try {
-      ai = getGeminiClient();
+      ai = await getGeminiClient();
     } catch (err: unknown) {
       const message = formatGeminiErrorMessage(err, 'Service IA non configuré.');
       res.status(503).json({ error: message });
@@ -516,12 +526,33 @@ async function startServer() {
       }
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    // Initialize Vite concurrently while binding port 3000 immediately so dev health checks never time out
+    const viteReadyPromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      })
+    );
+    let viteMiddleware: any = null;
+    viteReadyPromise
+      .then((vite) => {
+        viteMiddleware = vite.middlewares;
+      })
+      .catch((err) => {
+        console.error('[StudyCloud Server] Failed to initialize Vite dev middleware:', err);
+      });
+
+    app.use(async (req: Request, res: Response, next) => {
+      try {
+        if (!viteMiddleware) {
+          const vite = await viteReadyPromise;
+          viteMiddleware = vite.middlewares;
+        }
+        viteMiddleware(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   }
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {

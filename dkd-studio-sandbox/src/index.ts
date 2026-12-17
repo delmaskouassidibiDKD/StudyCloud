@@ -725,9 +725,9 @@ export default {
         }
         await reportD1Stage(2, 42, "Analyse de la photo et préparation des corrections…");
         const enhancePrompt =
-          promptRaw && !/^(améliore|améliorer|corrige|embellis|retouche)/i.test(promptRaw)
-            ? promptRaw
-            : "Améliore cette photo : netteté accrue, couleurs équilibrées, éclairage corrigé, sans changer le sujet.";
+          promptRaw && (promptRaw.length >= 16 || !/^(améliore|améliorer|corrige|embellis|retouche)\s*$/i.test(promptRaw))
+            ? `${promptRaw}. Preserve the exact subject and composition of image 0, high sharpness, natural lighting, no watermark.`
+            : "Enhance image 0: sharper details, balanced natural colors, improved lighting, strictly preserve the exact same subject and composition.";
         await reportD1Stage(3, 72, "Retouche HD et équilibrage des couleurs…");
         generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
       } else {

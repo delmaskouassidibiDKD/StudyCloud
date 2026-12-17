@@ -3058,4 +3058,48 @@ test('Conversation Linked Files — Numérotation chronologique #1/#2/#3, ciblag
   assert.ok(workerIdxSrc.includes('/files/:fileId/text') && workerIdxSrc.includes('explicitVoiceTarget'));
 });
 
+test('Illisible File Fix & Image Generation / Photo Enhancement — Extraction fiable, image décrite libre et retouche FLUX.2 multipart', async () => {
+  const fs = await import('node:fs');
+  const localStorageSrc = fs.readFileSync('src/services/localFileStorage.ts', 'utf8');
+  const extractorSrc = fs.readFileSync('src/services/documentTextExtractor.ts', 'utf8');
+  const sessionDocSrc = fs.readFileSync('src/services/sessionDocumentService.ts', 'utf8');
+  const liveVoiceSrc = fs.readFileSync('src/services/liveVoiceEngine.ts', 'utf8');
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const imageGenSrc = fs.readFileSync('dkd-studio-sandbox/src/imageGen.ts', 'utf8');
+  const workerIdxSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
 
+  // 1. Fichier ouvrable en aperçu ne doit plus devenir "Illisible" au clic sur Envoyer
+  assert.ok(localStorageSrc.includes('unifolder_auth_token'), 'localFileStorage doit lire toutes les clés de jeton auth');
+  assert.ok(
+    localStorageSrc.includes('/api/cloud/file/${cat}/') && localStorageSrc.includes("'mes-fichiers'"),
+    'localFileStorage doit inclure les fallbacks /api/cloud/file/* utilisés par l’aperçu'
+  );
+  assert.ok(extractorSrc.includes('disableWorker: true'), 'PDF.js doit avoir un fallback disableWorker: true');
+  assert.ok(extractorSrc.includes('videoBase64'), 'documentTextExtractor doit reconnaître les vidéos');
+  assert.ok(!extractorSrc.includes("item.url.startsWith('blob:') ? '' : item.url"), 'documentTextExtractor ne doit plus effacer les URLs blob: valides');
+  assert.ok(
+    sessionDocSrc.includes('documentBase64.length > 50') && sessionDocSrc.includes('videoBase64.length > 50'),
+    'sessionDocumentService doit accepter PDF scannés et vidéos comme signaux valides'
+  );
+
+  // 2. Génération d'image décrite par l'utilisateur (mode idée libre) ne doit plus bloquer sur explicitSubject === mainDocName
+  assert.ok(
+    rightMenuSrc.includes("docName: payload.sourceMode === 'file' ? payload.docName : ''"),
+    'RightMenu ne doit plus injecter la description utilisateur dans docName en mode idée libre'
+  );
+  assert.ok(
+    chatSrc.includes('const freeUserDescription =') && chatSrc.includes('isCustomFreeMode ? freeUserDescription.length < 2'),
+    'AssistantChat doit valider uniquement la longueur de freeUserDescription en mode idée libre'
+  );
+
+  // 3. Amélioration de photo (FLUX.2 multipart/form-data input_image_0 + downscale <= 512px)
+  assert.ok(liveVoiceSrc.includes('export async function downscaleEnhanceImageBase64'), 'liveVoiceEngine doit redimensionner les photos > 512px avant retouche');
+  assert.ok(imageGenSrc.includes('form.append("input_image_0"'), 'enhanceWorkspaceImageBase64 doit utiliser multipart/form-data avec input_image_0 pour FLUX.2');
+  assert.ok(!imageGenSrc.includes('flux-1-kontext-pro'), 'Le modèle inexistant flux-1-kontext-pro ne doit plus être appelé');
+  assert.ok(imageGenSrc.includes('@cf/runwayml/stable-diffusion-v1-5-img2img'), 'Fallback img2img requis si FLUX.2 échoue');
+  assert.ok(
+    !workerIdxSrc.includes('prompt.toLowerCase().startsWith("améliore")'),
+    'Le prompt personnalisé de retouche photo commençant par "Améliore..." ne doit plus être écrasé'
+  );
+});

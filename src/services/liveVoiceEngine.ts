@@ -2313,6 +2313,58 @@ export function resolveFreshSandboxImageUrl(rawUrl: string): string {
 }
 
 /**
+ * Redimensionne côté client une photo trop lourde avant retouche IA
+ * (Cloudflare Workers AI FLUX.2 accepte jusqu'à 512×512 sur input_image_0).
+ */
+export async function downscaleEnhanceImageBase64(
+  rawBase64: string,
+  maxSide = 512
+): Promise<string> {
+  const input = String(rawBase64 || '').trim();
+  if (!input || typeof window === 'undefined' || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return input;
+  }
+  const dataUrl = input.startsWith('data:image/')
+    ? input
+    : `data:image/jpeg;base64,${input.replace(/^data:[^;]+;base64,/i, '')}`;
+  return new Promise<string>((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (!w || !h) {
+            resolve(input);
+            return;
+          }
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          const targetW = Math.max(64, Math.round(w * scale));
+          const targetH = Math.max(64, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(input);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const outUrl = canvas.toDataURL('image/jpeg', 0.9);
+          resolve(outUrl || input);
+        } catch {
+          resolve(input);
+        }
+      };
+      img.onerror = () => resolve(input);
+      img.src = dataUrl;
+    } catch {
+      resolve(input);
+    }
+  });
+}
+
+/**
  * Génération d'image à la demande via le worker sandbox (Flux Workers AI,
  * stockée en R2 privé). Retourne une URL signée par le jeton de session,
  * utilisable telle quelle dans un `<img src>`.
@@ -2333,6 +2385,10 @@ export async function generateStudyImage(options: {
   const signal =
     options.signal ||
     (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(70_000) : undefined);
+  let preparedImageBase64 = options.imageBase64;
+  if (options.mode === 'enhance' && preparedImageBase64) {
+    preparedImageBase64 = await downscaleEnhanceImageBase64(preparedImageBase64, 512);
+  }
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/images/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -2340,7 +2396,7 @@ export async function generateStudyImage(options: {
       prompt: options.prompt,
       kind: options.kind || 'image',
       mode: options.mode || 'generate',
-      imageBase64: options.imageBase64,
+      imageBase64: preparedImageBase64,
       context: options.context,
       creationId: options.creationId,
     }),

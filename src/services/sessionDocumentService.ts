@@ -442,20 +442,34 @@ export async function ingestFileIntoSession(params: {
     }, cleanUser);
 
     try {
-      // Extraction texte rapide par défaut (pas de rendu Canvas inutile sur les PDF textuels !)
-      const details = await extractDocumentDetails(item);
+      // Extraction texte rapide par défaut (avec passe Canvas automatique si PDF scanné pauvre en texte)
+      let details = await extractDocumentDetails(item);
+      let rawText = isPlaceholderExtractedText(details.textContent)
+        ? ''
+        : String(details.textContent || '').trim();
+      let documentImages = Array.isArray(details.documentImages)
+        ? details.documentImages.slice(0, 6)
+        : [];
+      if (details.fileType === 'pdf' && rawText.length < 20 && documentImages.length === 0) {
+        try {
+          const visualRetry = await extractDocumentDetails({ ...item, _needsCanvas: true });
+          details = visualRetry;
+          rawText = isPlaceholderExtractedText(visualRetry.textContent)
+            ? ''
+            : String(visualRetry.textContent || '').trim();
+          documentImages = Array.isArray(visualRetry.documentImages)
+            ? visualRetry.documentImages.slice(0, 6)
+            : [];
+        } catch {}
+      }
+
       let imageBase64 = details.imageBase64 || item.imageBase64 || '';
       if (details.fileType === 'image' && !imageBase64) {
         imageBase64 = await resolveImageBase64(item);
       }
-
-      const rawText = isPlaceholderExtractedText(details.textContent)
-        ? ''
-        : String(details.textContent || '').trim();
-      const documentImages = Array.isArray(details.documentImages)
-        ? details.documentImages.slice(0, 6)
-        : [];
+      const documentBase64 = details.documentBase64 || item.documentBase64 || item.pdfBase64 || '';
       const audioBase64 = details.audioBase64 || item.audioBase64 || '';
+      const videoBase64 = details.videoBase64 || item.videoBase64 || '';
 
       if (rawText) {
         extractedTextByKey.set(`${cleanConv}::${fileId}`, rawText);
@@ -465,10 +479,13 @@ export async function ingestFileIntoSession(params: {
       }
 
       const hasExtractableSignal = Boolean(
-        rawText.length >= 20 ||
+        rawText.length >= 3 ||
           (imageBase64 && imageBase64.length > 50) ||
           documentImages.length > 0 ||
-          (audioBase64 && audioBase64.length > 50)
+          (documentBase64 && documentBase64.length > 50) ||
+          (audioBase64 && audioBase64.length > 50) ||
+          (videoBase64 && videoBase64.length > 50) ||
+          (details.fileType === 'video' && Boolean(item.blob || item.url || item.r2Key || item.r2_key))
       );
 
       if (!hasExtractableSignal) {
@@ -491,22 +508,25 @@ export async function ingestFileIntoSession(params: {
         return errDoc;
       }
 
+      const buildLocalReadyDoc = (): ClientSessionDocument => ({
+        id: existing?.id || fileId,
+        conversationId: cleanConv,
+        fileId,
+        fileName,
+        mimeType,
+        status: 'ready',
+        charCount: rawText.length,
+        pageCount: details.totalPages || 0,
+        keywords: existing?.keywords || [],
+        isSelected,
+        errorMessage: '',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
       // Si utilisateur non authentifié ou mode hors-ligne, mémorisation locale prête
       if (!cleanUser || cleanUser === 'default-user' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-        const localReady: ClientSessionDocument = {
-          id: existing?.id || fileId,
-          conversationId: cleanConv,
-          fileId,
-          fileName,
-          mimeType,
-          status: 'ready',
-          charCount: rawText.length,
-          pageCount: details.totalPages || 0,
-          keywords: [],
-          isSelected,
-          errorMessage: '',
-          updatedAt: new Date().toISOString(),
-        };
+        const localReady = buildLocalReadyDoc();
         upsertLocalDoc(cleanConv, localReady, cleanUser);
         return localReady;
       }
@@ -526,6 +546,16 @@ export async function ingestFileIntoSession(params: {
         updatedAt: new Date().toISOString(),
       }, cleanUser);
 
+      // Si le média est une vidéo ou un PDF scanné uniquement en Base64 sans texte/images canvas,
+      // fournir une description minimale afin que l'endpoint D1 l'accepte sans le marquer "Illisible"
+      const fallbackIngestText =
+        rawText ||
+        (details.fileType === 'video'
+          ? `Fichier vidéo prêt pour analyse multimodale : ${fileName}`
+          : documentBase64 && documentImages.length === 0
+          ? `Document PDF binaire prêt pour lecture directe : ${fileName}`
+          : '');
+
       const res = await StudyCloudAPI.ingestSessionDocument({
         userId: cleanUser,
         conversationId: cleanConv,
@@ -533,13 +563,13 @@ export async function ingestFileIntoSession(params: {
         fileName,
         mimeType,
         r2Key,
-        extractedText: rawText.slice(0, 450_000),
+        extractedText: fallbackIngestText.slice(0, 450_000),
         imageBase64: rawText.length < 180 ? imageBase64 : undefined,
-        documentImages: documentImages.length > 0 ? documentImages : undefined,
+        documentImages: documentImages.length > 0 ? documentImages.slice(0, 4) : undefined,
         audioBase64: rawText.length < 40 ? audioBase64 : undefined,
         pageCount: details.totalPages || 0,
         isSelected,
-      });
+      }).catch(() => null);
 
       if (res && Array.isArray(res.documents)) {
         const normalized = res.documents.map((d) => normalizeServerDoc(d, cleanConv));
@@ -557,22 +587,10 @@ export async function ingestFileIntoSession(params: {
         return normDoc;
       }
 
-      const fallbackError: ClientSessionDocument = {
-        id: existing?.id || fileId,
-        conversationId: cleanConv,
-        fileId,
-        fileName,
-        mimeType,
-        status: 'error',
-        charCount: 0,
-        pageCount: details.totalPages || 0,
-        keywords: [],
-        isSelected,
-        errorMessage: res?.error || "Échec de l'indexation du document.",
-        updatedAt: new Date().toISOString(),
-      };
-      upsertLocalDoc(cleanConv, fallbackError, cleanUser);
-      return fallbackError;
+      // L'extraction locale a RÉUSSI : ne JAMAIS afficher faussement « Illisible » si l'indexation D1 distante a échoué temporairement
+      const gracefulLocalReady = buildLocalReadyDoc();
+      upsertLocalDoc(cleanConv, gracefulLocalReady, cleanUser);
+      return gracefulLocalReady;
     } catch (err: any) {
       const errDoc: ClientSessionDocument = {
         id: existing?.id || fileId,

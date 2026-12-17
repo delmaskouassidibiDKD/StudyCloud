@@ -30,6 +30,7 @@ export interface ExtractedDocumentDetails {
   documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;
   imageBase64?: string;
   audioBase64?: string;
+  videoBase64?: string;
   fileName: string;
   fileType: 'pdf' | 'docx' | 'text' | 'image' | 'video' | 'audio' | 'excel' | 'pptx' | 'document';
   isVisualPdf?: boolean;
@@ -195,7 +196,7 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
     } catch (e) {}
   }
 
-  // 6. Téléchargement authentifié, décompressé GZIP et vérifié (zéro page HTML/JSON, zéro capture DOM aléatoire)
+  // 6. Téléchargement authentifié (inclut blob:, data:, URLs directes, R2 et /api/cloud/stream/:id)
   if (!arrayBuffer) {
     const candidateUrl = [
       item.url,
@@ -204,7 +205,7 @@ export async function resolveImageBase64(item: any, cacheKey?: string): Promise<
       item.previewUrl,
       item.downloadUrl,
       item.src,
-    ].find((u): u is string => typeof u === 'string' && Boolean(u.trim()) && !u.startsWith('data:') && !u.startsWith('blob:'));
+    ].find((u): u is string => typeof u === 'string' && Boolean(u.trim()));
 
     const r2Key = item.r2_key || item.r2Key;
     try {
@@ -411,14 +412,14 @@ export async function extractDocumentText(item: any): Promise<string> {
     }
   }
 
-  // 4. Téléchargement authentifié, décompressé GZIP et vérifié (URL, fileUrl, r2Key, /api/cloud/stream/:id)
-  const targetUrl = item.url || item.fileUrl || item.file_url || item.downloadUrl || '';
+  // 4. Téléchargement authentifié, décompressé GZIP et vérifié (blob:, data:, URL, fileUrl, r2Key, /api/cloud/stream/:id)
+  const targetUrl = item.url || item.fileUrl || item.file_url || item.previewUrl || item.downloadUrl || '';
   const r2Key = item.r2_key || item.r2Key || '';
   if (!arrayBuffer && (targetUrl || r2Key || item.id)) {
     try {
       const cleanBlob = await resolveCleanDocumentBlob({
         fileId: item.id,
-        url: targetUrl && !targetUrl.startsWith('data:') && !targetUrl.startsWith('blob:') ? targetUrl : undefined,
+        url: targetUrl || undefined,
         r2Key: r2Key || undefined,
         baseUrl: getWorkerApiUrl(),
         mimeType: item.type || item.mimeType || undefined,
@@ -435,16 +436,59 @@ export async function extractDocumentText(item: any): Promise<string> {
     return `[Document: ${item.name || 'Fichier'} (document détecté mais texte binaire non accessible pour le moment)]`;
   }
 
+  // Détection par octets magiques (indispensable si le fichier a été renommé sans extension ou avec MIME générique)
+  const magicHead = new Uint8Array(arrayBuffer.slice(0, 12));
+  const looksLikePdfByMagic =
+    magicHead.length >= 4 &&
+    magicHead[0] === 0x25 && magicHead[1] === 0x50 && magicHead[2] === 0x44 && magicHead[3] === 0x46; // %PDF
+  const looksLikeImageByMagic =
+    (magicHead.length >= 3 && magicHead[0] === 0xff && magicHead[1] === 0xd8 && magicHead[2] === 0xff) || // JPEG
+    (magicHead.length >= 4 && magicHead[0] === 0x89 && magicHead[1] === 0x50 && magicHead[2] === 0x4e && magicHead[3] === 0x47) || // PNG
+    (magicHead.length >= 12 && magicHead[0] === 0x52 && magicHead[1] === 0x49 && magicHead[2] === 0x46 && magicHead[3] === 0x46 && magicHead[8] === 0x57 && magicHead[9] === 0x45 && magicHead[10] === 0x42 && magicHead[11] === 0x50) || // WEBP
+    (magicHead.length >= 4 && magicHead[0] === 0x47 && magicHead[1] === 0x49 && magicHead[2] === 0x46 && magicHead[3] === 0x38); // GIF
+
   try {
     // Cas 1 : Fichiers PDF — Extraction texte + Détection automatique des pages scannées / images / schémas intégrés
-    if (isPdfFile) {
+    if (isPdfFile || looksLikePdfByMagic) {
       const typedarray = new Uint8Array(arrayBuffer);
-      const loadingTask = (pdfjsLib as any).getDocument({
-        data: typedarray,
-        cMapPacked: true,
-        isEvalSupported: false,
-      });
-      const pdf = await loadingTask.promise;
+      let pdf: any = null;
+      try {
+        const loadingTask = (pdfjsLib as any).getDocument({
+          data: typedarray.slice(),
+          cMapPacked: true,
+          isEvalSupported: false,
+        });
+        pdf = await loadingTask.promise;
+      } catch (workerErr) {
+        console.warn('[Extractor] PDF.js worker fallback (disableWorker: true):', workerErr);
+        try {
+          const fallbackTask = (pdfjsLib as any).getDocument({
+            data: typedarray.slice(),
+            cMapPacked: true,
+            isEvalSupported: false,
+            disableWorker: true,
+          });
+          pdf = await fallbackTask.promise;
+        } catch (fallbackPdfErr) {
+          console.warn('[Extractor] PDF.js indisponible — bascule Base64 natif pour lecture IA:', fallbackPdfErr);
+        }
+      }
+
+      if (!pdf) {
+        if (arrayBuffer.byteLength <= 10 * 1024 * 1024) {
+          const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+          const b64 = await blobToBase64(blob).catch(() => '');
+          if (b64) {
+            if (typeof item === 'object') {
+              item.pdfBase64 = b64;
+              item.documentBase64 = b64;
+              item.documentMimeType = 'application/pdf';
+            }
+            if (cacheKey) setBoundedCache(documentBase64Cache, cacheKey, b64);
+          }
+        }
+        return '';
+      }
       let fullText = '';
 
       const opsEnum = (pdfjsLib as any).OPS || {};
@@ -752,8 +796,9 @@ export async function extractDocumentText(item: any): Promise<string> {
       return decoded;
     }
 
-    // Cas 4 : Images et Schémas (PNG, JPG, JPEG, WEBP, GIF, SVG, BMP) -> Encodage Base64 pour Vision
+    // Cas 4 : Images et Schémas (PNG, JPG, JPEG, WEBP, GIF, SVG, BMP — ou détectées par magic bytes)
     if (
+      looksLikeImageByMagic ||
       fileName.endsWith('.png') ||
       fileName.endsWith('.jpg') ||
       fileName.endsWith('.jpeg') ||
@@ -935,16 +980,17 @@ export async function extractDocumentDetails(item: any): Promise<ExtractedDocume
     : (cacheKey ? documentImagesCache.get(cacheKey) : undefined);
   const imageBase64 = item?.imageBase64 || (cacheKey ? imageBase64Cache.get(cacheKey) : undefined);
   const audioBase64 = item?.audioBase64 || (cacheKey ? audioBase64Cache.get(cacheKey) : undefined);
+  const videoBase64 = item?.videoBase64 || (cacheKey ? videoBase64Cache.get(cacheKey) : undefined);
 
   let fileType: ExtractedDocumentDetails['fileType'] = 'document';
-  if (fileName.endsWith('.pdf')) fileType = 'pdf';
+  if (fileName.endsWith('.pdf') || docMime === 'application/pdf') fileType = 'pdf';
   else if (fileName.endsWith('.docx') || fileName.endsWith('.doc')) fileType = 'docx';
   else if (fileName.endsWith('.pptx') || fileName.endsWith('.ppt')) fileType = 'pptx';
   else if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls') || fileName.endsWith('.csv')) fileType = 'excel';
-  else if (/\.(jpe?g|png|webp|gif|svg)$/i.test(fileName)) fileType = 'image';
-  else if (/\.(mp4|webm|mov|avi)$/i.test(fileName)) fileType = 'video';
-  else if (/\.(mp3|wav|ogg|m4a)$/i.test(fileName)) fileType = 'audio';
-  else if (/\.(txt|md|py|js|ts|json|sql)$/i.test(fileName)) fileType = 'text';
+  else if (/\.(jpe?g|png|webp|gif|svg|bmp|avif)$/i.test(fileName) || Boolean(imageBase64)) fileType = 'image';
+  else if (/\.(mp4|webm|mov|avi|mkv)$/i.test(fileName) || Boolean(videoBase64)) fileType = 'video';
+  else if (/\.(mp3|wav|ogg|m4a|aac)$/i.test(fileName) || Boolean(audioBase64)) fileType = 'audio';
+  else if (/\.(txt|md|py|js|ts|json|sql|html|css)$/i.test(fileName)) fileType = 'text';
 
   const pdfMeta = cacheKey ? pdfMetaCache.get(cacheKey) : undefined;
   return {
@@ -954,6 +1000,7 @@ export async function extractDocumentDetails(item: any): Promise<ExtractedDocume
     documentImages: docImages,
     imageBase64,
     audioBase64,
+    videoBase64,
     fileName: item?.name || item?.title || item?.fileName || 'Document',
     fileType,
     isVisualPdf: pdfMeta?.isVisualPdf ?? Boolean(fileType === 'pdf' && docImages && docImages.length > 0),

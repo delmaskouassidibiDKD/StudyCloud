@@ -142,14 +142,20 @@ export async function resolveCleanDocumentBlob(options: {
 }): Promise<Blob | null> {
   const { fileId, url, r2Key, mimeType } = options;
   const baseUrl = options.baseUrl ?? getWorkerApiUrl().replace(/\/+$/, '');
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || localStorage.getItem('studycloud_token')) : null;
+  const token =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem('sc_auth_token') ||
+        localStorage.getItem('unifolder_auth_token') ||
+        localStorage.getItem('auth_token') ||
+        localStorage.getItem('studycloud_token')
+      : null;
   const headers: Record<string, string> = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const isValidDocBlob = async (b: Blob | null): Promise<Blob | null> => {
     if (!b || b.size === 0) return null;
     if (b.type.includes('application/json') || b.type.includes('text/html')) {
-      if (b.size < 2048) {
+      if (b.size < 4096) {
         try {
           const txt = await b.slice(0, 512).text();
           if (txt.trim().startsWith('{') && (txt.includes('"error"') || txt.includes('"success":false'))) {
@@ -186,33 +192,58 @@ export async function resolveCleanDocumentBlob(options: {
     } catch {}
   }
 
-  // 3. Construire la liste des URLs candidates à tester
+  // 3. Construire la liste exhaustive des URLs candidates (alignée sur ImageCardPreview / MobilePdfViewer / Page1FilesMenuView)
   const candidates: string[] = [];
+  const pushCandidate = (u: string) => {
+    if (u && !candidates.includes(u)) candidates.push(u);
+  };
   if (url && !url.startsWith('blob:') && !url.startsWith('data:')) {
     const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
-    candidates.push(fullUrl);
+    pushCandidate(fullUrl);
   }
   if (fileId && !String(fileId).startsWith('local-')) {
-    const streamUrl = `${baseUrl}/api/cloud/stream/${encodeURIComponent(fileId)}`;
-    const fileUrl = `${baseUrl}/api/cloud/file/${encodeURIComponent(fileId)}`;
-    if (!candidates.includes(streamUrl)) candidates.push(streamUrl);
-    if (!candidates.includes(fileUrl)) candidates.push(fileUrl);
+    pushCandidate(`${baseUrl}/api/cloud/stream/${encodeURIComponent(fileId)}`);
+    pushCandidate(`${baseUrl}/api/cloud/file/${encodeURIComponent(fileId)}`);
   }
   if (r2Key) {
-    const storageUrl = `${baseUrl}/api/storage/file/${r2Key}`;
-    if (!candidates.includes(storageUrl)) candidates.push(storageUrl);
+    const cleanKey = String(r2Key).replace(/^\/+/, '');
+    const encodedKey = encodeURIComponent(cleanKey);
+    pushCandidate(`${baseUrl}/api/storage/file/${encodedKey}`);
+    if (encodedKey !== cleanKey) {
+      pushCandidate(`${baseUrl}/api/storage/file/${cleanKey}`);
+    }
+    const inferredMime = String(mimeType || '').toLowerCase();
+    const cats = inferredMime.startsWith('image/')
+      ? ['images', 'mes-fichiers', 'documents', 'classeur']
+      : inferredMime.startsWith('video/')
+      ? ['videos', 'mes-fichiers', 'documents']
+      : ['mes-fichiers', 'documents', 'classeur', 'images'];
+    for (const cat of cats) {
+      pushCandidate(`${baseUrl}/api/cloud/file/${cat}/${encodedKey}`);
+    }
   }
 
   for (const candidateUrl of candidates) {
     try {
       const isInternal = candidateUrl.includes('/api/');
-      const resp = await fetch(candidateUrl, isInternal ? { headers } : undefined);
+      const resp = await fetch(candidateUrl, isInternal && token ? { headers } : undefined);
       if (resp.ok) {
         const b = await resp.blob();
         const valid = await isValidDocBlob(b);
         if (valid) {
           if (fileId) storeFileBlob(fileId, valid).catch(() => {});
           return valid;
+        }
+      } else if (isInternal && token && (resp.status === 401 || resp.status === 403) && !candidateUrl.includes('token=')) {
+        const sep = candidateUrl.includes('?') ? '&' : '?';
+        const retryResp = await fetch(`${candidateUrl}${sep}token=${encodeURIComponent(token)}`);
+        if (retryResp.ok) {
+          const b = await retryResp.blob();
+          const valid = await isValidDocBlob(b);
+          if (valid) {
+            if (fileId) storeFileBlob(fileId, valid).catch(() => {});
+            return valid;
+          }
         }
       }
     } catch {}
