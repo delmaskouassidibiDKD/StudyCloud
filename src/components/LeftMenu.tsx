@@ -30,7 +30,13 @@ import {
 import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFormatModal';
 import { sanitizeItemForStorage } from '../utils/safeStorage';
 import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
-import { getActiveSessionConversationId, ingestFileIntoSession } from '../services/sessionDocumentService';
+import {
+  getActiveSessionConversationId,
+  MAX_CONVERSATION_ATTACHED_FILES,
+  removeSessionDocumentFromMemory,
+  resolveItemStableFileId,
+} from '../services/sessionDocumentService';
+import { removeFileFromCreationAgent } from '../services/creationAgentClient';
 
 
 interface LeftMenuProps {
@@ -868,15 +874,8 @@ export function LeftMenu({
         isUploading: true,
       };
 
-      // Pré-indexation instantanée en arrière-plan depuis le Blob local (sans attendre la fin de l'upload R2 !)
-      if (activeStudyConvId) {
-        ingestFileIntoSession({
-          conversationId: activeStudyConvId,
-          userId: userId || 'default-user',
-          item: { ...newFile, file: fileToStore, blob: fileToStore },
-          isSelected: false,
-        }).catch(() => {});
-      }
+      // NOTE : Ne PAS injecter automatiquement un fichier importé dans la session de chat.
+      // L'utilisateur choisit explicitement jusqu'à 2 fichiers maximum ; l'indexation démarre dès sa sélection.
 
       // NOTE : L'enregistrement D1 study_imported_files est effectué par UploadQueue uniquement
       // une fois le transfert Cloudflare R2 validé (évite tout fichier orphelin en base si annulé).
@@ -1079,6 +1078,23 @@ export function LeftMenu({
     return 0;
   };
 
+  const purgeDeselectedFileFromSession = (fileLike: any) => {
+    if (!fileLike) return;
+    const convId =
+      getActiveSessionConversationId() ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_active_conv_id') || '' : '');
+    const stableId = resolveItemStableFileId(fileLike);
+    if (!convId || !stableId) return;
+    const uid =
+      getCurrentUserId() ||
+      (typeof localStorage !== 'undefined'
+        ? localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || ''
+        : '') ||
+      'default-user';
+    removeSessionDocumentFromMemory(convId, stableId, uid).catch(() => {});
+    removeFileFromCreationAgent(convId, stableId).catch(() => {});
+  };
+
   const handleOpenPreviewFile = (file: any, isImportedSection: boolean = false) => {
     if (!setActivePreviewItem) return;
     if (getLockInfo(file).isLocked) return;
@@ -1098,7 +1114,9 @@ export function LeftMenu({
       isLeftMenuImport: isImportedSection ? true : Boolean(file.isLeftMenuImport),
       isStudyImport: isImportedSection ? true : Boolean(file.isStudyImport),
     });
-    setAttachedResources(prev => prev.filter(res => res.id !== file.id));
+    setAttachedResources(prev =>
+      prev.filter(res => res.id !== file.id).slice(0, Math.max(0, MAX_CONVERSATION_ATTACHED_FILES - 1))
+    );
     setViewHistory(prev => [file.id, ...prev.filter(id => id !== file.id)]);
   };
 
@@ -1107,6 +1125,9 @@ export function LeftMenu({
   // Ce processus s'effectue de manière successive (FIFO). S'il n'y a plus de fichier joint, la sélection est vidée.
   const handleDeselectActiveItem = () => {
     if (!setActivePreviewItem) return;
+    if (activePreviewItem) {
+      purgeDeselectedFileFromSession(activePreviewItem);
+    }
     if (attachedResources && attachedResources.length > 0) {
       const nextPrimary = attachedResources[0];
       handleOpenPreviewFile(nextPrimary, Boolean(!nextPrimary.matiere));
@@ -1145,7 +1166,7 @@ export function LeftMenu({
       const isAttached = !isLocked && attachedResources.some(res => res.id === f.id);
       
       const totalContextCount = (activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length;
-      const isLimitReached = totalContextCount >= 2;
+      const isLimitReached = totalContextCount >= MAX_CONVERSATION_ATTACHED_FILES;
       const showMenuButton = !isLocked && !isSelectionMode && (isActive || isAttached || !isLimitReached);
       
       let containerClass = "border-2 border-transparent bg-transparent";
@@ -1183,6 +1204,7 @@ export function LeftMenu({
             // 2. Si le fichier est déjà joint en bleu, un nouveau clic le désélectionne (retire du contexte)
             if (isAttached) {
               setAttachedResources(prev => prev.filter(res => res.id !== f.id));
+              purgeDeselectedFileFromSession(f);
               return;
             }
 
@@ -2021,6 +2043,7 @@ export function LeftMenu({
               onClick={(e) => {
                 e.stopPropagation();
                 setAttachedResources(prev => prev.filter(res => res.id !== menuCoords.file.id));
+                purgeDeselectedFileFromSession(menuCoords.file);
                 setOpenMenuId(null);
                 setMenuCoords(null);
               }}
@@ -2043,7 +2066,7 @@ export function LeftMenu({
               Désélectionner
             </button>
           ) : (
-            (!attachedResources.filter(res => res.id !== activePreviewItem?.id).length || ((activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length < 2)) && (
+            ((activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length < MAX_CONVERSATION_ATTACHED_FILES) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -2051,11 +2074,13 @@ export function LeftMenu({
                     // Aucun fichier sélectionné en orange -> le sélectionner en orange comme principal
                     handleOpenPreviewFile(menuCoords.file, menuCoords.isImportedSection);
                   } else {
-                    // Déjà un fichier principal en orange -> l'ajouter comme second fichier actif en bleu (max 2 au total)
+                    // Déjà un fichier principal en orange -> l'ajouter comme second fichier actif en bleu (strictement 2 max au total)
                     setAttachedResources(prev => {
                       const withoutActive = prev.filter(res => res.id !== activePreviewItem.id);
-                      if (withoutActive.some(res => res.id === menuCoords.file.id)) return withoutActive;
-                      return [...withoutActive.slice(0, 0), menuCoords.file];
+                      if (withoutActive.some(res => res.id === menuCoords.file.id)) {
+                        return withoutActive.slice(0, Math.max(0, MAX_CONVERSATION_ATTACHED_FILES - 1));
+                      }
+                      return [menuCoords.file];
                     });
                   }
                   setOpenMenuId(null);

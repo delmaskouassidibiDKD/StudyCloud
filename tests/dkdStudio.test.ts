@@ -2785,7 +2785,62 @@ test('Voice Option 1 — Multilingue automatique, nettoyage en-tête vocal, bann
   assert.ok(rightMenuSrc.includes('bg-[#050608]') && rightMenuSrc.includes('<MagicRings'), 'L’écran d’avancement doit avoir un fond noir avec les vagues');
 });
 
+test('Strict 2-file limit — capSessionDocumentsList et câblage LeftMenu / uploadQueue / AssistantChat', async () => {
+  const fs = await import('node:fs');
+  const {
+    MAX_CONVERSATION_ATTACHED_FILES,
+    capSessionDocumentsList,
+  } = await import('../src/services/sessionDocumentService');
 
+  assert.equal(MAX_CONVERSATION_ATTACHED_FILES, 2, 'La limite maximale de fichiers joints doit être strictement 2');
 
+  const mkDoc = (id: string, isSelected: boolean, updatedAt: string) => ({
+    id,
+    conversationId: 'conv-1',
+    fileId: id,
+    fileName: `${id}.pdf`,
+    mimeType: 'application/pdf',
+    status: 'ready' as const,
+    charCount: 1000,
+    pageCount: 2,
+    keywords: [],
+    isSelected,
+    updatedAt,
+  });
 
+  // Cas 1 : 3 documents déjà présents -> ne garde que les 2 sélectionnés / plus récents
+  const threeDocs = [
+    mkDoc('file-A', false, '2026-12-17T08:00:00Z'),
+    mkDoc('file-B', true, '2026-12-17T08:05:00Z'),
+    mkDoc('file-C', true, '2026-12-17T08:10:00Z'),
+  ];
+  const res1 = capSessionDocumentsList(threeDocs, ['file-C', 'file-B']);
+  assert.deepEqual(res1.kept.map((d) => d.fileId), ['file-C', 'file-B']);
+  assert.deepEqual(res1.evicted.map((d) => d.fileId), ['file-A']);
 
+  // Cas 2 : File A (ancien orange) + File B (bleu) en mémoire, l'utilisateur clique File C (pas encore ingéré)
+  // -> File C réserve 1 place, File B garde la 2e, File A est immédiatement évincé (jamais 3 pastilles !)
+  const twoOldDocs = [
+    mkDoc('file-A', false, '2026-12-17T08:00:00Z'),
+    mkDoc('file-B', true, '2026-12-17T08:05:00Z'),
+  ];
+  const res2 = capSessionDocumentsList(twoOldDocs, ['file-C', 'file-B']);
+  assert.deepEqual(res2.kept.map((d) => d.fileId), ['file-B']);
+  assert.deepEqual(res2.evicted.map((d) => d.fileId), ['file-A']);
+
+  // Cas 3 : Vérifier que LeftMenu et uploadQueue n'auto-ingèrent plus les fichiers simplement importés
+  const leftMenuSrc = fs.readFileSync('src/components/LeftMenu.tsx', 'utf8');
+  const uploadQueueSrc = fs.readFileSync('src/services/uploadQueue.ts', 'utf8');
+  assert.ok(!leftMenuSrc.includes('ingestFileIntoSession('), 'LeftMenu ne doit plus auto-ingérer un fichier simplement importé');
+  assert.ok(!uploadQueueSrc.includes('ingestFileIntoSession('), 'uploadQueue ne doit plus auto-ingérer un fichier simplement importé');
+  assert.ok(leftMenuSrc.includes('purgeDeselectedFileFromSession('), 'LeftMenu doit nettoyer la mémoire session lors d’une désélection');
+
+  // Cas 4 : AssistantChat plafonne les pastilles (orange + bleu + vert <= 2) et nettoie sessionDocs sur retrait
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  assert.ok(chatSrc.includes('visibleAttachedResources'), 'AssistantChat doit filtrer et plafonner visibleAttachedResources');
+  assert.ok(chatSrc.includes('.slice(0, remainingMemorySlots)'), 'AssistantChat doit plafonner memorizedOnlyDocs aux places restantes (max 2 total)');
+  const removeIdx = chatSrc.indexOf('const handleRemoveAttachment =');
+  assert.ok(removeIdx > 0);
+  const removeFn = chatSrc.slice(removeIdx, removeIdx + 650);
+  assert.ok(removeFn.includes('removeSessionDocumentFromMemory('), 'handleRemoveAttachment doit aussi supprimer le fichier de sessionDocs');
+});

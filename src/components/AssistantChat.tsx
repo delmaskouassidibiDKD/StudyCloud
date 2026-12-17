@@ -10,6 +10,7 @@ import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
 import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
 import {
+  MAX_CONVERSATION_ATTACHED_FILES,
   subscribeSessionDocuments,
   getSessionDocumentsSnapshot,
   ingestFileIntoSession,
@@ -4331,7 +4332,7 @@ export function AssistantChat({
     }
     if (Array.isArray(attachedResources)) {
       for (const r of attachedResources) {
-        if (!r) continue;
+        if (!r || itemsToProcess.length >= MAX_CONVERSATION_ATTACHED_FILES) break;
         const rId = resolveItemStableFileId(r);
         if (!itemsToProcess.some((x) => resolveItemStableFileId(x) === rId)) {
           itemsToProcess.push(r);
@@ -4339,10 +4340,18 @@ export function AssistantChat({
       }
     }
 
-    // Mettre à jour les drapeaux de sélection côté serveur SANS jamais effacer la mémoire de session des fichiers précédents
+    // Mettre à jour la sélection et appliquer strictement la limite de 2 fichiers maximum (éviction des excédents)
     if (currentConversationId) {
-      const selectedIds = itemsToProcess.map(resolveItemStableFileId).filter(Boolean);
-      syncSelectionToServer(currentConversationId, currentUserId, selectedIds).catch(() => {});
+      const selectedIds = itemsToProcess.map(resolveItemStableFileId).filter(Boolean).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
+      syncSelectionToServer(currentConversationId, currentUserId, selectedIds)
+        .then((evictedIds) => {
+          if (!Array.isArray(evictedIds) || evictedIds.length === 0) return;
+          for (const evictedId of evictedIds) {
+            syncedAgentFilesRef.current.delete(`${currentConversationId}::${evictedId}`);
+            removeFileFromCreationAgent(currentConversationId, evictedId).catch(() => {});
+          }
+        })
+        .catch(() => {});
       // Promouvoir immédiatement le document actif en tête de priorité dans CreationAgent
       const headId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : (selectedIds[0] || '');
       if (headId) {
@@ -5633,7 +5642,10 @@ export function AssistantChat({
     const stableId = resolveItemStableFileId(res);
     if (currentConversationId && stableId) {
       syncedAgentFilesRef.current.delete(`${currentConversationId}::${stableId}`);
-      removeFileFromCreationAgent(currentConversationId, stableId).catch(() => {});
+      await Promise.allSettled([
+        removeSessionDocumentFromMemory(currentConversationId, stableId, currentUserId),
+        removeFileFromCreationAgent(currentConversationId, stableId),
+      ]);
     }
     if (currentUserId && res.id) {
       await removeAiAttachment({
@@ -9989,8 +10001,23 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
                 {(() => {
                   const activeStableId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '';
+                  const maxAttachedSlots = Math.max(
+                    0,
+                    MAX_CONVERSATION_ATTACHED_FILES - (resolvedActiveName ? 1 : 0)
+                  );
+                  const visibleAttachedResources = (attachedResources || [])
+                    .filter((r: any) => {
+                      if (!r) return false;
+                      const rId = resolveItemStableFileId(r);
+                      const rName = String(r?.name || r?.title || r?.fileName || '').toLowerCase();
+                      const isSameAsActive =
+                        Boolean(activeStableId && rId && rId === activeStableId) ||
+                        Boolean(resolvedActiveName && rName && rName === resolvedActiveName.toLowerCase());
+                      return !isSameAsActive;
+                    })
+                    .slice(0, maxAttachedSlots);
                   const attachedStableIds = new Set(
-                    (attachedResources || []).map((r: any) => resolveItemStableFileId(r)).filter(Boolean)
+                    visibleAttachedResources.map((r: any) => resolveItemStableFileId(r)).filter(Boolean)
                   );
                   const activeDocState = resolvedActiveItem
                     ? sessionDocs.find(
@@ -9999,20 +10026,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           (resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase())
                       )
                     : undefined;
-                  const memorizedOnlyDocs = sessionDocs.filter((d) => {
-                    const isSameAsActive =
-                      Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
-                      Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
-                    const isSameAsAttached =
-                      attachedStableIds.has(d.fileId) ||
-                      attachedStableIds.has(d.id) ||
-                      (attachedResources || []).some(
-                        (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
-                      );
-                    return !isSameAsActive && !isSameAsAttached;
-                  });
+                  const remainingMemorySlots = Math.max(
+                    0,
+                    MAX_CONVERSATION_ATTACHED_FILES - (resolvedActiveName ? 1 : 0) - visibleAttachedResources.length
+                  );
+                  const memorizedOnlyDocs = sessionDocs
+                    .filter((d) => {
+                      const isSameAsActive =
+                        Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
+                        Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
+                      const isSameAsAttached =
+                        attachedStableIds.has(d.fileId) ||
+                        attachedStableIds.has(d.id) ||
+                        visibleAttachedResources.some(
+                          (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
+                        );
+                      return !isSameAsActive && !isSameAsAttached;
+                    })
+                    .slice(0, remainingMemorySlots);
                   const hasAnyContextChip = Boolean(
-                    resolvedActiveName || attachedResources.length > 0 || memorizedOnlyDocs.length > 0
+                    resolvedActiveName || visibleAttachedResources.length > 0 || memorizedOnlyDocs.length > 0
                   );
 
                   return (
@@ -10090,7 +10123,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                         );
                       })()}
 
-                      {attachedResources.map(res => {
+                      {visibleAttachedResources.map(res => {
                         const desc = getFileDescriptor(res);
                         const resId = resolveItemStableFileId(res);
                         const resState = sessionDocs.find(
@@ -10522,14 +10555,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               isPriority: out.length === 0,
             });
           }
-          return out.slice(0, 6);
+          return out.slice(0, MAX_CONVERSATION_ATTACHED_FILES);
         })()}
         onPrepareVoiceFiles={async () => {
           const items: any[] = [];
           if (resolvedActiveItem) items.push(resolvedActiveItem);
           if (Array.isArray(attachedResources)) {
             for (const r of attachedResources) {
-              if (!r) continue;
+              if (!r || items.length >= MAX_CONVERSATION_ATTACHED_FILES) break;
               const rid = resolveItemStableFileId(r);
               if (rid && !items.some((x) => resolveItemStableFileId(x) === rid)) {
                 items.push(r);

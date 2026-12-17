@@ -18,6 +18,8 @@ import {
   resolveImageBase64,
 } from './documentTextExtractor';
 
+export const MAX_CONVERSATION_ATTACHED_FILES = 2;
+
 export type ClientSessionDocStatus = 'extracting' | 'indexing' | 'ready' | 'error';
 
 export interface ClientSessionDocument {
@@ -51,6 +53,91 @@ const extractedImagesByKey = new Map<string, Array<{ base64: string; mimeType: s
 const listeners = new Set<Listener>();
 const inFlightIngest = new Map<string, Promise<ClientSessionDocument | null>>();
 let activeConvId = '';
+
+export function capSessionDocumentsList(
+  docs: ClientSessionDocument[],
+  preferredIds: string[] = [],
+  maxFiles: number = MAX_CONVERSATION_ATTACHED_FILES
+): { kept: ClientSessionDocument[]; evicted: ClientSessionDocument[] } {
+  const safeMax = Math.max(0, maxFiles);
+  const deduped: ClientSessionDocument[] = [];
+  const seen = new Set<string>();
+  for (const doc of docs || []) {
+    if (!doc) continue;
+    const key = String(doc.fileId || doc.id || doc.fileName || '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(doc);
+  }
+
+  const cleanPreferred = preferredIds
+    .map((id) => String(id || '').trim())
+    .filter(Boolean)
+    .slice(0, safeMax);
+  const preferredOrder = new Map<string, number>();
+  cleanPreferred.forEach((id, idx) => preferredOrder.set(id, idx));
+
+  const getPreferredIndex = (doc: ClientSessionDocument): number => {
+    if (doc.fileId && preferredOrder.has(doc.fileId)) return preferredOrder.get(doc.fileId)!;
+    if (doc.id && preferredOrder.has(doc.id)) return preferredOrder.get(doc.id)!;
+    return -1;
+  };
+
+  // Si l'utilisateur a explicitement sélectionné des fichiers (preferredIds),
+  // réserver strictement leurs places afin qu'un ancien document désélectionné ne puisse jamais
+  // faire dépasser la limite de 2 fichiers pendant l'ingestion du nouveau fichier.
+  const reservedSlotsForMissingPreferred = cleanPreferred.filter(
+    (pid) => !deduped.some((d) => d.fileId === pid || d.id === pid)
+  ).length;
+  const effectiveMax = Math.max(0, safeMax - reservedSlotsForMissingPreferred);
+
+  const ranked = [...deduped].sort((a, b) => {
+    const aPref = getPreferredIndex(a);
+    const bPref = getPreferredIndex(b);
+    if (aPref !== -1 && bPref !== -1) return aPref - bPref;
+    if (aPref !== -1) return -1;
+    if (bPref !== -1) return 1;
+    if (a.isSelected !== b.isSelected) return a.isSelected ? -1 : 1;
+    const aTime = Date.parse(a.updatedAt || '') || 0;
+    const bTime = Date.parse(b.updatedAt || '') || 0;
+    return bTime - aTime;
+  });
+
+  const kept: ClientSessionDocument[] = [];
+  const evicted: ClientSessionDocument[] = [];
+  for (const doc of ranked) {
+    const isPreferred = getPreferredIndex(doc) !== -1;
+    const limit = isPreferred ? safeMax : effectiveMax;
+    if (kept.length < limit) {
+      kept.push(doc);
+    } else {
+      evicted.push(doc);
+    }
+  }
+  return { kept, evicted };
+}
+
+function cleanupEvictedSessionDocs(
+  conversationId: string,
+  evicted: ClientSessionDocument[],
+  userId?: string
+): void {
+  if (!conversationId || !Array.isArray(evicted) || evicted.length === 0) return;
+  const cleanUser = String(userId || '').trim();
+  for (const doc of evicted) {
+    const fid = String(doc.fileId || doc.id || '').trim();
+    if (!fid) continue;
+    extractedTextByKey.delete(`${conversationId}::${fid}`);
+    extractedImagesByKey.delete(`${conversationId}::${fid}`);
+    if (doc.id && doc.id !== fid) {
+      extractedTextByKey.delete(`${conversationId}::${doc.id}`);
+      extractedImagesByKey.delete(`${conversationId}::${doc.id}`);
+    }
+    if (cleanUser && cleanUser !== 'default-user') {
+      StudyCloudAPI.deleteSessionDocument(conversationId, fid, cleanUser).catch(() => {});
+    }
+  }
+}
 
 export function getCachedSessionExtractedText(conversationId: string, fileId: string): string {
   return extractedTextByKey.get(`${conversationId}::${fileId}`) || '';
@@ -99,7 +186,7 @@ function normalizeServerDoc(raw: any, fallbackConvId: string): ClientSessionDocu
 }
 
 function buildSnapshot(conversationId: string): SessionDocumentsSnapshot {
-  const docs = storeByConv.get(conversationId) || [];
+  const docs = (storeByConv.get(conversationId) || []).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
   const readyDocuments = docs.filter((d) => d.status === 'ready');
   const processingDocuments = docs.filter((d) => d.status === 'extracting' || d.status === 'indexing');
   return {
@@ -120,7 +207,7 @@ function notify(conversationId: string): void {
   });
 }
 
-function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument): void {
+function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument, userId?: string): ClientSessionDocument[] {
   const current = storeByConv.get(conversationId) || [];
   const idx = current.findIndex(
     (d) =>
@@ -135,8 +222,12 @@ function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument): voi
   } else {
     next = [doc, ...current];
   }
-  storeByConv.set(conversationId, next);
+  const preferred = [doc.fileId || doc.id].filter(Boolean);
+  const { kept, evicted } = capSessionDocumentsList(next, preferred, MAX_CONVERSATION_ATTACHED_FILES);
+  storeByConv.set(conversationId, kept);
+  cleanupEvictedSessionDocs(conversationId, evicted, userId);
   notify(conversationId);
+  return evicted;
 }
 
 export function setActiveSessionConversationId(conversationId: string): void {
@@ -253,9 +344,11 @@ export async function syncSessionDocumentsFromServer(
           !serverDocs.some((s) => s.fileId === d.fileId && s.status === 'ready')
       );
       const merged = [...inProgressLocals, ...serverDocs];
-      storeByConv.set(cleanConv, merged);
+      const { kept, evicted } = capSessionDocumentsList(merged, [], MAX_CONVERSATION_ATTACHED_FILES);
+      storeByConv.set(cleanConv, kept);
+      cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
       notify(cleanConv);
-      return merged;
+      return kept;
     }
   } catch (err) {
     console.warn('[SessionDocService] Erreur syncSessionDocumentsFromServer:', err);
@@ -287,7 +380,7 @@ export async function ingestFileIntoSession(params: {
   const existing = getDocumentStatusInSession(cleanConv, item);
   if (!force && existing && existing.status === 'ready') {
     if (existing.isSelected !== isSelected) {
-      upsertLocalDoc(cleanConv, { ...existing, isSelected });
+      upsertLocalDoc(cleanConv, { ...existing, isSelected }, cleanUser);
     }
     return existing;
   }
@@ -313,7 +406,7 @@ export async function ingestFileIntoSession(params: {
       isSelected,
       errorMessage: '',
       updatedAt: new Date().toISOString(),
-    });
+    }, cleanUser);
 
     try {
       // Extraction texte rapide par défaut (pas de rendu Canvas inutile sur les PDF textuels !)
@@ -361,7 +454,7 @@ export async function ingestFileIntoSession(params: {
             "Impossible de lire le contenu de ce fichier. Vérifiez qu'il est bien synchronisé et non protégé.",
           updatedAt: new Date().toISOString(),
         };
-        upsertLocalDoc(cleanConv, errDoc);
+        upsertLocalDoc(cleanConv, errDoc, cleanUser);
         return errDoc;
       }
 
@@ -381,7 +474,7 @@ export async function ingestFileIntoSession(params: {
           errorMessage: '',
           updatedAt: new Date().toISOString(),
         };
-        upsertLocalDoc(cleanConv, localReady);
+        upsertLocalDoc(cleanConv, localReady, cleanUser);
         return localReady;
       }
 
@@ -398,7 +491,7 @@ export async function ingestFileIntoSession(params: {
         isSelected,
         errorMessage: '',
         updatedAt: new Date().toISOString(),
-      });
+      }, cleanUser);
 
       const res = await StudyCloudAPI.ingestSessionDocument({
         userId: cleanUser,
@@ -417,14 +510,16 @@ export async function ingestFileIntoSession(params: {
 
       if (res && Array.isArray(res.documents)) {
         const normalized = res.documents.map((d) => normalizeServerDoc(d, cleanConv));
-        storeByConv.set(cleanConv, normalized);
+        const { kept, evicted } = capSessionDocumentsList(normalized, [fileId], MAX_CONVERSATION_ATTACHED_FILES);
+        storeByConv.set(cleanConv, kept);
+        cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
         notify(cleanConv);
-        return normalized.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
+        return kept.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
       }
 
       if (res && res.document) {
         const normDoc = normalizeServerDoc(res.document, cleanConv);
-        upsertLocalDoc(cleanConv, normDoc);
+        upsertLocalDoc(cleanConv, normDoc, cleanUser);
         return normDoc;
       }
 
@@ -442,7 +537,7 @@ export async function ingestFileIntoSession(params: {
         errorMessage: res?.error || "Échec de l'indexation du document.",
         updatedAt: new Date().toISOString(),
       };
-      upsertLocalDoc(cleanConv, fallbackError);
+      upsertLocalDoc(cleanConv, fallbackError, cleanUser);
       return fallbackError;
     } catch (err: any) {
       const errDoc: ClientSessionDocument = {
@@ -459,7 +554,7 @@ export async function ingestFileIntoSession(params: {
         errorMessage: err?.message || "Erreur lors de l'analyse du fichier.",
         updatedAt: new Date().toISOString(),
       };
-      upsertLocalDoc(cleanConv, errDoc);
+      upsertLocalDoc(cleanConv, errDoc, cleanUser);
       return errDoc;
     } finally {
       inFlightIngest.delete(flightKey);
@@ -474,28 +569,39 @@ export async function syncSelectionToServer(
   conversationId: string,
   userId: string,
   selectedFileIds: string[]
-): Promise<void> {
+): Promise<string[]> {
   const cleanConv = String(conversationId || '').trim();
   const cleanUser = String(userId || '').trim();
-  if (!cleanConv) return;
+  if (!cleanConv) return [];
 
-  const selectedSet = new Set(selectedFileIds.map((s) => String(s || '').trim()).filter(Boolean));
+  const cappedSelectedIds = Array.from(
+    new Set(selectedFileIds.map((s) => String(s || '').trim()).filter(Boolean))
+  ).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
+  const selectedSet = new Set(cappedSelectedIds);
+  const evictedIds = new Set<string>();
+
   const current = storeByConv.get(cleanConv) || [];
   if (current.length > 0) {
     const updated = current.map((d) => ({
       ...d,
       isSelected: selectedSet.has(d.fileId) || selectedSet.has(d.id),
     }));
-    storeByConv.set(cleanConv, updated);
+    const { kept, evicted } = capSessionDocumentsList(updated, cappedSelectedIds, MAX_CONVERSATION_ATTACHED_FILES);
+    evicted.forEach((d) => {
+      const fid = String(d.fileId || d.id || '').trim();
+      if (fid) evictedIds.add(fid);
+    });
+    storeByConv.set(cleanConv, kept);
+    cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
     notify(cleanConv);
   }
 
-  if (!cleanUser || cleanUser === 'default-user') return;
+  if (!cleanUser || cleanUser === 'default-user') return Array.from(evictedIds);
   try {
     const res = await StudyCloudAPI.updateSessionDocumentSelection({
       userId: cleanUser,
       conversationId: cleanConv,
-      selectedFileIds: Array.from(selectedSet),
+      selectedFileIds: cappedSelectedIds,
     });
     if (res && res.success && Array.isArray(res.data)) {
       const localCurrent = storeByConv.get(cleanConv) || [];
@@ -505,10 +611,17 @@ export async function syncSelectionToServer(
         ...inProgress.filter((d) => !serverDocs.some((s) => s.fileId === d.fileId)),
         ...serverDocs,
       ];
-      storeByConv.set(cleanConv, merged);
+      const { kept, evicted } = capSessionDocumentsList(merged, cappedSelectedIds, MAX_CONVERSATION_ATTACHED_FILES);
+      evicted.forEach((d) => {
+        const fid = String(d.fileId || d.id || '').trim();
+        if (fid) evictedIds.add(fid);
+      });
+      storeByConv.set(cleanConv, kept);
+      cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
       notify(cleanConv);
     }
   } catch {}
+  return Array.from(evictedIds);
 }
 
 export async function removeSessionDocumentFromMemory(
@@ -521,18 +634,31 @@ export async function removeSessionDocumentFromMemory(
   if (!cleanConv || !cleanDoc) return false;
 
   const current = storeByConv.get(cleanConv) || [];
+  const removed = current.filter((d) => d.id === cleanDoc || d.fileId === cleanDoc);
   const filtered = current.filter((d) => d.id !== cleanDoc && d.fileId !== cleanDoc);
   storeByConv.set(cleanConv, filtered);
+  extractedTextByKey.delete(`${cleanConv}::${cleanDoc}`);
+  extractedImagesByKey.delete(`${cleanConv}::${cleanDoc}`);
+  for (const r of removed) {
+    if (r.fileId) {
+      extractedTextByKey.delete(`${cleanConv}::${r.fileId}`);
+      extractedImagesByKey.delete(`${cleanConv}::${r.fileId}`);
+    }
+    if (r.id) {
+      extractedTextByKey.delete(`${cleanConv}::${r.id}`);
+      extractedImagesByKey.delete(`${cleanConv}::${r.id}`);
+    }
+  }
   notify(cleanConv);
 
   if (!userId || userId === 'default-user') return true;
   try {
     const res = await StudyCloudAPI.deleteSessionDocument(cleanConv, cleanDoc, userId);
     if (res && Array.isArray(res.data)) {
-      storeByConv.set(
-        cleanConv,
-        res.data.map((r) => normalizeServerDoc(r, cleanConv))
-      );
+      const normalized = res.data.map((r) => normalizeServerDoc(r, cleanConv));
+      const { kept, evicted } = capSessionDocumentsList(normalized, [], MAX_CONVERSATION_ATTACHED_FILES);
+      storeByConv.set(cleanConv, kept);
+      cleanupEvictedSessionDocs(cleanConv, evicted, userId);
       notify(cleanConv);
     }
     return Boolean(res?.success);
