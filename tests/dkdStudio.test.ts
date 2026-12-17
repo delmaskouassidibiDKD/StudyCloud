@@ -2765,6 +2765,24 @@ test('Voice Option 1 — Multilingue automatique, nettoyage en-tête vocal, bann
   assert.ok(btnBlockStart > 0);
   const aroundBtn = chatSrc.slice(Math.max(0, btnBlockStart - 350), btnBlockStart + 120);
   assert.ok(!aroundBtn.includes('<Sparkles'), 'Le bouton Poursuivre la suite exacte ne doit plus afficher de logo étoile');
+
+  // 4. Barre inférieure vocale épurée sur téléphone (sans boutons Pause/Interrompre qui débordent)
+  const footerIdx = overlaySrc.indexOf('<footer');
+  assert.ok(footerIdx > 0);
+  const footerHtml = overlaySrc.slice(footerIdx);
+  assert.ok(!footerHtml.includes('Interrompre'), 'Le bouton Interrompre doit être retiré de la barre inférieure mobile');
+  assert.ok(!footerHtml.includes('Pause'), 'Le bouton Pause doit être retiré de la barre inférieure mobile');
+  assert.ok(footerHtml.includes('whitespace-nowrap'), 'Le bouton Micro doit rester sur une seule ligne sur téléphone');
+
+  // 5. Repère horaire silencieux (ne pas répéter l'heure/la date sans demande)
+  const { formatLiveDateTimeContext } = await import('../dkd-studio-sandbox/src/webSearch');
+  const silentDt = formatLiveDateTimeContext('Africa/Abidjan', 'fr');
+  assert.ok(silentDt.promptBlock.includes('NE MENTIONNE JAMAIS'), 'Le prompt horaire doit interdire de répéter la date/heure sans demande');
+
+  // 6. Écran d'avancement de création sur fond noir + vagues MagicRings
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  assert.ok(rightMenuSrc.includes("import MagicRings from './MagicRings'"), 'RightMenu doit importer les vagues MagicRings');
+  assert.ok(rightMenuSrc.includes('bg-[#050608]') && rightMenuSrc.includes('<MagicRings'), 'L’écran d’avancement doit avoir un fond noir avec les vagues');
 });
 
 

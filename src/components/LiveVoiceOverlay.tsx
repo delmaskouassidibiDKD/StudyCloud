@@ -7,12 +7,10 @@ import {
   VolumeX,
   SlidersHorizontal,
   Play,
-  Pause,
   X,
   MessageSquareText,
   AlertCircle,
   Loader2,
-  Square,
   Maximize2,
   Minimize2,
   Globe,
@@ -171,7 +169,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   }, [prefs.usePiperNeural, prefs.piperVoiceId, piperVoicesForLang, activeLang, isMobileDevice]);
 
   const [phase, setPhase] = useState<VoicePhase>('idle');
-  const [voicePaused, setVoicePaused] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [lastUserUtterance, setLastUserUtterance] = useState('');
@@ -558,7 +555,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         bargeInGraceUntilRef.current = Date.now() + 4500;
       }
       vadSegmentStartedDuringSpeechRef.current = false;
-      setVoicePaused(false);
       // Synchroniser la réponse partielle déjà streamée/énoncée pour que
       // « continue » retombe sur un contexte cohérent (sinon l'historique vocal
       // ne contient que le tour de l'étudiant).
@@ -1549,7 +1545,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         if (!isOpenRef.current) return;
         const usedAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
         aiFinishedSpeakingAtRef.current = Date.now();
-        setVoicePaused(false);
         currentSpokenPhraseRef.current = '';
         setCurrentSpokenPhrase('');
         bufferedTranscriptRef.current = '';
@@ -2121,7 +2116,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               <div className="space-y-0.5">
                 <p className="font-semibold text-slate-200">Protection anti-écho maximale</p>
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  Met le micro en pause pendant que l'IA parle (idéal sur haut-parleur fort). Appuyez sur le cercle ou sur Interrompre pour couper sa parole.
+                  Met le micro en pause pendant que l'IA parle (idéal sur haut-parleur fort). Appuyez sur le cercle central pour couper sa parole.
                 </p>
               </div>
               <input
@@ -2143,8 +2138,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </aside>
       )}
 
-      {/* Barre inférieure */}
-      <footer className="relative z-10 flex items-center justify-center gap-3 sm:gap-4 px-4 py-4 border-t border-white/10 bg-slate-950/60 backdrop-blur-md">
+      {/* Barre inférieure épurée et adaptée au téléphone */}
+      <footer className="relative z-10 flex items-center justify-center gap-4 sm:gap-5 px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-slate-950/60 backdrop-blur-md">
         <button
           type="button"
           onClick={() => {
@@ -2152,12 +2147,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             updatePrefs({ muted: nextMuted });
             if (nextMuted) speakerRef.current?.stop(false);
           }}
-          className={`w-12 h-12 rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
+          className={`w-12 h-12 rounded-full flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
             prefs.muted
               ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
               : 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200'
           }`}
           title={prefs.muted ? 'Réactiver le son' : 'Couper le son'}
+          aria-label={prefs.muted ? 'Réactiver le son' : 'Couper le son'}
         >
           {prefs.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </button>
@@ -2165,54 +2161,22 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         <button
           type="button"
           onClick={handleToggleUserMic}
-          className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors cursor-pointer ${
+          className={`h-12 px-6 rounded-full font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-lg transition-colors cursor-pointer ${
             userMicMuted
               ? 'bg-slate-700 hover:bg-slate-600 text-white'
               : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
           }`}
         >
-          {userMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          {userMicMuted ? 'Micro coupé' : 'Micro actif'}
-        </button>
-        <button
-          type="button"
-          disabled={phase !== 'speaking'}
-          onClick={() => {
-            if (voicePaused) {
-              speakerRef.current?.resume();
-              setVoicePaused(false);
-            } else {
-              speakerRef.current?.pause();
-              setVoicePaused(true);
-            }
-          }}
-          className={`h-12 px-5 rounded-full bg-white/10 border border-white/15 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition-colors ${
-            phase === 'speaking' ? 'cursor-pointer hover:bg-white/20' : 'opacity-40 cursor-not-allowed'
-          }`}
-          title={voicePaused ? 'Reprendre la lecture' : 'Mettre la lecture en pause pour écouter/réfléchir'}
-        >
-          {voicePaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4 fill-current" />}
-          {voicePaused ? 'Reprendre' : 'Pause'}
-        </button>
-        <button
-          type="button"
-          disabled={!(phase === 'speaking' || phase === 'thinking')}
-          onClick={() => triggerInterrupt('', { fromHumanSpeech: true })}
-          className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors ${
-            phase === 'speaking' || phase === 'thinking'
-              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-              : 'bg-slate-700 text-slate-400 cursor-not-allowed'
-          }`}
-        >
-          <Square className="w-4 h-4 fill-current" />
-          Interrompre
+          {userMicMuted ? <MicOff className="w-4 h-4 shrink-0" /> : <Mic className="w-4 h-4 shrink-0" />}
+          <span>{userMicMuted ? 'Micro coupé' : 'Micro actif'}</span>
         </button>
 
         <button
           type="button"
           onClick={handleHangup}
-          className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+          className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer shrink-0"
           title="Raccrocher"
+          aria-label="Raccrocher"
         >
           <PhoneOff className="w-5 h-5" />
         </button>

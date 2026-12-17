@@ -8,6 +8,7 @@ import { UniversalContentRenderer } from './universal-render/UniversalContentRen
 import { VisualCreationVerifyModal, type VisualToolType, type VisualVerifyConfirmPayload } from './VisualCreationVerifyModal';
 import { downloadStudyCreation } from '../utils/creationDownloader';
 import DotField from './DotField';
+import MagicRings from './MagicRings';
 import { getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
@@ -2070,7 +2071,24 @@ export function RightMenu({
             .trim();
 
           return (
-            <div className="absolute inset-0 z-30 bg-white dark:bg-[#0D1017] flex flex-col items-center justify-center p-6 sm:p-8 overflow-y-auto animate-fadeIn select-none">
+            <div className="absolute inset-0 z-30 bg-[#050608] flex flex-col items-center justify-center p-6 sm:p-8 overflow-y-auto animate-fadeIn select-none">
+              {/* Vagues animées subtiles dans le fond noir */}
+              <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
+                <MagicRings
+                  color="#f97316"
+                  colorTwo="#f59e0b"
+                  ringCount={6}
+                  motion="ripple"
+                  speed={0.75}
+                  lineThickness={1.6}
+                  glow={0.9}
+                  opacity={0.55}
+                  followMouse={false}
+                  clickBurst={false}
+                  theme="dark"
+                />
+              </div>
+
               {/* Petit bouton croix en haut à droite pour quitter l'écran d'avancement sans annuler la création */}
               <button
                 type="button"
@@ -2080,27 +2098,27 @@ export function RightMenu({
                 }}
                 title="Revenir aux propositions (la création continue en arrière-plan)"
                 aria-label="Quitter l'écran d'avancement"
-                className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-600 hover:text-zinc-950 border border-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-400 dark:hover:text-white dark:border-zinc-800 transition-colors cursor-pointer"
+                className="absolute top-3.5 right-3.5 z-20 p-1.5 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
-              <div className="w-full max-w-md space-y-6">
+              <div className="relative z-10 w-full max-w-md space-y-6">
                 {/* En-tête minimaliste */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    <span className="text-xs font-medium text-zinc-400">
                       {isQueued ? 'En file d’attente' : 'Génération en cours'}
                     </span>
                     {!isQueued && (
-                      <span className="text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      <span className="text-xs font-mono font-semibold tabular-nums text-zinc-100">
                         {displayPercent}%
                       </span>
                     )}
                   </div>
-                  <h3 className="text-lg sm:text-xl font-semibold tracking-tight text-zinc-950 dark:text-white leading-snug">
+                  <h3 className="text-lg sm:text-xl font-semibold tracking-tight text-white leading-snug">
                     {generatingToolTitle || 'Création en cours'}
                   </h3>
-                  <p className="text-xs sm:text-[13px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  <p className="text-xs sm:text-[13px] text-zinc-400 leading-relaxed">
                     {isQueued
                       ? 'Démarrage automatique dès qu’une place se libère.'
                       : isThinking
@@ -2110,9 +2128,9 @@ export function RightMenu({
                 </div>
 
                 {/* Barre de progression fine et nette */}
-                <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-zinc-800/90 overflow-hidden">
                   <div
-                    className={`h-full rounded-full bg-zinc-950 dark:bg-white transition-all duration-700 ease-out ${
+                    className={`h-full rounded-full bg-white transition-all duration-700 ease-out ${
                       isQueued ? 'w-1/4 animate-pulse' : ''
                     }`}
                     style={isQueued ? undefined : { width: `${displayPercent}%` }}
@@ -2121,7 +2139,7 @@ export function RightMenu({
 
                 {/* Progression par étapes sobre (sans cartes ni badges gadgets) */}
                 {!isQueued && (
-                  <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/80 border-y border-zinc-200/80 dark:border-zinc-800/80">
+                  <div className="divide-y divide-zinc-800/80 border-y border-zinc-800/80">
                     {steps.map((step) => {
                       const effectiveStage = isThinking ? 1 : (liveStage || 1);
                       const isDone = effectiveStage > step.n;
@@ -2135,10 +2153,10 @@ export function RightMenu({
                             <span
                               className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 transition-colors ${
                                 isDone
-                                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
+                                  ? 'bg-white text-zinc-950'
                                   : isCurrent
-                                  ? 'border-2 border-zinc-950 text-zinc-950 dark:border-white dark:text-white'
-                                  : 'border border-zinc-300 text-zinc-400 dark:border-zinc-700 dark:text-zinc-600'
+                                  ? 'border-2 border-white text-white'
+                                  : 'border border-zinc-700 text-zinc-500'
                               }`}
                             >
                               {isDone ? <Check className="w-3 h-3" /> : step.n}
@@ -2146,17 +2164,17 @@ export function RightMenu({
                             <span
                               className={`truncate ${
                                 isDone
-                                  ? 'text-zinc-500 dark:text-zinc-400'
+                                  ? 'text-zinc-400'
                                   : isCurrent
-                                  ? 'font-semibold text-zinc-950 dark:text-white'
-                                  : 'text-zinc-400 dark:text-zinc-600'
+                                  ? 'font-semibold text-white'
+                                  : 'text-zinc-500'
                               }`}
                             >
                               {step.label}
                             </span>
                           </div>
                           {isCurrent && (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-900 dark:text-zinc-100 shrink-0" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-100 shrink-0" />
                           )}
                         </div>
                       );
@@ -2164,15 +2182,15 @@ export function RightMenu({
                   </div>
                 )}
 
-                {/* Pied discret + bouton Annuler noir/blanc */}
+                {/* Pied discret + bouton Annuler */}
                 <div className="flex items-center justify-between gap-4 pt-1">
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-500 leading-snug">
+                  <p className="text-[11px] text-zinc-400 leading-snug">
                     Vous pouvez continuer à naviguer, la création se poursuit en arrière-plan.
                   </p>
                   <button
                     type="button"
                     onClick={handleCancelGeneration}
-                    className="px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-900 dark:hover:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                    className="px-4 py-2 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 border border-zinc-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
                   >
                     Annuler
                   </button>

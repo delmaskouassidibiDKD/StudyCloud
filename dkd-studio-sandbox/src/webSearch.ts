@@ -152,8 +152,9 @@ export function formatLiveDateTimeContext(
   }
 
   const promptBlock =
-    `DATE ET HEURE ACTUELLES EN TEMPS RÉEL : nous sommes le ${localDateLabel}, il est exactement ${localTimeLabel} (fuseau horaire : ${timeZone}). ` +
-    `Si l'utilisateur demande l'heure, la date ou le jour actuel, donne-lui directement cette heure et cette date exactes sans jamais dire que tu n'as pas accès à l'heure.`;
+    `REPÈRE SILENCIEUX — DATE ET HEURE ACTUELLES EN TEMPS RÉEL (usage interne uniquement) : ${localDateLabel}, ${localTimeLabel} (${timeZone}). ` +
+    `RÈGLE ABSOLUE : NE MENTIONNE JAMAIS l'heure, la date, le jour ni le moment de la journée dans tes salutations ou réponses normales (ne dis jamais « il est 06h24 », « il est encore tôt », « nous sommes le… »). ` +
+    `Utilise cette information UNIQUEMENT si l'utilisateur te demande explicitement l'heure, la date ou le jour actuel, ou si sa question dépend directement de la date d'aujourd'hui.`;
 
   return {
     timeZone,
