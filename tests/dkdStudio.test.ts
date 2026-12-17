@@ -2616,5 +2616,66 @@ test('Voice Option 1 — Voix neuronale open source gratuite (Piper TTS WASM) + 
   assert.ok(overlaySrc.includes('fallbackFiles'), 'LiveVoiceOverlay doit transmettre les fichiers sélectionnés/liés au SDK');
 });
 
+test('Voice Option 1 — Délai naturel de respiration, anti-hallucination, commandes stop pures, anti-écho flou et micro natif mobile', async () => {
+  const fs = await import('node:fs');
+  const {
+    computeNaturalEndOfTurnDelayMs,
+    isWhisperHallucinationOrNoise,
+    isPureStopCommand,
+    isLikelyAiSpeakerEcho,
+    DEFAULT_LIVE_VOICE_PREFS,
+  } = await import('../src/services/liveVoiceEngine');
+
+  // 1. Préférences par défaut : 1,8 s de confort pour respirer + anti-écho maximal optionnel
+  assert.equal(DEFAULT_LIVE_VOICE_PREFS.silenceGraceMs, 1800);
+  assert.equal(DEFAULT_LIVE_VOICE_PREFS.strictAntiEcho, false);
+
+  // 2. Délai naturel d'écoute (s'allonge si la phrase est manifestement inachevée)
+  const normalDelay = computeNaturalEndOfTurnDelayMs('Explique-moi le chapitre trois sur la thermodynamique', 1800, true);
+  assert.equal(normalDelay, 1800);
+  const danglingDelay = computeNaturalEndOfTurnDelayMs('Je voulais te demander parce que', 1800, true);
+  assert.ok(danglingDelay >= 2400, `Doit laisser au moins 2,4 s après un mot en suspens (reçu ${danglingDelay})`);
+  const hesitationDelay = computeNaturalEndOfTurnDelayMs('Alors euh', 1800, false);
+  assert.ok(hesitationDelay >= 2400, `Doit laisser plus de temps sur une hésitation (reçu ${hesitationDelay})`);
+  const quickGreetingDelay = computeNaturalEndOfTurnDelayMs('Bonjour', 1800, true);
+  assert.ok(quickGreetingDelay <= 1300 && quickGreetingDelay >= 900, `Réponse courte fluide attendue (reçu ${quickGreetingDelay})`);
+
+  // 3. Filtre anti-hallucinations Whisper & bruit
+  assert.equal(isWhisperHallucinationOrNoise('Sous-titres réalisés par Amara.org'), true);
+  assert.equal(isWhisperHallucinationOrNoise("Merci d'avoir regardé cette vidéo."), true);
+  assert.equal(isWhisperHallucinationOrNoise('...'), true);
+  assert.equal(isWhisperHallucinationOrNoise('a a a a'), true);
+  assert.equal(isWhisperHallucinationOrNoise('Peux-tu résumer la partie deux ?'), false);
+
+  // 4. Commandes d'arrêt pur (coupe la parole sans envoyer une requête vide à l'IA)
+  assert.equal(isPureStopCommand('stop'), true);
+  assert.equal(isPureStopCommand('arrête s’il te plaît'), true);
+  assert.equal(isPureStopCommand('pause'), true);
+  assert.equal(isPureStopCommand('arrête et explique-moi la formule'), false);
+
+  // 5. Anti-écho flou (capte la propre voix de l'IA même déformée par la réverbération de la pièce)
+  const aiSpeech = 'La photosynthèse transforme la lumière du soleil en énergie chimique dans les chloroplastes.';
+  assert.equal(
+    isLikelyAiSpeakerEcho('la photo synthese transformee la lumiere du soleil', aiSpeech, true),
+    true,
+    'Un écho légèrement déformé par la réverbération doit être reconnu comme écho IA'
+  );
+  assert.equal(
+    isLikelyAiSpeakerEcho('Peux-tu donner un exemple plus simple ?', aiSpeech, true),
+    false,
+    'Une vraie question humaine ne doit jamais être filtrée comme écho'
+  );
+
+  // 6. LiveVoiceOverlay utilise SpeechRecognition natif sur mobile & desktop + réglages de confort
+  const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
+  assert.ok(overlaySrc.includes('const useWhisperVadMode = !nativeSttSupported;'), 'La reconnaissance native doit être prioritaire sur mobile aussi');
+  assert.ok(overlaySrc.includes('computeNaturalEndOfTurnDelayMs'), 'LiveVoiceOverlay doit utiliser le délai naturel de fin de phrase');
+  assert.ok(overlaySrc.includes('isWhisperHallucinationOrNoise'), 'LiveVoiceOverlay doit filtrer les hallucinations et bruits');
+  assert.ok(overlaySrc.includes('isPureStopCommand'), 'LiveVoiceOverlay doit gérer les commandes stop pures');
+  assert.ok(overlaySrc.includes('strictAntiEcho'), 'LiveVoiceOverlay doit exposer la protection anti-écho maximale');
+  assert.ok(overlaySrc.includes('SILENCE_GRACE_PRESETS'), 'LiveVoiceOverlay doit proposer les préréglages de temps d’écoute');
+});
+
+
 
 

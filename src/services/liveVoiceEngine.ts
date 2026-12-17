@@ -59,6 +59,10 @@ export interface LiveVoicePreferences {
   usePiperNeural: boolean;
   /** Identifiant de la voix Piper choisie (ex: 'fr_FR-siwis-medium', 'fr_FR-tom-medium'). */
   piperVoiceId: string;
+  /** Temps de silence laissé à l'utilisateur pour respirer/finir sa phrase (ms : 1200, 1800 ou 2600). */
+  silenceGraceMs: number;
+  /** Si activé, met le micro en pause pendant que l'IA parle (0 % écho sur haut-parleur fort). */
+  strictAntiEcho: boolean;
 }
 
 export interface DetectedLanguageResult {
@@ -403,6 +407,8 @@ export const DEFAULT_LIVE_VOICE_PREFS: LiveVoicePreferences = {
   useSileroVad: true,
   usePiperNeural: true,
   piperVoiceId: '',
+  silenceGraceMs: 1800,
+  strictAntiEcho: false,
 };
 
 export function loadLiveVoicePreferences(): LiveVoicePreferences {
@@ -422,6 +428,10 @@ export function loadLiveVoicePreferences(): LiveVoicePreferences {
     const rawVoiceLang = typeof parsed?.voiceLanguage === 'string' ? parsed.voiceLanguage : '';
     // Réinitialiser l'ancien mode 'auto' qui causait des mélanges de langues involontaires
     const safeVoiceLang = rawVoiceLang === 'auto' ? '' : rawVoiceLang;
+    const parsedGrace =
+      typeof parsed?.silenceGraceMs === 'number' && parsed.silenceGraceMs >= 900 && parsed.silenceGraceMs <= 4000
+        ? Math.round(parsed.silenceGraceMs)
+        : DEFAULT_LIVE_VOICE_PREFS.silenceGraceMs;
     return {
       voiceURI: typeof parsed?.voiceURI === 'string' ? parsed.voiceURI : '',
       voiceURIsByLang,
@@ -442,6 +452,8 @@ export function loadLiveVoicePreferences(): LiveVoicePreferences {
       useSileroVad: typeof parsed?.useSileroVad === 'boolean' ? parsed.useSileroVad : true,
       usePiperNeural: typeof parsed?.usePiperNeural === 'boolean' ? parsed.usePiperNeural : true,
       piperVoiceId: typeof parsed?.piperVoiceId === 'string' ? parsed.piperVoiceId : '',
+      silenceGraceMs: parsedGrace,
+      strictAntiEcho: typeof parsed?.strictAntiEcho === 'boolean' ? parsed.strictAntiEcho : false,
     };
   } catch {
     return { ...DEFAULT_LIVE_VOICE_PREFS };
@@ -666,7 +678,97 @@ export function detectSpokenLanguage(
  * Filtre anti-écho multilingue : distingue l'écho du haut-parleur d'une vraie interruption humaine.
  */
 const MULTILINGUAL_INTERRUPT_REGEX =
-  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|silence|non|oui|ok|eh|hey|excuse|pardon|minute|wait|hold on|pause|quiet|warte|halt|moment|espera|para|oye|aspetta|ferma|fala|continue|poursuis|reprends|écoute|ecoute|salut|bonjour|vas-y)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|arrêtez|silence|non|oui|ok|eh|hé|hey|allo|allô|excuse|excusez|pardon|minute|une\s+seconde|un\s+instant|wait|hold\s+on|pause|quiet|warte|halt|moment|espera|para|oye|aspetta|ferma|fala|continue|poursuis|reprends|écoute|ecoute|écoutez|ecoutez|coupe|tais\s*toi|salut|bonjour|vas-y)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+
+/**
+ * Détecte une pure commande d'arrêt silencieux (« stop », « arrête », « tais-toi », « pause »)
+ * sans nouvelle question : l'IA se tait et attend tranquillement la suite sans répondre « stop ».
+ */
+export function isPureStopCommand(transcript: string): boolean {
+  const norm = normalizeSpeechCompare(transcript);
+  if (!norm) return false;
+  return /^(?:(?:ok|oui|bon|eh|h[ée]|s\s*il\s+te\s+pla[îi]t|svp|stp|please)\s+)?(?:stop|stopp|arr[êe]te(?:\s+de\s+parler)?|arr[êe]tez(?:\s+de\s+parler)?|silence|pause|tais\s*toi|coupe|chut|quiet|shut\s+up|be\s+quiet|halt|para|ferma|止めて|停|توقف|стоп)(?:\s+(?:s\s*il\s+te\s+pla[îi]t|s\s*il\s+vous\s+pla[îi]t|stp|svp|please|un\s+peu|maintenant))?$/i.test(
+    norm
+  );
+}
+
+/**
+ * Détecte les hallucinations classiques de Whisper sur un souffle, un silence ou un bruit faible
+ * (ex: « Sous-titres réalisés par... », « Merci d'avoir regardé », « Amara.org », ponctuation seule).
+ */
+const WHISPER_HALLUCINATION_PATTERNS: RegExp[] = [
+  /sous[-\s]?titr(?:es?|age)/i,
+  /merci\s+d['’]avoir\s+regard[ée]/i,
+  /merci\s+pour\s+votre\s+visionnage/i,
+  /abonnez[-\s]?vous/i,
+  /cliquez\s+sur\s+la\s+cloche/i,
+  /amara\.org/i,
+  /radio[-\s]?canada/i,
+  /thank\s+you\s+for\s+watching/i,
+  /thanks\s+for\s+watching/i,
+  /please\s+subscribe/i,
+  /subtitles?\s+by/i,
+  /captions?\s+by/i,
+  /^[\[(]?\s*(?:musique|music|applaudissements|applause|rires|laughter|silence|bruit|noise|♪+)\s*[\])]?$/i,
+];
+
+export function isWhisperHallucinationOrNoise(rawText: string): boolean {
+  const text = String(rawText || '').trim();
+  if (!text) return true;
+  const alnum = text.replace(/[^\p{L}\p{N}]/gu, '');
+  if (alnum.length < 2) return true;
+  for (const rx of WHISPER_HALLUCINATION_PATTERNS) {
+    if (rx.test(text)) return true;
+  }
+  // Répétition mécanique du même caractère/syllabe (ex: "euh euh euh euh", "a a a a")
+  const tokens = normalizeSpeechCompare(text).split(' ').filter(Boolean);
+  if (tokens.length >= 4 && new Set(tokens).size === 1) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Calcule un délai de silence naturel avant d'envoyer la phrase à l'IA :
+ *  - Laisse le temps de respirer (par défaut 1,8 s au lieu de 0,3 s).
+ *  - Allonge automatiquement le délai (+700 ms) si la phrase est visiblement en cours
+ *    (se termine par une conjonction, préposition, hésitation ou virgule : « et », « mais », « donc », « parce que », « euh »...).
+ *  - Reste réactif (~950 ms) sur les réponses courtes complètes (« oui », « non », « merci », « bonjour »).
+ */
+const DANGLING_CONTINUATION_TAIL_REGEX =
+  /(?:,|\.{2,}|…|\b(?:et|mais|ou|donc|or|ni|car|que|qui|quoi|qu['’]|parce\s+que|puisque|comme|quand|lorsque|si|alors|ensuite|puis|en\s+fait|du\s+coup|par\s+exemple|c['’]est[- ]à[- ]dire|euh+|hum+|hmm+|ben|bah|genre|pour|avec|sans|dans|sur|sous|vers|chez|de|du|des|d['’]|à|au|aux|un|une|le|la|les|l['’]|mon|ma|mes|ton|ta|tes|son|sa|ses|ce|cet|cette|ces|je|tu|il|elle|on|nous|vous|ils|elles|and|but|or|so|because|that|which|if|when|while|with|for|to|of|in|on|the|a|an|um+|uh+|like|und|aber|oder|weil|dass|wenn|mit|für|y|pero|porque|que|con|para))\s*$/i;
+
+const SHORT_COMPLETE_UTTERANCE_REGEX =
+  /^(?:oui|non|ok|d['’]?accord|merci(?:\s+beaucoup)?|bonjour|salut|bonsoir|coucou|super|parfait|tr[èe]s\s+bien|continue|poursuis|reprends|vas[-\s]?y|r[ée]p[èe]te|yes|no|okay|thanks|thank\s+you|hello|hi|go\s+on)$/i;
+
+export function computeNaturalEndOfTurnDelayMs(
+  transcript: string,
+  baseGraceMs = 1800,
+  isFinal = true
+): number {
+  const safeBase = Math.max(900, Math.min(4000, Math.round(baseGraceMs || 1800)));
+  const trimmed = String(transcript || '').trim();
+  if (!trimmed) return safeBase;
+
+  // Phrase courte et complète (« bonjour », « oui », « merci », « continue ») -> réponse naturelle sans lourdeur
+  if (isFinal && SHORT_COMPLETE_UTTERANCE_REGEX.test(trimmed)) {
+    return Math.min(safeBase, 1000);
+  }
+
+  // Phrase visiblement inachevée / prise de respiration en milieu d'idée -> laisser +700 ms pour continuer !
+  if (DANGLING_CONTINUATION_TAIL_REGEX.test(trimmed)) {
+    return Math.min(3600, safeBase + 700 + (isFinal ? 0 : 250));
+  }
+
+  // Question ou exclamation complète (>= 4 mots) -> légèrement plus réactif tout en restant confortable
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  if (isFinal && wordCount >= 4 && /[?!؟！？]$/.test(trimmed)) {
+    return Math.max(1150, Math.round(safeBase * 0.8));
+  }
+
+  // Si un fragment est encore en cours de stabilisation (interim), laisser un petit coussin supplémentaire
+  return isFinal ? safeBase : Math.min(3400, safeBase + 250);
+}
 
 /**
  * Détecte si l'appareil est un smartphone / tablette mobile (Android, iPhone, iPad).
@@ -783,6 +885,29 @@ export function isResumeContinuationCommand(transcript: string): boolean {
   return false;
 }
 
+function foldAccentsForEcho(input: string): string {
+  return normalizeSpeechCompare(input)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function charTrigramContainment(needle: string, haystack: string): number {
+  const a = needle.replace(/\s+/g, ' ').trim();
+  const b = haystack.replace(/\s+/g, ' ').trim();
+  if (a.length < 5 || b.length < 5) return 0;
+  const hayTrigrams = new Set<string>();
+  for (let i = 0; i <= b.length - 3; i++) {
+    hayTrigrams.add(b.slice(i, i + 3));
+  }
+  let hits = 0;
+  let total = 0;
+  for (let i = 0; i <= a.length - 3; i++) {
+    total++;
+    if (hayTrigrams.has(a.slice(i, i + 3))) hits++;
+  }
+  return total > 0 ? hits / total : 0;
+}
+
 export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, strict = false): boolean {
   const normHeard = normalizeSpeechCompare(heard);
   if (!normHeard || normHeard.length < 2) return true;
@@ -799,7 +924,10 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, str
     }
   }
 
-  if (normHeard.length >= 4 && normAi.includes(normHeard)) {
+  const foldedHeard = foldAccentsForEcho(normHeard);
+  const foldedAi = foldAccentsForEcho(normAi);
+
+  if (normHeard.length >= 4 && (normAi.includes(normHeard) || foldedAi.includes(foldedHeard))) {
     return true;
   }
 
@@ -817,19 +945,40 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, str
     return total > 0 && hits / total >= 0.65;
   }
 
-  const heardWords = normHeard.split(' ').filter((w) => w.length >= 3);
+  const heardWords = foldedHeard.split(' ').filter((w) => w.length >= 3);
   if (heardWords.length === 0) {
     // Mot très court (ex: "le", "de", "et") capté pendant l'IA -> écho probable
-    return normAi.split(' ').includes(normHeard);
+    return foldedAi.split(' ').includes(foldedHeard);
   }
-  const aiWordsSet = new Set(normAi.split(' ').filter((w) => w.length >= 3));
+  const aiWordsArr = foldedAi.split(' ').filter((w) => w.length >= 3);
+  const aiWordsSet = new Set(aiWordsArr);
   let matched = 0;
   for (const w of heardWords) {
-    if (aiWordsSet.has(w)) matched++;
+    if (aiWordsSet.has(w)) {
+      matched++;
+    } else if (w.length >= 5) {
+      // Tolérance aux petites déformations acoustiques (ex: « transformé » vs « transforme », « photosynthese » vs « photo synthese »)
+      const prefix = w.slice(0, Math.max(4, w.length - 2));
+      if (aiWordsArr.some((aw) => aw.startsWith(prefix) || w.startsWith(aw.slice(0, Math.max(4, aw.length - 2))))) {
+        matched += 0.85;
+      }
+    }
   }
   // Pour 1 seul mot entendu pendant que l'IA parle, s'il figure dans le texte de l'IA c'est un écho
-  if (heardWords.length === 1 && matched === 1) return true;
-  return matched / heardWords.length >= (strict ? 0.35 : 0.5);
+  if (heardWords.length === 1 && matched >= 0.85) return true;
+  if (matched / heardWords.length >= (strict ? 0.35 : 0.48)) {
+    return true;
+  }
+
+  // Comparaison phonétique/trigrammes : attrape l'écho déformé par la réverbération de la pièce
+  if (foldedHeard.length >= 8) {
+    const trigramRatio = charTrigramContainment(foldedHeard, foldedAi);
+    if (trigramRatio >= (strict ? 0.56 : 0.68)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
