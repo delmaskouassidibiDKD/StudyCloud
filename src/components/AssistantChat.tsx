@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Upload, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2 } from 'lucide-react';
+import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Upload, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2, FolderOpen } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
@@ -11,6 +11,7 @@ import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStor
 import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
 import {
   MAX_CONVERSATION_ATTACHED_FILES,
+  MAX_CONVERSATION_MEMORY_FILES,
   subscribeSessionDocuments,
   getSessionDocumentsSnapshot,
   ingestFileIntoSession,
@@ -33,6 +34,8 @@ import {
   syncFileToCreationAgent,
   setPriorityFileInCreationAgent,
   removeFileFromCreationAgent,
+  listCreationAgentFiles,
+  getCreationAgentFileText,
   purgeCreationAgentConversation,
   downloadStudyFileFast,
   type CreationAgentArtifact,
@@ -2519,67 +2522,152 @@ function detectCreationFormat(userText: string, requestedType?: string): string 
 }
 
 
-// Détection si l'utilisateur a choisi un document particulier parmi plusieurs ou une synthèse globale
+// Détection si l'utilisateur a choisi un document particulier (par numéro #1/#2/fichier numéro N, ordinal, ou nom) ou une synthèse globale
 function detectTargetDocumentChoice(text: string, docs: any[]): { isAllDocs: boolean; targetedDoc: any | null } {
-  if (!text || !Array.isArray(docs) || docs.length <= 1) return { isAllDocs: false, targetedDoc: null };
-  const lower = text.toLowerCase().trim();
+  if (!text || !Array.isArray(docs) || docs.length === 0) return { isAllDocs: false, targetedDoc: null };
+  const raw = String(text || '').trim();
+  const lower = raw.toLowerCase();
+  const norm = lower
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 
-  // Détection synthèse globale / tous les documents (support multilingue)
+  // Détection synthèse globale / tous les documents (support multilingue, uniquement si plusieurs fichiers)
   if (
-    lower.includes('tous les documents') ||
-    lower.includes('tous mes documents') ||
-    lower.includes('l\'ensemble des documents') ||
-    lower.includes('synthèse transversale') ||
-    lower.includes('synthèse globale') ||
-    lower.includes('combiner') ||
-    lower.includes('combinant tous') ||
-    lower.includes('toutes les pièces') ||
-    lower.includes('les deux documents') ||
-    lower.includes('les 2 documents') ||
-    lower.includes('les trois documents') ||
-    lower.includes('les 3 documents') ||
-    lower.includes('tous les 3') ||
-    lower.includes('tous les 2') ||
-    lower.includes('sur les 3') ||
-    lower.includes('sur les 2') ||
-    lower.includes('sur les trois') ||
-    lower.includes('sur les deux') ||
-    lower.includes('les 3 fichiers') ||
-    lower.includes('les 2 fichiers') ||
-    lower.includes('tous les fichiers') ||
-    lower.includes('tous mes fichiers') ||
-    lower.includes('ensemble des fichiers') ||
-    lower.includes('all files') ||
-    lower.includes('all documents') ||
-    lower.includes('global synthesis') ||
-    lower.includes('所有文件') ||
-    lower.includes('全部文件') ||
-    lower.includes('综合总结') ||
-    lower.includes('alle dateien') ||
-    lower.includes('todos los archivos') ||
-    lower.includes('جميع الملفات')
+    docs.length > 1 &&
+    (
+      lower.includes('tous les documents') ||
+      lower.includes('tous mes documents') ||
+      lower.includes('l\'ensemble des documents') ||
+      lower.includes('synthèse transversale') ||
+      lower.includes('synthèse globale') ||
+      lower.includes('combiner') ||
+      lower.includes('combinant tous') ||
+      lower.includes('toutes les pièces') ||
+      lower.includes('les deux documents') ||
+      lower.includes('les 2 documents') ||
+      lower.includes('les trois documents') ||
+      lower.includes('les 3 documents') ||
+      lower.includes('tous les 3') ||
+      lower.includes('tous les 2') ||
+      lower.includes('sur les 3') ||
+      lower.includes('sur les 2') ||
+      lower.includes('sur les trois') ||
+      lower.includes('sur les deux') ||
+      lower.includes('les 3 fichiers') ||
+      lower.includes('les 2 fichiers') ||
+      lower.includes('tous les fichiers') ||
+      lower.includes('tous mes fichiers') ||
+      lower.includes('ensemble des fichiers') ||
+      lower.includes('all files') ||
+      lower.includes('all documents') ||
+      lower.includes('global synthesis') ||
+      lower.includes('所有文件') ||
+      lower.includes('全部文件') ||
+      lower.includes('综合总结') ||
+      lower.includes('alle dateien') ||
+      lower.includes('todos los archivos') ||
+      lower.includes('جميع الملفات')
+    )
   ) {
     return { isAllDocs: true, targetedDoc: null };
   }
 
-  // Détection par position ordinale ("premier fichier", "le 1er", "le 2e", "le 3e", etc.)
-  if (/(?:le\s+)?premier(?:\s+fichier|\s+doc(?:ument)?)?|\b1er\b|\bfichier\s*1\b|\bdoc(?:ument)?\s*1\b|第[一1]个/i.test(lower) && docs[0]) {
-    return { isAllDocs: false, targetedDoc: docs[0] };
-  }
-  if (/(?:le\s+)?(?:deuxi[èe]me|second)(?:\s+fichier|\s+doc(?:ument)?)?|\b2[èe]me\b|\b2e\b|\bfichier\s*2\b|\bdoc(?:ument)?\s*2\b|第[二2]个/i.test(lower) && docs[1]) {
-    return { isAllDocs: false, targetedDoc: docs[1] };
-  }
-  if (/(?:le\s+)?troisi[èe]me(?:\s+fichier|\s+doc(?:ument)?)?|\b3[èe]me\b|\b3e\b|\bfichier\s*3\b|\bdoc(?:ument)?\s*3\b|第[三3]个/i.test(lower) && docs[2]) {
-    return { isAllDocs: false, targetedDoc: docs[2] };
+  // 1. Détection par numéro explicite : "#1", "fichier numéro 2", "fichier n° 3", "document 4", "numéro 1", etc.
+  const numberPatterns: RegExp[] = [
+    /(?:^|[\s(])#(\d{1,2})\b/i,
+    /\b(?:fichier|fichiers|document|documents|doc|docs|cours|pdf|file|files)\s*(?:numero|n[°o]?|#|no)?\s*(\d{1,2})\b/i,
+    /\b(?:numero|n[°o]|no)\s*(\d{1,2})\b/i,
+    /\b(\d{1,2})\s*(?:er|ere|eme|e)\s*(?:fichier|document|doc|cours|pdf)\b/i,
+  ];
+  for (const rx of numberPatterns) {
+    const m = (rx === numberPatterns[0] ? raw : norm).match(rx);
+    if (m && m[1]) {
+      const idx = Number(m[1]) - 1;
+      if (idx >= 0 && idx < docs.length && docs[idx]) {
+        return { isAllDocs: false, targetedDoc: docs[idx] };
+      }
+    }
   }
 
-  // Détection par correspondance du nom de fichier
+  // 2. Détection par position ordinale ("premier fichier", "le 1er", "le 2e", ..., "le 10e")
+  const ordinalChecks: Array<{ idx: number; rx: RegExp }> = [
+    { idx: 0, rx: /\b(?:premier|premiere|1er|1ere|tout premier|first file|first document)\b|第[一1]个/i },
+    { idx: 1, rx: /\b(?:deuxieme|second|seconde|2eme|2e|second file|second document)\b|第[二2]个/i },
+    { idx: 2, rx: /\b(?:troisieme|3eme|3e|third file|third document)\b|第[三3]个/i },
+    { idx: 3, rx: /\b(?:quatrieme|4eme|4e|fourth file|fourth document)\b/i },
+    { idx: 4, rx: /\b(?:cinquieme|5eme|5e|fifth file|fifth document)\b/i },
+    { idx: 5, rx: /\b(?:sixieme|6eme|6e)\b/i },
+    { idx: 6, rx: /\b(?:septieme|7eme|7e)\b/i },
+    { idx: 7, rx: /\b(?:huitieme|8eme|8e)\b/i },
+    { idx: 8, rx: /\b(?:neuvieme|9eme|9e)\b/i },
+    { idx: 9, rx: /\b(?:dixieme|10eme|10e)\b/i },
+  ];
+  for (const ord of ordinalChecks) {
+    if (ord.rx.test(norm) && docs[ord.idx]) {
+      return { isAllDocs: false, targetedDoc: docs[ord.idx] };
+    }
+  }
+
+  // 3. Détection explicite d'un ancien fichier ("fichier précédent", "ancien fichier", "celui d'avant")
+  if (
+    docs.length > 1 &&
+    /\b(?:ancien|precedent|precedente|davant|d avant|avant|earlier|previous|older)\s+(?:fichier|document|doc|cours|pdf|file)\b|\b(?:fichier|document|doc|cours)\s+(?:precedent|davant|d avant|envoye avant|plus ancien)\b/i.test(norm)
+  ) {
+    const nonPriority = docs.filter((d) => !d?.isPriority);
+    if (nonPriority.length > 0) {
+      return { isAllDocs: false, targetedDoc: nonPriority[nonPriority.length - 1] };
+    }
+    if (docs[0]) return { isAllDocs: false, targetedDoc: docs[0] };
+  }
+
+  // 4. Détection par correspondance exacte ou normalisée du nom de fichier
   for (const doc of docs) {
-    const rawName = (doc.name || doc.title || '').trim();
+    const rawName = String(doc.name || doc.title || doc.fileName || '').trim();
     if (!rawName) continue;
     const baseName = rawName.replace(/\.[a-zA-Z0-9]+$/, '').trim();
-    if (lower.includes(rawName.toLowerCase()) || (baseName.length >= 3 && lower.includes(baseName.toLowerCase()))) {
+    const normRaw = rawName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const normBase = baseName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    if (
+      lower.includes(rawName.toLowerCase()) ||
+      (baseName.length >= 3 && lower.includes(baseName.toLowerCase())) ||
+      (normRaw.length >= 3 && norm.includes(normRaw)) ||
+      (normBase.length >= 3 && norm.includes(normBase))
+    ) {
       return { isAllDocs: false, targetedDoc: doc };
+    }
+  }
+
+  // 5. Détection par mot-clé distinctif du nom de fichier (ex: "crée un QCM sur histoire" pour "Cours_Histoire_Chap2.pdf")
+  if (docs.length > 1) {
+    const genericTokens = new Set(['cours', 'chapitre', 'document', 'fichier', 'notes', 'resume', 'fiche', 'exercices', 'exercice', 'examen', 'devoir', 'partie', 'td', 'tp', 'pdf', 'docx', 'pptx', 'txt', 'image', 'photo', 'scan', 'page', 'pages', 'doc']);
+    let bestDoc: any = null;
+    let bestScore = 0;
+    let isTie = false;
+    for (const doc of docs) {
+      const rawName = String(doc.name || doc.title || doc.fileName || '').replace(/\.[a-zA-Z0-9]+$/, '').trim();
+      const tokens = rawName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4 && !genericTokens.has(w));
+      const uniqueTokens = Array.from(new Set(tokens));
+      let score = 0;
+      for (const tok of uniqueTokens) {
+        if (new RegExp(`\\b${tok}\\b`).test(norm)) score += 2;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestDoc = doc;
+        isTie = false;
+      } else if (score > 0 && score === bestScore) {
+        isTie = true;
+      }
+    }
+    if (bestDoc && bestScore >= 2 && !isTie) {
+      return { isAllDocs: false, targetedDoc: bestDoc };
     }
   }
 
@@ -3939,6 +4027,9 @@ export function AssistantChat({
   const creationAgentCtrlRef = useRef<CreationAgentController | null>(null);
   const [creationAgentConnected, setCreationAgentConnected] = useState(false);
   const [agentPriorityFileId, setAgentPriorityFileId] = useState<string | null>(null);
+  const [creationAgentFiles, setCreationAgentFiles] = useState<CreationAgentFileSummary[]>([]);
+  const [isLinkedFilesPanelOpen, setIsLinkedFilesPanelOpen] = useState(false);
+  const [deletingLinkedFileId, setDeletingLinkedFileId] = useState<string | null>(null);
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
   const [importingFileIds, setImportingFileIds] = useState<Record<string, boolean>>({});
   const [dismissedUnsentFileHintKey, setDismissedUnsentFileHintKey] = useState<string>('');
@@ -4345,15 +4436,211 @@ export function AssistantChat({
     return unsubscribe;
   }, []);
 
-  // Synchronisation serveur au montage / F5 / changement de conversation
+  // Synchronisation serveur au montage / F5 / changement de conversation (D1 + CreationAgent DO SQLite)
   useEffect(() => {
     if (!currentConversationId) return;
+    let cancelled = false;
     setActiveSessionConversationId(currentConversationId);
     setSessionDocs(getSessionDocumentsSnapshot(currentConversationId).documents);
+    setCreationAgentFiles([]);
+    setIsLinkedFilesPanelOpen(false);
     if (currentUserId && currentUserId !== 'default-user') {
       syncSessionDocumentsFromServer(currentConversationId, currentUserId);
+      listCreationAgentFiles(currentConversationId)
+        .then((files) => {
+          if (cancelled || currentConversationIdRef.current !== currentConversationId) return;
+          if (Array.isArray(files)) {
+            setCreationAgentFiles(files);
+            const prio = files.find((f) => f.isPriority)?.fileId;
+            if (prio) setAgentPriorityFileId(prio);
+          }
+        })
+        .catch(() => {});
     }
+    return () => {
+      cancelled = true;
+    };
   }, [currentConversationId, currentUserId]);
+
+  // Liste unifiée et chronologique (#1, #2, #3...) de tous les fichiers liés à cette conversation (D1 + CreationAgent DO)
+  const linkedConversationFiles = useMemo(() => {
+    const activePriorityCandidate =
+      (resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '') ||
+      agentPriorityFileId ||
+      '';
+    const byId = new Map<
+      string,
+      {
+        fileId: string;
+        id: string;
+        fileName: string;
+        name: string;
+        title: string;
+        mimeType: string;
+        status: string;
+        charCount: number;
+        pageCount: number;
+        keywords: string[];
+        isPriority: boolean;
+        orderTs: number;
+        createdAt?: string;
+        updatedAt?: string;
+      }
+    >();
+    const seenNameToId = new Map<string, string>();
+
+    const upsert = (entry: {
+      fileId: string;
+      id?: string;
+      fileName: string;
+      mimeType?: string;
+      status?: string;
+      charCount?: number;
+      pageCount?: number;
+      keywords?: string[];
+      isPriority?: boolean;
+      orderTs: number;
+      createdAt?: string;
+      updatedAt?: string;
+    }) => {
+      const fid = String(entry.fileId || '').trim();
+      const fname = String(entry.fileName || '').trim();
+      if (!fid || !fname) return;
+      const lowerName = fname.toLowerCase();
+      const existingKey = byId.has(fid) ? fid : seenNameToId.get(lowerName);
+      if (existingKey && byId.has(existingKey)) {
+        const cur = byId.get(existingKey)!;
+        byId.set(existingKey, {
+          ...cur,
+          mimeType: cur.mimeType || entry.mimeType || '',
+          status: cur.status === 'ready' ? 'ready' : entry.status || cur.status,
+          charCount: Math.max(cur.charCount || 0, entry.charCount || 0),
+          pageCount: Math.max(cur.pageCount || 0, entry.pageCount || 0),
+          keywords: cur.keywords.length > 0 ? cur.keywords : entry.keywords || [],
+          isPriority: Boolean(cur.isPriority || entry.isPriority),
+          orderTs: Math.min(cur.orderTs, entry.orderTs),
+          createdAt: cur.createdAt || entry.createdAt,
+          updatedAt: entry.updatedAt || cur.updatedAt,
+        });
+        return;
+      }
+      byId.set(fid, {
+        fileId: fid,
+        id: entry.id || fid,
+        fileName: fname,
+        name: fname,
+        title: fname,
+        mimeType: entry.mimeType || '',
+        status: entry.status || 'ready',
+        charCount: Number(entry.charCount || 0),
+        pageCount: Number(entry.pageCount || 0),
+        keywords: Array.isArray(entry.keywords) ? entry.keywords : [],
+        isPriority: Boolean(entry.isPriority),
+        orderTs: entry.orderTs,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      });
+      seenNameToId.set(lowerName, fid);
+    };
+
+    // 1. Fichiers stockés dans CreationAgent DO SQLite (déjà ordonnés chronologiquement par added_at ASC)
+    creationAgentFiles.forEach((f, i) => {
+      const ts = Number(f.addedAt || 0) || (1000 + i);
+      upsert({
+        fileId: f.fileId,
+        fileName: f.fileName,
+        mimeType: f.mimeType || '',
+        status: 'ready',
+        charCount: Number(f.charCount || 0),
+        pageCount: Number(f.pageCount || 0),
+        keywords: Array.isArray(f.keywords) ? f.keywords : [],
+        isPriority: Boolean(f.isPriority),
+        orderTs: ts,
+      });
+    });
+
+    // 2. Fichiers persistés en D1 (ai_session_documents)
+    sessionDocs.forEach((d, i) => {
+      const parsedTs = Date.parse(d.createdAt || d.updatedAt || '') || (2000 + i);
+      upsert({
+        fileId: d.fileId || d.id,
+        id: d.id,
+        fileName: d.fileName,
+        mimeType: d.mimeType || '',
+        status: d.status,
+        charCount: Number(d.charCount || 0),
+        pageCount: Number(d.pageCount || 0),
+        keywords: Array.isArray(d.keywords) ? d.keywords : [],
+        isPriority: Boolean(d.isSelected && (!activePriorityCandidate || activePriorityCandidate === d.fileId)),
+        orderTs: parsedTs,
+        createdAt: d.createdAt,
+        updatedAt: d.updatedAt,
+      });
+    });
+
+    const ordered = Array.from(byId.values())
+      .sort((a, b) => a.orderTs - b.orderTs)
+      .slice(0, MAX_CONVERSATION_MEMORY_FILES);
+
+    return ordered.map((item, idx) => ({
+      ...item,
+      index: idx + 1,
+      isPriority: activePriorityCandidate
+        ? item.fileId === activePriorityCandidate || item.id === activePriorityCandidate
+        : Boolean(item.isPriority),
+    }));
+  }, [creationAgentFiles, sessionDocs, resolvedActiveItem, agentPriorityFileId]);
+
+  // Supprimer un fichier spécifique directement de la base de données de cette conversation (l'IA l'oublie immédiatement, sans toucher à "Fichiers importés")
+  const handleDeleteLinkedConversationFile = useCallback(async (linkedFile: { fileId: string; id?: string; fileName: string }) => {
+    const convId = String(currentConversationIdRef.current || currentConversationId || '').trim();
+    const fid = String(linkedFile?.fileId || linkedFile?.id || '').trim();
+    if (!convId || !fid) return;
+
+    setDeletingLinkedFileId(fid);
+    try {
+      // 1. Supprimer de la mémoire D1 (ai_session_documents) + cache RAM
+      await removeSessionDocumentFromMemory(convId, fid, currentUserId).catch(() => false);
+      if (linkedFile.id && linkedFile.id !== fid) {
+        await removeSessionDocumentFromMemory(convId, linkedFile.id, currentUserId).catch(() => false);
+      }
+
+      // 2. Supprimer du Durable Object CreationAgent SQLite (WebSocket + HTTP REST)
+      syncedAgentFilesRef.current.delete(`${convId}::${fid}`);
+      if (creationAgentCtrlRef.current?.isConnected()) {
+        await creationAgentCtrlRef.current.removeFile(fid).catch(() => {});
+      }
+      await removeFileFromCreationAgent(convId, fid).catch(() => {});
+
+      // 3. Mettre à jour immédiatement l'état local des fichiers liés
+      setCreationAgentFiles((prev) =>
+        prev.filter(
+          (f) =>
+            f.fileId !== fid &&
+            f.fileName.trim().toLowerCase() !== String(linkedFile.fileName || '').trim().toLowerCase()
+        )
+      );
+
+      // 4. Si ce fichier est attaché en pastille dans le chat, le détacher de la conversation (SANS jamais supprimer de "Fichiers importés")
+      if (typeof setAttachedResources === 'function') {
+        setAttachedResources((prev: any[]) =>
+          Array.isArray(prev)
+            ? prev.filter((item) => {
+                const itemStable = resolveItemStableFileId(item);
+                const itemName = String(item?.name || item?.title || item?.fileName || '').trim().toLowerCase();
+                return itemStable !== fid && itemName !== String(linkedFile.fileName || '').trim().toLowerCase();
+              })
+            : prev
+        );
+      }
+
+      if (agentPriorityFileId === fid) {
+        setAgentPriorityFileId(null);
+      }
+    } finally {
+      setDeletingLinkedFileId(null);
+    }
+  }, [currentConversationId, currentUserId, setAttachedResources, agentPriorityFileId]);
 
   // IMPORTANT : AUCUNE ingestion/traitement automatique lors de la simple sélection ou navigation dans le panneau gauche.
   // L'utilisateur peut parcourir ses fichiers librement ; le fichier est traité/envoyé à l'IA UNIQUEMENT lorsqu'il clique
@@ -4426,16 +4713,20 @@ export function AssistantChat({
               });
             } else {
               const ok = await syncFileToCreationAgent(convId, payload);
-              if (!ok.success) syncedAgentFilesRef.current.delete(syncKey);
+              if (!ok.success) {
+                syncedAgentFilesRef.current.delete(syncKey);
+              } else if (Array.isArray(ok.files)) {
+                setCreationAgentFiles(ok.files);
+              }
             }
           }
         }
       }
 
-      // Synchroniser la sélection en respectant strictement la limite de 2 fichiers max
+      // Synchroniser la sélection active (strictement 2 fichiers max en sélection) tout en conservant les anciens fichiers en mémoire de conversation
       const currentDocs = getSessionDocumentsSnapshot(convId).documents;
       const keepIds = Array.from(
-        new Set([stableId, ...currentDocs.map((d) => d.fileId || d.id)].filter(Boolean))
+        new Set([stableId, ...currentDocs.filter((d) => d.isSelected).map((d) => d.fileId || d.id)].filter(Boolean))
       ).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
       const evictedIds = await syncSelectionToServer(convId, currentUserId, keepIds).catch(() => [] as string[]);
       if (Array.isArray(evictedIds) && evictedIds.length > 0) {
@@ -5887,8 +6178,9 @@ export function AssistantChat({
     }
   }, [currentUserId]);
 
-  const handleCreationAgentFilesState = useCallback((_files: CreationAgentFileSummary[], priorityId: string | null) => {
-    if (priorityId) setAgentPriorityFileId(priorityId);
+  const handleCreationAgentFilesState = useCallback((files: CreationAgentFileSummary[], priorityId: string | null) => {
+    setCreationAgentFiles(Array.isArray(files) ? files : []);
+    setAgentPriorityFileId(priorityId || null);
   }, []);
 
   const handleCreationAgentError = useCallback((errMsg: string) => {
@@ -5946,6 +6238,7 @@ export function AssistantChat({
     activeVideoInfo?: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null;
     sourceMode?: 'file' | 'custom';
     customImageBase64?: string;
+    explicitTargetOnly?: boolean;
   }): Promise<{ response?: string; creation?: any; async?: boolean; status?: string }> => {
     let activeImageInfo: { base64: string; mimeType: string } | null = params.activeImageInfo || null;
     let activeAudioInfo: { audioBase64: string; mimeType: string } | null = params.activeAudioInfo || null;
@@ -6077,9 +6370,62 @@ export function AssistantChat({
       }
     }
 
-    // Collecte exhaustive des fichiers en MÉMOIRE (sessionDocs) pour que TOUS les fichiers de la session soient pris en compte !
-    if (Array.isArray(sessionDocs) && sessionDocs.length > 0) {
-      for (const sDoc of sessionDocs) {
+    // Si l'utilisateur a ciblé explicitement un ancien fichier de la conversation (ex: "#1", "fichier numéro 1", ou par son nom) :
+    // récupérer son texte intégral depuis le cache RAM -> CreationAgent DO SQLite -> studyMenuFiles -> perception D1, SANS mélanger les autres fichiers !
+    if (params.explicitTargetOnly) {
+      const targetItem = params.resolvedActiveItem || (Array.isArray(params.allDocs) ? params.allDocs[0] : null);
+      const targetFileId = targetItem ? resolveItemStableFileId(targetItem) : '';
+      const targetFileName = String(targetItem?.name || targetItem?.title || targetItem?.fileName || params.mainDocName || 'Document ciblé').trim();
+      if (collectedDocsList.length === 0 && (targetFileId || targetFileName)) {
+        let targetText =
+          (params.targetConvId && targetFileId
+            ? getCachedSessionExtractedText(params.targetConvId, targetFileId)
+            : '') || '';
+
+        if ((!targetText || targetText.trim().length < 40) && params.targetConvId && targetFileId) {
+          try {
+            const agentFile = await getCreationAgentFileText(params.targetConvId, targetFileId);
+            if (agentFile?.found && typeof agentFile.content === 'string' && agentFile.content.trim().length >= 20) {
+              targetText = agentFile.content.trim();
+            }
+          } catch {}
+        }
+
+        if (!targetText || targetText.trim().length < 40) {
+          const matchedStudyFile = (studyMenuFiles || []).find(
+            (f: any) =>
+              (targetFileId && String(f?.id || '') === String(targetFileId)) ||
+              String(f?.name || '').trim().toLowerCase() === targetFileName.toLowerCase()
+          );
+          if (matchedStudyFile) {
+            try {
+              const extracted = await extractDocumentDetails(matchedStudyFile);
+              pushDocImages(extracted?.documentImages);
+              if (extracted?.textContent && !isPlaceholderExtractedText(extracted.textContent)) {
+                targetText = extracted.textContent.trim();
+              }
+            } catch {}
+          }
+        }
+
+        if ((!targetText || targetText.trim().length < 40) && params.targetUserId && params.targetUserId !== 'default-user' && targetFileName) {
+          try {
+            const pText = await StudyCloudAPI.getAiFilePerception(params.targetUserId, targetFileName);
+            if (typeof pText === 'string' && pText.trim().length > 40) {
+              targetText = pText.trim();
+            }
+          } catch {}
+        }
+
+        if (targetText && targetText.trim().length >= 20) {
+          collectedDocsList.push({ name: targetFileName, text: targetText.trim() });
+        }
+      }
+    } else if (Array.isArray(sessionDocs) && sessionDocs.length > 0) {
+      // Collecte des fichiers actuellement sélectionnés / en mémoire (hors ciblage explicite d'un seul fichier)
+      const selectedOnly = sessionDocs.filter((d) => d.isSelected);
+      const docsToCollect = selectedOnly.length > 0 ? selectedOnly : sessionDocs.slice(-MAX_CONVERSATION_ATTACHED_FILES);
+      for (const sDoc of docsToCollect) {
         if (!sDoc?.fileId && !sDoc?.fileName) continue;
         const sName = String(sDoc.fileName || 'Document en mémoire').trim();
         const alreadyNamed = collectedDocsList.some(
@@ -6091,6 +6437,15 @@ export function AssistantChat({
           (params.targetConvId && sDoc.fileId
             ? getCachedSessionExtractedText(params.targetConvId, sDoc.fileId)
             : '') || '';
+
+        if ((!memText || memText.trim().length < 40) && params.targetConvId && sDoc.fileId) {
+          try {
+            const agentFile = await getCreationAgentFileText(params.targetConvId, sDoc.fileId);
+            if (agentFile?.found && typeof agentFile.content === 'string' && agentFile.content.trim().length >= 20) {
+              memText = agentFile.content.trim();
+            }
+          } catch {}
+        }
 
         if (!memText || memText.trim().length < 40) {
           const matchedStudyFile = (studyMenuFiles || []).find(
@@ -7515,20 +7870,43 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       const hasPromptSubject = detectHasSpecificSubject(userText);
       const hasConversationContext = hasRecentAcademicContext(messages);
 
-      // Vérification multi-documents : si l'utilisateur a joint plusieurs fichiers (2 ou 3)
+      // Vérification multi-documents & ciblage d'un ancien fichier de la conversation (#1, #2, "fichier numéro 1", ou par son nom)
       const isFromRightMenuCard = options?.source === 'right-menu-cards';
+      const targetableConversationDocs: any[] = [];
+      const seenTargetDocIds = new Set<string>();
+      for (const lf of linkedConversationFiles) {
+        const matchedLocal =
+          allDocs.find((d: any) => resolveItemStableFileId(d) === lf.fileId) ||
+          (studyMenuFiles || []).find(
+            (f: any) =>
+              String(f?.id || '') === lf.fileId ||
+              String(f?.name || '').trim().toLowerCase() === lf.fileName.trim().toLowerCase()
+          );
+        const enriched = matchedLocal
+          ? { ...matchedLocal, fileId: lf.fileId, fileName: lf.fileName, name: lf.fileName, isPriority: lf.isPriority, index: lf.index }
+          : { ...lf };
+        targetableConversationDocs.push(enriched);
+        seenTargetDocIds.add(lf.fileId);
+      }
+      for (const d of allDocs) {
+        const fid = resolveItemStableFileId(d);
+        if (fid && !seenTargetDocIds.has(fid)) {
+          targetableConversationDocs.push(d);
+          seenTargetDocIds.add(fid);
+        }
+      }
       const docChoice = isFromRightMenuCard && resolvedActiveItem
         ? { isAllDocs: false, targetedDoc: resolvedActiveItem }
-        : detectTargetDocumentChoice(userText, allDocs);
+        : detectTargetDocumentChoice(userText, targetableConversationDocs);
       const hasMultipleDocs = allDocs.length > 1;
-      // Si plusieurs documents sont joints (maximum 3) et qu'aucun document précis n'a été spécifié ni une synthèse globale :
+      // Si plusieurs documents sont activement joints et qu'aucun document précis n'a été spécifié ni une synthèse globale :
       // On demande poliment à l'utilisateur, on l'oriente pédagogiquement pour l'aider à choisir, et on applique fidèlement son choix
       const needsMultiDocClarification = hasMultipleDocs && !docChoice.targetedDoc && !docChoice.isAllDocs;
 
       // Détection d'un document actif, joint ou mémorisé dans cette session de conversation
       const readySessionMemoryDocs = sessionDocs.filter((d) => d.status === 'ready');
-      const hasSessionMemoryDoc = readySessionMemoryDocs.length > 0;
-      const hasRealAttachedDoc = allDocs.length > 0 || hasSessionMemoryDoc;
+      const hasSessionMemoryDoc = readySessionMemoryDocs.length > 0 || linkedConversationFiles.length > 0;
+      const hasRealAttachedDoc = allDocs.length > 0 || hasSessionMemoryDoc || Boolean(docChoice.targetedDoc);
 
       const hasRealDocContent = Boolean(
         hasSessionMemoryDoc ||
@@ -7669,6 +8047,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
               activeImageInfo: isSameTargetAsPrimary ? activeImageInfo : undefined,
               activeAudioInfo: isSameTargetAsPrimary ? activeAudioInfo : undefined,
               activeVideoInfo: isSameTargetAsPrimary ? activeVideoInfo : undefined,
+              explicitTargetOnly: Boolean(chosenTargetDoc),
             });
           });
 
@@ -7750,14 +8129,19 @@ ${suggestions.map(s => `- ${s}`).join('\n')}
             ? ` | En file d'attente (démarrage automatique dès qu'un agent termine) : ${queuedAgentTasks.map(t => `"${t.formatLabel}" (En attente)`).join(', ')}`
             : '';
 
+          const dispatchedDocLabel =
+            (docChoice?.targetedDoc
+              ? String(docChoice.targetedDoc.name || docChoice.targetedDoc.title || docChoice.targetedDoc.fileName || '').trim()
+              : '') || mainDocName;
+
           orchestratorInstruction = `══════════════════════════════════════════════════════════════════════════════
 [ORCHESTRATION : LANCEMENT EFFECTIF DES AGENTS DE CRÉATION EN ARRIÈRE-PLAN] :
-L'étudiant a demandé ${dispatchedTasks.length} création(s) (${dispatchedTasks.map(t => t.formatLabel).join(', ')}) sur ${mainDocName ? `le document actif « ${mainDocName} »` : `le sujet « ${userText} »`}.
+L'étudiant a demandé ${dispatchedTasks.length} création(s) (${dispatchedTasks.map(t => t.formatLabel).join(', ')}) sur ${dispatchedDocLabel ? `le document « ${dispatchedDocLabel} »` : `le sujet « ${userText} »`}.
 Tu viens de lancer automatiquement les agents spécialisés en arrière-plan (maximum 3 agents en parallèle) :
 - Agents au travail maintenant (${activeAgentTasks.length} agent(s)) : ${activeListStr}${queuedListStr}
 - L'étudiant voit dès maintenant ces créations marquées "En cours" (et "En attente" le cas échéant) dans son menu "Mes Créations" à droite.
 TA MISSION DANS LE CHAT :
-1. Réponds directement, naturellement et chaleureusement avec tes propres mots (en 2 à 4 phrases courtes) pour confirmer à l'étudiant que tu viens de lancer ${activeAgentTasks.length === 1 ? "un agent" : `${activeAgentTasks.length} agents en parallèle`} sur ${mainDocName ? `son fichier « ${mainDocName} »` : "son sujet"} pour préparer ${dispatchedTasks.map(t => t.formatLabel).join(' et ')}${queuedAgentTasks.length > 0 ? ` (en précisant que ${queuedAgentTasks.map(t => t.formatLabel).join(', ')} est en attente et sera pris en charge dès qu'un agent aura fini)` : ''}.
+1. Réponds directement, naturellement et chaleureusement avec tes propres mots (en 2 à 4 phrases courtes) pour confirmer à l'étudiant que tu viens de lancer ${activeAgentTasks.length === 1 ? "un agent" : `${activeAgentTasks.length} agents en parallèle`} sur ${dispatchedDocLabel ? `son fichier « ${dispatchedDocLabel} »` : "son sujet"} pour préparer ${dispatchedTasks.map(t => t.formatLabel).join(' et ')}${queuedAgentTasks.length > 0 ? ` (en précisant que ${queuedAgentTasks.map(t => t.formatLabel).join(', ')} est en attente et sera pris en charge dès qu'un agent aura fini)` : ''}.
 2. Dis-lui qu'il peut surveiller l'avancement dans "Mes Créations" et que tu es disponible immédiatement pour continuer à discuter du cours, répondre à ses questions ou lancer d'autres tâches avec lui.
 3. INTERDICTION FORMELLE : Ne génère AUCUN bloc JSON et ne rédige PAS le contenu du quiz, de la carte mentale ou du résumé dans le chat ! Les agents en arrière-plan s'en chargent intégralement.
 ══════════════════════════════════════════════════════════════════════════════`;
@@ -8193,17 +8577,55 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             userText,
           };
           setAiActivityText('Réflexion en cours…');
+          const explicitChatTargetId = docChoice?.targetedDoc ? resolveItemStableFileId(docChoice.targetedDoc) : '';
           await agentCtrl.sendPrompt({
             prompt: userText,
             modelId: effectiveModelToSend,
             language: options?.voiceLanguage || chatLanguage || 'fr',
-            priorityFileId: effectivePriorityId || undefined,
+            priorityFileId: explicitChatTargetId || effectivePriorityId || undefined,
             voiceMode: options?.source === 'live-voice',
           });
           return;
         } catch (agentErr) {
           console.warn('[AssistantChat] Repli fluide sur API standard après erreur CreationAgent:', agentErr);
           activeAgentStreamRef.current = null;
+        }
+      }
+
+      // Si l'utilisateur cible explicitement un ancien fichier de la conversation dans un échange chat (hors CreationAgent) :
+      // charger le contenu de ce fichier précis afin que la réponse porte exactement dessus.
+      let fallbackTargetFileId = hasAttachedDoc ? (primaryDocStableId || undefined) : undefined;
+      let fallbackTargetFileName = hasAttachedDoc ? mainDocName : undefined;
+      let fallbackTargetFileContent = hasAttachedDoc ? resolvedAttachedText : undefined;
+      let fallbackPreferPrimaryOnly = Boolean(isFromRightMenuCard);
+      if (docChoice?.targetedDoc) {
+        const chosenId = resolveItemStableFileId(docChoice.targetedDoc);
+        const chosenName = String(docChoice.targetedDoc.name || docChoice.targetedDoc.title || docChoice.targetedDoc.fileName || '').trim();
+        if (chosenId && chosenId !== primaryDocStableId) {
+          let chosenText =
+            (targetConvId ? getCachedSessionExtractedText(targetConvId, chosenId) : '') || '';
+          if ((!chosenText || chosenText.trim().length < 40) && targetConvId) {
+            try {
+              const agentRes = await getCreationAgentFileText(targetConvId, chosenId);
+              if (agentRes?.found && typeof agentRes.content === 'string' && agentRes.content.trim().length >= 20) {
+                chosenText = agentRes.content.trim();
+              }
+            } catch {}
+          }
+          if ((!chosenText || chosenText.trim().length < 40) && targetUserId && targetUserId !== 'default-user' && chosenName) {
+            try {
+              const pText = await StudyCloudAPI.getAiFilePerception(targetUserId, chosenName);
+              if (typeof pText === 'string' && pText.trim().length > 40) {
+                chosenText = pText.trim();
+              }
+            } catch {}
+          }
+          fallbackTargetFileId = chosenId;
+          fallbackTargetFileName = chosenName || fallbackTargetFileName;
+          if (chosenText && chosenText.trim().length >= 20) {
+            fallbackTargetFileContent = chosenText.trim();
+          }
+          fallbackPreferPrimaryOnly = true;
         }
       }
 
@@ -8233,14 +8655,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           (options?.source === 'live-voice'
             ? `Discussion vocale en direct (langue active : ${options?.voiceLanguage || chatLanguage || 'fr'}) : réponds immédiatement et naturellement dans la langue utilisée par l'utilisateur dans son message (adapte-toi automatiquement s'il change de langue), sur un ton léger, détendu et chaleureux en 2 à 4 phrases fluides faites pour être écoutées. Ne force jamais l'utilisateur vers les cours ou les exercices s'il veut juste discuter librement.`
             : undefined),
-        attachedFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
-        attachedFileName: hasAttachedDoc ? mainDocName : undefined,
-        attachedFileContent: hasAttachedDoc ? resolvedAttachedText : undefined,
-        primaryFileId: hasAttachedDoc ? (primaryDocStableId || undefined) : undefined,
-        primaryFileName: hasAttachedDoc ? (mainDocName || undefined) : undefined,
-        preferPrimaryOnly: Boolean(isFromRightMenuCard),
-        sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
-        perceptionReport: (hasAttachedDoc && !isImageFile) ? (existingPerception || undefined) : undefined,
+        attachedFileId: fallbackTargetFileId,
+        attachedFileName: fallbackTargetFileName,
+        attachedFileContent: fallbackTargetFileContent,
+        primaryFileId: fallbackTargetFileId,
+        primaryFileName: fallbackTargetFileName,
+        preferPrimaryOnly: fallbackPreferPrimaryOnly,
+        sessionDocumentIds: linkedConversationFiles.map((d) => d.fileId),
+        perceptionReport: (hasAttachedDoc && !isImageFile && !docChoice?.targetedDoc) ? (existingPerception || undefined) : undefined,
         imageBase64: hasAttachedDoc ? activeImageInfo?.base64 : undefined,
         mimeType: hasAttachedDoc ? activeImageInfo?.mimeType : undefined,
         videoBase64: hasAttachedDoc ? activeVideoInfo?.videoBase64 : undefined,
@@ -9310,6 +9732,28 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-400" />
           </button>
 
+          {/* Bouton carré Dossier : fichiers liés à cette conversation (comme dans le menu moyenne) */}
+          <button
+            type="button"
+            data-testid="conversation-linked-files-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsLinkedFilesPanelOpen((prev) => !prev);
+            }}
+            className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer border active:scale-95 shrink-0 touch-manipulation ${
+              isLinkedFilesPanelOpen || linkedConversationFiles.length > 0
+                ? 'bg-orange-500/15 border-orange-500/40 text-orange-300 hover:bg-orange-500/25'
+                : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-300 hover:text-white'
+            }`}
+            title={`Fichiers liés à cette conversation (${linkedConversationFiles.length})`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <span className="hidden sm:inline">Dossier</span>
+            <span className="px-1.5 py-0.5 rounded-md bg-zinc-900/80 text-[10px] font-extrabold text-orange-400 leading-none">
+              {linkedConversationFiles.length}
+            </span>
+          </button>
+
           {/* Identité de l'agent actif (Agent Delmas uniquement) */}
           <div className="relative shrink min-w-0">
             <div
@@ -9392,6 +9836,120 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           )}
         </div>
       </div>
+
+      {/* PANNEAU DÉROULANT : FICHIERS LIÉS À CETTE CONVERSATION (numérotés #1, #2, #3... avec suppression directe en base) */}
+      {isLinkedFilesPanelOpen && (
+        <div
+          data-testid="conversation-linked-files-panel"
+          className="bg-[#181a20] border-b border-zinc-700/70 px-3 sm:px-4 py-2.5 shrink-0 max-h-60 overflow-y-auto animate-fadeIn z-20"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-orange-300 min-w-0">
+              <FolderOpen className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span className="truncate">
+                Fichiers liés à cette conversation ({linkedConversationFiles.length})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsLinkedFilesPanelOpen(false)}
+              className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer shrink-0"
+              title="Fermer la liste"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {linkedConversationFiles.length === 0 ? (
+            <div className="text-[11px] text-zinc-400 py-2 text-center">
+              Aucun fichier envoyé dans cette discussion pour le moment. Sélectionnez un fichier puis appuyez sur la flèche d&apos;envoi pour le lier à l&apos;IA.
+            </div>
+          ) : (
+            <>
+              <div className="text-[10.5px] text-zinc-400 mb-2 leading-snug">
+                L&apos;IA garde ces fichiers en mémoire. Citez son numéro (ex. <span className="text-orange-300 font-bold">#1</span> ou <span className="text-orange-300 font-bold">fichier numéro 1</span>) ou son nom à l&apos;écrit comme en vocal pour créer ou discuter dessus.
+              </div>
+              <div className="space-y-1.5">
+                {linkedConversationFiles.map((f) => {
+                  const isDeleting = deletingLinkedFileId === f.fileId;
+                  const matchedStudyFile = (studyMenuFiles || []).find(
+                    (sf: any) =>
+                      String(sf?.id || '') === f.fileId ||
+                      String(sf?.name || '').trim().toLowerCase() === f.fileName.trim().toLowerCase()
+                  );
+                  return (
+                    <div
+                      key={f.fileId}
+                      data-testid={`linked-file-row-${f.index}`}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-xs transition-colors ${
+                        f.isPriority
+                          ? 'bg-orange-500/10 border-orange-500/40'
+                          : 'bg-[#23252b] border-zinc-700/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 rounded-md bg-zinc-900/90 border border-zinc-700 text-[10.5px] font-extrabold text-orange-400 shrink-0">
+                          #{f.index}
+                        </span>
+                        <FileText className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-zinc-100 truncate text-[11.5px]" title={f.fileName}>
+                              {f.fileName}
+                            </span>
+                            {f.isPriority && (
+                              <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 text-[9px] font-extrabold uppercase shrink-0">
+                                Prioritaire
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[9.5px] text-zinc-400">
+                            {f.pageCount > 0 ? `${f.pageCount} page${f.pageCount > 1 ? 's' : ''} • ` : ''}
+                            {f.status === 'ready' ? 'Mémorisé par l\'IA' : 'Traitement en cours'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {matchedStudyFile && onPreviewFile && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPreviewFile(matchedStudyFile);
+                            }}
+                            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-700 transition cursor-pointer"
+                            title="Aperçu du fichier"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="delete-linked-file-btn"
+                          disabled={isDeleting}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteLinkedConversationFile(f);
+                          }}
+                          className="p-1 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-500/15 disabled:opacity-50 transition cursor-pointer"
+                          title="Supprimer ce fichier de la mémoire de cette conversation (l'IA l'oubliera)"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* TIROIR HISTORIQUE COULISSANT STYLE GEMINI */}
       {isHistoryDrawerOpen && (
@@ -10680,25 +11238,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               isPriority,
             });
           };
+          // Conserver exactement l'ordre chronologique #1, #2, #3... des fichiers liés à la conversation
+          for (const lf of linkedConversationFiles) {
+            if (!lf?.fileId || seen.has(lf.fileId)) continue;
+            seen.add(lf.fileId);
+            const cached = currentConversationId ? getCachedSessionExtractedText(currentConversationId, lf.fileId) : '';
+            out.push({
+              fileId: lf.fileId,
+              fileName: lf.fileName,
+              mimeType: lf.mimeType,
+              extractedText: cached ? cached.slice(0, 50_000) : '',
+              isPriority: Boolean(lf.isPriority),
+            });
+          }
           if (resolvedActiveItem) pushItem(resolvedActiveItem, true);
           if (Array.isArray(attachedResources)) {
             for (const r of attachedResources) {
               pushItem(r, out.length === 0);
             }
           }
-          for (const sd of sessionDocs) {
-            if (!sd?.fileId || seen.has(sd.fileId)) continue;
-            seen.add(sd.fileId);
-            const cached = currentConversationId ? getCachedSessionExtractedText(currentConversationId, sd.fileId) : '';
-            out.push({
-              fileId: sd.fileId,
-              fileName: sd.fileName,
-              mimeType: sd.mimeType,
-              extractedText: cached ? cached.slice(0, 50_000) : '',
-              isPriority: out.length === 0,
-            });
-          }
-          return out.slice(0, MAX_CONVERSATION_ATTACHED_FILES);
+          return out.slice(0, MAX_CONVERSATION_MEMORY_FILES);
         })()}
         onPrepareVoiceFiles={async () => {
           const items: any[] = [];

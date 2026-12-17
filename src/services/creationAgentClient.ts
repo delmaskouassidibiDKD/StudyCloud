@@ -108,6 +108,54 @@ export async function setPriorityFileInCreationAgent(
   }
 }
 
+export async function listCreationAgentFiles(
+  conversationId: string
+): Promise<CreationAgentFileSummary[]> {
+  const convId = String(conversationId || '').trim();
+  if (!convId) return [];
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/files`,
+      {
+        method: 'GET',
+        headers: buildAgentHeaders(false),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !Array.isArray(data.files)) return [];
+    return data.files;
+  } catch {
+    return [];
+  }
+}
+
+export async function getCreationAgentFileText(
+  conversationId: string,
+  fileId: string
+): Promise<{ found: boolean; fileName?: string; content: string }> {
+  const convId = String(conversationId || '').trim();
+  const fid = String(fileId || '').trim();
+  if (!convId || !fid) return { found: false, content: '' };
+  try {
+    const res = await fetch(
+      `${SANDBOX_WORKER_URL}/api/creation-agent/${encodeURIComponent(convId)}/files/${encodeURIComponent(fid)}/text`,
+      {
+        method: 'GET',
+        headers: buildAgentHeaders(false),
+      }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !data?.found) return { found: false, content: '' };
+    return {
+      found: true,
+      fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
+      content: String(data.content || ''),
+    };
+  } catch {
+    return { found: false, content: '' };
+  }
+}
+
 export async function removeFileFromCreationAgent(
   conversationId: string,
   fileId: string

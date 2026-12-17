@@ -19,6 +19,7 @@ import {
 } from './documentTextExtractor';
 
 export const MAX_CONVERSATION_ATTACHED_FILES = 2;
+export const MAX_CONVERSATION_MEMORY_FILES = 20;
 
 export type ClientSessionDocStatus = 'extracting' | 'indexing' | 'ready' | 'error';
 
@@ -34,6 +35,7 @@ export interface ClientSessionDocument {
   keywords: string[];
   isSelected: boolean;
   errorMessage?: string;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -53,6 +55,26 @@ const extractedImagesByKey = new Map<string, Array<{ base64: string; mimeType: s
 const listeners = new Set<Listener>();
 const inFlightIngest = new Map<string, Promise<ClientSessionDocument | null>>();
 let activeConvId = '';
+
+export function sortConversationDocumentsChronologically(
+  docs: ClientSessionDocument[]
+): ClientSessionDocument[] {
+  const deduped: ClientSessionDocument[] = [];
+  const seen = new Set<string>();
+  for (const doc of docs || []) {
+    if (!doc) continue;
+    const key = String(doc.fileId || doc.id || doc.fileName || '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(doc);
+  }
+  return deduped.sort((a, b) => {
+    const aTime = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+    const bTime = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+    if (aTime !== bTime) return aTime - bTime;
+    return String(a.fileName || '').localeCompare(String(b.fileName || ''));
+  });
+}
 
 export function capSessionDocumentsList(
   docs: ClientSessionDocument[],
@@ -169,6 +191,9 @@ function normalizeServerDoc(raw: any, fallbackConvId: string): ClientSessionDocu
     statusRaw === 'indexing' || statusRaw === 'extracting' || statusRaw === 'error'
       ? statusRaw
       : 'ready';
+  const nowIso = new Date().toISOString();
+  const createdAt = String(raw?.createdAt || raw?.created_at || raw?.updatedAt || raw?.updated_at || nowIso);
+  const updatedAt = String(raw?.updatedAt || raw?.updated_at || createdAt);
   return {
     id: String(raw?.id || raw?.fileId || raw?.file_id || ''),
     conversationId: String(raw?.conversationId || raw?.conversation_id || fallbackConvId),
@@ -181,12 +206,15 @@ function normalizeServerDoc(raw: any, fallbackConvId: string): ClientSessionDocu
     keywords: Array.isArray(raw?.keywords) ? raw.keywords.map((k: any) => String(k)) : [],
     isSelected: raw?.isSelected !== undefined ? Boolean(raw.isSelected) : Number(raw?.is_currently_selected ?? 1) === 1,
     errorMessage: String(raw?.errorMessage || raw?.error_message || ''),
-    updatedAt: String(raw?.updatedAt || raw?.updated_at || new Date().toISOString()),
+    createdAt,
+    updatedAt,
   };
 }
 
 function buildSnapshot(conversationId: string): SessionDocumentsSnapshot {
-  const docs = (storeByConv.get(conversationId) || []).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
+  const docs = sortConversationDocumentsChronologically(
+    storeByConv.get(conversationId) || []
+  ).slice(0, MAX_CONVERSATION_MEMORY_FILES);
   const readyDocuments = docs.filter((d) => d.status === 'ready');
   const processingDocuments = docs.filter((d) => d.status === 'extracting' || d.status === 'indexing');
   return {
@@ -218,13 +246,17 @@ function upsertLocalDoc(conversationId: string, doc: ClientSessionDocument, user
   let next: ClientSessionDocument[];
   if (idx >= 0) {
     next = [...current];
-    next[idx] = { ...next[idx], ...doc };
+    next[idx] = {
+      ...next[idx],
+      ...doc,
+      createdAt: next[idx].createdAt || doc.createdAt || doc.updatedAt,
+    };
   } else {
-    next = [doc, ...current];
+    next = [...current, { ...doc, createdAt: doc.createdAt || doc.updatedAt }];
   }
   const preferred = [doc.fileId || doc.id].filter(Boolean);
-  const { kept, evicted } = capSessionDocumentsList(next, preferred, MAX_CONVERSATION_ATTACHED_FILES);
-  storeByConv.set(conversationId, kept);
+  const { kept, evicted } = capSessionDocumentsList(next, preferred, MAX_CONVERSATION_MEMORY_FILES);
+  storeByConv.set(conversationId, sortConversationDocumentsChronologically(kept));
   cleanupEvictedSessionDocs(conversationId, evicted, userId);
   notify(conversationId);
   return evicted;
@@ -344,11 +376,12 @@ export async function syncSessionDocumentsFromServer(
           !serverDocs.some((s) => s.fileId === d.fileId && s.status === 'ready')
       );
       const merged = [...inProgressLocals, ...serverDocs];
-      const { kept, evicted } = capSessionDocumentsList(merged, [], MAX_CONVERSATION_ATTACHED_FILES);
-      storeByConv.set(cleanConv, kept);
+      const { kept, evicted } = capSessionDocumentsList(merged, [], MAX_CONVERSATION_MEMORY_FILES);
+      const orderedKept = sortConversationDocumentsChronologically(kept);
+      storeByConv.set(cleanConv, orderedKept);
       cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
       notify(cleanConv);
-      return kept;
+      return orderedKept;
     }
   } catch (err) {
     console.warn('[SessionDocService] Erreur syncSessionDocumentsFromServer:', err);
@@ -510,11 +543,12 @@ export async function ingestFileIntoSession(params: {
 
       if (res && Array.isArray(res.documents)) {
         const normalized = res.documents.map((d) => normalizeServerDoc(d, cleanConv));
-        const { kept, evicted } = capSessionDocumentsList(normalized, [fileId], MAX_CONVERSATION_ATTACHED_FILES);
-        storeByConv.set(cleanConv, kept);
+        const { kept, evicted } = capSessionDocumentsList(normalized, [fileId], MAX_CONVERSATION_MEMORY_FILES);
+        const orderedKept = sortConversationDocumentsChronologically(kept);
+        storeByConv.set(cleanConv, orderedKept);
         cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
         notify(cleanConv);
-        return kept.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
+        return orderedKept.find((d) => d.fileId === fileId) || (res.document ? normalizeServerDoc(res.document, cleanConv) : null);
       }
 
       if (res && res.document) {
@@ -586,12 +620,12 @@ export async function syncSelectionToServer(
       ...d,
       isSelected: selectedSet.has(d.fileId) || selectedSet.has(d.id),
     }));
-    const { kept, evicted } = capSessionDocumentsList(updated, cappedSelectedIds, MAX_CONVERSATION_ATTACHED_FILES);
+    const { kept, evicted } = capSessionDocumentsList(updated, cappedSelectedIds, MAX_CONVERSATION_MEMORY_FILES);
     evicted.forEach((d) => {
       const fid = String(d.fileId || d.id || '').trim();
       if (fid) evictedIds.add(fid);
     });
-    storeByConv.set(cleanConv, kept);
+    storeByConv.set(cleanConv, sortConversationDocumentsChronologically(kept));
     cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
     notify(cleanConv);
   }
@@ -611,12 +645,12 @@ export async function syncSelectionToServer(
         ...inProgress.filter((d) => !serverDocs.some((s) => s.fileId === d.fileId)),
         ...serverDocs,
       ];
-      const { kept, evicted } = capSessionDocumentsList(merged, cappedSelectedIds, MAX_CONVERSATION_ATTACHED_FILES);
+      const { kept, evicted } = capSessionDocumentsList(merged, cappedSelectedIds, MAX_CONVERSATION_MEMORY_FILES);
       evicted.forEach((d) => {
         const fid = String(d.fileId || d.id || '').trim();
         if (fid) evictedIds.add(fid);
       });
-      storeByConv.set(cleanConv, kept);
+      storeByConv.set(cleanConv, sortConversationDocumentsChronologically(kept));
       cleanupEvictedSessionDocs(cleanConv, evicted, cleanUser);
       notify(cleanConv);
     }
@@ -656,8 +690,8 @@ export async function removeSessionDocumentFromMemory(
     const res = await StudyCloudAPI.deleteSessionDocument(cleanConv, cleanDoc, userId);
     if (res && Array.isArray(res.data)) {
       const normalized = res.data.map((r) => normalizeServerDoc(r, cleanConv));
-      const { kept, evicted } = capSessionDocumentsList(normalized, [], MAX_CONVERSATION_ATTACHED_FILES);
-      storeByConv.set(cleanConv, kept);
+      const { kept, evicted } = capSessionDocumentsList(normalized, [], MAX_CONVERSATION_MEMORY_FILES);
+      storeByConv.set(cleanConv, sortConversationDocumentsChronologically(kept));
       cleanupEvictedSessionDocs(cleanConv, evicted, userId);
       notify(cleanConv);
     }

@@ -1021,15 +1021,24 @@ export default {
           );
         } else {
           systemParts.push(
-            `\nDOCUMENTS LIÉS À CETTE CONVERSATION (${sdkBundle.totalFiles} au total — le premier est sélectionné en priorité) :\n${sdkBundle.catalogLines.join("\n")}`
+            `\nDOCUMENTS LIÉS À CETTE CONVERSATION (${sdkBundle.totalFiles} au total, numérotés #1, #2, #3...) :\n${sdkBundle.catalogLines.join("\n")}`
           );
+          const explicitVoiceTarget = (sdkBundle.secondaryExcerpts as Array<{ humanTitle: string; text: string; order?: number; isExplicitTarget?: boolean }>).find(
+            (s) => s.isExplicitTarget
+          );
+          if (explicitVoiceTarget) {
+            systemParts.push(
+              `\nDOCUMENT EXPLICITEMENT DEMANDÉ PAR L'UTILISATEUR (#${explicitVoiceTarget.order || "?"} — sujet : ${explicitVoiceTarget.humanTitle}) — RÉPONDS PRIORITAIREMENT À PARTIR DE CE DOCUMENT :\n${explicitVoiceTarget.text}`
+            );
+          }
           if (sdkBundle.priorityExcerpt) {
             systemParts.push(
               `\nCONTENU DU DOCUMENT PRIORITAIRE ACTUEL (sujet : ${sdkBundle.priorityFile?.humanTitle || "document principal"}) :\n${sdkBundle.priorityExcerpt}`
             );
           }
-          for (const sec of sdkBundle.secondaryExcerpts) {
-            systemParts.push(`\nCONTENU D'UN AUTRE DOCUMENT LIÉ (sujet : ${sec.humanTitle}) :\n${sec.text}`);
+          for (const sec of sdkBundle.secondaryExcerpts as Array<{ humanTitle: string; text: string; order?: number; isExplicitTarget?: boolean }>) {
+            if (sec.isExplicitTarget) continue;
+            systemParts.push(`\nCONTENU D'UN AUTRE DOCUMENT LIÉ (#${sec.order || "?"} — sujet : ${sec.humanTitle}) :\n${sec.text}`);
           }
           if (sdkBundle.recentCreationTitles.length > 0) {
             systemParts.push(
@@ -1282,6 +1291,14 @@ export default {
         const body: any = await request.json().catch(() => ({}));
         const res = await stub.setPriorityFile({ fileId: String(body.fileId || "") });
         return json({ success: res.ok, ...res }, 200, cors);
+      }
+
+      // GET /api/creation-agent/:conversationId/files/:fileId/text -> lire le texte indexé d'un fichier précis
+      const getFileTextMatch = subPath.match(/^\/files\/([^/]+)\/text$/);
+      if (getFileTextMatch && request.method === "GET") {
+        const fileId = decodeURIComponent(getFileTextMatch[1] || "").trim();
+        const res = await stub.getFileContent({ fileId });
+        return json({ success: true, ...res }, 200, cors);
       }
 
       // DELETE /api/creation-agent/:conversationId/files/:fileId -> retirer un fichier individuel

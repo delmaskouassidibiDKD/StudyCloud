@@ -2996,3 +2996,66 @@ test('Imported Files Persistence, Comic Unsent Hint & AI Credit Verification', a
   assert.equal(resv.remainingBalance, 4454.34);
 });
 
+test('Conversation Linked Files — Numérotation chronologique #1/#2/#3, ciblage explicite d’un ancien fichier et panneau de suppression BD', async () => {
+  const fs = await import('node:fs');
+  const {
+    MAX_CONVERSATION_ATTACHED_FILES,
+    MAX_CONVERSATION_MEMORY_FILES,
+    sortConversationDocumentsChronologically,
+  } = await import('../src/services/sessionDocumentService');
+  const {
+    extractRequestedFileNumbers,
+    detectExplicitTargetFile,
+  } = await import('../dkd-studio-sandbox/src/fileTargeting');
+
+  // 1. Limite stricte de 2 fichiers actifs conservée, mais mémoire conversationnelle étendue à 20 fichiers
+  assert.equal(MAX_CONVERSATION_ATTACHED_FILES, 2);
+  assert.equal(MAX_CONVERSATION_MEMORY_FILES, 20);
+
+  // 2. Tri chronologique stable (le #1 reste toujours #1 même si #3 devient prioritaire)
+  const ordered = sortConversationDocumentsChronologically([
+    { id: 'f3', fileId: 'f3', fileName: 'Maths.pdf', conversationId: 'c1', mimeType: 'application/pdf', status: 'ready', charCount: 100, pageCount: 2, keywords: [], isSelected: true, createdAt: '2026-12-17T10:03:00Z', updatedAt: '2026-12-17T10:03:00Z' },
+    { id: 'f1', fileId: 'f1', fileName: 'Histoire_Revolutions.pdf', conversationId: 'c1', mimeType: 'application/pdf', status: 'ready', charCount: 100, pageCount: 5, keywords: [], isSelected: false, createdAt: '2026-12-17T10:01:00Z', updatedAt: '2026-12-17T10:01:00Z' },
+    { id: 'f2', fileId: 'f2', fileName: 'Chimie_Organique.pdf', conversationId: 'c1', mimeType: 'application/pdf', status: 'ready', charCount: 100, pageCount: 3, keywords: [], isSelected: false, createdAt: '2026-12-17T10:02:00Z', updatedAt: '2026-12-17T10:02:00Z' },
+  ]);
+  assert.deepEqual(
+    ordered.map((d) => d.fileId),
+    ['f1', 'f2', 'f3'],
+    'Les fichiers liés doivent rester dans leur ordre chronologique d’ajout (#1, #2, #3)'
+  );
+
+  // 3. Extraction de numéros de fichiers en chat & vocal
+  assert.deepEqual(extractRequestedFileNumbers('Crée un QCM sur le fichier numéro 1'), [1]);
+  assert.deepEqual(extractRequestedFileNumbers('Fais un résumé du #2 s’il te plaît'), [2]);
+  assert.deepEqual(extractRequestedFileNumbers('Compare le fichier 1 et le document n° 3'), [1, 3]);
+  assert.deepEqual(extractRequestedFileNumbers('Parle-moi du premier fichier'), [1]);
+
+  // 4. Ciblage explicite d’un ancien fichier même quand #3 est actuellement prioritaire
+  const sampleFiles = [
+    { fileId: 'f1', fileName: 'Histoire_Revolutions.pdf', isPriority: false, keywords: ['revolution', 'bastille', '1789'] },
+    { fileId: 'f2', fileName: 'Chimie_Organique.pdf', isPriority: false, keywords: ['alcanes', 'molecules', 'chimie'] },
+    { fileId: 'f3', fileName: 'Maths_Integrales.pdf', isPriority: true, keywords: ['integrales', 'primitives'] },
+  ];
+  assert.equal(detectExplicitTargetFile('Crée un QCM sur le fichier numéro 1', sampleFiles)?.file.fileId, 'f1');
+  assert.equal(detectExplicitTargetFile('Fais des flashcards sur #2', sampleFiles)?.file.fileId, 'f2');
+  assert.equal(detectExplicitTargetFile('Crée un résumé sur Chimie_Organique', sampleFiles)?.file.fileId, 'f2');
+  assert.equal(detectExplicitTargetFile('Explique-moi le cours sur la révolution', sampleFiles)?.file.fileId, 'f1');
+  assert.equal(detectExplicitTargetFile('Fais un QCM sur le fichier précédent', sampleFiles)?.file.fileId, 'f2');
+  assert.equal(detectExplicitTargetFile('Explique-moi le chapitre 2', sampleFiles), null);
+
+  // 5. Contrôles structurels UI & API (bouton carré Dossier, panneau dépliable, suppression BD directe, fallback texte DO)
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const clientSrc = fs.readFileSync('src/services/creationAgentClient.ts', 'utf8');
+  const workerIdxSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+
+  assert.ok(chatSrc.includes('data-testid="conversation-linked-files-btn"'), 'AssistantChat doit afficher le bouton carré Dossier en haut du chat');
+  assert.ok(chatSrc.includes('data-testid="conversation-linked-files-panel"'), 'AssistantChat doit afficher le panneau déroulant des fichiers liés');
+  assert.ok(chatSrc.includes('data-testid="delete-linked-file-btn"'), 'Chaque fichier lié doit avoir un bouton de suppression directe en BD');
+  assert.ok(chatSrc.includes('handleDeleteLinkedConversationFile'), 'AssistantChat doit supprimer le fichier ciblé dans D1 + CreationAgent DO');
+  assert.ok(chatSrc.includes('explicitTargetOnly'), 'executeCreationApiCall doit isoler le fichier ciblé sans le mélanger avec le fichier prioritaire');
+  assert.ok(chatSrc.includes('getCreationAgentFileText'), 'AssistantChat doit pouvoir relire le texte complet d’un ancien fichier depuis CreationAgent DO');
+  assert.ok(clientSrc.includes('export async function listCreationAgentFiles') && clientSrc.includes('export async function getCreationAgentFileText'));
+  assert.ok(workerIdxSrc.includes('/files/:fileId/text') && workerIdxSrc.includes('explicitVoiceTarget'));
+});
+
+

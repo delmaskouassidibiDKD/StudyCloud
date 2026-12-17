@@ -21,6 +21,17 @@
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import { callable } from "agents";
 import {
+  normalizeForMatch,
+  extractRequestedFileNumbers,
+  detectExplicitTargetFile,
+  detectInvokedOlderFiles,
+} from "./fileTargeting";
+export {
+  extractRequestedFileNumbers,
+  detectExplicitTargetFile,
+  detectInvokedOlderFiles,
+};
+import {
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
@@ -229,52 +240,7 @@ function extractQueryFocusedPassages(
   return picked.map((p) => p.text);
 }
 
-function normalizeForMatch(raw: string): string {
-  return String(raw || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function detectInvokedOlderFiles(
-  prompt: string,
-  files: Array<{ fileId: string; fileName: string; isPriority: boolean; keywords: string[] }>
-): string[] {
-  const normPrompt = normalizeForMatch(prompt);
-  if (!normPrompt || files.length <= 1) return [];
-  const matched: string[] = [];
-
-  // Détection explicite d'une comparaison ou référence multi-fichiers
-  const wantsAll = /\b(tous les fichiers|tous mes fichiers|tous les documents|tous mes documents|compare|comparer|comparaison|synthese globale|ensemble des fichiers)\b/.test(
-    normPrompt
-  );
-  if (wantsAll) {
-    return files.filter((f) => !f.isPriority).slice(0, 3).map((f) => f.fileId);
-  }
-
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    if (f.isPriority) continue;
-    const baseName = normalizeForMatch(f.fileName.replace(/\.[a-z0-9]{1,6}$/i, ""));
-    const nameWords = baseName.split(" ").filter((w) => w.length >= 3);
-    const directNameHit =
-      (baseName.length >= 4 && normPrompt.includes(baseName)) ||
-      (nameWords.length >= 2 && nameWords.filter((w) => normPrompt.includes(w)).length >= 2) ||
-      (nameWords.length === 1 && nameWords[0].length >= 4 && normPrompt.includes(nameWords[0]));
-
-    const ordinalHit =
-      (i === 1 && /\b(2e|2eme|deuxieme|second|precedent|ancien fichier|fichier precedent)\b/.test(normPrompt)) ||
-      (i === 2 && /\b(3e|3eme|troisieme)\b/.test(normPrompt)) ||
-      (i === files.length - 1 && /\b(premier fichier|1er fichier|tout premier)\b/.test(normPrompt));
-
-    if (directNameHit || ordinalHit) {
-      matched.push(f.fileId);
-    }
-  }
-  return matched.slice(0, 2);
-}
+// Helpers de ciblage multi-fichiers (#1/#2, ordinaux, noms, mots-clés) importés depuis ./fileTargeting
 
 // Schéma Carte Mentale strictement non-récursif (3 niveaux explicites) :
 // 100 % compatible JSON Schema sur Workers AI, OpenRouter, Claude, OpenAI et Gemini (zéro crash z.lazy)
@@ -388,7 +354,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     }>`
       SELECT file_id, file_name, mime_type, summary, keywords_json, char_count, page_count, is_priority, added_at, last_used_at
       FROM creation_files
-      ORDER BY is_priority DESC, last_used_at DESC, added_at DESC
+      ORDER BY added_at ASC, rowid ASC
     `;
 
     return rows.map((r) => {
@@ -414,7 +380,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 
   private syncFilesIntoState(): CreationFileSummary[] {
     const files = this.loadFileSummaries();
-    const priority = files.find((f) => f.isPriority) || files[0] || null;
+    const priority = files.find((f) => f.isPriority) || files[files.length - 1] || null;
     this.patchState({
       files,
       priorityFileId: priority ? priority.fileId : null,
@@ -617,6 +583,28 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     return this.loadFileSummaries();
   }
 
+  @callable()
+  async getFileContent(input: { fileId: string }): Promise<{
+    found: boolean;
+    fileId?: string;
+    fileName?: string;
+    content: string;
+  }> {
+    this.ensureTables();
+    const key = String(input?.fileId || "").trim();
+    if (!key) return { found: false, content: "" };
+    const row = this.sql<{ file_id: string; file_name: string; full_text: string }>`
+      SELECT file_id, file_name, full_text FROM creation_files WHERE file_id = ${key} LIMIT 1
+    `[0];
+    if (!row) return { found: false, content: "" };
+    return {
+      found: true,
+      fileId: row.file_id,
+      fileName: row.file_name,
+      content: String(row.full_text || ""),
+    };
+  }
+
   /**
    * RPC ultra-rapide (< 5 ms SQLite) pour brancher directement le mode vocal en direct
    * (`POST /api/voice/chat`) sur le cerveau Cloudflare Agents SDK (`CreationAgent`) :
@@ -697,12 +685,14 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     }
 
     const allFiles = this.loadFileSummaries();
-    const priorityMeta = allFiles.find((f) => f.isPriority) || allFiles[0] || null;
+    const priorityMeta = allFiles.find((f) => f.isPriority) || allFiles[allFiles.length - 1] || null;
+    const explicitTarget = detectExplicitTargetFile(query, allFiles);
 
     // 3. Détecter si le tour est purement une courte salutation / politesse sans lien avec les fichiers
     const normQuery = normalizeForMatch(query);
     const queryWords = normQuery.split(" ").filter(Boolean);
     const isCasualChitchat =
+      !explicitTarget &&
       queryWords.length <= 5 &&
       /^(?:salut|bonjour|bonsoir|coucou|hello|hi|hey|ca va|comment ca va|comment vas tu|merci|merci beaucoup|ok|d accord|super|genial|parfait|cool|oui|non|entendu|tres bien|a plus|au revoir|bonne journee|bonne soiree)(?:\s+(?:agent|delmas|mon ami|toi|et toi|merci|beaucoup|super|cool|ok|oui))?$/.test(
         normQuery
@@ -710,16 +700,16 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 
     const catalogLines = isCasualChitchat
       ? []
-      : allFiles.slice(0, 8).map((f, idx) => {
+      : allFiles.slice(0, 20).map((f, idx) => {
           const humanTitle = formatHumanDocumentTitle(f.fileName);
-          const roleTag = f.isPriority ? "[PRIORITAIRE ACTUEL]" : `[LIÉ #${idx + 1}]`;
+          const roleTag = f.isPriority ? `[FICHIER #${idx + 1} • PRIORITAIRE ACTUEL]` : `[FICHIER #${idx + 1}]`;
           const kw = f.keywords.slice(0, 5).join(", ");
           const shortSum = f.summary ? f.summary.slice(0, 150) : "";
           return `${idx + 1}. ${roleTag} Sujet : « ${humanTitle} »${kw ? ` (thèmes : ${kw})` : ""}${shortSum ? ` — ${shortSum}` : ""}`;
         });
 
     let priorityExcerpt = "";
-    const secondaryExcerpts: Array<{ humanTitle: string; text: string }> = [];
+    const secondaryExcerpts: Array<{ humanTitle: string; text: string; order?: number; isExplicitTarget?: boolean }> = [];
 
     if (!isCasualChitchat && priorityMeta) {
       const row = this.sql<{ full_text: string }>`
@@ -747,7 +737,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       }
     }
 
-    // 4. Rappel intelligent des autres fichiers liés à la conversation (invoqués ou pertinents pour la question)
+    // 4. Rappel intelligent des autres fichiers liés à la conversation (invoqués par numéro #N / nom ou pertinents pour la question)
     if (!isCasualChitchat && allFiles.length > 1) {
       const explicitOldIds = new Set(detectInvokedOlderFiles(query, allFiles));
 
@@ -765,18 +755,28 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       }
 
       for (const secId of Array.from(explicitOldIds).slice(0, 2)) {
-        const meta = allFiles.find((f) => f.fileId === secId);
+        const metaIdx = allFiles.findIndex((f) => f.fileId === secId);
+        const meta = metaIdx >= 0 ? allFiles[metaIdx] : null;
         if (!meta) continue;
         const row = this.sql<{ full_text: string }>`
           SELECT full_text FROM creation_files WHERE file_id = ${secId} LIMIT 1
         `[0];
         const full = String(row?.full_text || "").trim();
         if (!full) continue;
-        const focused = extractQueryFocusedPassages(full, query, 2, 1100);
-        const excerpt = focused.length > 0 ? focused.join("\n---\n") : full.slice(0, 2200);
+        const isExplicit = Boolean(explicitTarget && explicitTarget.file.fileId === secId);
+        const maxLen = isExplicit ? 5200 : 2400;
+        const focused = extractQueryFocusedPassages(full, query, isExplicit ? 3 : 2, isExplicit ? 1400 : 1100);
+        const excerpt =
+          isExplicit && full.length <= maxLen
+            ? full
+            : focused.length > 0
+              ? `${full.slice(0, isExplicit ? 1800 : 0)}\n${focused.join("\n---\n")}`.trim()
+              : full.slice(0, maxLen);
         secondaryExcerpts.push({
           humanTitle: formatHumanDocumentTitle(meta.fileName),
-          text: excerpt.slice(0, 2400),
+          text: excerpt.slice(0, maxLen),
+          order: metaIdx + 1,
+          isExplicitTarget: isExplicit,
         });
       }
     }
@@ -998,14 +998,25 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       //    du PDF pour obtenir le premier mot en < 400 ms ! Dès que l'utilisateur parle de son cours/document,
       //    on injecte un extrait rapide de 6 000 car. (ou 18 000 car. en mode écrit).
       const allFiles = this.syncFilesIntoState();
-      const priorityFile = allFiles.find((f) => f.isPriority) || allFiles[0] || null;
+      const priorityFile = allFiles.find((f) => f.isPriority) || allFiles[allFiles.length - 1] || null;
+      const explicitTarget = detectExplicitTargetFile(userPrompt, allFiles);
       const invokedOlderIds = detectInvokedOlderFiles(userPrompt, allFiles);
       const voiceNeedsCourseContext =
         !isVoiceMode ||
+        Boolean(explicitTarget) ||
         invokedOlderIds.length > 0 ||
         /\b(cours|coup|document|fichier|pdf|chapitre|page|le[çc]on|explique|r[ée]sume|synth[èe]se|formule|d[ée]finition|exercice|devoir|qcm|quiz|flashcard|carte|infographie|partie|sujet|notion|texte|tableau|calcul)\b/i.test(
           userPrompt
         );
+
+      let explicitTargetExcerpt = "";
+      if (explicitTarget && (!priorityFile || explicitTarget.file.fileId !== priorityFile.fileId)) {
+        const rows = this.sql<{ full_text: string }>`
+          SELECT full_text FROM creation_files WHERE file_id = ${explicitTarget.file.fileId} LIMIT 1
+        `;
+        const full = String(rows[0]?.full_text || "");
+        explicitTargetExcerpt = full.slice(0, isVoiceMode ? 8_000 : 18_000);
+      }
 
       let priorityTextExcerpt = "";
       if (priorityFile && voiceNeedsCourseContext) {
@@ -1013,19 +1024,21 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           SELECT full_text FROM creation_files WHERE file_id = ${priorityFile.fileId} LIMIT 1
         `;
         const full = String(rows[0]?.full_text || "");
-        priorityTextExcerpt = full.slice(0, isVoiceMode ? 6_000 : 18_000);
+        priorityTextExcerpt = full.slice(0, explicitTargetExcerpt ? 5_000 : isVoiceMode ? 6_000 : 18_000);
       }
 
       const invokedExcerpts: string[] = [];
       for (const oldId of invokedOlderIds) {
-        const meta = allFiles.find((f) => f.fileId === oldId);
+        if (explicitTarget && explicitTarget.file.fileId === oldId && explicitTargetExcerpt) continue;
+        const metaIdx = allFiles.findIndex((f) => f.fileId === oldId);
+        const meta = metaIdx >= 0 ? allFiles[metaIdx] : null;
         const rows = this.sql<{ full_text: string }>`
           SELECT full_text FROM creation_files WHERE file_id = ${oldId} LIMIT 1
         `;
         const txt = String(rows[0]?.full_text || "").slice(0, 10_000);
         if (meta && txt) {
           invokedExcerpts.push(
-            `### [FICHIER PASSÉ INVOQUÉ : « ${meta.fileName} » (id: ${meta.fileId})]\n${txt}`
+            `### [FICHIER #${metaIdx + 1} INVOQUÉ : « ${meta.fileName} » (id: ${meta.fileId})]\n${txt}`
           );
         }
       }
@@ -1035,7 +1048,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           ? allFiles
               .map(
                 (f, idx) =>
-                  `${idx + 1}. ${f.isPriority ? "⭐ [PRIORITAIRE EN TÊTE] " : ""}${f.fileName} (id: ${f.fileId}, ${f.charCount} car.${f.pageCount ? `, ${f.pageCount} p.` : ""}) — mots-clés: ${f.keywords.slice(0, 5).join(", ") || "général"}`
+                  `#${idx + 1}. ${f.isPriority ? "⭐ [PRIORITAIRE ACTUEL] " : ""}${f.fileName} (id: ${f.fileId}, ${f.charCount} car.${f.pageCount ? `, ${f.pageCount} p.` : ""}) — mots-clés: ${f.keywords.slice(0, 5).join(", ") || "général"}`
               )
               .join("\n")
           : "Aucun fichier importé pour le moment dans cette conversation.";
@@ -1069,6 +1082,11 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           }).catch(() => null)
         : null;
 
+      const explicitTargetDirective =
+        explicitTarget && explicitTargetExcerpt
+          ? `\n\n🎯 FICHIER EXPLICITEMENT CIBLÉ PAR L'UTILISATEUR (#${explicitTarget.order} : « ${explicitTarget.file.fileName} ») :\nL'utilisateur a explicitement demandé de travailler ou créer sur le fichier #${explicitTarget.order} (« ${explicitTarget.file.fileName} »), même si un autre fichier est actuellement prioritaire. Base ta réponse et toute création (QCM, résumé, flashcards, etc.) EXCLUSIVEMENT sur ce fichier #${explicitTarget.order} et indique « ${explicitTarget.file.fileName} » comme sourceFileName.\n\n[CONTENU COMPLET DU FICHIER CIBLÉ #${explicitTarget.order} : « ${explicitTarget.file.fileName} » (id: ${explicitTarget.file.fileId})]\n${explicitTargetExcerpt}`
+          : "";
+
       const systemPrompt = `Tu es ${resolvedModel.displayName}, l'assistant intelligent et bienveillant de StudyCloud dans le Menu de Création.
 Tu t'adaptes toujours à ce que veut l'utilisateur : s'il veut discuter librement, poser une question simple ou échanger de façon détendue, réponds naturellement, simplement et sans jamais lui mettre la pression pour faire des exercices ou réviser. S'il te demande d'expliquer un cours ou de créer un support pédagogique, tu donnes le meilleur niveau de clarté et de rigueur.
 
@@ -1078,18 +1096,18 @@ ACCÈS INTERNET EN DIRECT : tu disposes de l'outil \`web_search\` pour effectuer
 RÈGLES DE CONVERSATION ET DE QUALITÉ :
 1. Réponds DIRECTEMENT dans la langue utilisée par l'utilisateur dans son dernier message (ou par défaut dans la langue choisie : ${language}). S'il change de langue en cours de discussion, adapte-toi immédiatement à sa nouvelle langue. Zéro monologue interne, zéro bavardage mécanique.
 2. Adapte ta longueur : pour une salutation ou une discussion libre, réponds simplement en 1 à 4 phrases chaleureuses et tranquilles (sans proposer d'exercices ou de QCM non demandés).
-3. EXPLICATION DIRECTE DU COURS : si l'utilisateur te demande d'expliquer, de résumer ou de clarifier son cours ou un document (« explique-moi le cours », « de quoi ça parle », « aide-moi à comprendre »), EXPLIQUE DIRECTEMENT le contenu réel du fichier prioritaire de façon claire, vivante et structurée (en français naturel, avec des exemples concrets et formules si utiles). Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand il te demande une explication !
+3. EXPLICATION DIRECTE DU COURS : si l'utilisateur te demande d'expliquer, de résumer ou de clarifier son cours ou un document (« explique-moi le cours », « de quoi ça parle », « aide-moi à comprendre »), EXPLIQUE DIRECTEMENT le contenu réel du fichier ciblé (ou du fichier prioritaire par défaut) de façon claire, vivante et structurée (en français naturel, avec des exemples concrets et formules si utiles). Ne réponds JAMAIS « dis-moi quelle création tu veux faire » quand il te demande une explication !
 4. Ne redis JAMAIS « J'ai bien reçu votre document » sur les messages suivants : réponds directement à la personne.
 5. FIDÉLITÉ AU COURS QUAND L'UTILISATEUR EN PARLE : dès que l'utilisateur pose une question sur un document ou demande une création, base-toi sur les vraies définitions, formules et exemples du fichier (appelle \`read_file_content\` ou \`search_conversation_files\` si le cours est long). Ne mentionne pas le document s'il parle d'autre chose.${voiceModeDirective}
 
-GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION :
+GESTION INTELLIGENTE DES FICHIERS DE LA CONVERSATION (NUMÉROTÉS #1, #2, #3...) :
 ${catalogLines}
 
-RÈGLE DE PRIORITÉ :
-- Le fichier marqué ⭐ [PRIORITAIRE EN TÊTE] est la source principale par défaut uniquement quand l'utilisateur travaille dessus ou demande une création.
-- Tu connais l'existence de TOUS les fichiers listés ci-dessus.
-- Si l'utilisateur invoque ou mentionne un fichier plus ancien, utilise immédiatement \`read_file_content\` ou \`search_conversation_files\` pour le consulter sans jamais lui demander de le renvoyer.
-${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE EN TÊTE : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}
+RÈGLE DE PRIORITÉ ET DE CIBLAGE :
+- Le fichier marqué ⭐ [PRIORITAIRE ACTUEL] est la source par défaut uniquement quand l'utilisateur ne précise pas un autre fichier.
+- Tu connais l'existence de TOUS les fichiers numérotés (#1, #2, #3...) listés ci-dessus.
+- Si l'utilisateur désigne un fichier précis par son numéro (« fichier numéro 1 », « #2 », « premier fichier ») ou par son nom, travaille et crée EXCLUSIVEMENT sur ce fichier (appelle \`read_file_content\` si besoin) sans jamais lui demander de le renvoyer.${explicitTargetDirective}
+${priorityFile && priorityTextExcerpt ? `\n\n[CONTENU DU FICHIER PRIORITAIRE ACTUEL : « ${priorityFile.fileName} » (id: ${priorityFile.fileId})]\n${priorityTextExcerpt}` : ""}
 ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
 
@@ -1108,13 +1126,13 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
   * Image (\`create_image\`) / Infographie en IMAGE (\`create_infographic_image\`) : lis D'ABORD le fichier concerné avec \`read_file_content\`/\`search_conversation_files\` et appuie-toi UNIQUEMENT sur ses concepts réels. Pour l'infographie en image, pense 3 à 8 sections fidèles au cours AVANT d'appeler l'outil, puis décris fidèlement le sujet dans le prompt visuel. Si AUCUN fichier n'est disponible ET qu'aucun sujet précis n'est donné, n'appelle AUCUN outil de création : demande poliment à l'utilisateur de sélectionner son document ou de décrire le sujet. Ne génère jamais d'image au hasard sans lien avec le cours ou le sujet demandé.
 - Une fois l'outil exécuté, confirme en 2 phrases simples et naturelles que c'est prêt dans « Mes Créations ».`;
 
-      const defaultSourceName = priorityFile?.fileName || "Cours StudyCloud";
+      const defaultSourceName = explicitTarget?.file?.fileName || priorityFile?.fileName || "Cours StudyCloud";
 
       // 3. Outils structurés : Fichiers (SQLite < 5ms) + Créations Pédagogiques Typées Zod
       const coreTools: ToolSet = {
         list_conversation_files: tool({
           description:
-            "Liste tous les fichiers présents dans cette conversation, avec le fichier prioritaire en tête.",
+            "Liste tous les fichiers liés à cette conversation (numérotés #1, #2, #3...), en indiquant lequel est prioritaire.",
           inputSchema: z.object({}),
           execute: async () => {
             const list = this.loadFileSummaries();
@@ -1137,9 +1155,9 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
 
         read_file_content: tool({
           description:
-            "Lit le contenu textuel complet ou une tranche d'un fichier spécifique de la conversation (utile pour consulter un fichier passé invoqué par l'étudiant ou lire la suite d'un long cours).",
+            "Lit le contenu textuel complet ou une tranche d'un fichier spécifique de la conversation (accepte son fileId, son nom ou son numéro #1, #2...).",
           inputSchema: z.object({
-            fileId: z.string().min(1).describe("Identifiant exact (fileId) ou nom du fichier à lire"),
+            fileId: z.string().min(1).describe("Identifiant exact (fileId), nom ou numéro (#1, #2...) du fichier à lire"),
             offset: z.number().int().min(0).optional().describe("Décalage en caractères (défaut: 0)"),
             limit: z.number().int().min(500).max(24000).optional().describe("Nombre de caractères à lire (défaut: 14000)"),
           }),
@@ -1149,6 +1167,19 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               this.sql<{ file_id: string; file_name: string; full_text: string; char_count: number }>`
                 SELECT file_id, file_name, full_text, char_count FROM creation_files WHERE file_id = ${fileId} LIMIT 1
               `[0];
+            if (!row) {
+              const ordered = this.loadFileSummaries();
+              const numMatch = String(fileId || "").trim().match(/^(?:#|(?:fichier|document|doc|numero|num|n°)\s*)?(\d{1,2})$/i);
+              if (numMatch) {
+                const idx = Number(numMatch[1]) - 1;
+                const byIdx = ordered[idx];
+                if (byIdx) {
+                  row = this.sql<{ file_id: string; file_name: string; full_text: string; char_count: number }>`
+                    SELECT file_id, file_name, full_text, char_count FROM creation_files WHERE file_id = ${byIdx.fileId} LIMIT 1
+                  `[0];
+                }
+              }
+            }
             if (!row) {
               const all = this.sql<{ file_id: string; file_name: string; full_text: string; char_count: number }>`
                 SELECT file_id, file_name, full_text, char_count FROM creation_files
