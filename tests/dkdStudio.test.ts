@@ -3103,3 +3103,65 @@ test('Illisible File Fix & Image Generation / Photo Enhancement — Extraction f
     'Le prompt personnalisé de retouche photo commençant par "Améliore..." ne doit plus être écrasé'
   );
 });
+
+test('Photo Enhancement Strict Image Detector — Magic Numbers bloque PDF, fichiers renommés, SVG, audio, vidéo, archives et exécutables', async () => {
+  const fs = await import('node:fs');
+  const {
+    validatePhotoForEnhancementAsync,
+    isValidRasterImageBase64,
+  } = await import('../src/services/fileTypeValidator');
+
+  const makeFile = (bytes: number[], name: string, type = '') =>
+    new File([new Uint8Array(bytes)], name, { type });
+
+  // 1. Vraies images (JPEG, PNG, WebP) -> ACCEPTÉES
+  const validJpeg = makeFile([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46], 'portrait.jpg', 'image/jpeg');
+  const validPng = makeFile([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00], 'capture.png', 'image/png');
+  const validWebp = makeFile(
+    [0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20],
+    'photo.webp',
+    'image/webp'
+  );
+  assert.equal((await validatePhotoForEnhancementAsync(validJpeg)).valid, true);
+  assert.equal((await validatePhotoForEnhancementAsync(validPng)).valid, true);
+  assert.equal((await validatePhotoForEnhancementAsync(validWebp)).valid, true);
+
+  // 2. PDF normal ET PDF déguisé en "IMG-photo.jpg" -> BLOQUÉS par Magic Numbers !
+  const pdfBytes = [0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]; // %PDF-1.7
+  const pdfFile = makeFile(pdfBytes, 'cours.pdf', 'application/pdf');
+  const renamedPdfFile = makeFile(pdfBytes, 'IMG-photo.jpg', 'image/jpeg');
+  const pdfRes = await validatePhotoForEnhancementAsync(pdfFile);
+  const renamedPdfRes = await validatePhotoForEnhancementAsync(renamedPdfFile);
+  assert.equal(pdfRes.valid, false);
+  assert.equal(pdfRes.detectedLabel, 'Document PDF');
+  assert.equal(renamedPdfRes.valid, false, 'Un PDF renommé en IMG-photo.jpg doit être bloqué par ses Magic Numbers');
+  assert.equal(renamedPdfRes.detectedLabel, 'Document PDF');
+
+  // 3. Archive ZIP, Exécutable EXE, SVG, Vidéo MP4, Audio MP3 -> BLOQUÉS !
+  const zipFile = makeFile([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00], 'dossier.zip', 'application/zip');
+  const exeFile = makeFile([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00], 'setup.exe', 'application/octet-stream');
+  const svgFile = makeFile(Array.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').map((c) => c.charCodeAt(0)), 'logo.svg', 'image/svg+xml');
+  const mp4File = makeFile([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d], 'clip.mp4', 'video/mp4');
+  const mp3File = makeFile([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00], 'song.mp3', 'audio/mpeg');
+  assert.equal((await validatePhotoForEnhancementAsync(zipFile)).valid, false);
+  assert.equal((await validatePhotoForEnhancementAsync(exeFile)).valid, false);
+  assert.equal((await validatePhotoForEnhancementAsync(svgFile)).valid, false);
+  assert.equal((await validatePhotoForEnhancementAsync(mp4File)).valid, false);
+  assert.equal((await validatePhotoForEnhancementAsync(mp3File)).valid, false);
+
+  // 4. Vérification Base64 Magic Numbers
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]).toString('base64');
+  const pdfB64 = Buffer.from('%PDF-1.7 fake image content here').toString('base64');
+  assert.equal(isValidRasterImageBase64(`data:image/png;base64,${pngB64}`), true);
+  assert.equal(isValidRasterImageBase64(`data:image/jpeg;base64,${pdfB64}`), false);
+  assert.equal(isValidRasterImageBase64('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), false);
+
+  // 5. Câblage modal rouge + garde-fous AssistantChat + garde-fou serveur Worker
+  const modalSrc = fs.readFileSync('src/components/VisualCreationVerifyModal.tsx', 'utf8');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const workerIdxSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(modalSrc.includes('validatePhotoForEnhancementAsync') && modalSrc.includes('<IncompatibleFormatModal'), 'VisualCreationVerifyModal doit utiliser le détecteur strict + IncompatibleFormatModal');
+  assert.ok(chatSrc.includes('isValidRasterImageBase64(enhanceSourceB64)'), 'AssistantChat doit bloquer tout payload non image avant appel IA');
+  assert.ok(workerIdxSrc.includes('isValidRasterHeader'), 'Le worker /api/images/generate doit valider les Magic Numbers image côté serveur');
+});
+

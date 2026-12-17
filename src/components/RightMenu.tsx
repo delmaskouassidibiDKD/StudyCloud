@@ -1156,12 +1156,16 @@ export function RightMenu({
   };
 
   const detectedEnhanceImageInfo = useMemo(() => {
-    const isImg = (it: any) =>
-      Boolean(
-        it &&
-          (String(it.mimeType || it.type || '').startsWith('image/') ||
-            /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(it.name || it.fileName || '')))
+    const isImg = (it: any) => {
+      if (!it) return false;
+      const mime = String(it.mimeType || it.type || '').toLowerCase();
+      const name = String(it.name || it.fileName || '').toLowerCase();
+      if (mime.includes('svg') || /\.svg$/i.test(name)) return false;
+      return Boolean(
+        (mime.startsWith('image/') && !mime.includes('svg')) ||
+          /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(name)
       );
+    };
     if (isImg(activePreviewItem)) {
       return {
         name: String(activePreviewItem?.name || activePreviewItem?.fileName || 'Photo ouverte'),

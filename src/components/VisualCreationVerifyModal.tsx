@@ -8,6 +8,8 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-react';
+import { validatePhotoForEnhancementAsync } from '../services/fileTypeValidator';
+import { IncompatibleFormatModal, type IncompatibleAlertInfo } from './IncompatibleFormatModal';
 
 export type CreationVerifyToolType =
   | 'infographie-image'
@@ -178,6 +180,8 @@ export function VisualCreationVerifyModal({
   const [pickedImagePreview, setPickedImagePreview] = useState<string>('');
   const [pickedImageName, setPickedImageName] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
+  const [incompatibleAlertInfo, setIncompatibleAlertInfo] = useState<IncompatibleAlertInfo | null>(null);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState<boolean>(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
@@ -284,18 +288,29 @@ export function VisualCreationVerifyModal({
     }, 220);
   };
 
-  const handlePickLocalPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const validateAndLoadLocalPhoto = async (file: File) => {
     setUploadError('');
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Veuillez sélectionner un fichier image (PNG, JPG ou WebP).');
+    setIncompatibleAlertInfo(null);
+
+    // DÉTECTEUR STRICT PAR MAGIC NUMBERS (même protection que Mes fichiers / Partager)
+    const validation = await validatePhotoForEnhancementAsync(file);
+    if (!validation.valid) {
+      setUploadError(validation.reason);
+      setIncompatibleAlertInfo({
+        fileName: file.name,
+        detectedCategory: validation.detectedLabel,
+        menuLabel: 'Amélioration de photo',
+        dedicatedMenu: 'Images uniquement (JPG, PNG, WebP)',
+        reason: validation.reason,
+      });
       return;
     }
+
     if (file.size > 8 * 1024 * 1024) {
       setUploadError('Image trop lourde (8 Mo maximum).');
       return;
     }
+
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
@@ -307,6 +322,22 @@ export function VisualCreationVerifyModal({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handlePickLocalPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    await validateAndLoadLocalPhoto(file);
+  };
+
+  const handleDropLocalPhoto = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingPhoto(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    await validateAndLoadLocalPhoto(file);
   };
 
   const hasPhotoForEnhance = Boolean(pickedImageB64 || detectedImageName);
@@ -523,12 +554,29 @@ export function VisualCreationVerifyModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif"
                 onChange={handlePickLocalPhoto}
                 className="hidden"
               />
 
-              <div className={`${isMobileKeyboardOpen ? 'p-2.5' : 'p-3.5'} rounded-lg bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3`}>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isDraggingPhoto) setIsDraggingPhoto(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDraggingPhoto(false);
+                }}
+                onDrop={handleDropLocalPhoto}
+                className={`${isMobileKeyboardOpen ? 'p-2.5' : 'p-3.5'} rounded-lg border transition-colors flex items-center justify-between gap-3 ${
+                  isDraggingPhoto
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500 border-dashed'
+                    : 'bg-zinc-50 dark:bg-zinc-900/70 border-zinc-200 dark:border-zinc-800'
+                }`}
+              >
                 <div className="flex items-center gap-3 min-w-0">
                   {pickedImagePreview || detectedImagePreviewUrl ? (
                     <img
@@ -555,11 +603,11 @@ export function VisualCreationVerifyModal({
                     ) : (
                       <>
                         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                          Aucune photo sélectionnée
+                          Aucune image sélectionnée
                         </div>
                         {!isMobileKeyboardOpen && (
                           <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                            Importez une image depuis votre appareil.
+                            Importez uniquement une image (JPG, PNG, WebP).
                           </p>
                         )}
                       </>
@@ -577,8 +625,20 @@ export function VisualCreationVerifyModal({
                 </button>
               </div>
 
+              {!hasPhotoForEnhance && hasDoc && !uploadError && !isMobileKeyboardOpen && (
+                <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    Le fichier ouvert (« {effectiveDocName} ») n’est pas une image. Sélectionnez une vraie photo (JPG, PNG ou WebP) pour lancer l’amélioration.
+                  </span>
+                </div>
+              )}
+
               {uploadError && (
-                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{uploadError}</p>
+                <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-500/40 text-xs text-rose-700 dark:text-rose-300 font-medium leading-relaxed">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{uploadError}</span>
+                </div>
               )}
             </div>
           )}
@@ -664,6 +724,12 @@ export function VisualCreationVerifyModal({
           </button>
         </div>
       </form>
+
+      {/* Modale d'alerte rouge (même détecteur strict que Mes fichiers / Partager) */}
+      <IncompatibleFormatModal
+        info={incompatibleAlertInfo}
+        onClose={() => setIncompatibleAlertInfo(null)}
+      />
     </div>
   );
 }

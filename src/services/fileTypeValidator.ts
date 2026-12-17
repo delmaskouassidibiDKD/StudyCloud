@@ -946,3 +946,222 @@ export async function validateFilesForStrictSafeMenuAsync(
 
   return { validFiles, rejectedFiles, fileCategories };
 }
+
+/**
+ * Vérifie strictement les octets binaires (Magic Numbers) d'une vraie image raster
+ * compatible avec l'amélioration de photos (JPEG, PNG, WebP, GIF, BMP, AVIF/HEIC).
+ * Ne se fie JAMAIS à l'extension ni au nom du fichier (bloque un PDF renommé en .jpg).
+ */
+export function detectRasterImageMagic(bytes: Uint8Array): { valid: boolean; mimeType?: string } {
+  const len = bytes.length;
+  if (len < 3) return { valid: false };
+
+  const ascii = (start: number, end: number) => {
+    let s = '';
+    for (let i = start; i < end && i < len; i++) {
+      s += String.fromCharCode(bytes[i]);
+    }
+    return s;
+  };
+
+  // JPEG (FF D8 FF)
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+    return { valid: true, mimeType: 'image/jpeg' };
+  }
+  // PNG (\x89PNG\r\n\x1a\n)
+  if (
+    len >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4E &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0D &&
+    bytes[5] === 0x0A &&
+    bytes[6] === 0x1A &&
+    bytes[7] === 0x0A
+  ) {
+    return { valid: true, mimeType: 'image/png' };
+  }
+  // GIF (GIF87a / GIF89a)
+  if (len >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) {
+    return { valid: true, mimeType: 'image/gif' };
+  }
+  // BMP (BM)
+  if (len >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4D) {
+    return { valid: true, mimeType: 'image/bmp' };
+  }
+  // WebP (RIFF....WEBP)
+  if (len >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
+    return { valid: true, mimeType: 'image/webp' };
+  }
+  // AVIF / HEIC / HEIF (ISO BMFF ftyp box avec marque image explicite)
+  if (len >= 12 && ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12).toLowerCase();
+    if (['avif', 'avis', 'heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+      return { valid: true, mimeType: brand.startsWith('avi') ? 'image/avif' : 'image/heic' };
+    }
+  }
+
+  return { valid: false };
+}
+
+/**
+ * Vérifie côté client qu'une chaîne Base64 (brute ou data:URL) correspond réellement
+ * à une image raster valide (Magic Numbers) avant d'appeler l'amélioration de photo.
+ */
+export function isValidRasterImageBase64(rawBase64: string): boolean {
+  const input = String(rawBase64 || '').trim();
+  if (!input) return false;
+  if (/^data:image\/svg/i.test(input)) return false;
+  const clean = input.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (clean.length < 16) return false;
+  try {
+    const head = clean.slice(0, 48);
+    const padLen = head.length % 4 === 0 ? 0 : 4 - (head.length % 4);
+    const padded = head + '='.repeat(padLen);
+    let binary = '';
+    if (typeof atob === 'function') {
+      binary = atob(padded);
+    } else if (typeof Buffer !== 'undefined') {
+      binary = Buffer.from(padded, 'base64').toString('binary');
+    } else {
+      return false;
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return detectRasterImageMagic(bytes).valid;
+  } catch {
+    return false;
+  }
+}
+
+export interface PhotoEnhancementValidationResult {
+  valid: boolean;
+  detectedCategory: string;
+  detectedLabel: string;
+  mimeType?: string;
+  reason: string;
+}
+
+/**
+ * Détecteur strict d'image par Magic Numbers pour « Améliorer une image »
+ * (même niveau de protection que « Mes fichiers » et « Partager »).
+ * Bloque PDF, Word, Excel, PowerPoint, texte, audio, vidéo, archives, APK/EXE,
+ * images vectorielles SVG et tout fichier renommé en .jpg/.png.
+ */
+export async function validatePhotoForEnhancementAsync(
+  file: File | Blob,
+  fallbackName?: string
+): Promise<PhotoEnhancementValidationResult> {
+  const fileName = (file instanceof File ? file.name : fallbackName || 'Fichier').trim() || 'Fichier';
+  const lowerName = fileName.toLowerCase();
+  const ext = lowerName.includes('.') ? lowerName.split('.').pop() || '' : '';
+  const mime = String(file.type || '').toLowerCase().trim();
+
+  // 1. Blocage immédiat des archives & dossiers compressés (ZIP, RAR, 7Z, etc.)
+  const isArchive = await isArchiveBinaryWithMagic(file, fileName, mime);
+  if (isArchive) {
+    return {
+      valid: false,
+      detectedCategory: 'apps',
+      detectedLabel: 'Archive / Dossier compressé',
+      reason: `« ${fileName} » est une archive ou un dossier compressé. L'amélioration de photo accepte uniquement une vraie image (JPG, PNG, WebP, GIF, BMP).`,
+    };
+  }
+
+  // 2. Lire les premiers octets binaires réels (Magic Numbers)
+  let bytes = new Uint8Array(0);
+  try {
+    const buf = await file.slice(0, 64).arrayBuffer();
+    bytes = new Uint8Array(buf);
+  } catch {}
+
+  const ascii = (start: number, end: number) => {
+    let s = '';
+    for (let i = start; i < end && i < bytes.length; i++) {
+      s += String.fromCharCode(bytes[i]);
+    }
+    return s;
+  };
+
+  // 3. Si le header binaire correspond EXACTEMENT à une vraie image raster (JPEG/PNG/WebP/GIF/BMP/AVIF/HEIC) -> VALIDE !
+  const rasterCheck = detectRasterImageMagic(bytes);
+  if (rasterCheck.valid) {
+    return {
+      valid: true,
+      detectedCategory: 'images',
+      detectedLabel: 'Image',
+      mimeType: rasterCheck.mimeType,
+      reason: '',
+    };
+  }
+
+  // 4. Sinon, identifier précisément la vraie nature du fichier refusé (même s'il a été renommé en .jpg / IMG-...)
+  const headerText = ascii(0, Math.min(64, bytes.length)).trimStart();
+  if (ext === 'svg' || mime.includes('svg') || headerText.startsWith('<svg') || (headerText.startsWith('<?xml') && headerText.toLowerCase().includes('svg'))) {
+    return {
+      valid: false,
+      detectedCategory: 'documents',
+      detectedLabel: 'Image vectorielle (SVG)',
+      reason: `« ${fileName} » est un fichier vectoriel SVG non compatible avec la retouche photo IA. Veuillez sélectionner une vraie photo (JPG, PNG ou WebP).`,
+    };
+  }
+
+  if (bytes.length >= 4 && ascii(0, 4) === '%PDF') {
+    return {
+      valid: false,
+      detectedCategory: 'documents',
+      detectedLabel: 'Document PDF',
+      reason: `« ${fileName} » est un document PDF, pas une image. L'amélioration de photo accepte strictement des images (JPG, PNG, WebP).`,
+    };
+  }
+
+  if (
+    isAppFile(lowerName, mime) ||
+    (bytes.length >= 2 && bytes[0] === 0x4D && bytes[1] === 0x5A) ||
+    (bytes.length >= 4 && bytes[0] === 0x7F && bytes[1] === 0x45 && bytes[2] === 0x4C && bytes[3] === 0x46)
+  ) {
+    return {
+      valid: false,
+      detectedCategory: 'apps',
+      detectedLabel: 'Application / Exécutable',
+      reason: `« ${fileName} » est une application ou un exécutable bloqué par sécurité. Veuillez choisir uniquement une photo (JPG, PNG, WebP).`,
+    };
+  }
+
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)) {
+    return {
+      valid: false,
+      detectedCategory: 'documents',
+      detectedLabel: 'Document Office (DOCX/XLSX/PPTX)',
+      reason: `« ${fileName} » est un document bureautique, pas une image. L'amélioration de photo accepte strictement des images (JPG, PNG, WebP).`,
+    };
+  }
+
+  // Détection binaire MP4/MOV/WebM/AVI/MP3/WAV/OGG/FLAC (sans faire confiance à un préfixe IMG- trompeur)
+  const detectedCat = await detectFileCategoryWithMagic(file, fileName, mime);
+  const isWaAudio = isWhatsAppAudio(lowerName, mime);
+  const detectedLabel = isWaAudio
+    ? 'Audio (WhatsApp / Vocal)'
+    : detectedCat === 'videos'
+    ? 'Vidéo'
+    : detectedCat === 'audio'
+    ? 'Audio / Musique'
+    : detectedCat === 'apps'
+    ? 'Application / Exécutable'
+    : detectedCat === 'documents'
+    ? 'Document / Fichier texte'
+    : ext
+    ? `Fichier .${ext.toUpperCase()} non image`
+    : 'Fichier non image';
+
+  return {
+    valid: false,
+    detectedCategory: detectedCat === 'images' ? 'unsupported' : detectedCat,
+    detectedLabel,
+    reason: `« ${fileName} » n'est pas une image valide (${detectedLabel}). L'outil « Améliorer une image » bloque les autres fichiers et n'accepte strictement que des photos (JPG, PNG, WebP, GIF, BMP).`,
+  };
+}
+

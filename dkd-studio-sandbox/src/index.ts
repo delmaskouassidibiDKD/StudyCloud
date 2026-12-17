@@ -723,6 +723,39 @@ export default {
         if (sourceB64.length > 11_000_000) {
           return json({ success: false, error: "Image trop lourde à améliorer (8 Mo max)." }, 400, cors);
         }
+        // Détecteur serveur strict (Magic Numbers) : refuse tout fichier non image (PDF, Office, vidéo, audio, archive, SVG, EXE...)
+        let isValidRasterHeader = false;
+        try {
+          const headB64 = sourceB64.slice(0, 48);
+          const padLen = headB64.length % 4 === 0 ? 0 : 4 - (headB64.length % 4);
+          const bin = atob(headB64 + "=".repeat(padLen));
+          const b = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+          const asc = (s: number, e: number) => Array.from(b.slice(s, e)).map((c) => String.fromCharCode(c)).join("");
+          const isJpeg = b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+          const isPng =
+            b.length >= 8 &&
+            b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 &&
+            b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
+          const isGif = b.length >= 6 && (asc(0, 6) === "GIF87a" || asc(0, 6) === "GIF89a");
+          const isBmp = b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d;
+          const isWebp = b.length >= 12 && asc(0, 4) === "RIFF" && asc(8, 12) === "WEBP";
+          const isAvifHeic =
+            b.length >= 12 &&
+            asc(4, 8) === "ftyp" &&
+            ["avif", "avis", "heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(asc(8, 12).toLowerCase());
+          isValidRasterHeader = isJpeg || isPng || isGif || isBmp || isWebp || isAvifHeic;
+        } catch {}
+        if (!isValidRasterHeader) {
+          return json(
+            {
+              success: false,
+              error: "Fichier non compatible : l'amélioration de photo accepte uniquement une image valide (JPG, PNG, WebP, GIF, BMP).",
+            },
+            400,
+            cors
+          );
+        }
         await reportD1Stage(2, 42, "Analyse de la photo et préparation des corrections…");
         const enhancePrompt =
           promptRaw && (promptRaw.length >= 16 || !/^(améliore|améliorer|corrige|embellis|retouche)\s*$/i.test(promptRaw))

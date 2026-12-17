@@ -9,6 +9,7 @@ import { getCurrentUserId } from '../services/userSync';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
 import { extractDocumentDetails, isPlaceholderExtractedText, resolveImageBase64 } from '../services/documentTextExtractor';
+import { isValidRasterImageBase64 } from '../services/fileTypeValidator';
 import {
   MAX_CONVERSATION_ATTACHED_FILES,
   MAX_CONVERSATION_MEMORY_FILES,
@@ -6578,12 +6579,16 @@ export function AssistantChat({
       };
 
       if (rawExplicitType === 'image-enhance') {
-        const isImgCandidate = (d: any) =>
-          Boolean(
-            d &&
-              (String(d.mimeType || d.type || '').startsWith('image/') ||
-                /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(d.fileName || d.name || d.title || '')))
+        const isImgCandidate = (d: any) => {
+          if (!d) return false;
+          const mime = String(d.mimeType || d.type || '').toLowerCase();
+          const name = String(d.fileName || d.name || d.title || '').toLowerCase();
+          if (mime.includes('svg') || /\.svg$/i.test(name)) return false;
+          return Boolean(
+            (mime.startsWith('image/') && !mime.includes('svg')) ||
+              /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(name)
           );
+        };
         let enhanceSourceB64 = params.customImageBase64 || activeImageInfo?.base64 || '';
         if (!enhanceSourceB64) {
           const candidates: any[] = [
@@ -6608,14 +6613,17 @@ export function AssistantChat({
                 String(f?.name || '').toLowerCase() === String(candidate?.fileName || candidate?.name || '').toLowerCase()
             );
             const resolved = await resolveImageBase64(matchedStudy || candidate).catch(() => '');
-            if (resolved) {
+            if (resolved && isValidRasterImageBase64(resolved)) {
               enhanceSourceB64 = resolved;
               break;
             }
           }
         }
         if (!enhanceSourceB64) {
-          throw new Error("Pour améliorer une photo, sélectionnez-la d'abord ou choisissez-la dans l'écran de vérification.");
+          throw new Error("Pour améliorer une photo, sélectionnez d'abord une vraie image (JPG, PNG ou WebP) dans l'écran de vérification.");
+        }
+        if (!isValidRasterImageBase64(enhanceSourceB64)) {
+          throw new Error("Fichier non compatible : l'amélioration de photo accepte uniquement une vraie image (JPG, PNG, WebP, GIF ou BMP).");
         }
         aiBackgroundManager.reportProgress(params.creationId, {
           stage: 2,
@@ -7549,9 +7557,13 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
     // flux dédié (menu Création ou demande directe dans le message), sans
     // passer par les créations structurées. Demande vague => on demande des
     // précisions au lieu de générer au hasard.
-    const attachedImgItemForImage: any = (attachedResources || []).find((it: any) =>
-      it && (String(it.type || it.mimeType || '').startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(it.name || it.fileName || '')))
-    );
+    const attachedImgItemForImage: any = (attachedResources || []).find((it: any) => {
+      if (!it) return false;
+      const mime = String(it.type || it.mimeType || '').toLowerCase();
+      const name = String(it.name || it.fileName || '').toLowerCase();
+      if (mime.includes('svg') || /\.svg$/i.test(name)) return false;
+      return Boolean((mime.startsWith('image/') && !mime.includes('svg')) || /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(name));
+    });
     const directTextImageKind: 'image-generation' | 'infographie-image' | 'image-enhance' | null = (() => {
       if (/\binfographie\b/i.test(userText) && /\b(fais|crée|génère|genere|créer|générer)\b/i.test(userText)) return 'infographie-image';
       if (/\b(génère|genere|crée|cree|dessine)\b[^.]{0,30}\b(image|illustration|visuel)\b/i.test(userText)) return 'image-generation';
