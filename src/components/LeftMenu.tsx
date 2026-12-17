@@ -150,51 +150,11 @@ export function LeftMenu({
         });
       }
     };
-    const handleConversationFilesDeleted = (ev: Event) => {
-      const detail = (ev as CustomEvent)?.detail || {};
-      const convId = String(detail.conversationId || '').trim();
-      const deletedIds = new Set<string>(
-        Array.isArray(detail.deletedIds) ? detail.deletedIds.map((x: any) => String(x || '')) : []
-      );
-      if (!convId && deletedIds.size === 0) return;
-
-      const isTarget = (f: any) =>
-        Boolean(f && ((convId && (f.conversationId === convId || f.conversation_id === convId)) || (f.id && deletedIds.has(String(f.id)))));
-
-      setMenuFiles((prev) => {
-        prev.filter(isTarget).forEach((f) => {
-          if (f?.id) deleteFileBlob(f.id);
-        });
-        return prev.filter((f) => !isTarget(f));
-      });
-      setSessionImportedIds((prev) => prev.filter((id) => !deletedIds.has(String(id))));
-      setAttachedResources((prev) => prev.filter((r) => !isTarget(r)));
-      if (activePreviewItem && isTarget(activePreviewItem) && setActivePreviewItem) {
-        setActivePreviewItem(null);
-      }
-
-      try {
-        const keys = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports'];
-        keys.forEach((k) => {
-          const raw = localStorage.getItem(k);
-          if (!raw) return;
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            const cleaned = parsed.filter((f: any) => !isTarget(f));
-            if (cleaned.length !== parsed.length) {
-              localStorage.setItem(k, JSON.stringify(cleaned));
-            }
-          }
-        });
-      } catch {}
-    };
     window.addEventListener('studycloud_upload_cancelled', handleCancelled);
     window.addEventListener('studycloud_file_uploaded', handleUploaded);
-    window.addEventListener('studycloud-conversation-files-deleted', handleConversationFilesDeleted);
     return () => {
       window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       window.removeEventListener('studycloud_file_uploaded', handleUploaded);
-      window.removeEventListener('studycloud-conversation-files-deleted', handleConversationFilesDeleted);
     };
   }, [activePreviewItem, setActivePreviewItem]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);

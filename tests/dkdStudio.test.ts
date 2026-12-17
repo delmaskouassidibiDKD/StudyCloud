@@ -2845,7 +2845,7 @@ test('Strict 2-file limit — capSessionDocumentsList et câblage LeftMenu / upl
   assert.ok(chatSrc.includes('handleImportSingleFileToAi'), 'Chaque pastille doit proposer le bouton flèche importer/envoyer');
   const chipsBarIdx = chatSrc.indexOf('const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0)');
   assert.ok(chipsBarIdx > 0);
-  const chipsBarHtml = chatSrc.slice(chipsBarIdx, chipsBarIdx + 9500);
+  const chipsBarHtml = chatSrc.slice(chipsBarIdx, chipsBarIdx + 13500);
   assert.ok(chipsBarHtml.includes('<Upload className="w-3 h-3" />'), 'La flèche importer/envoyer (<Upload />) doit être affichée sur les pastilles');
   assert.ok(!chipsBarHtml.includes('<Download '), 'La flèche télécharger (<Download />) doit être retirée des pastilles de fichiers du chat');
   const removeIdx = chatSrc.indexOf('const handleRemoveAttachment =');
@@ -2853,3 +2853,146 @@ test('Strict 2-file limit — capSessionDocumentsList et câblage LeftMenu / upl
   const removeFn = chatSrc.slice(removeIdx, removeIdx + 650);
   assert.ok(removeFn.includes('removeSessionDocumentFromMemory('), 'handleRemoveAttachment doit aussi supprimer le fichier de sessionDocs');
 });
+
+test('Imported Files Persistence, Comic Unsent Hint & AI Credit Verification', async () => {
+  const fs = await import('node:fs');
+  const { computeEffectiveAiCreditBalance } = await import('../src/services/api');
+  const { getUserCreditsSnapshot, reserveCreditsAtomically } = await import('../dkd-studio-sandbox/src/credits');
+
+  // 1. Les fichiers de "Fichiers importés" ne disparaissent JAMAIS lors d'un clic sur X dans le chat ou de la suppression d'une conversation
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const leftMenuSrc = fs.readFileSync('src/components/LeftMenu.tsx', 'utf8');
+  assert.ok(
+    !chatSrc.includes('onDeleteStudyFile(memDoc.fileId)'),
+    'Cliquer sur X sur une pastille du chat ne doit JAMAIS supprimer le fichier de Fichiers importés'
+  );
+  assert.ok(
+    !chatSrc.includes('deleteStudyFilesForConversation('),
+    'Supprimer une conversation de chat ne doit JAMAIS supprimer les fichiers de Fichiers importés'
+  );
+  assert.ok(
+    !leftMenuSrc.includes('studycloud-conversation-files-deleted'),
+    'LeftMenu ne doit plus purger Fichiers importés lors de la suppression d une conversation'
+  );
+
+  // 2. Bulle de dialogue style bande dessinée pour les fichiers sélectionnés non encore envoyés
+  assert.ok(
+    chatSrc.includes('data-testid="unsent-file-comic-bubble"'),
+    'AssistantChat doit afficher la bulle BD pour les fichiers sélectionnés non encore envoyés'
+  );
+  assert.ok(
+    chatSrc.includes("Fichier non envoyé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"),
+    'Le message de la bulle BD doit indiquer clairement d appuyer sur la flèche pour envoyer le fichier'
+  );
+
+  // 3. Vérification des crédits IA côté frontend : computeEffectiveAiCreditBalance + aucun blocage sur échec réseau
+  assert.equal(computeEffectiveAiCreditBalance({ balance: 4455.54, gift_remaining: 4455.54, purchased_remaining: 0 }), 4455.54);
+  assert.equal(computeEffectiveAiCreditBalance({ balance: 0, credits_balance: 15, remaining_credits: 15, gift_remaining: null, purchased_remaining: 0 }), 15);
+  assert.equal(computeEffectiveAiCreditBalance({ balance: 0, gift_remaining: 1000, purchased_remaining: 250 }), 1250);
+  assert.equal(computeEffectiveAiCreditBalance(null), 0);
+
+  const apiSrc = fs.readFileSync('src/services/api.ts', 'utf8');
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  const creditsFnIdx = apiSrc.indexOf('export async function getUserAiCreditsLive');
+  assert.ok(creditsFnIdx > 0);
+  const creditsFnSrc = apiSrc.slice(creditsFnIdx, creditsFnIdx + 3500);
+  assert.ok(
+    creditsFnSrc.includes('https://dkd-studio-sandbox.delmaskouassidibi.workers.dev'),
+    'getUserAiCreditsLive doit inclure le fallback D1 direct dkd-studio-sandbox'
+  );
+  assert.ok(
+    creditsFnSrc.includes('supportsCookieCredentials'),
+    'getUserAiCreditsLive ne doit pas envoyer credentials: include sur *.workers.dev (évite le blocage CORS)'
+  );
+  assert.ok(
+    chatSrc.includes('if (res && res.success && res.credits)'),
+    'AssistantChat doit exiger res.success === true avant de conclure à un solde insuffisant'
+  );
+  assert.ok(
+    chatSrc.includes('verifyHasSufficientCreditsLive'),
+    'AssistantChat doit revérifier le solde D1 en direct avant de bloquer un envoi ou une création'
+  );
+  assert.ok(
+    rightMenuSrc.includes('if (creditRes?.success && balance <= 0)'),
+    'RightMenu doit exiger creditRes.success === true avant de déclencher studycloud_insufficient_credits'
+  );
+
+  // 4. Vérification backend dkd-studio-sandbox : lecture ai_billing_config id=default + auto-réparation gift_remaining=NULL
+  const sandboxIndexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(
+    sandboxIndexSrc.includes('url.pathname === "/api/ai/user/credits"'),
+    'dkd-studio-sandbox doit exposer GET /api/ai/user/credits connecté directement à D1'
+  );
+
+  const rowState: any = {
+    user_id: 'u-null-gift',
+    credits_balance: 4455.54,
+    remaining_credits: 4455.54,
+    gift_remaining: null,
+    purchased_remaining: 0,
+    total_credits_consumed: 12,
+    is_blocked: 0,
+  };
+  let healed = false;
+  const mockD1: any = {
+    prepare(sql: string) {
+      const q = sql.toLowerCase();
+      let bound: any[] = [];
+      return {
+        bind(...args: any[]) {
+          bound = args;
+          return this;
+        },
+        async first() {
+          if (q.includes('from user_ai_credits')) return { ...rowState };
+          if (q.includes('from ai_billing_config')) return { tokens_per_credit: 700 };
+          return null;
+        },
+        async all() {
+          return { results: [] };
+        },
+        async run() {
+          if (q.includes('update user_ai_credits') && q.includes('gift_remaining = ?')) {
+            rowState.gift_remaining = bound[0];
+            rowState.purchased_remaining = bound[1];
+            rowState.credits_balance = bound[2];
+            rowState.remaining_credits = bound[3];
+            healed = true;
+            return { meta: { changes: 1 } };
+          }
+          if (q.includes('update user_ai_credits') && q.includes('coalesce(gift_remaining, 0) - ?')) {
+            const holdGift = Number(bound[0] || 0);
+            const holdPaid = Number(bound[1] || 0);
+            const curGift = Number(rowState.gift_remaining ?? 0);
+            const curPaid = Number(rowState.purchased_remaining ?? 0);
+            if (curGift >= holdGift && curPaid >= holdPaid) {
+              rowState.gift_remaining = +(curGift - holdGift).toFixed(2);
+              rowState.purchased_remaining = +(curPaid - holdPaid).toFixed(2);
+              rowState.credits_balance = +(rowState.gift_remaining + rowState.purchased_remaining).toFixed(2);
+              rowState.remaining_credits = rowState.credits_balance;
+              return { meta: { changes: 1 } };
+            }
+            return { meta: { changes: 0 } };
+          }
+          return { meta: { changes: 1 } };
+        },
+      };
+    },
+  };
+
+  const snap = await getUserCreditsSnapshot(mockD1, 'u-null-gift');
+  assert.equal(snap.balance, 4455.54);
+  assert.equal(snap.giftRemaining, 4455.54);
+  assert.equal(snap.tokensPerCredit, 700);
+
+  const resv = await reserveCreditsAtomically({
+    db: mockD1,
+    userId: 'u-null-gift',
+    targetHold: 1.2,
+    minRequiredBalance: 0.25,
+  });
+  assert.equal(healed, true, 'La ligne avec gift_remaining = NULL doit être auto-réparée avant la réservation atomique');
+  assert.equal(resv.ok, true, 'Un utilisateur avec 4455.54 crédits et gift_remaining = NULL ne doit JAMAIS recevoir INSUFFICIENT_CREDITS');
+  assert.equal(resv.remainingBalance, 4454.34);
+});
+

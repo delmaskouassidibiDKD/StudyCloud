@@ -104,6 +104,41 @@ export default {
     }
 
     // ------------------------------------------------------------------------
+    // 0. Lecture directe du solde de crédits IA depuis D1 (user_ai_credits)
+    //    Authentification StudyCloud JWT obligatoire — zéro usurpation d'userId
+    // ------------------------------------------------------------------------
+    if (url.pathname === "/api/ai/user/credits" && request.method === "GET") {
+      const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
+      if (auth.blocked) {
+        return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
+      }
+      if (!auth.verified || !auth.userId) {
+        return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
+      }
+      const snap = await getUserCreditsSnapshot(env.DB, auth.userId);
+      return json(
+        {
+          success: true,
+          aiBlocked: Boolean(snap.isBlocked),
+          credits: {
+            balance: snap.balance,
+            credits_balance: snap.balance,
+            remaining_credits: snap.balance,
+            gift_remaining: snap.giftRemaining,
+            purchased_remaining: snap.purchasedRemaining,
+            totalPurchased: snap.purchasedRemaining,
+            totalConsumed: snap.totalConsumed,
+            tokensUsed: 0,
+            tokens_per_credit: snap.tokensPerCredit,
+            plan: snap.purchasedRemaining > 0 ? "IA Pro Étudiant" : "Étudiant Gratuit",
+          },
+        },
+        200,
+        cors
+      );
+    }
+
+    // ------------------------------------------------------------------------
     // 1. Santé du Worker
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/health") {

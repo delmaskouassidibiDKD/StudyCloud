@@ -204,28 +204,37 @@ export async function getUserCreditsSnapshot(db: D1Database, userId: string) {
   const [creditRow, cfgRow]: any[] = await Promise.all([
     db
       .prepare(
-        "SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, total_credits_consumed FROM user_ai_credits WHERE user_id = ? LIMIT 1"
+        "SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, total_credits_consumed, is_blocked FROM user_ai_credits WHERE user_id = ? LIMIT 1"
       )
       .bind(userId)
       .first()
       .catch(() => null),
     db
-      .prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1")
+      .prepare(
+        "SELECT tokens_per_credit FROM ai_billing_config WHERE id IN ('default', 'global') ORDER BY CASE id WHEN 'default' THEN 0 ELSE 1 END LIMIT 1"
+      )
       .first()
       .catch(() => null),
   ]);
-  const balance = round2(Number(creditRow?.credits_balance ?? creditRow?.remaining_credits ?? 0));
-  const purchased = round2(Number(creditRow?.purchased_remaining ?? 0));
+  const rawBalance = round2(
+    Math.max(
+      Number(creditRow?.credits_balance ?? 0) || 0,
+      Number(creditRow?.remaining_credits ?? 0) || 0
+    )
+  );
+  const purchased = round2(Math.max(0, Number(creditRow?.purchased_remaining ?? 0) || 0));
   const gift =
     creditRow?.gift_remaining != null
-      ? round2(Number(creditRow.gift_remaining))
-      : round2(Math.max(0, balance - purchased));
+      ? round2(Math.max(0, Number(creditRow.gift_remaining) || 0))
+      : round2(Math.max(0, rawBalance - purchased));
+  const balance = round2(Math.max(rawBalance, gift + purchased));
   return {
     balance,
     giftRemaining: gift,
     purchasedRemaining: purchased,
     totalConsumed: round2(Number(creditRow?.total_credits_consumed || 0)),
-    tokensPerCredit: Math.max(100, Number(cfgRow?.tokens_per_credit || 10000)),
+    tokensPerCredit: Math.max(100, Number(cfgRow?.tokens_per_credit || 1000)),
+    isBlocked: Number(creditRow?.is_blocked || 0) === 1,
   };
 }
 
@@ -259,16 +268,41 @@ export async function reserveCreditsAtomically(params: {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: 0 };
     }
 
-    const paidAvail = round2(Number(row.purchased_remaining || 0));
-    const totalAvail = round2(
-      Number(row.credits_balance ?? row.remaining_credits ?? 0)
+    const paidAvail = round2(Math.max(0, Number(row.purchased_remaining || 0)));
+    const rawTotal = round2(
+      Math.max(
+        Number(row.credits_balance ?? 0) || 0,
+        Number(row.remaining_credits ?? 0) || 0
+      )
     );
-    const giftAvail = round2(
-      row.gift_remaining != null ? Number(row.gift_remaining) : Math.max(0, totalAvail - paidAvail)
-    );
+    const hasNullGift = row.gift_remaining == null;
+    const storedGift = hasNullGift ? 0 : round2(Math.max(0, Number(row.gift_remaining) || 0));
+    const giftAvail = hasNullGift
+      ? round2(Math.max(0, rawTotal - paidAvail))
+      : round2(Math.max(storedGift, rawTotal - paidAvail));
+    const totalAvail = round2(Math.max(rawTotal, giftAvail + paidAvail));
     const eligibleAvail = round2(giftAvail + paidAvail);
     if (eligibleAvail < safeMinRequired) {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
+    }
+
+    // Auto-réparation atomique si gift_remaining était NULL ou désynchronisé par rapport à credits_balance/remaining_credits
+    // (sinon WHERE COALESCE(gift_remaining, 0) >= holdFromGift échouerait à tort et renverrait INSUFFICIENT_CREDITS)
+    if (hasNullGift || round2(storedGift + paidAvail) + 0.005 < totalAvail) {
+      await db
+        .prepare(`
+          UPDATE user_ai_credits
+          SET
+            gift_remaining = ?,
+            purchased_remaining = ?,
+            credits_balance = ?,
+            remaining_credits = ?,
+            updated_at = datetime('now')
+          WHERE user_id = ? AND COALESCE(is_blocked, 0) = 0
+        `)
+        .bind(giftAvail, paidAvail, totalAvail, totalAvail, userId)
+        .run()
+        .catch(() => null);
     }
 
     const actualHold = round2(Math.min(targetHold, eligibleAvail));

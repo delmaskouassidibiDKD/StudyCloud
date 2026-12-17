@@ -4795,6 +4795,23 @@ export async function adjustUserAiCredits(
 }
 
 /**
+ * Calcule le solde réel utilisable à partir de toutes les colonnes D1 retournées
+ * (évite qu'un champ nul/désynchronisé n'affiche 0 alors que l'utilisateur a du crédit).
+ */
+export function computeEffectiveAiCreditBalance(credits: any): number {
+  if (!credits || typeof credits !== 'object') return 0;
+  const toSafe = (v: any) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const bal = toSafe(credits.balance);
+  const creditsBal = toSafe(credits.credits_balance);
+  const remainingBal = toSafe(credits.remaining_credits);
+  const giftPlusPaid = +(toSafe(credits.gift_remaining) + toSafe(credits.purchased_remaining)).toFixed(2);
+  return +Math.max(bal, creditsBal, remainingBal, giftPlusPaid).toFixed(2);
+}
+
+/**
  * Récupère le solde en direct, les tokens et les crédits consommés d'un utilisateur
  */
 export async function getUserAiCreditsLive(
@@ -4820,22 +4837,32 @@ export async function getUserAiCreditsLive(
   };
   error?: string;
 }> {
-  const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
+  const rawCandidates = [
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
+    'https://dkd-studio-sandbox.delmaskouassidibi.workers.dev',
     'https://studycloud-worker.delmaskouassidibi.workers.dev',
-    getAiWorkerUrl().replace(/\/+$/, '')
-  ];
+    getAiWorkerUrl().replace(/\/+$/, ''),
+    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
+  ].filter(Boolean);
+  const candidateUrls = Array.from(new Set(rawCandidates));
+
+  const fallbackToken =
+    typeof window !== 'undefined'
+      ? (localStorage.getItem('studycloud_token') || localStorage.getItem('auth_token') || '').trim()
+      : '';
+  const authToken = (getStoredAuthToken() || fallbackToken || '').trim();
 
   for (const url of candidateUrls) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
-      const authToken = getStoredAuthToken();
+      // N'utiliser credentials: 'include' QUE sur les domaines qui renvoient Access-Control-Allow-Credentials: true.
+      // Les endpoints *.workers.dev renvoient Access-Control-Allow-Origin: * et échouent en CORS si credentials: 'include' est envoyé.
+      const supportsCookieCredentials = /^https:\/\/api-worker\.dkd-technologies\.com(?:\/|$)/i.test(url);
       const res = await fetch(`${url}/api/ai/user/credits?userId=${encodeURIComponent(userId)}`, {
         method: 'GET',
-        credentials: 'include',
+        ...(supportsCookieCredentials ? { credentials: 'include' as RequestCredentials } : {}),
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': userId,
@@ -4852,7 +4879,14 @@ export async function getUserAiCreditsLive(
           if (data.credits.tokens_per_credit) {
             setActiveTokensPerCredit(Number(data.credits.tokens_per_credit));
           }
-          return { success: true, credits: data.credits };
+          const effectiveBalance = computeEffectiveAiCreditBalance(data.credits);
+          return {
+            success: true,
+            credits: {
+              ...data.credits,
+              balance: effectiveBalance,
+            },
+          };
         }
       }
     } catch (err: any) {

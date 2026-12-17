@@ -247,19 +247,19 @@ export function RightMenu({
       const creditRes = await getUserAiCreditsLive(uid);
       const balance = Number(creditRes?.credits?.balance ?? (creditRes?.credits as any)?.credits_balance ?? 0);
 
-      if (balance <= 0) {
-        // Le solde est TOUJOURS insuffisant : on réaffiche le message en rouge avec pulsation
+      if (creditRes?.success && balance <= 0) {
+        // Le solde est CONFIRMÉ insuffisant en base : on réaffiche le message en rouge avec pulsation
         setCreditAlertCreationId(item.id);
         setTimeout(() => setCreditAlertCreationId(null), 3000);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('studycloud_insufficient_credits', {
-            detail: { error: "Votre solde de crédits IA est insuffisant (0 crédit restant)." }
+            detail: { verifiedZero: true, error: "Votre solde de crédits IA est insuffisant (0 crédit restant)." }
           }));
         }
         return;
       }
 
-      // 2. Le solde a été rechargé (> 0) : relancer la création suspendue
+      // 2. Le solde est suffisant (ou vérifié côté serveur lors de l'exécution) : relancer la création suspendue
       setSavedCreations(prev => prev.map(c => c.id === item.id ? { ...c, creditError: false, status: 'generating', progressText: 'Création en cours...' } : c));
       aiBackgroundManager.retryTask(item.taskId || item.id);
       aiBackgroundManager.resumeQueue();

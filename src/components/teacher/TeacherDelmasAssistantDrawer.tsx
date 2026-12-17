@@ -768,7 +768,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     }
     getUserAiCreditsLive(uid)
       .then((res) => {
-        if (res && res.credits) {
+        if (res && res.success && res.credits) {
           const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
           const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
           const gift =

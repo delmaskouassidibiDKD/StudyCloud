@@ -436,7 +436,7 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     }
     try {
       const res = await getUserAiCreditsLive(uid);
-      if (res?.credits) {
+      if (res?.success && res.credits) {
         const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
         const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
         const gift =
@@ -549,7 +549,7 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
       if (uid) {
         try {
           const live = await getUserAiCreditsLive(uid);
-          if (live?.credits) {
+          if (live?.success && live.credits) {
             const bal = Number(live.credits.balance ?? (live.credits as any).credits_balance ?? 0);
             paidBal = Math.max(0, Number(live.credits.purchased_remaining ?? 0));
             const gift =
@@ -882,7 +882,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
       let paidBal = purchasedCreditsRef.current;
       try {
         const live = await getUserAiCreditsLive(uid);
-        if (live?.credits) {
+        if (live?.success && live.credits) {
           const bal = Number(live.credits.balance ?? (live.credits as any).credits_balance ?? 0);
           paidBal = Math.max(0, Number(live.credits.purchased_remaining ?? 0));
           const gift =

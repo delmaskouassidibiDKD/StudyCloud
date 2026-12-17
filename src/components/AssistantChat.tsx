@@ -4,7 +4,7 @@ import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
 import { MathText, stripAiReasoningScratchpad } from './MathText';
-import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
+import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive, computeEffectiveAiCreditBalance } from '../services/api';
 import { getCurrentUserId } from '../services/userSync';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob, resolveCleanDocumentBlob } from '../services/localFileStorage';
@@ -3941,6 +3941,7 @@ export function AssistantChat({
   const [agentPriorityFileId, setAgentPriorityFileId] = useState<string | null>(null);
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
   const [importingFileIds, setImportingFileIds] = useState<Record<string, boolean>>({});
+  const [dismissedUnsentFileHintKey, setDismissedUnsentFileHintKey] = useState<string>('');
   const syncedAgentFilesRef = useRef<Set<string>>(new Set());
   const activeAgentStreamRef = useRef<{ convId: string; aiMsgId: string; userText: string } | null>(null);
 
@@ -3948,7 +3949,7 @@ export function AssistantChat({
   const [isPreparingAttachment, setIsPreparingAttachment] = useState(false);
 
   const currentUserId = typeof window !== 'undefined'
-    ? (safeGetItem('unifolder_user_id') || safeGetItem('studycloud_user_id') || 'default-user')
+    ? (getCurrentUserId() || safeGetItem('unifolder_user_id') || safeGetItem('studycloud_user_id') || 'default-user')
     : 'default-user';
 
   // Session courante (Style Gemini)
@@ -4123,9 +4124,55 @@ export function AssistantChat({
 
   const [isCreditInsufficient, setIsCreditInsufficient] = useState<boolean>(false);
 
+  const verifyHasSufficientCreditsLive = useCallback(async (uidOverride?: string | null): Promise<boolean> => {
+    const uid =
+      (uidOverride && uidOverride !== 'default-user' ? uidOverride : '') ||
+      (currentUserId && currentUserId !== 'default-user' ? currentUserId : '') ||
+      getCurrentUserId() ||
+      (typeof window !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') ||
+      '';
+    if (!uid || uid === 'default-user') {
+      setIsCreditInsufficient(false);
+      return true;
+    }
+    try {
+      const res = await getUserAiCreditsLive(uid);
+      if (res && res.success && res.credits) {
+        const bal = computeEffectiveAiCreditBalance(res.credits);
+        const exhausted = bal <= 0;
+        setIsCreditInsufficient(exhausted);
+        return !exhausted;
+      }
+    } catch {}
+    // En cas d'échec réseau transitoire, ne jamais bloquer définitivement l'utilisateur côté client :
+    // le serveur D1 vérifiera le solde réel au moment de la requête.
+    setIsCreditInsufficient(false);
+    return true;
+  }, [currentUserId]);
+
   useEffect(() => {
-    const handleInsufficientCredits = () => {
-      setIsCreditInsufficient(true);
+    const uid =
+      (currentUserId && currentUserId !== 'default-user' ? currentUserId : '') ||
+      getCurrentUserId() ||
+      (typeof window !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') ||
+      '';
+
+    const handleInsufficientCredits = (e: any) => {
+      if (e?.detail?.verifiedZero === true) {
+        setIsCreditInsufficient(true);
+        return;
+      }
+      // Toujours confirmer contre la table D1 user_ai_credits avant de bloquer l'interface
+      if (uid && uid !== 'default-user') {
+        getUserAiCreditsLive(uid)
+          .then((res) => {
+            if (res && res.success && res.credits) {
+              const bal = computeEffectiveAiCreditBalance(res.credits);
+              setIsCreditInsufficient(bal <= 0);
+            }
+          })
+          .catch(() => {});
+      }
     };
     const handleCreditsUpdated = (e: any) => {
       if (typeof e.detail?.remaining_balance === 'number') {
@@ -4135,12 +4182,11 @@ export function AssistantChat({
     window.addEventListener('studycloud_insufficient_credits', handleInsufficientCredits);
     window.addEventListener('studycloud_user_credits_updated', handleCreditsUpdated);
 
-    // Contrôle initial du solde de crédits
-    const uid = currentUserId || (typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null);
+    // Contrôle initial du solde de crédits (uniquement si la lecture D1 réussit !)
     if (uid && uid !== 'default-user') {
       getUserAiCreditsLive(uid).then(res => {
-        if (res && res.credits) {
-          const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
+        if (res && res.success && res.credits) {
+          const bal = computeEffectiveAiCreditBalance(res.credits);
           setIsCreditInsufficient(bal <= 0);
         }
       }).catch(() => {});
@@ -5547,20 +5593,8 @@ export function AssistantChat({
         creationAgentCtrlRef.current?.stop().catch(() => {});
       }
 
-      // Collecter tous les identifiants de fichiers liés à cette conversation (sessionDocs + studyMenuFiles)
-      const linkedFileIds = new Set<string>();
-      const convSnap = getSessionDocumentsSnapshot(convId);
-      convSnap.documents.forEach((d) => {
-        if (d.fileId) linkedFileIds.add(d.fileId);
-        if (d.id) linkedFileIds.add(d.id);
-      });
-      (studyMenuFiles || []).forEach((f: any) => {
-        if (f?.id && (f.conversationId === convId || f.conversation_id === convId)) {
-          linkedFileIds.add(String(f.id));
-        }
-      });
-
       // Retrait immédiat côté UI pour réactivité optimale
+      // RÈGLE STRICTE : Supprimer une conversation de chat ne supprime JAMAIS les fichiers de "Fichiers importés".
       setConversations(prev => {
         const updated = prev.filter(c => c.id !== convId);
         safeSetItem('studycloud_conversations_cache', JSON.stringify(updated));
@@ -5575,21 +5609,13 @@ export function AssistantChat({
         if (k.startsWith(`${convId}::`)) syncedAgentFilesRef.current.delete(k);
       }
 
-      // Notifier immédiatement LeftMenu pour effacer les fichiers liés de l'interface, IndexedDB & localStorage
-      window.dispatchEvent(
-        new CustomEvent('studycloud-conversation-files-deleted', {
-          detail: { conversationId: convId, deletedIds: Array.from(linkedFileIds) },
-        })
-      );
-
       if (currentConversationId === convId) {
         handleStartNewConversation(true);
       }
 
-      // Suppression en cascade côté serveurs (Conversation D1 + Fichiers R2/D1 + Perceptions + Mémoire DO CreationAgent)
+      // Suppression côté serveurs (Conversation D1 + Perceptions + Mémoire DO CreationAgent uniquement — jamais les fichiers importés)
       await Promise.allSettled([
         StudyCloudAPI.deleteAiConversation(convId),
-        StudyCloudAPI.deleteStudyFilesForConversation(convId, Array.from(linkedFileIds)),
         StudyCloudAPI.clearAiFilePerceptions(currentUserId, { conversationId: convId }),
         purgeCreationAgentConversation(convId),
       ]);
@@ -7006,19 +7032,21 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
     if (isOpenRouterModelId(selectedModel)) {
       let paidBal = 0;
       let giftBal: number | null = null;
+      let verifiedLiveCredits = false;
       if (targetUserId && targetUserId !== 'default-user') {
         try {
           const liveRes = await getUserAiCreditsLive(targetUserId);
-          if (liveRes?.credits) {
+          if (liveRes?.success && liveRes.credits) {
+            verifiedLiveCredits = true;
             paidBal = Math.max(0, Number(liveRes.credits.purchased_remaining ?? 0));
             const rawGift = liveRes.credits.gift_remaining;
             giftBal = typeof rawGift === 'number'
               ? Math.max(0, rawGift)
-              : Math.max(0, Number(liveRes.credits.balance ?? 0) - paidBal);
+              : Math.max(0, computeEffectiveAiCreditBalance(liveRes.credits) - paidBal);
           }
         } catch {}
       }
-      if (paidBal <= 0) {
+      if (verifiedLiveCredits && paidBal <= 0) {
         const selectedObj = availableModels.find((m) => m.id === selectedModel || m.model_id === selectedModel);
         setPaidCreditsModal({
           open: true,
@@ -8959,17 +8987,20 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
   };
 
   // Lancement DIRECT et INSTANTANÉ depuis les 10 cartes du Studio de Créations (zéro blocage chat, zéro crédit chat gaspillé)
-  const launchDirectCreationFromCard = (detail: any) => {
+  const launchDirectCreationFromCard = async (detail: any) => {
     const promptText = (detail?.prompt || detail?.text || '').trim();
     const rawToolType = detail?.requested_type || detail?.requestedType || detail?.toolType;
     const requestedDocName = (detail?.docName || '').trim();
 
     if (isCreditInsufficient) {
-      window.dispatchEvent(new CustomEvent('ai-creation-status-update', {
-        detail: { phase: 'idle', isLoading: false, isError: true, resetToPrompts: true }
-      }));
-      handleOpenAiSubscriptions();
-      return;
+      const hasCreditsNow = await verifyHasSufficientCreditsLive();
+      if (!hasCreditsNow) {
+        window.dispatchEvent(new CustomEvent('ai-creation-status-update', {
+          detail: { phase: 'idle', isLoading: false, isError: true, resetToPrompts: true }
+        }));
+        handleOpenAiSubscriptions();
+        return;
+      }
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -9191,14 +9222,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
     return () => window.removeEventListener('studycloud-cancel-creation', handleCancelFromCreation as any);
   }, []);
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (isDictating) {
       stopDictation();
     }
     setPreProofreadText(null);
     if (isCreditInsufficient) {
-      handleOpenAiSubscriptions();
-      return;
+      const hasCreditsNow = await verifyHasSufficientCreditsLive();
+      if (!hasCreditsNow) {
+        handleOpenAiSubscriptions();
+        return;
+      }
     }
     const activeConvId = currentConversationIdRef.current;
     if (!inputValue.trim() || inFlightConvsRef.current[activeConvId] || waitingConvIds[activeConvId]) return;
@@ -9988,59 +10022,154 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               className="w-full bg-transparent text-white placeholder-zinc-400 text-xs sm:text-sm outline-none resize-none overflow-y-auto select-text"
             />
 
-            <div className="flex items-center justify-between pt-0.5">
-              <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
-                {(() => {
-                  const activeStableId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '';
-                  const maxAttachedSlots = Math.max(
-                    0,
-                    MAX_CONVERSATION_ATTACHED_FILES - (resolvedActiveName ? 1 : 0)
-                  );
-                  const visibleAttachedResources = (attachedResources || [])
-                    .filter((r: any) => {
-                      if (!r) return false;
-                      const rId = resolveItemStableFileId(r);
-                      const rName = String(r?.name || r?.title || r?.fileName || '').toLowerCase();
-                      const isSameAsActive =
-                        Boolean(activeStableId && rId && rId === activeStableId) ||
-                        Boolean(resolvedActiveName && rName && rName === resolvedActiveName.toLowerCase());
-                      return !isSameAsActive;
-                    })
-                    .slice(0, maxAttachedSlots);
-                  const attachedStableIds = new Set(
-                    visibleAttachedResources.map((r: any) => resolveItemStableFileId(r)).filter(Boolean)
-                  );
-                  const activeDocState = resolvedActiveItem
-                    ? sessionDocs.find(
-                        (d) =>
-                          (activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
-                          (resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase())
-                      )
-                    : undefined;
-                  const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0);
-                  const remainingMemorySlots = hasExplicitSelection
-                    ? 0
-                    : MAX_CONVERSATION_ATTACHED_FILES;
-                  const memorizedOnlyDocs = sessionDocs
-                    .filter((d) => {
-                      const isSameAsActive =
-                        Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
-                        Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
-                      const isSameAsAttached =
-                        attachedStableIds.has(d.fileId) ||
-                        attachedStableIds.has(d.id) ||
-                        visibleAttachedResources.some(
-                          (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
-                        );
-                      return !isSameAsActive && !isSameAsAttached;
-                    })
-                    .slice(0, remainingMemorySlots);
-                  const hasAnyContextChip = Boolean(
-                    resolvedActiveName || visibleAttachedResources.length > 0 || memorizedOnlyDocs.length > 0
-                  );
+            {(() => {
+              const activeStableId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : '';
+              const maxAttachedSlots = Math.max(
+                0,
+                MAX_CONVERSATION_ATTACHED_FILES - (resolvedActiveName ? 1 : 0)
+              );
+              const visibleAttachedResources = (attachedResources || [])
+                .filter((r: any) => {
+                  if (!r) return false;
+                  const rId = resolveItemStableFileId(r);
+                  const rName = String(r?.name || r?.title || r?.fileName || '').toLowerCase();
+                  const isSameAsActive =
+                    Boolean(activeStableId && rId && rId === activeStableId) ||
+                    Boolean(resolvedActiveName && rName && rName === resolvedActiveName.toLowerCase());
+                  return !isSameAsActive;
+                })
+                .slice(0, maxAttachedSlots);
+              const attachedStableIds = new Set(
+                visibleAttachedResources.map((r: any) => resolveItemStableFileId(r)).filter(Boolean)
+              );
+              const activeDocState = resolvedActiveItem
+                ? sessionDocs.find(
+                    (d) =>
+                      (activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
+                      (resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase())
+                  )
+                : undefined;
+              const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0);
+              const remainingMemorySlots = hasExplicitSelection
+                ? 0
+                : MAX_CONVERSATION_ATTACHED_FILES;
+              const memorizedOnlyDocs = sessionDocs
+                .filter((d) => {
+                  const isSameAsActive =
+                    Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
+                    Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
+                  const isSameAsAttached =
+                    attachedStableIds.has(d.fileId) ||
+                    attachedStableIds.has(d.id) ||
+                    visibleAttachedResources.some(
+                      (r: any) => String(r?.name || '').toLowerCase() === d.fileName.toLowerCase()
+                    );
+                  return !isSameAsActive && !isSameAsAttached;
+                })
+                .slice(0, remainingMemorySlots);
+              const hasAnyContextChip = Boolean(
+                resolvedActiveName || visibleAttachedResources.length > 0 || memorizedOnlyDocs.length > 0
+              );
 
-                  return (
-                    <>
+              // Détecter les fichiers sélectionnés qui n'ont PAS encore été envoyés à l'IA
+              const unsentSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean }> = [];
+              if (resolvedActiveName && resolvedActiveItem) {
+                const isImportingThis = Boolean(activeStableId && importingFileIds[activeStableId]);
+                const isDocProcessing =
+                  isImportingThis ||
+                  activeDocState?.status === 'extracting' ||
+                  activeDocState?.status === 'indexing';
+                const isDocReady = activeDocState?.status === 'ready';
+                if (!isDocReady && !isDocProcessing) {
+                  unsentSelectedTargets.push({
+                    item: resolvedActiveItem,
+                    id: activeStableId || resolvedActiveName,
+                    isPrimary: true,
+                    isError: activeDocState?.status === 'error',
+                  });
+                }
+              }
+              visibleAttachedResources.forEach((res: any) => {
+                const resId = resolveItemStableFileId(res);
+                const resState = sessionDocs.find(
+                  (d) =>
+                    (resId && (d.fileId === resId || d.id === resId)) ||
+                    d.fileName.toLowerCase() === String(res.name || '').toLowerCase()
+                );
+                const isImportingThis = Boolean(resId && importingFileIds[resId]);
+                const isResProcessing =
+                  isImportingThis ||
+                  resState?.status === 'extracting' ||
+                  resState?.status === 'indexing';
+                const isResReady = resState?.status === 'ready';
+                if (!isResReady && !isResProcessing) {
+                  unsentSelectedTargets.push({
+                    item: res,
+                    id: resId || String(res.name || ''),
+                    isPrimary: false,
+                    isError: resState?.status === 'error',
+                  });
+                }
+              });
+              const unsentHintKey = unsentSelectedTargets.map((u) => u.id).sort().join('|');
+              const showUnsentComicBubble =
+                unsentSelectedTargets.length > 0 && dismissedUnsentFileHintKey !== unsentHintKey;
+
+              return (
+                <>
+                  {/* Bulle de dialogue BD au-dessus du fichier sélectionné pour rappeler d'appuyer sur la flèche ↑ */}
+                  {showUnsentComicBubble && (
+                    <div className="relative flex items-start justify-start pt-0.5 pb-1 animate-fadeIn">
+                      <div
+                        role="status"
+                        data-testid="unsent-file-comic-bubble"
+                        className="relative inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-2xl bg-amber-400 text-stone-950 border-2 border-amber-200 shadow-[0_6px_18px_rgba(245,158,11,0.38)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            unsentSelectedTargets.forEach((target) => {
+                              handleImportSingleFileToAi(target.item, undefined, target.isPrimary, target.isError);
+                            });
+                          }}
+                          className="flex items-center gap-1.5 text-left text-[11px] sm:text-xs font-extrabold leading-tight cursor-pointer hover:opacity-90"
+                          title="Cliquer pour envoyer maintenant le fichier à l'IA"
+                        >
+                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-stone-950 text-amber-300 shrink-0">
+                            <Upload className="w-3 h-3 stroke-[2.75]" />
+                          </span>
+                          <span>
+                            {unsentSelectedTargets.length > 1
+                              ? "Fichiers non envoyés — appuyez sur la flèche ↑ pour les envoyer à l'IA"
+                              : "Fichier non envoyé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDismissedUnsentFileHintKey(unsentHintKey);
+                          }}
+                          className="p-0.5 rounded-full hover:bg-stone-950/15 text-stone-900 shrink-0 cursor-pointer"
+                          title="Fermer l'indication"
+                          aria-label="Fermer l'indication"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                        {/* Pointe triangulaire de bulle de bande dessinée pointant vers la flèche d'envoi */}
+                        <span
+                          aria-hidden="true"
+                          className="absolute -bottom-[7px] left-10 w-3 h-3 bg-amber-400 border-r-2 border-b-2 border-amber-200 rotate-45 pointer-events-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-0.5">
+                    <div className="flex items-center gap-2 overflow-x-auto flex-1 mr-2 custom-scrollbar pb-1">
                       {!hasAnyContextChip && (
                         <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800/60 border border-zinc-700/60 rounded-lg text-zinc-400 text-[10px] sm:text-[11px] font-medium shrink-0 select-none" title="Aucun fichier d'étude n'est actuellement sélectionné">
                           <FileText className="w-3 h-3 text-zinc-500 shrink-0" />
@@ -10092,7 +10221,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
                                   : isDocError
                                     ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                    : 'bg-orange-500/25 text-orange-200 hover:bg-orange-500 hover:text-white'
+                                    : 'bg-orange-500/30 text-orange-100 hover:bg-orange-500 hover:text-white ring-1 ring-amber-300/60'
                               }`}
                               title={
                                 isDocProcessing
@@ -10161,7 +10290,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
                                   : isResError
                                     ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                    : 'bg-blue-500/25 text-blue-200 hover:bg-blue-500 hover:text-white'
+                                    : 'bg-blue-500/30 text-blue-100 hover:bg-blue-500 hover:text-white ring-1 ring-amber-300/60'
                               }`}
                               title={
                                 isResProcessing
@@ -10228,120 +10357,118 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                // Retirer UNIQUEMENT du contexte du chat — ne JAMAIS supprimer de "Fichiers importés"
                                 handleRemoveSessionDoc(memDoc);
-                                if (onDeleteStudyFile && memDoc.fileId) {
-                                  onDeleteStudyFile(memDoc.fileId);
-                                }
                               }}
                               className="ml-0.5 text-emerald-300/80 hover:text-white p-0.5 rounded-full hover:bg-emerald-700/40 transition-colors cursor-pointer"
-                              title="Supprimer ce fichier de la conversation"
+                              title="Retirer ce fichier de la conversation (reste dans Fichiers importés)"
                             >
                               <X className="w-3 h-3" />
                             </button>
                           </div>
                         );
                       })}
-                    </>
-                  );
-                })()}
-              </div>
+                    </div>
 
-              <div className="flex items-center gap-1.5 shrink-0 self-end">
-                {/* Annuler la dernière correction orthographique */}
-                {preProofreadText !== null && !isDictating && !isTranscribingDictation && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setInputValue(preProofreadText);
-                      setPreProofreadText(null);
-                      setTimeout(() => textareaRef.current?.focus(), 30);
-                    }}
-                    className="p-2 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700"
-                    title="Revenir au texte avant correction"
-                    aria-label="Annuler la correction"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    <div className="flex items-center gap-1.5 shrink-0 self-end">
+                      {/* Annuler la dernière correction orthographique */}
+                      {preProofreadText !== null && !isDictating && !isTranscribingDictation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setInputValue(preProofreadText);
+                            setPreProofreadText(null);
+                            setTimeout(() => textareaRef.current?.focus(), 30);
+                          }}
+                          className="p-2 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700"
+                          title="Revenir au texte avant correction"
+                          aria-label="Annuler la correction"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
-                {/* Correction rapide orthographe & ponctuation (visible dès qu'un texte est présent) */}
-                {inputValue.trim().length >= 3 && !isDictating && !isTranscribingDictation && !isWaitingServer && !isTyping && (
-                  <button
-                    type="button"
-                    disabled={isProofreadingInput}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleProofreadInput();
-                    }}
-                    className="px-2.5 py-2 rounded-full flex items-center gap-1 transition-all active:scale-95 cursor-pointer disabled:opacity-60 shrink-0 bg-zinc-800 hover:bg-emerald-500/20 text-emerald-300 hover:text-emerald-200 border border-zinc-700 hover:border-emerald-500/40 text-[11px] font-semibold"
-                    title="Corriger l'orthographe et la ponctuation sans envoyer"
-                    aria-label="Corriger l'orthographe et la ponctuation"
-                  >
-                    {isProofreadingInput ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Wand2 className="w-3.5 h-3.5" />
-                    )}
-                    <span className="hidden sm:inline">Corriger</span>
-                  </button>
-                )}
+                      {/* Correction rapide orthographe & ponctuation (visible dès qu'un texte est présent) */}
+                      {inputValue.trim().length >= 3 && !isDictating && !isTranscribingDictation && !isWaitingServer && !isTyping && (
+                        <button
+                          type="button"
+                          disabled={isProofreadingInput}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleProofreadInput();
+                          }}
+                          className="px-2.5 py-2 rounded-full flex items-center gap-1 transition-all active:scale-95 cursor-pointer disabled:opacity-60 shrink-0 bg-zinc-800 hover:bg-emerald-500/20 text-emerald-300 hover:text-emerald-200 border border-zinc-700 hover:border-emerald-500/40 text-[11px] font-semibold"
+                          title="Corriger l'orthographe et la ponctuation sans envoyer"
+                          aria-label="Corriger l'orthographe et la ponctuation"
+                        >
+                          {isProofreadingInput ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5" />
+                          )}
+                          <span className="hidden sm:inline">Corriger</span>
+                        </button>
+                      )}
 
-                {/* Bouton Micro : Dictée vocale directe dans le champ de saisie */}
-                <button
-                  type="button"
-                  disabled={isTranscribingDictation || isProofreadingInput}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    toggleDictation();
-                  }}
-                  className={`p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 border ${
-                    isDictating
-                      ? 'bg-rose-500/25 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.35)] animate-pulse'
-                      : 'bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 border-zinc-700 hover:border-amber-500/40'
-                  }`}
-                  title={
-                    isDictating
-                      ? "Arrêter la dictée vocale"
-                      : isTranscribingDictation
-                      ? "Transcription en cours…"
-                      : "Dicter votre message à la voix"
-                  }
-                  aria-label={isDictating ? "Arrêter la dictée vocale" : "Dicter votre message à la voix"}
-                >
-                  {isTranscribingDictation ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-                  ) : isDictating ? (
-                    <MicOff className="w-4 h-4" />
-                  ) : (
-                    <Mic className="w-4 h-4" />
-                  )}
-                </button>
+                      {/* Bouton Micro : Dictée vocale directe dans le champ de saisie */}
+                      <button
+                        type="button"
+                        disabled={isTranscribingDictation || isProofreadingInput}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          toggleDictation();
+                        }}
+                        className={`p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 border ${
+                          isDictating
+                            ? 'bg-rose-500/25 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.35)] animate-pulse'
+                            : 'bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 border-zinc-700 hover:border-amber-500/40'
+                        }`}
+                        title={
+                          isDictating
+                            ? "Arrêter la dictée vocale"
+                            : isTranscribingDictation
+                            ? "Transcription en cours…"
+                            : "Dicter votre message à la voix"
+                        }
+                        aria-label={isDictating ? "Arrêter la dictée vocale" : "Dicter votre message à la voix"}
+                      >
+                        {isTranscribingDictation ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                        ) : isDictating ? (
+                          <MicOff className="w-4 h-4" />
+                        ) : (
+                          <Mic className="w-4 h-4" />
+                        )}
+                      </button>
 
-                {/* Bouton Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (isDictating) stopDictation();
-                    if (isCreditInsufficient) {
-                      handleOpenAiSubscriptions();
-                      return;
-                    }
-                    // Déverrouiller l'audio (<audio> + speechSynthesis) dans le geste tactile synchrone (iOS Safari / Android)
-                    unlockMobileVoiceAudio();
-                    setIsLiveVoiceOpen(true);
-                  }}
-                  className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"
-                  title="Discussion vocale en direct (parler à voix haute avec l'IA)"
-                  aria-label="Ouvrir la discussion vocale en direct"
-                >
-                  <AudioLines className="w-4 h-4" />
-                </button>
+                      {/* Bouton Discussion Vocale en Direct (Option 1 gratuite avec choix de voix) */}
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (isDictating) stopDictation();
+                          // Déverrouiller l'audio (<audio> + speechSynthesis) dans le geste tactile synchrone (iOS Safari / Android)
+                          unlockMobileVoiceAudio();
+                          if (isCreditInsufficient) {
+                            const hasCreditsNow = await verifyHasSufficientCreditsLive();
+                            if (!hasCreditsNow) {
+                              handleOpenAiSubscriptions();
+                              return;
+                            }
+                          }
+                          setIsLiveVoiceOpen(true);
+                        }}
+                        className="p-2.5 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 bg-zinc-800 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 border border-zinc-700 hover:border-sky-500/40"
+                        title="Discussion vocale en direct (parler à voix haute avec l'IA)"
+                        aria-label="Ouvrir la discussion vocale en direct"
+                      >
+                        <AudioLines className="w-4 h-4" />
+                      </button>
 
                 {isWaitingServer || isTyping ? (
                   /* Pendant que l'IA réfléchit, répond ou analyse : SEUL le bouton Arrêter est affiché */
@@ -10382,8 +10509,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     )}
                   </button>
                 )}
-              </div>
-            </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </form>
         </div>
       </div>

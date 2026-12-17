@@ -393,7 +393,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
     }
     try {
       const res = await getUserAiCreditsLive(uid);
-      if (res?.credits) {
+      if (res?.success && res.credits) {
         const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
         const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
         const gift =
