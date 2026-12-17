@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2 } from 'lucide-react';
+import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Upload, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin, Eye, AudioLines, Mic, MicOff, Wand2, Undo2 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
@@ -3940,6 +3940,7 @@ export function AssistantChat({
   const [creationAgentConnected, setCreationAgentConnected] = useState(false);
   const [agentPriorityFileId, setAgentPriorityFileId] = useState<string | null>(null);
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const [importingFileIds, setImportingFileIds] = useState<Record<string, boolean>>({});
   const syncedAgentFilesRef = useRef<Set<string>>(new Set());
   const activeAgentStreamRef = useRef<{ convId: string; aiMsgId: string; userText: string } | null>(null);
 
@@ -4308,16 +4309,18 @@ export function AssistantChat({
     }
   }, [currentConversationId, currentUserId]);
 
-  // Ingestion automatique et immédiate de TOUT fichier sélectionné ou joint (PDF, DOCX, PPTX, XLSX, TXT, Image, Audio)
-  const attachedSelectionSignature = (attachedResources || [])
-    .map((r: any) => `${r?.id || r?.name || ''}:${r?.isUploading ? 'up' : 'ok'}:${r?.url || r?.r2Key || ''}`)
-    .join('|');
-  const activeSelectionSignature = resolvedActiveItem
-    ? `${resolvedActiveItem?.id || resolvedActiveName || ''}:${resolvedActiveItem?.isUploading ? 'up' : 'ok'}:${resolvedActiveItem?.url || resolvedActiveItem?.r2Key || ''}`
-    : '';
+  // IMPORTANT : AUCUNE ingestion/traitement automatique lors de la simple sélection ou navigation dans le panneau gauche.
+  // L'utilisateur peut parcourir ses fichiers librement ; le fichier est traité/envoyé à l'IA UNIQUEMENT lorsqu'il clique
+  // sur la flèche d'import/envoi sur la pastille dans le chat, ou lorsqu'il envoie un message dans la conversation.
+  const importAndSyncFileToAi = useCallback(async (
+    it: any,
+    options?: { isHead?: boolean; force?: boolean; conversationIdOverride?: string }
+  ): Promise<boolean> => {
+    const convId = String(options?.conversationIdOverride || currentConversationId || '').trim();
+    if (!it || !convId) return false;
+    const stableId = resolveItemStableFileId(it);
+    if (!stableId) return false;
 
-  useEffect(() => {
-    let active = true;
     const isImgItem = (item: any) => {
       if (!item) return false;
       const name = String(item.name || item.title || item.fileName || '').toLowerCase();
@@ -4326,134 +4329,110 @@ export function AssistantChat({
       return Boolean(item.isImage || type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(ext));
     };
 
-    const itemsToProcess: any[] = [];
-    if (resolvedActiveItem && resolvedActiveName) {
-      itemsToProcess.push(resolvedActiveItem);
-    }
-    if (Array.isArray(attachedResources)) {
-      for (const r of attachedResources) {
-        if (!r || itemsToProcess.length >= MAX_CONVERSATION_ATTACHED_FILES) break;
-        const rId = resolveItemStableFileId(r);
-        if (!itemsToProcess.some((x) => resolveItemStableFileId(x) === rId)) {
-          itemsToProcess.push(r);
-        }
-      }
-    }
+    const isHead = Boolean(options?.isHead);
+    const force = Boolean(options?.force);
 
-    // Mettre à jour la sélection et appliquer strictement la limite de 2 fichiers maximum (éviction des excédents)
-    if (currentConversationId) {
-      const selectedIds = itemsToProcess.map(resolveItemStableFileId).filter(Boolean).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
-      syncSelectionToServer(currentConversationId, currentUserId, selectedIds)
-        .then((evictedIds) => {
-          if (!Array.isArray(evictedIds) || evictedIds.length === 0) return;
-          for (const evictedId of evictedIds) {
-            syncedAgentFilesRef.current.delete(`${currentConversationId}::${evictedId}`);
-            removeFileFromCreationAgent(currentConversationId, evictedId).catch(() => {});
-          }
-        })
-        .catch(() => {});
-      // Promouvoir immédiatement le document actif en tête de priorité dans CreationAgent
-      const headId = resolvedActiveItem ? resolveItemStableFileId(resolvedActiveItem) : (selectedIds[0] || '');
-      if (headId) {
-        setAgentPriorityFileId(headId);
-        if (creationAgentCtrlRef.current?.isConnected()) {
-          creationAgentCtrlRef.current.setPriorityFile(headId).catch(() => {});
-        } else if (currentUserId && currentUserId !== 'default-user') {
-          setPriorityFileInCreationAgent(currentConversationId, headId).catch(() => {});
-        }
-      }
-    }
-
-    if (itemsToProcess.length === 0) {
-      setIsPreparingAttachment(false);
-      return;
-    }
-
-    const syncOneToCreationAgent = async (it: any, isHead: boolean) => {
-      if (!currentConversationId || !currentUserId || currentUserId === 'default-user') return;
-      const stableId = resolveItemStableFileId(it);
-      if (!stableId) return;
-      const syncKey = `${currentConversationId}::${stableId}`;
-      if (syncedAgentFilesRef.current.has(syncKey)) return;
-      let text =
-        getCachedSessionExtractedText(currentConversationId, stableId) ||
-        String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
-      // Après un rechargement (F5), le doc peut être marqué "ready" dans D1 alors que la RAM locale est vide :
-      // extraire immédiatement le texte pour garantir que CreationAgent SDK dispose bien du contenu !
-      if (!text && !isImgItem(it)) {
-        try {
-          const details = await extractDocumentDetails(it);
-          const candidate = String(details?.textContent || '').trim();
-          if (candidate && !isPlaceholderExtractedText(candidate)) {
-            text = candidate;
-          }
-        } catch {}
-      }
-      if (!text) return;
-      syncedAgentFilesRef.current.add(syncKey);
-      const payload = {
-        fileId: stableId,
-        fileName: String(it.name || it.title || it.fileName || 'Document'),
-        mimeType: String(it.type || it.mimeType || ''),
-        extractedText: text,
-        pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || 0),
-        setAsPriority: isHead,
-      };
-      if (creationAgentCtrlRef.current?.isConnected()) {
-        await creationAgentCtrlRef.current.upsertFile(payload).catch(() => {
-          syncedAgentFilesRef.current.delete(syncKey);
-        });
-      } else {
-        const ok = await syncFileToCreationAgent(currentConversationId, payload);
-        if (!ok.success) syncedAgentFilesRef.current.delete(syncKey);
-      }
-    };
-
-    // Détermine si au moins un document sélectionné a besoin d'être extrait/indexé
-    const needsWork = itemsToProcess.some(
-      (it) =>
-        (isImgItem(it) && !(it as any)._preparedImage) ||
-        !isDocumentReadyInSession(currentConversationId, it) ||
-        !syncedAgentFilesRef.current.has(`${currentConversationId}::${resolveItemStableFileId(it)}`)
-    );
-    if (!needsWork) {
-      setIsPreparingAttachment(false);
-      return;
-    }
-
+    setImportingFileIds((prev) => ({ ...prev, [stableId]: true }));
     setIsPreparingAttachment(true);
-    const prepareAndIngestAll = async () => {
-      try {
-        for (let idx = 0; idx < itemsToProcess.length; idx++) {
-          const it = itemsToProcess[idx];
-          const isHead = idx === 0;
-          if (!active) break;
-          if (isImgItem(it) && !(it as any)._preparedImage) {
-            await extractImageBase64FromItem(it);
+    try {
+      if (isImgItem(it) && !(it as any)._preparedImage) {
+        await extractImageBase64FromItem(it);
+      }
+
+      if (force || !isDocumentReadyInSession(convId, it)) {
+        await ingestFileIntoSession({
+          conversationId: convId,
+          userId: currentUserId,
+          item: it,
+          isSelected: true,
+          force,
+        });
+      }
+
+      if (currentUserId && currentUserId !== 'default-user') {
+        const syncKey = `${convId}::${stableId}`;
+        if (force || !syncedAgentFilesRef.current.has(syncKey)) {
+          let text =
+            getCachedSessionExtractedText(convId, stableId) ||
+            String((it as any)?.textContent || (it as any)?.content || (it as any)?.rawText || '').trim();
+          if (!text && !isImgItem(it)) {
+            try {
+              const details = await extractDocumentDetails(it);
+              const candidate = String(details?.textContent || '').trim();
+              if (candidate && !isPlaceholderExtractedText(candidate)) {
+                text = candidate;
+              }
+            } catch {}
           }
-          if (!active) break;
-          if (currentConversationId && !isDocumentReadyInSession(currentConversationId, it)) {
-            await ingestFileIntoSession({
-              conversationId: currentConversationId,
-              userId: currentUserId,
-              item: it,
-              isSelected: true,
-            });
+          if (text) {
+            syncedAgentFilesRef.current.add(syncKey);
+            const payload = {
+              fileId: stableId,
+              fileName: String(it.name || it.title || it.fileName || 'Document'),
+              mimeType: String(it.type || it.mimeType || ''),
+              extractedText: text,
+              pageCount: Number((it as any)?.pageCount || (it as any)?.totalPages || 0),
+              setAsPriority: isHead,
+            };
+            if (creationAgentCtrlRef.current?.isConnected()) {
+              await creationAgentCtrlRef.current.upsertFile(payload).catch(() => {
+                syncedAgentFilesRef.current.delete(syncKey);
+              });
+            } else {
+              const ok = await syncFileToCreationAgent(convId, payload);
+              if (!ok.success) syncedAgentFilesRef.current.delete(syncKey);
+            }
           }
-          if (!active) break;
-          await syncOneToCreationAgent(it, isHead);
-        }
-      } catch (err) {
-        console.warn("[AssistantChat] Document ingestion/prep error:", err);
-      } finally {
-        if (active) {
-          setIsPreparingAttachment(false);
         }
       }
-    };
-    prepareAndIngestAll();
-    return () => { active = false; };
-  }, [activeSelectionSignature, attachedSelectionSignature, currentConversationId, currentUserId, creationAgentConnected]);
+
+      // Synchroniser la sélection en respectant strictement la limite de 2 fichiers max
+      const currentDocs = getSessionDocumentsSnapshot(convId).documents;
+      const keepIds = Array.from(
+        new Set([stableId, ...currentDocs.map((d) => d.fileId || d.id)].filter(Boolean))
+      ).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
+      const evictedIds = await syncSelectionToServer(convId, currentUserId, keepIds).catch(() => [] as string[]);
+      if (Array.isArray(evictedIds) && evictedIds.length > 0) {
+        for (const evictedId of evictedIds) {
+          syncedAgentFilesRef.current.delete(`${convId}::${evictedId}`);
+          removeFileFromCreationAgent(convId, evictedId).catch(() => {});
+        }
+      }
+
+      if (isHead || !agentPriorityFileId) {
+        setAgentPriorityFileId(stableId);
+        if (creationAgentCtrlRef.current?.isConnected()) {
+          creationAgentCtrlRef.current.setPriorityFile(stableId).catch(() => {});
+        } else if (currentUserId && currentUserId !== 'default-user') {
+          setPriorityFileInCreationAgent(convId, stableId).catch(() => {});
+        }
+      }
+
+      return true;
+    } catch (err) {
+      console.warn('[AssistantChat] Manual file import/sync error:', err);
+      return false;
+    } finally {
+      setImportingFileIds((prev) => {
+        const next = { ...prev };
+        delete next[stableId];
+        return next;
+      });
+      setIsPreparingAttachment(false);
+    }
+  }, [currentConversationId, currentUserId, agentPriorityFileId]);
+
+  const handleImportSingleFileToAi = useCallback(async (
+    item: any,
+    e: React.MouseEvent,
+    isHead: boolean = false,
+    force: boolean = false
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!item) return;
+    await importAndSyncFileToAi(item, { isHead, force });
+  }, [importAndSyncFileToAi]);
   // Barre de propositions collée au clavier
   const [showProposalBar, setShowProposalBar] = useState(true);
 
@@ -7277,6 +7256,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       }
       if (Array.isArray(attachedResources)) {
         for (const res of attachedResources) {
+          if (allDocs.length >= MAX_CONVERSATION_ATTACHED_FILES) break;
           if (res && (res.name || res.title || res.fileName)) {
             const alreadyIn = allDocs.some(d =>
               (d.id && res.id && d.id === res.id) ||
@@ -7287,6 +7267,17 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
               allDocs.push({ ...res, isOrangeActive: false, isAttachedChat: true });
             }
           }
+        }
+      }
+
+      // Traitement / importation à la demande uniquement au moment de l'envoi du message si un fichier sélectionné n'a pas encore été envoyé
+      for (let docIdx = 0; docIdx < allDocs.length; docIdx++) {
+        const docItem = allDocs[docIdx];
+        if (!isDocumentReadyInSession(targetConvId, docItem)) {
+          await importAndSyncFileToAi(docItem, {
+            isHead: docIdx === 0,
+            conversationIdOverride: targetConvId,
+          }).catch(() => {});
         }
       }
 
@@ -10026,10 +10017,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           (resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase())
                       )
                     : undefined;
-                  const remainingMemorySlots = Math.max(
-                    0,
-                    MAX_CONVERSATION_ATTACHED_FILES - (resolvedActiveName ? 1 : 0) - visibleAttachedResources.length
-                  );
+                  const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0);
+                  const remainingMemorySlots = hasExplicitSelection
+                    ? 0
+                    : MAX_CONVERSATION_ATTACHED_FILES;
                   const memorizedOnlyDocs = sessionDocs
                     .filter((d) => {
                       const isSameAsActive =
@@ -10058,14 +10049,13 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       )}
 
                       {resolvedActiveName && (() => {
-                        const desc = getFileDescriptor(resolvedActiveItem || { name: resolvedActiveName });
+                        const isImportingThis = Boolean(activeStableId && importingFileIds[activeStableId]);
                         const isDocProcessing =
-                          isPreparingAttachment ||
+                          isImportingThis ||
                           activeDocState?.status === 'extracting' ||
                           activeDocState?.status === 'indexing';
                         const isDocReady = activeDocState?.status === 'ready';
                         const isDocError = activeDocState?.status === 'error';
-                        const isDownloadingThis = downloadingFileId === activeStableId;
                         return (
                           <div
                             onClick={() => handleInspectIndividualFile(resolvedActiveItem)}
@@ -10077,7 +10067,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             title={
                               isDocError
                                 ? (activeDocState?.errorMessage || "Erreur d'analyse du document")
-                                : `Fichier prioritaire en tête — cliquez pour consulter individuellement`
+                                : isDocReady
+                                  ? "Fichier envoyé et prêt pour l'IA"
+                                  : "Fichier sélectionné — cliquez sur la flèche pour l'envoyer à l'IA"
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
@@ -10093,32 +10085,33 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             )}
                             <button
                               type="button"
-                              onClick={(e) => handleFastDownloadIndividualFile(resolvedActiveItem, e)}
-                              className="text-orange-300/80 hover:text-white p-0.5 rounded hover:bg-orange-600/40 transition-colors cursor-pointer shrink-0"
-                              title="Télécharger rapidement ce fichier"
+                              disabled={isDocProcessing}
+                              onClick={(e) => handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError)}
+                              className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                                isDocReady
+                                  ? 'text-emerald-400 hover:bg-emerald-600/25'
+                                  : isDocError
+                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
+                                    : 'bg-orange-500/25 text-orange-200 hover:bg-orange-500 hover:text-white'
+                              }`}
+                              title={
+                                isDocProcessing
+                                  ? "Envoi et traitement en cours..."
+                                  : isDocReady
+                                    ? "Fichier envoyé et prêt pour l'IA"
+                                    : isDocError
+                                      ? "Réessayer l'envoi à l'IA"
+                                      : "Importer et envoyer ce fichier à l'IA"
+                              }
                             >
-                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                              {isDocProcessing ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : isDocReady ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Upload className="w-3 h-3" />
+                              )}
                             </button>
-                            {isDocError && resolvedActiveItem && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  ingestFileIntoSession({
-                                    conversationId: currentConversationId,
-                                    userId: currentUserId,
-                                    item: resolvedActiveItem,
-                                    isSelected: true,
-                                    force: true,
-                                  });
-                                }}
-                                className="ml-0.5 text-rose-300 hover:text-white p-0.5 rounded-full hover:bg-rose-700/50 transition-colors cursor-pointer"
-                                title="Réessayer l'analyse du fichier"
-                              >
-                                <RotateCw className="w-3 h-3" />
-                              </button>
-                            )}
                           </div>
                         );
                       })()}
@@ -10131,18 +10124,27 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             (resId && (d.fileId === resId || d.id === resId)) ||
                             d.fileName.toLowerCase() === String(res.name || '').toLowerCase()
                         );
+                        const isImportingThis = Boolean(resId && importingFileIds[resId]);
                         const isResProcessing =
-                          isPreparingAttachment ||
+                          isImportingThis ||
                           resState?.status === 'extracting' ||
                           resState?.status === 'indexing';
                         const isResReady = resState?.status === 'ready';
-                        const isDownloadingThis = downloadingFileId === resId;
+                        const isResError = resState?.status === 'error';
                         return (
                           <div
                             key={res.id || res.name}
                             onClick={() => handleInspectIndividualFile(res)}
-                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[220px] sm:max-w-[270px] shrink-0 border bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20 cursor-pointer transition-colors"
-                            title="Cliquer pour voir ce fichier individuellement et le placer en tête"
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[220px] sm:max-w-[270px] shrink-0 border cursor-pointer transition-colors ${
+                              isResError
+                                ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
+                                : 'bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20'
+                            }`}
+                            title={
+                              isResReady
+                                ? "Fichier envoyé et prêt pour l'IA"
+                                : "Fichier ajouté au contexte — cliquez sur la flèche pour l'envoyer à l'IA"
+                            }
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               <FileIconBadge fileName={res.name} size={16} />
@@ -10152,11 +10154,32 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             </span>
                             <button
                               type="button"
-                              onClick={(e) => handleFastDownloadIndividualFile(res, e)}
-                              className="text-blue-300/80 hover:text-white p-0.5 rounded hover:bg-blue-700/50 transition-colors cursor-pointer shrink-0"
-                              title="Télécharger rapidement ce fichier"
+                              disabled={isResProcessing}
+                              onClick={(e) => handleImportSingleFileToAi(res, e, false, isResError)}
+                              className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                                isResReady
+                                  ? 'text-emerald-400 hover:bg-emerald-600/25'
+                                  : isResError
+                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
+                                    : 'bg-blue-500/25 text-blue-200 hover:bg-blue-500 hover:text-white'
+                              }`}
+                              title={
+                                isResProcessing
+                                  ? "Envoi et traitement en cours..."
+                                  : isResReady
+                                    ? "Fichier envoyé et prêt pour l'IA"
+                                    : isResError
+                                      ? "Réessayer l'envoi à l'IA"
+                                      : "Importer et envoyer ce fichier à l'IA"
+                              }
                             >
-                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                              {isResProcessing ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : isResReady ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Upload className="w-3 h-3" />
+                              )}
                             </button>
                             <button
                               type="button"
@@ -10175,9 +10198,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                       })}
 
                       {memorizedOnlyDocs.map((memDoc) => {
-                        const isMemProcessing = memDoc.status === 'extracting' || memDoc.status === 'indexing';
                         const isMemError = memDoc.status === 'error';
-                        const isDownloadingThis = downloadingFileId === (memDoc.fileId || memDoc.id);
                         return (
                           <div
                             key={memDoc.id || memDoc.fileId}
@@ -10190,7 +10211,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             title={
                               isMemError
                                 ? (memDoc.errorMessage || "Document non indexé")
-                                : `Fichier connu par l'IA — cliquez pour l'ouvrir individuellement ou le remettre en priorité`
+                                : `Fichier envoyé à l'IA — cliquez pour l'ouvrir individuellement`
                             }
                           >
                             <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
@@ -10202,14 +10223,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                                 Erreur
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => handleFastDownloadIndividualFile(memDoc, e)}
-                              className="text-emerald-300/80 hover:text-white p-0.5 rounded hover:bg-emerald-700/40 transition-colors cursor-pointer shrink-0"
-                              title="Télécharger rapidement ce fichier"
-                            >
-                              {isDownloadingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-                            </button>
                             <button
                               type="button"
                               onClick={(e) => {

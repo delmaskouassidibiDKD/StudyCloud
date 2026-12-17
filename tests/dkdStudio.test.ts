@@ -2835,10 +2835,19 @@ test('Strict 2-file limit — capSessionDocumentsList et câblage LeftMenu / upl
   assert.ok(!uploadQueueSrc.includes('ingestFileIntoSession('), 'uploadQueue ne doit plus auto-ingérer un fichier simplement importé');
   assert.ok(leftMenuSrc.includes('purgeDeselectedFileFromSession('), 'LeftMenu doit nettoyer la mémoire session lors d’une désélection');
 
-  // Cas 4 : AssistantChat plafonne les pastilles (orange + bleu + vert <= 2) et nettoie sessionDocs sur retrait
+  // Cas 4 : AssistantChat plafonne les pastilles (orange + bleu + vert <= 2), nettoie sessionDocs sur retrait,
+  // ne traite PAS les fichiers automatiquement à la sélection, et remplace la flèche télécharger par la flèche importer/envoyer (<Upload />)
   const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
   assert.ok(chatSrc.includes('visibleAttachedResources'), 'AssistantChat doit filtrer et plafonner visibleAttachedResources');
   assert.ok(chatSrc.includes('.slice(0, remainingMemorySlots)'), 'AssistantChat doit plafonner memorizedOnlyDocs aux places restantes (max 2 total)');
+  assert.ok(chatSrc.includes('const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0)'), 'Quand un fichier est sélectionné, seuls les fichiers explicitement sélectionnés doivent s’afficher');
+  assert.ok(!chatSrc.includes('attachedSelectionSignature'), 'Aucun useEffect d’ingestion automatique ne doit tourner à la simple sélection d’un fichier');
+  assert.ok(chatSrc.includes('handleImportSingleFileToAi'), 'Chaque pastille doit proposer le bouton flèche importer/envoyer');
+  const chipsBarIdx = chatSrc.indexOf('const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0)');
+  assert.ok(chipsBarIdx > 0);
+  const chipsBarHtml = chatSrc.slice(chipsBarIdx, chipsBarIdx + 9500);
+  assert.ok(chipsBarHtml.includes('<Upload className="w-3 h-3" />'), 'La flèche importer/envoyer (<Upload />) doit être affichée sur les pastilles');
+  assert.ok(!chipsBarHtml.includes('<Download '), 'La flèche télécharger (<Download />) doit être retirée des pastilles de fichiers du chat');
   const removeIdx = chatSrc.indexOf('const handleRemoveAttachment =');
   assert.ok(removeIdx > 0);
   const removeFn = chatSrc.slice(removeIdx, removeIdx + 650);
