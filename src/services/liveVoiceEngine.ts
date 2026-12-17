@@ -426,8 +426,7 @@ export function loadLiveVoicePreferences(): LiveVoicePreferences {
       }
     }
     const rawVoiceLang = typeof parsed?.voiceLanguage === 'string' ? parsed.voiceLanguage : '';
-    // Réinitialiser l'ancien mode 'auto' qui causait des mélanges de langues involontaires
-    const safeVoiceLang = rawVoiceLang === 'auto' ? '' : rawVoiceLang;
+    const safeVoiceLang = rawVoiceLang.trim().toLowerCase();
     const parsedGrace =
       typeof parsed?.silenceGraceMs === 'number' && parsed.silenceGraceMs >= 900 && parsed.silenceGraceMs <= 4000
         ? Math.round(parsed.silenceGraceMs)
@@ -488,17 +487,61 @@ export function normalizeSpeechCompare(input: string): string {
  *  3. Scoring lexical + diacritiques pour les langues latines (fr, en, de, es, pt, it, nl, tr)
  */
 const EXPLICIT_LANG_PATTERNS: Array<{ code: string; regex: RegExp }> = [
-  { code: 'en', regex: /\b(?:parle(?:-moi)?|réponds(?:-moi)?|explique(?:-moi)?|dis-moi|switch|speak|talk|answer)\s+(?:en\s+|in\s+)?(?:anglais|english)\b/i },
-  { code: 'fr', regex: /\b(?:speak|talk|answer|switch|sprich|habla|parle(?:-moi)?|réponds(?:-moi)?)\s+(?:in\s+|auf\s+|en\s+)?(?:french|français|francais|französisch|francés)\b/i },
-  { code: 'de', regex: /\b(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|switch|sprich|antworte)\s+(?:en\s+|in\s+|auf\s+)?(?:allemand|german|deutsch)\b/i },
-  { code: 'es', regex: /\b(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|switch|habla|responde)\s+(?:en\s+|in\s+)?(?:espagnol|spanish|español|espanol)\b/i },
-  { code: 'zh', regex: /(?:(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|switch)\s+(?:en\s+|in\s+)?(?:chinois|mandarin|chinese)\b|用中文|说中文|讲中文)/i },
-  { code: 'ja', regex: /(?:(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|switch)\s+(?:en\s+|in\s+)?(?:japonais|japanese)\b|日本語で)/i },
-  { code: 'ar', regex: /(?:(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|switch)\s+(?:en\s+|in\s+)?(?:arabe|arabic)\b|بالعربية|تحدث بالعربية)/i },
-  { code: 'pt', regex: /\b(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|fala|fale)\s+(?:en\s+|in\s+|em\s+)?(?:portugais|portuguese|português|portugues)\b/i },
-  { code: 'it', regex: /\b(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk|parla)\s+(?:en\s+|in\s+)?(?:italien|italian|italiano)\b/i },
-  { code: 'ru', regex: /(?:(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk)\s+(?:en\s+|in\s+)?(?:russe|russian)\b|по-русски)/i },
-  { code: 'ko', regex: /(?:(?:parle(?:-moi)?|réponds(?:-moi)?|speak|talk)\s+(?:en\s+|in\s+)?(?:coréen|coreen|korean)\b|한국어로)/i },
+  {
+    code: 'en',
+    regex:
+      /\b(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|explique(?:-moi)?|dis-moi|passe(?:r|z)?|repasse(?:r|z)?|mets(?:-toi)?|change(?:r)?|switch|speak|talk|answer)\s+(?:en\s+|in\s+|to\s+|à\s+l['’]|a\s+l['’])?(?:anglais|english)\b|\ben\s+anglais\s+(?:s['’]il\s+te\s+pla[îi]t|stp|svp)\b/i,
+  },
+  {
+    code: 'fr',
+    regex:
+      /\b(?:speak|talk|answer|switch|sprich|habla|parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|repasse(?:r|z)?|mets(?:-toi)?)\s+(?:in\s+|to\s+|auf\s+|en\s+|au\s+)?(?:french|fran[çc]ais|franz[öo]sisch|franc[ée]s)\b|\ben\s+fran[çc]ais\s+(?:s['’]il\s+te\s+pla[îi]t|stp|svp)\b/i,
+  },
+  {
+    code: 'de',
+    regex:
+      /\b(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch|sprich|antworte)\s+(?:en\s+|in\s+|to\s+|auf\s+)?(?:allemand|german|deutsch)\b/i,
+  },
+  {
+    code: 'es',
+    regex:
+      /\b(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch|habla|responde)\s+(?:en\s+|in\s+|to\s+)?(?:espagnol|spanish|espa[ñn]ol)\b/i,
+  },
+  {
+    code: 'zh',
+    regex:
+      /(?:(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch)\s+(?:en\s+|in\s+|to\s+)?(?:chinois|mandarin|chinese)\b|用中文|说中文|讲中文)/i,
+  },
+  {
+    code: 'ja',
+    regex:
+      /(?:(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch)\s+(?:en\s+|in\s+|to\s+)?(?:japonais|japanese)\b|日本語で)/i,
+  },
+  {
+    code: 'ar',
+    regex:
+      /(?:(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch)\s+(?:en\s+|in\s+|to\s+)?(?:arabe|arabic)\b|بالعربية|تحدث بالعربية)/i,
+  },
+  {
+    code: 'pt',
+    regex:
+      /\b(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch|fala|fale)\s+(?:en\s+|in\s+|to\s+|em\s+)?(?:portugais|portuguese|portugu[êe]s)\b/i,
+  },
+  {
+    code: 'it',
+    regex:
+      /\b(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch|parla)\s+(?:en\s+|in\s+|to\s+)?(?:italien|italian|italiano)\b/i,
+  },
+  {
+    code: 'ru',
+    regex:
+      /(?:(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch)\s+(?:en\s+|in\s+|to\s+)?(?:russe|russian)\b|по-русски)/i,
+  },
+  {
+    code: 'ko',
+    regex:
+      /(?:(?:parle(?:r|z|-moi)?|parlons|r[ée]ponds?(?:-moi)?|passe(?:r|z)?|speak|talk|switch)\s+(?:en\s+|in\s+|to\s+)?(?:cor[ée]en|korean)\b|한국어로)/i,
+  },
 ];
 
 const LATIN_STOPWORDS: Record<string, Set<string>> = {

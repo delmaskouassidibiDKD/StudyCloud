@@ -9745,7 +9745,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
                     {!msg.isStreaming && msg.text && !msg.isError && !isNetworkErrorMessage(msg) && (() => {
                       const isLastAssistant = msg.id === messages[messages.length - 1]?.id;
-                      const offersContinuation = isLastAssistant && /(voulez-vous|souhaitez-vous|veux-tu|on continue|continuer\s*\?|la suite\s*\?|je poursuis|dois-je continuer|on passe à la suite|continuer\s*:\s*oui|calcul\s+est\s+vaste)/i.test(msg.text);
+                      const trimmedMsg = msg.text.trim();
+                      const tailSnippet = trimmedMsg.slice(-340);
+                      const offersContinuation =
+                        isLastAssistant &&
+                        trimmedMsg.length >= 500 &&
+                        /(?:(?:voulez-vous|souhaitez-vous|veux-tu|tu veux|vous voulez)\s+(?:que\s+je\s+)?(?:continuer|continue|poursuivre|poursuive|passer\s+[àa]\s+la\s+suite|voir\s+la\s+suite|la\s+suite|les\s+(?:questions|exercices|[ée]tapes|parties)\s+suivantes?)|on\s+continue\s*\?|continuer\s*\?|la\s+suite\s*\?|je\s+poursuis\s*\?|dois-je\s+continuer|on\s+passe\s+[àa]\s+la\s+suite|continuer\s*:\s*oui|calcul\s+est\s+vaste)/i.test(
+                          tailSnippet
+                        );
                       if (!offersContinuation) return null;
 
                       const lastHeadingMatches = [...msg.text.matchAll(/(?:^|\n)(#{1,3}\s+[^\n]+|Question\s+\d+|Exercice\s+\d+|[EÉ]tape\s+\d+|Partie\s+[A-Z0-9]+)/gi)];
@@ -9764,7 +9771,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             onClick={() => sendMessage(continuePrompt, undefined, { isContinuation: true })}
                             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 via-amber-500 to-yellow-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs sm:text-sm font-extrabold shadow-lg shadow-orange-500/30 active:scale-95 transition-all cursor-pointer border border-amber-300/40 group"
                           >
-                            <Sparkles className="w-4 h-4 text-yellow-100 animate-pulse" />
                             <span>Poursuivre la suite exacte</span>
                             <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
                           </button>

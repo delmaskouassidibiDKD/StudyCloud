@@ -2592,7 +2592,7 @@ test('Voice Option 1 — Voix neuronale open source gratuite (Piper TTS WASM) + 
   const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
   assert.ok(indexSrc.includes('url.pathname === "/api/voice/chat"'), 'Route /api/voice/chat requise');
   assert.ok(indexSrc.includes('checkRateLimit(`voice_chat:${auth.userId}`, 45, 60_000)'), 'Rate limiting requis sur /api/voice/chat');
-  assert.ok(indexSrc.includes('LANGUE VERROUILLÉE'), 'Le prompt vocal doit verrouiller strictement la langue choisie');
+  assert.ok(indexSrc.includes('LANGUE : réponds naturellement en ${targetLangLabel}'), 'Le prompt vocal doit guider la langue tout en autorisant la bascule multilingue');
   assert.ok(indexSrc.includes('stub.getVoiceContextBundle('), 'POST /api/voice/chat doit lire tous les fichiers + priorité via CreationAgent SDK');
   assert.ok(indexSrc.includes('NE RÉCITE JAMAIS le nom brut'), 'Le prompt vocal doit interdire de réciter les noms bruts de fichiers');
 
@@ -2668,7 +2668,7 @@ test('Voice Option 1 — Délai naturel de respiration, anti-hallucination, comm
 
   // 6. LiveVoiceOverlay utilise SpeechRecognition natif sur mobile & desktop + réglages de confort
   const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
-  assert.ok(overlaySrc.includes('const useWhisperVadMode = !nativeSttSupported;'), 'La reconnaissance native doit être prioritaire sur mobile aussi');
+  assert.ok(overlaySrc.includes('const useWhisperVadMode = !nativeSttSupported || isAutoLangMode;'), 'La reconnaissance native doit être prioritaire hors mode Auto multilingue');
   assert.ok(overlaySrc.includes('computeNaturalEndOfTurnDelayMs'), 'LiveVoiceOverlay doit utiliser le délai naturel de fin de phrase');
   assert.ok(overlaySrc.includes('isWhisperHallucinationOrNoise'), 'LiveVoiceOverlay doit filtrer les hallucinations et bruits');
   assert.ok(overlaySrc.includes('isPureStopCommand'), 'LiveVoiceOverlay doit gérer les commandes stop pures');
@@ -2731,6 +2731,40 @@ test('Voice Option 1 — Horloge temps réel, recherche internet multi-sources, 
   assert.ok(indexSrc.includes('performLiveWebSearch('), '/api/voice/chat doit utiliser performLiveWebSearch multi-sources');
   assert.ok(indexSrc.includes('formatLiveDateTimeContext('), '/api/voice/chat doit injecter la date/heure réelle');
   assert.ok(indexSrc.includes('[[LAUNCH_CREATION]]'), '/api/voice/chat doit relayer les demandes de création');
+});
+
+test('Voice Option 1 — Multilingue automatique, nettoyage en-tête vocal, bannière simple et bouton suite exacte corrigé', async () => {
+  const fs = await import('node:fs');
+  const { detectSpokenLanguage } = await import('../src/services/liveVoiceEngine');
+
+  // 1. Bascule vocale multilingue (commandes explicites & phrases en langue étrangère)
+  assert.deepEqual(
+    { code: detectSpokenLanguage('Parle en anglais s’il te plaît', 'fr').code, explicit: detectSpokenLanguage('Parle en anglais s’il te plaît', 'fr').explicitRequest },
+    { code: 'en', explicit: true }
+  );
+  assert.deepEqual(
+    { code: detectSpokenLanguage('Passe en espagnol', 'fr').code, explicit: detectSpokenLanguage('Passe en espagnol', 'fr').explicitRequest },
+    { code: 'es', explicit: true }
+  );
+  assert.equal(detectSpokenLanguage('Hello, how are you doing today? Can you explain this lesson?', 'fr').code, 'en');
+  assert.equal(detectSpokenLanguage('Hello, how are you doing today? Can you explain this lesson?', 'fr').confidence, 'high');
+
+  // 2. LiveVoiceOverlay : plus de logo étoile, plus de badge Voix Piper 0 €, bannière simple, mode Auto multilingue
+  const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
+  assert.ok(!overlaySrc.includes('<Sparkles'), 'Le logo étoile Sparkles doit être retiré de LiveVoiceOverlay');
+  assert.ok(!overlaySrc.includes('Voix Piper 0 €'), 'Le badge Voix Piper 0 € doit être retiré');
+  assert.ok(!overlaySrc.includes('Préparation de la voix neuronale gratuite'), 'Les termes techniques de téléchargement doivent être retirés');
+  assert.ok(overlaySrc.includes('Attendez quelques secondes, le téléchargement est en cours'), 'La bannière de téléchargement doit afficher un message simple');
+  assert.ok(overlaySrc.includes('<option value="auto">Automatique (toutes les langues)</option>'), 'Le menu Voix doit proposer le mode Automatique (toutes les langues)');
+  assert.ok(overlaySrc.includes('detectSpokenLanguage(cleaned'), 'LiveVoiceOverlay doit détecter et basculer automatiquement de langue');
+
+  // 3. AssistantChat : le bouton orange Poursuivre la suite exacte ne s'affiche plus sur une simple salutation
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  assert.ok(chatSrc.includes('trimmedMsg.length >= 500'), 'Le bouton Poursuivre la suite exacte doit exiger une réponse longue');
+  const btnBlockStart = chatSrc.indexOf('Poursuivre la suite exacte');
+  assert.ok(btnBlockStart > 0);
+  const aroundBtn = chatSrc.slice(Math.max(0, btnBlockStart - 350), btnBlockStart + 120);
+  assert.ok(!aroundBtn.includes('<Sparkles'), 'Le bouton Poursuivre la suite exacte ne doit plus afficher de logo étoile');
 });
 
 

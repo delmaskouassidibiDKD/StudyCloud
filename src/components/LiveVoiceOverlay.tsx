@@ -10,14 +10,12 @@ import {
   Pause,
   X,
   MessageSquareText,
-  Sparkles,
   AlertCircle,
   Loader2,
   Square,
   Maximize2,
   Minimize2,
   Globe,
-  CheckCircle2,
   Download,
 } from 'lucide-react';
 import {
@@ -25,6 +23,7 @@ import {
   VOICE_LANGUAGE_CATALOG,
   cleanTextForOralSpeech,
   computeNaturalEndOfTurnDelayMs,
+  detectSpokenLanguage,
   detectVoiceCreationRequest,
   formatReadableVoiceDocTitle,
   getAvailableSpeechVoices,
@@ -143,17 +142,24 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   const isMobileDevice = useMemo(() => isMobileVoiceDevice(), []);
   const nativeSttSupported = useMemo(() => isNativeSpeechRecognitionSupported(), []);
-  // Utiliser en priorité la reconnaissance vocale native (même technologie fiable que le micro du chat)
-  // sur ordinateur ET smartphone ; basculer sur Silero VAD + Whisper uniquement si non supporté ou en secours.
-  const useWhisperVadMode = !nativeSttSupported;
 
-  // Langue strictement verrouillée (ex: français par défaut -> zéro mélange de langues)
   const menuLangCode = normalizeVoiceLanguageCode(language || 'fr');
+  const isAutoLangMode = prefs.voiceLanguage === 'auto';
+  const [detectedVoiceLang, setDetectedVoiceLang] = useState<string>(() =>
+    menuLangCode === 'auto' ? 'fr' : menuLangCode
+  );
+
+  // En mode Automatique (toutes langues), utiliser Whisper multilingue (99 langues sans verrou).
+  // Sinon, utiliser en priorité la reconnaissance vocale native (même technologie fiable que le micro du chat)
+  // avec bascule automatique dès que l'utilisateur change de langue ou le demande à la voix.
+  const useWhisperVadMode = !nativeSttSupported || isAutoLangMode;
+
   const activeLang = useMemo(() => {
+    if (isAutoLangMode) return detectedVoiceLang || (menuLangCode === 'auto' ? 'fr' : menuLangCode);
     const chosen = normalizeVoiceLanguageCode(prefs.voiceLanguage || '');
     if (prefs.voiceLanguage && chosen && chosen !== 'auto') return chosen;
     return menuLangCode === 'auto' ? 'fr' : menuLangCode;
-  }, [prefs.voiceLanguage, menuLangCode]);
+  }, [isAutoLangMode, detectedVoiceLang, prefs.voiceLanguage, menuLangCode]);
 
   const piperVoicesForLang = useMemo(() => getPiperVoicesForLanguage(activeLang), [activeLang]);
   const activePiperVoiceId = useMemo(() => {
@@ -183,6 +189,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   prefsRef.current = prefs;
   const phaseRef = useRef<VoicePhase>(phase);
   phaseRef.current = phase;
+  const isAutoLangModeRef = useRef(isAutoLangMode);
+  isAutoLangModeRef.current = isAutoLangMode;
   const activeLangRef = useRef(activeLang);
   activeLangRef.current = activeLang;
   const userMicMutedRef = useRef(userMicMuted);
@@ -592,7 +600,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
   // Envoyer une phrase parlée directement vers `/api/voice/chat` (réponse streaming immédiate, zéro spinner agent)
   const submitSpokenPrompt = useCallback(
-    async (rawTranscript: string) => {
+    async (rawTranscript: string, whisperDetectedLang?: string) => {
       const cleaned = String(rawTranscript || '').trim();
       if (cleaned.length < 2) return;
       if (isWhisperHallucinationOrNoise(cleaned)) {
@@ -724,12 +732,48 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       setSessionTurns((prev) => [...prev, userTurn]);
       onSyncVoiceTurnRef.current?.('user', cleaned);
 
+      // Détection / bascule automatique de langue (demande vocale « parle en anglais », phrase en langue étrangère ou Whisper auto)
+      let langCode = activeLangRef.current || 'fr';
+      const spokenLang = detectSpokenLanguage(cleaned, langCode);
+      const normWhisperLang =
+        whisperDetectedLang && whisperDetectedLang !== 'auto'
+          ? normalizeVoiceLanguageCode(whisperDetectedLang)
+          : '';
+      if (spokenLang.explicitRequest && spokenLang.code && spokenLang.code !== 'auto') {
+        langCode = spokenLang.code;
+        activeLangRef.current = langCode;
+        setDetectedVoiceLang(langCode);
+        if (!isAutoLangModeRef.current && prefsRef.current.voiceLanguage !== langCode) {
+          updatePrefs({ voiceLanguage: langCode, piperVoiceId: '' });
+        }
+      } else if (
+        isAutoLangModeRef.current &&
+        normWhisperLang &&
+        normWhisperLang !== 'auto' &&
+        normWhisperLang !== langCode
+      ) {
+        langCode = normWhisperLang;
+        activeLangRef.current = langCode;
+        setDetectedVoiceLang(langCode);
+      } else if (
+        spokenLang.confidence === 'high' &&
+        spokenLang.code &&
+        spokenLang.code !== 'auto' &&
+        spokenLang.code !== langCode
+      ) {
+        langCode = spokenLang.code;
+        activeLangRef.current = langCode;
+        setDetectedVoiceLang(langCode);
+        if (!isAutoLangModeRef.current && prefsRef.current.voiceLanguage !== langCode) {
+          updatePrefs({ voiceLanguage: langCode, piperVoiceId: '' });
+        }
+      }
+
       // Annuler une éventuelle génération précédente
       abortActiveChat();
       const ac = new AbortController();
       chatAbortRef.current = ac;
 
-      const langCode = activeLangRef.current || 'fr';
       speakerRef.current?.setActiveLanguage(langCode);
       speakerRef.current?.resetForNewTurn();
       setLatestAiText('');
@@ -859,7 +903,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         }
       }
     },
-    [abortActiveChat, appendRecentAiSpeech, launchVoiceCreation]
+    [abortActiveChat, appendRecentAiSpeech, launchVoiceCreation, updatePrefs]
   );
 
   const submitSpokenPromptRef = useRef(submitSpokenPrompt);
@@ -921,7 +965,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             lastBargeProbeAtRef.current = Date.now();
             isTranscribingRef.current = true;
             try {
-              const res = await transcribeAudioBlobWithCloudflare(wavBlob, activeLangRef.current || 'fr');
+              const res = await transcribeAudioBlobWithCloudflare(
+                wavBlob,
+                isAutoLangModeRef.current ? null : activeLangRef.current || 'fr'
+              );
               if (!isOpenRef.current || phaseRef.current !== 'speaking') return;
               if (
                 res.text &&
@@ -937,7 +984,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 const genuineText = res.text;
                 triggerInterrupt();
                 if (!isPureStopCommand(genuineText)) {
-                  void submitSpokenPromptRef.current(genuineText);
+                  void submitSpokenPromptRef.current(genuineText, res.detectedLanguage || undefined);
                 }
               }
             } catch {
@@ -956,8 +1003,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           setPhase('transcribing');
           phaseRef.current = 'transcribing';
           try {
-            // LANGUE STRICTEMENT VERROUILLÉE : Whisper ne mélange jamais les langues
-            const res = await transcribeAudioBlobWithCloudflare(wavBlob, activeLangRef.current || 'fr');
+            const res = await transcribeAudioBlobWithCloudflare(
+              wavBlob,
+              isAutoLangModeRef.current ? null : activeLangRef.current || 'fr'
+            );
             if (!isOpenRef.current) return;
             if (res.text && res.text.length >= 2 && !isWhisperHallucinationOrNoise(res.text)) {
               if (isPureStopCommand(res.text)) {
@@ -977,7 +1026,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   setPhase('listening');
                   phaseRef.current = 'listening';
                 } else {
-                  void submitSpokenPromptRef.current(res.text);
+                  void submitSpokenPromptRef.current(res.text, res.detectedLanguage || undefined);
                 }
               }
             } else {
@@ -1107,7 +1156,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                       setPhase('transcribing');
                       phaseRef.current = 'transcribing';
                       try {
-                        const res = await transcribeAudioBlobWithCloudflare(blob, activeLangRef.current || 'fr');
+                        const res = await transcribeAudioBlobWithCloudflare(
+                          blob,
+                          isAutoLangModeRef.current ? null : activeLangRef.current || 'fr'
+                        );
                         if (!isOpenRef.current) return;
                         if (res.text && res.text.length >= 2 && !isWhisperHallucinationOrNoise(res.text)) {
                           if (isPureStopCommand(res.text)) {
@@ -1127,7 +1179,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                               setPhase('listening');
                               phaseRef.current = 'listening';
                             } else {
-                              void submitSpokenPromptRef.current(res.text);
+                              void submitSpokenPromptRef.current(res.text, res.detectedLanguage || undefined);
                             }
                           }
                         } else {
@@ -1541,14 +1593,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Mettre à jour le speaker et le micro si l'utilisateur change manuellement la langue
+  // Mettre à jour le speaker et le micro si l'utilisateur change de langue ou bascule en mode Auto
   useEffect(() => {
     if (!isOpen) return;
     speakerRef.current?.setActiveLanguage(activeLang);
     if (phaseRef.current === 'listening' && !userMicMutedRef.current) {
       ensureListeningActive(false);
     }
-  }, [isOpen, activeLang, ensureListeningActive]);
+  }, [isOpen, activeLang, useWhisperVadMode, ensureListeningActive]);
 
   const handleToggleUserMic = useCallback(() => {
     unlockMobileVoiceAudio();
@@ -1627,24 +1679,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         }}
       />
 
-      {/* En-tête */}
+      {/* En-tête épuré */}
       <header className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-slate-950/50 backdrop-blur-md">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shrink-0 shadow-md">
-            <Sparkles className="w-4 h-4 text-white" />
-          </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-bold text-white truncate">{assistantName}</span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
-                {activeLangMeta.nativeName}
-              </span>
-              {piperIsReady && (
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-500/15 text-indigo-200 border border-indigo-400/25">
-                  <CheckCircle2 className="w-3 h-3 text-indigo-300" />
-                  Voix Piper 0 €
-                </span>
-              )}
             </div>
             {activeDocumentName && (
               <p className="text-[11px] text-slate-400 truncate max-w-[220px] sm:max-w-[360px]">
@@ -1707,12 +1747,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </div>
       </header>
 
-      {/* Barre discrète uniquement lors du tout premier téléchargement de la voix gratuite Piper (mise en cache définitive ensuite) */}
+      {/* Barre discrète pendant le téléchargement initial de la voix */}
       {piperIsDownloading && (
         <div className="relative z-10 px-4 py-2 bg-indigo-950/60 border-b border-indigo-400/20 flex items-center justify-center gap-3 text-[11px] text-indigo-200">
           <Download className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
           <span>
-            Préparation de la voix neuronale gratuite ({piperStatus.progress} %) — vous pouvez déjà parler
+            Attendez quelques secondes, le téléchargement est en cours ({piperStatus.progress} %)
           </span>
           <div className="w-24 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
             <div
@@ -1755,7 +1795,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           {assistantName}
         </h2>
         <p className="mt-1 text-xs sm:text-sm text-slate-400 text-center max-w-md">
-          {prefs.strictAntiEcho
+          {isAutoLangMode
+            ? prefs.strictAntiEcho
+              ? 'Parlez dans la langue de votre choix · touchez le cercle pour interrompre'
+              : 'Parlez dans la langue de votre choix · vous pouvez interrompre à tout moment'
+            : prefs.strictAntiEcho
             ? `Parlez librement en ${activeLangMeta.nativeName} · touchez le cercle pour interrompre`
             : `Parlez librement en ${activeLangMeta.nativeName} · vous pouvez interrompre à tout moment`}
         </p>
@@ -1856,12 +1900,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         </aside>
       )}
 
-      {/* Panneau latéral : Réglages Voix Open Source Piper & Langue Verrouillée */}
+      {/* Panneau latéral : Réglages Voix & Langue */}
       {showSettings && (
         <aside className="absolute right-0 top-[57px] bottom-[80px] z-20 w-full sm:w-96 bg-slate-950/95 border-l border-white/10 backdrop-blur-xl flex flex-col overflow-y-auto">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Voix gratuite & Langue verrouillée
+              Réglages de la voix
             </span>
             <button
               type="button"
@@ -1873,11 +1917,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           </div>
 
           <div className="p-4 space-y-5 text-xs">
-            {/* Langue strictement verrouillée */}
+            {/* Langue de la conversation */}
             <div className="space-y-1.5">
               <label className="flex items-center gap-1.5 font-semibold text-slate-200">
                 <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                Langue verrouillée (zéro mélange)
+                Langue de la conversation
               </label>
               <select
                 value={prefs.voiceLanguage || ''}
@@ -1888,22 +1932,26 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 className="w-full rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
               >
                 <option value="">Suivre le menu ({getVoiceLanguageMeta(menuLangCode).nativeName})</option>
+                <option value="auto">Automatique (toutes les langues)</option>
                 {VOICE_LANGUAGE_CATALOG.map((langItem) => (
                   <option key={langItem.code} value={langItem.code}>
                     {langItem.name} — {langItem.nativeName}
                   </option>
                 ))}
               </select>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Vous pouvez aussi simplement dire « parle en anglais » (ou une autre langue) pendant la discussion.
+              </p>
             </div>
 
-            {/* Voix neuronale open source Piper (100 % gratuite dans le navigateur) */}
+            {/* Voix naturelle haute qualité */}
             {piperVoicesForLang.length > 0 && (
               <div className="space-y-2.5 rounded-xl bg-indigo-500/10 border border-indigo-400/25 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-indigo-100">Voix neuronale open source (0 €)</p>
+                    <p className="font-semibold text-indigo-100">Voix naturelle haute qualité</p>
                     <p className="text-[11px] text-indigo-200/75">
-                      Piper local · Naturelle · Anti-écho matériel
+                      Voix plus fluide et claire
                     </p>
                   </div>
                   <input
@@ -1931,9 +1979,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] text-slate-300">
                         {piperIsReady
-                          ? 'Voix prête en cache local'
+                          ? 'Voix prête'
                           : piperIsDownloading
-                          ? `Mise en cache (${piperStatus.progress} %)...`
+                          ? `Téléchargement en cours (${piperStatus.progress} %)...`
                           : 'Prête au chargement'}
                       </span>
                       <button

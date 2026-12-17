@@ -247,7 +247,7 @@ class PiperNeuralTtsManager {
             state: 'error',
             voiceId: cleanId,
             progress: 0,
-            error: err?.message || 'Voix locale Piper indisponible sur cet appareil.',
+            error: err?.message || 'Voix haute qualité indisponible sur cet appareil.',
           });
         }
         return false;
