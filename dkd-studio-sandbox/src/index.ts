@@ -40,6 +40,7 @@ import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
 import { enhanceWorkspaceImageBase64, generateWorkspaceImageBase64, stripDataUrlBase64Prefix } from "./imageGen";
 import { generateEducationalInfographicPosterPng } from "./infographicPoster";
+import { formatLiveDateTimeContext, performLiveWebSearch, promptNeedsWebSearch } from "./webSearch";
 
 export { ProjectSandbox } from "./sandboxDo";
 export { DirectoryBackupGateway };
@@ -940,6 +941,9 @@ export default {
         }))
         .filter((m: { content: string }) => m.content.length > 0);
 
+      const clientTimeZone = String(body?.timeZone || "").trim().slice(0, 64);
+      const liveDateTime = formatLiveDateTimeContext(clientTimeZone, langCode);
+
       const wantsDetailedAnswer =
         /\b(d[ée]taille|en d[ée]tail|explique(?:-moi)?\s+(?:bien|tout|en profondeur|compl[èe]tement)|d[ée]veloppe|r[ée]sume(?:-moi)?\s+(?:tout|le cours|le chapitre|le document)|[ée]tape par [ée]tape|donne(?:-moi)? des exemples|fais(?:-moi)? un cours|approfondis)\b/i.test(
           message
@@ -948,6 +952,11 @@ export default {
       const systemParts: string[] = [
         `Tu es ${assistantName}, un assistant vocal brillant, chaleureux et ultra-naturel dans StudyCloud, directement relié aux documents de la conversation.`,
         `LANGUE VERROUILLÉE : réponds EXCLUSIVEMENT en ${targetLangLabel}. Ne bascule JAMAIS dans une autre langue, sauf demande explicite de l'utilisateur.`,
+        liveDateTime.promptBlock,
+        `DÉCLENCHEMENT DES CRÉATIONS (TRÈS IMPORTANT) :`,
+        `- Si l'utilisateur demande de CRÉER, GÉNÉRER ou LANCER un support dans le menu Mes Créations (QCM, quiz, questionnaire, vrai ou faux, flashcards / cartes mémoires, carte mentale, fiche de résumé, exercices, devoir, infographie, image, schéma, document PDF), NE RÉCITE JAMAIS les questions ou la création à l'oral !`,
+        `- Réponds alors EXCLUSIVEMENT par le jeton exact [[LAUNCH_CREATION]] (rien d'autre) afin que StudyCloud lance immédiatement l'agent de création avec le modèle choisi par l'utilisateur.`,
+        `- Attention : si l'utilisateur demande simplement d'EXPLIQUER un cours ou de discuter (sans créer de support), réponds normalement à l'oral sans ce jeton.`,
         `RÈGLE ABSOLUE SUR LES NOMS DE FICHIERS (TRÈS IMPORTANT) :`,
         `- NE RÉCITE JAMAIS le nom brut d'un fichier, son extension (.pdf, .docx, .pptx, etc.), ses underscores (_), ses numéros techniques ou de longs titres complets.`,
         `- NE COMMENCE JAMAIS tes phrases par des formules robotiques comme « J'ai sous les yeux le fichier… », « D'après le document intitulé… », « Dans le fichier… » ou « J'ai bien reçu ton document ».`,
@@ -1067,47 +1076,19 @@ export default {
         );
       }
 
-      // Recherche web à la demande (sans clé API) : Wikipédia dans la langue
-      // verrouillée, uniquement quand l'étudiant demande explicitement une
-      // recherche, une actualité, un prix, la météo… (zéro latence sinon).
-      const wantsWebSearch =
-        /\b(recherche|chercher|google|internet|web|actualité|actualités|aujourd'hui|maintenant|dernier|dernière|nouveau|nouvelle|nouveaux|récent|récente|actuel|actuelle|prix|météo|bourse|news|search)\b/i.test(message);
+      // Recherche internet multi-sources en direct (DuckDuckGo, Google Actualités, Open-Meteo, Wikipédia)
+      // déclenchée automatiquement dès que l'utilisateur pose une question web/actu/météo/prix/score.
+      const wantsWebSearch = promptNeedsWebSearch(message);
       if (wantsWebSearch) {
         try {
-          const wikiLang =
-            langCode === "fr" ? "fr" : langCode === "es" ? "es" : langCode === "de" ? "de" : langCode === "pt" ? "pt" : langCode === "it" ? "it" : "en";
-          const searchRes = await fetch(
-            `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(message)}&srlimit=3&format=json`,
-            { headers: { "User-Agent": "StudyCloudVoice/1.0" }, signal: AbortSignal.timeout(4000) }
-          );
-          if (searchRes.ok) {
-            const sdata: any = await searchRes.json();
-            const hits: any[] = Array.isArray(sdata?.query?.search) ? sdata.query.search : [];
-            const snippets: string[] = [];
-            for (const hit of hits.slice(0, 3)) {
-              const title = String(hit?.title || "").trim();
-              if (!title) continue;
-              let extract = String(hit?.snippet || "")
-                .replace(/<[^>]+>/g, "")
-                .trim();
-              try {
-                const sumRes = await fetch(`https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`, {
-                  headers: { "User-Agent": "StudyCloudVoice/1.0" },
-                  signal: AbortSignal.timeout(4000),
-                });
-                if (sumRes.ok) {
-                  const sum: any = await sumRes.json();
-                  const ex = String(sum?.extract || "").trim();
-                  if (ex.length > extract.length) extract = ex.slice(0, 700);
-                }
-              } catch {}
-              if (extract) snippets.push(`- ${title} : ${extract.slice(0, 700)}`);
-            }
-            if (snippets.length > 0) {
-              systemParts.push(
-                `\nRECHERCHE INTERNET EFFECTUÉE À LA DEMANDE DE L'ÉTUDIANT (source : Wikipédia ${wikiLang}) :\n${snippets.join("\n")}\nConsigne : appuie-toi sur ces résultats réels et précis, cite la source oralement en une courte formule (« D'après Wikipédia, … »), et ne dis jamais que tu n'as pas accès à internet puisque la recherche vient d'être faite.`
-              );
-            }
+          const webRes = await performLiveWebSearch(message, {
+            language: langCode,
+            maxResults: 5,
+            tavilyApiKey: env.TAVILY_API_KEY,
+            braveApiKey: env.BRAVE_SEARCH_API_KEY,
+          });
+          if (webRes.formattedContext) {
+            systemParts.push(`\n${webRes.formattedContext}`);
           }
         } catch {}
       }

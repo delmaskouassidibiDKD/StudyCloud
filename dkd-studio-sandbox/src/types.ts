@@ -17,6 +17,8 @@ export interface Env {
   DEEPSEEK_API_KEY?: string;
   GEMINI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  TAVILY_API_KEY?: string;
+  BRAVE_SEARCH_API_KEY?: string;
   PREVIEW_SIGNING_SECRET?: string;
   JWT_SECRET?: string;
   /** Optionnel : modèle d'origine isolée pour les previews (ex: https://{projectId}.preview.dkd-technologies.com) */

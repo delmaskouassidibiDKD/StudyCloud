@@ -25,6 +25,7 @@ import {
   VOICE_LANGUAGE_CATALOG,
   cleanTextForOralSpeech,
   computeNaturalEndOfTurnDelayMs,
+  detectVoiceCreationRequest,
   formatReadableVoiceDocTitle,
   getAvailableSpeechVoices,
   getBcp47ForLanguage,
@@ -126,6 +127,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   onPrepareVoiceFiles,
   language,
   messages,
+  isAiBusy,
+  aiActivityText,
+  onSendVoiceMessage,
   onInterruptAi,
   onSyncVoiceTurn,
 }) => {
@@ -170,6 +174,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const [micLevel, setMicLevel] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [sessionTurns, setSessionTurns] = useState<LocalVoiceTurn[]>([]);
+  const [voiceCreationActiveLabel, setVoiceCreationActiveLabel] = useState<string | null>(null);
 
   // Refs synchronisées pour éviter toute closure obsolète
   const isOpenRef = useRef(isOpen);
@@ -204,8 +209,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   onPrepareVoiceFilesRef.current = onPrepareVoiceFiles;
   const assistantNameRef = useRef(assistantName);
   assistantNameRef.current = assistantName;
+  const onSendVoiceMessageRef = useRef(onSendVoiceMessage);
+  onSendVoiceMessageRef.current = onSendVoiceMessage;
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
   onSyncVoiceTurnRef.current = onSyncVoiceTurn;
+  const voiceCreationPendingRef = useRef<{ startedAt: number; baselineMsgCount: number; announced: boolean } | null>(null);
+  const prevIsAiBusyRef = useRef(isAiBusy);
 
   const speakerRef = useRef<StreamingVoiceSpeaker | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -221,6 +230,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   const speechStartedAtRef = useRef(0);
   const aiFinishedSpeakingAtRef = useRef(0);
   const lastBargeInAtRef = useRef(0);
+  const bargeInGraceUntilRef = useRef(0);
   const pendingSpokenRef = useRef('');
   const vadSegmentStartedDuringSpeechRef = useRef(false);
   const lastBargeProbeAtRef = useRef(0);
@@ -414,11 +424,114 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
   // Forward ref pour permettre aux callbacks d'appeler ensureListeningActive proprement
   const ensureListeningRef = useRef<(switchPhase?: boolean) => void>(() => {});
 
+  // Parler une courte annonce orale locale (ex: confirmation ou fin de création lancée par la voix)
+  const speakShortOralNotice = useCallback(
+    (text: string, imageUrl?: string) => {
+      const clean = String(text || '').trim();
+      if (!clean || !isOpenRef.current) return;
+      const langCode = activeLangRef.current || 'fr';
+      const oralClean = cleanTextForOralSpeech(clean, langCode);
+      setLatestAiText(clean);
+      latestAiCleanTextRef.current = oralClean;
+      appendRecentAiSpeech(oralClean);
+      setSessionTurns((prev) => [
+        ...prev,
+        { id: `a-notice-${Date.now()}`, role: 'assistant', text: clean, imageUrl },
+      ]);
+      speakerRef.current?.setActiveLanguage(langCode);
+      speakerRef.current?.resetForNewTurn();
+      speakerRef.current?.feedStreamingText(clean);
+      speakerRef.current?.flushFinal(clean);
+    },
+    [appendRecentAiSpeech]
+  );
+
+  // Déléguer une demande vocale de création au vrai CreationAgent (modèle choisi + outils Mes Créations)
+  const launchVoiceCreation = useCallback(
+    (userRequest: string, label: string, skipLocalUserTurn = false) => {
+      const langCode = activeLangRef.current || 'fr';
+      const now = Date.now();
+      if (!skipLocalUserTurn) {
+        setSessionTurns((prev) => [...prev, { id: `u-crea-${now}`, role: 'user', text: userRequest }]);
+      }
+      voiceCreationPendingRef.current = {
+        startedAt: now,
+        baselineMsgCount: messagesRef.current.length,
+        announced: false,
+      };
+      setVoiceCreationActiveLabel(label || 'ta création');
+
+      const confirmText =
+        langCode === 'en'
+          ? `Got it, I am starting your creation right now in My Creations with your selected model. I will let you know as soon as it is ready.`
+          : `D'accord, je lance la création de ${label || 'ton support'} dans Mes Créations avec ton modèle. Je te préviens dès que c'est prêt.`;
+      speakShortOralNotice(confirmText);
+      onSendVoiceMessageRef.current?.(userRequest, langCode);
+    },
+    [speakShortOralNotice]
+  );
+
+  // Annoncer oralement dès qu'une création lancée par la voix est prête dans Mes Créations
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleCreationReady = (ev: Event) => {
+      if (!isOpenRef.current) return;
+      const pending = voiceCreationPendingRef.current;
+      if (!pending || pending.announced || Date.now() - pending.startedAt > 240_000) return;
+      pending.announced = true;
+      voiceCreationPendingRef.current = null;
+      setVoiceCreationActiveLabel(null);
+      const detail = (ev as CustomEvent)?.detail;
+      const creation = detail?.creation;
+      const title = String(creation?.title || '').trim();
+      const imageUrl =
+        typeof creation?.content?.imageUrl === 'string' ? creation.content.imageUrl : undefined;
+      const langCode = activeLangRef.current || 'fr';
+      const readyMsg =
+        langCode === 'en'
+          ? `It is ready! ${title ? `“${title}”` : 'Your creation'} is now available in My Creations.`
+          : `C'est prêt ! ${title ? `« ${title} »` : 'Ta création'} est maintenant disponible dans Mes Créations.`;
+      speakShortOralNotice(readyMsg, imageUrl);
+    };
+    window.addEventListener('ai-creation-ready', handleCreationReady);
+    return () => {
+      window.removeEventListener('ai-creation-ready', handleCreationReady);
+    };
+  }, [isOpen, speakShortOralNotice]);
+
+  // Si CreationAgent demande une précision (ex: sujet manquant pour une image) au lieu de créer directement,
+  // lire sa question à voix haute pour que l'utilisateur puisse répondre immédiatement en vocal !
+  useEffect(() => {
+    const wasBusy = prevIsAiBusyRef.current;
+    prevIsAiBusyRef.current = isAiBusy;
+    if (!isOpen) return;
+    const pending = voiceCreationPendingRef.current;
+    if (!pending || pending.announced) return;
+    if (wasBusy && !isAiBusy && Date.now() - pending.startedAt > 1200) {
+      const latestMessages = messagesRef.current;
+      const newAiMsgs = latestMessages
+        .slice(pending.baselineMsgCount)
+        .filter((m) => m.sender === 'ai' && !m.isStreaming && m.text && m.text.trim().length > 4);
+      const lastAi = newAiMsgs[newAiMsgs.length - 1];
+      voiceCreationPendingRef.current = null;
+      setVoiceCreationActiveLabel(null);
+      if (lastAi?.text) {
+        const cleanReply = cleanTextForOralSpeech(lastAi.text, activeLangRef.current || 'fr');
+        if (cleanReply.length >= 6) {
+          speakShortOralNotice(cleanReply);
+        }
+      }
+    }
+  }, [isOpen, isAiBusy, messages, speakShortOralNotice]);
+
   // Interruption immédiate (mémorise les phrases non encore lues pour reprise 0 ms sur « continue »)
   const triggerInterrupt = useCallback(
-    (initialSpokenText?: string) => {
+    (
+      initialSpokenText?: string,
+      options?: { fromHumanSpeech?: boolean; initialIsInterim?: boolean }
+    ) => {
       const now = Date.now();
-      if (now - lastBargeInAtRef.current < 260) return;
+      if (now - lastBargeInAtRef.current < 220) return;
       lastBargeInAtRef.current = now;
 
       const remaining = speakerRef.current?.getRemainingUnspokenText() || '';
@@ -429,9 +542,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       abortActiveChat();
       speakerRef.current?.stop(false);
       onInterruptAi();
-      // Réarmer la garde anti-écho : la queue de réverbération de l'IA ne doit
-      // pas être transcrite comme une parole de l'étudiant (auto-réponse).
+      // Quand l'utilisateur vient de couper la voix en parlant (barge-in humain),
+      // ouvrir une fenêtre de grâce immédiate pour NE PAS jeter ses premiers mots
+      // derrière le délai postGuard ! On garde le filtre anti-écho textuel uniquement.
       aiFinishedSpeakingAtRef.current = Date.now();
+      if (options?.fromHumanSpeech) {
+        bargeInGraceUntilRef.current = Date.now() + 4500;
+      }
       vadSegmentStartedDuringSpeechRef.current = false;
       setVoicePaused(false);
       // Synchroniser la réponse partielle déjà streamée/énoncée pour que
@@ -451,8 +568,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
       if (initialSpokenText && initialSpokenText.trim()) {
         const cleanStart = initialSpokenText.trim();
-        bufferedTranscriptRef.current = cleanStart;
-        latestInterimRef.current = '';
+        if (options?.initialIsInterim) {
+          bufferedTranscriptRef.current = '';
+          latestInterimRef.current = cleanStart;
+        } else {
+          bufferedTranscriptRef.current = cleanStart;
+          latestInterimRef.current = '';
+        }
         setInterimTranscript(cleanStart);
       } else {
         bufferedTranscriptRef.current = '';
@@ -460,7 +582,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         setInterimTranscript('');
       }
 
-      if (!userMicMutedRef.current) {
+      // Ne pas redémarrer la reconnaissance si elle tourne déjà en continu (évite de perdre la suite de la phrase)
+      if (!userMicMutedRef.current && !isRecRunningRef.current) {
         ensureListeningRef.current(false);
       }
     },
@@ -583,6 +706,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
       interruptedRemainderRef.current = null;
 
+      // 2. DÉLÉGATION DIRECTE AUX CRÉATIONS (QCM, Flashcards, Fiche, Carte Mentale, Infographie, Image, PDF...)
+      // Utilise le vrai CreationAgent avec le modèle choisi par l'utilisateur au lieu de réciter à l'oral !
+      const creationIntent = detectVoiceCreationRequest(cleaned);
+      if (creationIntent.isCreation && onSendVoiceMessageRef.current) {
+        launchVoiceCreation(cleaned, creationIntent.label, false);
+        isSubmittingTurnRef.current = false;
+        return;
+      }
+
       // Ajouter le tour utilisateur localement + synchroniser dans le chat principal StudyCloud
       const userTurn: LocalVoiceTurn = {
         id: `u-${now}`,
@@ -667,6 +799,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           signal: ac.signal,
           onTextUpdate: (partial) => {
             if (!isOpenRef.current || ac.signal.aborted) return;
+            const trimmedPartial = partial.trim();
+            // Si le modèle émet le jeton [[LAUNCH_CREATION]], ne pas le prononcer à l'oral !
+            if (trimmedPartial.startsWith('[') || trimmedPartial.includes('[[LAUNCH_CREATION')) {
+              return;
+            }
             setLatestAiText(partial);
             const cleanPartial = cleanTextForOralSpeech(partial, langCode);
             latestAiCleanTextRef.current = cleanPartial;
@@ -676,6 +813,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         });
 
         if (!isOpenRef.current || ac.signal.aborted) return;
+
+        // Relais intelligent déclenché par l'IA elle-même pour les formulations indirectes de création
+        if (finalReply && finalReply.includes('[[LAUNCH_CREATION]]') && onSendVoiceMessageRef.current) {
+          launchVoiceCreation(cleaned, 'ta création', true);
+          return;
+        }
 
         if (finalReply) {
           setLatestAiText(finalReply);
@@ -716,7 +859,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         }
       }
     },
-    [abortActiveChat, appendRecentAiSpeech]
+    [abortActiveChat, appendRecentAiSpeech, launchVoiceCreation]
   );
 
   const submitSpokenPromptRef = useRef(submitSpokenPrompt);
@@ -760,7 +903,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             speakerRef.current?.isUsingBrowserAecAudio() &&
             Date.now() - speechStartedAtRef.current > 320
           ) {
-            triggerInterrupt();
+            triggerInterrupt('', { fromHumanSpeech: true });
           }
         },
         onSpeechEnd: async (wavBlob, durationMs) => {
@@ -1135,6 +1278,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           if (!freshlyHeard || isWhisperHallucinationOrNoise(freshlyHeard)) return;
 
           // Pendant que l'IA parle : couper immédiatement sa voix sur une vraie interruption humaine
+          // ET conserver intégralement les mots prononcés comme consigne !
           if (phaseRef.current === 'speaking') {
             if (prefsRef.current.strictAntiEcho) return;
             const usingAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
@@ -1150,33 +1294,48 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               return;
             }
             if (isPureStopCommand(freshlyHeard)) {
-              triggerInterrupt('');
+              triggerInterrupt('', { fromHumanSpeech: true });
               return;
             }
-            triggerInterrupt(freshlyHeard);
-            latestInterimRef.current = '';
-            scheduleSubmission(freshlyHeard, Boolean(finalChunk.trim()));
+            const cleanFinal = finalChunk.trim();
+            const cleanInterim = interimChunk.trim();
+            triggerInterrupt(cleanFinal || cleanInterim, {
+              fromHumanSpeech: true,
+              initialIsInterim: !cleanFinal,
+            });
+            if (cleanFinal && cleanInterim) {
+              latestInterimRef.current = cleanInterim;
+              setInterimTranscript(`${cleanFinal} ${cleanInterim}`.trim());
+            }
+            scheduleSubmission(freshlyHeard, Boolean(cleanFinal));
             return;
           }
 
           if (phaseRef.current !== 'listening') return;
 
-          // Garde anti-réverbération après fin de parole IA (évite toute auto-réponse sur haut-parleur)
+          // Garde anti-réverbération après fin de parole IA :
+          // Si l'utilisateur vient de couper l'IA par la voix (barge-in humain),
+          // NE PAS jeter ses premiers mots derrière postGuard ! Seul le filtre textuel anti-écho reste actif.
           const usingAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
           const sinceAiEnd = Date.now() - aiFinishedSpeakingAtRef.current;
+          const inHumanBargeIn = Date.now() < bargeInGraceUntilRef.current;
           const postGuard = usingAec ? 280 : 750;
-          if (sinceAiEnd < postGuard) return;
+          if (!inHumanBargeIn && sinceAiEnd < postGuard) return;
           const echoCheckWindowMs = usingAec ? 3500 : 4500;
           if (sinceAiEnd < echoCheckWindowMs) {
             const aiWindow = `${currentSpokenPhraseRef.current} ${recentAiSpokenRef.current || latestAiCleanTextRef.current}`.trim();
-            if (aiWindow && isLikelyAiSpeakerEcho(freshlyHeard, aiWindow, !usingAec)) return;
+            if (aiWindow && isLikelyAiSpeakerEcho(freshlyHeard, aiWindow, inHumanBargeIn ? false : !usingAec)) return;
           }
 
           const cleanFinal = finalChunk.trim();
           if (cleanFinal) {
             const prevNorm = normalizeSpeechCompare(bufferedTranscriptRef.current);
             const nextNorm = normalizeSpeechCompare(cleanFinal);
-            if (!prevNorm || !prevNorm.endsWith(nextNorm)) {
+            if (!prevNorm) {
+              bufferedTranscriptRef.current = cleanFinal;
+            } else if (nextNorm.startsWith(prevNorm)) {
+              bufferedTranscriptRef.current = cleanFinal;
+            } else if (!prevNorm.endsWith(nextNorm)) {
               bufferedTranscriptRef.current = `${bufferedTranscriptRef.current} ${cleanFinal}`.trim();
             }
           }
@@ -1281,6 +1440,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       sttFallbackToWhisperRef.current = false;
       recentAiSpokenRef.current = '';
       latestInterimRef.current = '';
+      bargeInGraceUntilRef.current = 0;
+      voiceCreationPendingRef.current = null;
+      setVoiceCreationActiveLabel(null);
       setPhase('idle');
       phaseRef.current = 'idle';
       setInterimTranscript('');
@@ -1570,7 +1732,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             onClick={() => {
               unlockMobileVoiceAudio();
               if (phase === 'speaking' || phase === 'thinking') {
-                triggerInterrupt();
+                triggerInterrupt('', { fromHumanSpeech: true });
               } else if (phase === 'idle') {
                 setUserMicMuted(false);
                 userMicMutedRef.current = false;
@@ -1597,6 +1759,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             ? `Parlez librement en ${activeLangMeta.nativeName} · touchez le cercle pour interrompre`
             : `Parlez librement en ${activeLangMeta.nativeName} · vous pouvez interrompre à tout moment`}
         </p>
+
+        {voiceCreationActiveLabel && (
+          <div className="mt-4 max-w-md w-full rounded-xl border border-indigo-400/35 bg-indigo-950/55 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-indigo-100">
+            <Loader2 className="w-4 h-4 shrink-0 text-cyan-300 animate-spin" />
+            <p className="flex-1 truncate">
+              {aiActivityText || `Création en cours (${voiceCreationActiveLabel}) dans Mes Créations…`}
+            </p>
+          </div>
+        )}
 
         {voiceError && (
           <div className="mt-4 max-w-md w-full rounded-xl border border-rose-500/35 bg-rose-950/40 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-200">
@@ -1978,7 +2149,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         <button
           type="button"
           disabled={!(phase === 'speaking' || phase === 'thinking')}
-          onClick={() => triggerInterrupt()}
+          onClick={() => triggerInterrupt('', { fromHumanSpeech: true })}
           className={`h-12 px-6 rounded-full font-bold text-sm flex items-center gap-2 shadow-lg transition-colors ${
             phase === 'speaking' || phase === 'thinking'
               ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'

@@ -90,6 +90,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_conversation_files: 'Vérification de vos fichiers...',
   read_file_content: 'Lecture ciblée du fichier invoqué...',
   search_conversation_files: 'Recherche dans vos documents...',
+  web_search: 'Recherche sur internet en direct...',
   create_quiz: 'Création du QCM structuré...',
   create_true_false: 'Création du Vrai ou Faux...',
   create_flashcards: 'Création des Cartes Mémoires...',
@@ -97,6 +98,8 @@ const TOOL_LABELS: Record<string, string> = {
   create_summary: 'Rédaction de la Fiche de Résumé...',
   create_exercises: 'Préparation des Exercices...',
   create_infographic: 'Mise en forme de l’Infographie...',
+  create_infographic_image: 'Conception de l’Infographie illustrée...',
+  create_image: 'Génération de l’Image...',
   create_document: 'Structuration du Document PDF...',
 };
 
@@ -304,10 +307,16 @@ export const CreationAgentBridge: React.FC<CreationAgentBridgeProps> = ({
         baselineAssistantIdRef.current =
           existingAssistants.length > 0 ? existingAssistants[existingAssistants.length - 1].id : null;
 
+        let detectedTimeZone = 'UTC';
+        try {
+          detectedTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        } catch {}
+
         activeTurnRef.current = true;
         pendingBodyRef.current = {
           modelId: payload.modelId || selectedModel || 'auto',
           language: payload.language || language || 'fr',
+          timeZone: detectedTimeZone,
           ...(payload.priorityFileId ? { priorityFileId: payload.priorityFileId } : {}),
           ...(payload.voiceMode ? { voiceMode: true } : {}),
         };

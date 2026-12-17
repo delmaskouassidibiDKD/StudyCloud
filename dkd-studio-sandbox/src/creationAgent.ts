@@ -51,6 +51,11 @@ import {
   computeStudioTurnCredits,
   extractLatestUserPromptFromMessages,
 } from "./studioAgentPolicy";
+import {
+  formatLiveDateTimeContext,
+  performLiveWebSearch,
+  promptNeedsWebSearch,
+} from "./webSearch";
 
 export interface CreationAgentProps {
   userId?: string;
@@ -299,7 +304,7 @@ const MindMapNodeSchema = z.object({
 function promptRequestsStructuredCreation(prompt: string): boolean {
   const norm = normalizeForMatch(prompt);
   if (!norm) return false;
-  return /\b(qcm|quiz|questionnaire|vrai ou faux|vrai faux|flashcard|flashcards|carte memoire|cartes memoires|carte mentale|mindmap|mind map|fiche de resume|fiche resume|fiche de revision|infographie|devoir complet|exercices ecrits|cree moi|creer un|genere moi|generer un|fais moi un|faire un|document pdf|pdf structur|genere[^.]{0,24}image|cree[^.]{0,24}image|dessine[^.]{0,24}(image|illustration|schema)|fais[^.]{0,24}infographie|affiche pedagogique)\b/.test(
+  return /\b(qcm|quiz|questionnaire|vrai ou faux|vrai faux|flashcard|flashcards|carte memoire|cartes memoires|carte mentale|mindmap|mind map|fiche de resume|fiche resume|fiche de revision|fiche|infographie|devoir complet|exercices ecrits|exercice|exercices|cree moi|creer un|creer une|cree un|cree une|n a qu a creer|n a qu a lancer|lance un|lance une|lancer un|lancer une|prepare moi|genere moi|generer un|generer une|genere un|genere une|fais moi un|fais moi une|faire un|faire une|document pdf|pdf structur|creations? pedagogique|genere[^.]{0,24}(image|photo)|cree[^.]{0,24}(image|photo)|dessine[^.]{0,24}(image|illustration|schema)|fais[^.]{0,24}(infographie|schema|resume)|affiche pedagogique)\b/.test(
     norm
   );
 }
@@ -894,6 +899,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       this.getMeta("language") ||
       "fr";
     const isVoiceMode = Boolean(body.voiceMode);
+    const clientTimeZone = typeof body.timeZone === "string" ? body.timeZone.trim() : "";
 
     // Optionnel : mettre à jour la priorité si le client précise le fichier actif en tête
     const incomingPriorityId = typeof body.priorityFileId === "string" ? body.priorityFileId.trim() : "";
@@ -1052,8 +1058,22 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
 - PARLE POUR ÊTRE ÉCOUTÉ : phrases vivantes, directes et fluides (2 à 4 phrases naturelles par défaut, aucun Markdown, aucune puce, aucun émoji, aucun astérisque).`
         : "";
 
+      const liveDateTime = formatLiveDateTimeContext(clientTimeZone, language);
+      const wantsWebSearch = promptNeedsWebSearch(userPrompt);
+      const prefetchedWeb = wantsWebSearch
+        ? await performLiveWebSearch(userPrompt, {
+            language,
+            maxResults: 5,
+            tavilyApiKey: this.env.TAVILY_API_KEY,
+            braveApiKey: this.env.BRAVE_SEARCH_API_KEY,
+          }).catch(() => null)
+        : null;
+
       const systemPrompt = `Tu es ${resolvedModel.displayName}, l'assistant intelligent et bienveillant de StudyCloud dans le Menu de Création.
 Tu t'adaptes toujours à ce que veut l'utilisateur : s'il veut discuter librement, poser une question simple ou échanger de façon détendue, réponds naturellement, simplement et sans jamais lui mettre la pression pour faire des exercices ou réviser. S'il te demande d'expliquer un cours ou de créer un support pédagogique, tu donnes le meilleur niveau de clarté et de rigueur.
+
+${liveDateTime.promptBlock}
+ACCÈS INTERNET EN DIRECT : tu disposes de l'outil \`web_search\` pour effectuer de vraies recherches sur internet en temps réel (actualités, météo, prix, faits récents, recherches générales). Ne dis JAMAIS que tu n'as pas accès à internet ou à l'heure actuelle : utilise l'heure ci-dessus et appelle \`web_search\` dès qu'une information récente ou une recherche web est demandée.${prefetchedWeb?.formattedContext ? `\n\n${prefetchedWeb.formattedContext}` : ""}
 
 RÈGLES DE CONVERSATION ET DE QUALITÉ :
 1. Réponds DIRECTEMENT dans la langue utilisée par l'utilisateur dans son dernier message (ou par défaut dans la langue choisie : ${language}). S'il change de langue en cours de discussion, adapte-toi immédiatement à sa nouvelle langue. Zéro monologue interne, zéro bavardage mécanique.
@@ -1074,9 +1094,9 @@ ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
 
 RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (UNIQUEMENT QUAND DEMANDÉ) :
-Quand l'utilisateur demande explicitement de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Document PDF structuré) :
+Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Image, Document PDF structuré) :
 - APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`, \`create_image\`, \`create_infographic_image\`).
-- Ne colle JAMAIS de JSON brut dans le chat !
+- Ne colle JAMAIS de JSON brut dans le chat et ne récite JAMAIS les questions du QCM au lieu d'appeler l'outil !
 - EXIGENCES DE QUALITÉ PAR FORMAT :
   * QCM (\`create_quiz\`) : 6 à 12 questions progressives, choix plausibles, et une \`explanation\` complète pour chaque réponse.
   * Vrai/Faux (\`create_true_false\`) : 6 à 12 affirmations subtiles avec correction précise.
@@ -1601,26 +1621,57 @@ Quand l'utilisateur demande explicitement de créer un support (QCM / Questionna
             return { ok: true, creationId: artifact.id, toolType: "pdf", title: artifact.title };
           },
         }),
+        web_search: tool({
+          description:
+            "Effectue une recherche internet en direct (actualités, météo, faits récents, prix, scores, recherches générales sur le web) et retourne des résultats réels avec leurs sources.",
+          inputSchema: z.object({
+            query: z.string().min(2).max(220).describe("Requête précise à rechercher sur internet"),
+          }),
+          execute: async ({ query }) => {
+            const res = await performLiveWebSearch(query, {
+              language,
+              maxResults: 5,
+              tavilyApiKey: this.env.TAVILY_API_KEY,
+              braveApiKey: this.env.BRAVE_SEARCH_API_KEY,
+            });
+            return {
+              query: res.query,
+              searchedAt: res.searchedAt,
+              weatherNote: res.weatherNote || null,
+              results: res.results.map((r) => ({
+                title: r.title,
+                source: r.source,
+                snippet: r.snippet,
+                url: r.url,
+                publishedAt: r.publishedAt || null,
+              })),
+            };
+          },
+        }),
       };
 
       const wantsCreation = promptRequestsStructuredCreation(userPrompt);
       const hasAnyFiles = allFiles.length > 0;
 
       // Sélection intelligente des outils :
-      // - Discussion libre / vocale sans demande de création : 0 outil si pas de fichier,
-      //   ou uniquement les 3 outils légers de lecture fichier (3x plus rapide + 0 erreur de schéma).
-      // - Demande explicite de création : outils pédagogiques structurés complets.
-      const fileOnlyTools: ToolSet = {
+      // - Demande de création : outils pédagogiques structurés complets + fichiers + web_search.
+      // - Discussion avec fichiers : outils fichiers + web_search.
+      // - Discussion sans fichiers : web_search toujours disponible (ou pré-chargé si demande web).
+      const fileAndWebTools: ToolSet = {
         list_conversation_files: coreTools.list_conversation_files,
         read_file_content: coreTools.read_file_content,
         search_conversation_files: coreTools.search_conversation_files,
+        web_search: coreTools.web_search,
+      };
+      const webOnlyTools: ToolSet = {
+        web_search: coreTools.web_search,
       };
       const activeToolsForTurn: ToolSet | undefined = wantsCreation
         ? coreTools
-        : hasAnyFiles && !isVoiceMode
-        ? fileOnlyTools
-        : hasAnyFiles && isVoiceMode && allFiles.length > 1
-        ? fileOnlyTools
+        : hasAnyFiles
+        ? fileAndWebTools
+        : !isVoiceMode || wantsWebSearch
+        ? webOnlyTools
         : undefined;
 
       const rawModelMessages = await convertToModelMessages(this.messages);

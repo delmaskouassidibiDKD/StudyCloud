@@ -2676,6 +2676,64 @@ test('Voice Option 1 — Délai naturel de respiration, anti-hallucination, comm
   assert.ok(overlaySrc.includes('SILENCE_GRACE_PRESETS'), 'LiveVoiceOverlay doit proposer les préréglages de temps d’écoute');
 });
 
+test('Voice Option 1 — Horloge temps réel, recherche internet multi-sources, créations lancées par la voix et barge-in sans perte de mots', async () => {
+  const fs = await import('node:fs');
+  const {
+    detectVoiceCreationRequest,
+    computeNaturalEndOfTurnDelayMs,
+  } = await import('../src/services/liveVoiceEngine');
+  const {
+    sanitizeTimeZone,
+    formatLiveDateTimeContext,
+    promptNeedsWebSearch,
+  } = await import('../dkd-studio-sandbox/src/webSearch');
+
+  // 1. Horloge temps réel & validation sécurisée du fuseau horaire
+  assert.equal(sanitizeTimeZone('Africa/Abidjan'), 'Africa/Abidjan');
+  assert.equal(sanitizeTimeZone('Europe/Paris'), 'Europe/Paris');
+  assert.equal(sanitizeTimeZone('Invalid/Zone;rm -rf'), 'UTC');
+  const dt = formatLiveDateTimeContext('Europe/Paris', 'fr', new Date('2026-06-15T12:30:00Z'));
+  assert.equal(dt.timeZone, 'Europe/Paris');
+  assert.ok(dt.localTimeLabel.includes('14:30'), `Heure Paris attendue 14:30 (reçu ${dt.localTimeLabel})`);
+  assert.ok(dt.promptBlock.includes('DATE ET HEURE ACTUELLES EN TEMPS RÉEL'));
+
+  // 2. Détection intelligente des requêtes nécessitant internet
+  assert.equal(promptNeedsWebSearch("Fais une recherche sur internet sur les dernières actualités de l'IA"), true);
+  assert.equal(promptNeedsWebSearch('Quelle est la météo à Abidjan aujourd’hui ?'), true);
+  assert.equal(promptNeedsWebSearch('Quel est le prix actuel du bitcoin ?'), true);
+  assert.equal(promptNeedsWebSearch('Bonjour comment ça va ?'), false);
+
+  // 3. Détection des intentions de création par la voix (QCM, flashcards, infographie, image, PDF...)
+  assert.equal(detectVoiceCreationRequest("N'a qu'à créer un QCM sur ce cours").isCreation, true);
+  assert.equal(detectVoiceCreationRequest('Lance un quiz de 10 questions').isCreation, true);
+  assert.equal(detectVoiceCreationRequest('Fais-moi des cartes mémoires').isCreation, true);
+  assert.equal(detectVoiceCreationRequest('Génère une infographie sur ce chapitre').isCreation, true);
+  assert.equal(detectVoiceCreationRequest('Crée une image de la cellule végétale').isCreation, true);
+  assert.equal(detectVoiceCreationRequest("C'est quoi un QCM ?").isCreation, false);
+  assert.equal(detectVoiceCreationRequest('Explique-moi ce chapitre simplement').isCreation, false);
+
+  // 4. Interjection d'interruption (« attends », « excuse-moi ») laisse un délai généreux pour dire la vraie consigne
+  assert.ok(computeNaturalEndOfTurnDelayMs('attends', 1800, true) >= 2400);
+  assert.ok(computeNaturalEndOfTurnDelayMs('excuse-moi', 1800, true) >= 2400);
+
+  // 5. Câblage bout en bout (LiveVoiceOverlay + CreationAgent + /api/voice/chat)
+  const overlaySrc = fs.readFileSync('src/components/LiveVoiceOverlay.tsx', 'utf8');
+  assert.ok(overlaySrc.includes('bargeInGraceUntilRef'), 'LiveVoiceOverlay doit protéger les premiers mots du barge-in humain');
+  assert.ok(overlaySrc.includes('launchVoiceCreation'), 'LiveVoiceOverlay doit déléguer les créations vocales à CreationAgent');
+  assert.ok(overlaySrc.includes('[[LAUNCH_CREATION]]'), 'LiveVoiceOverlay doit gérer le relais [[LAUNCH_CREATION]]');
+  assert.ok(overlaySrc.includes("window.addEventListener('ai-creation-ready'"), 'LiveVoiceOverlay doit annoncer la fin de création');
+
+  const agentSrc = fs.readFileSync('dkd-studio-sandbox/src/creationAgent.ts', 'utf8');
+  assert.ok(agentSrc.includes('web_search: tool('), 'CreationAgent doit exposer l’outil web_search');
+  assert.ok(agentSrc.includes('formatLiveDateTimeContext('), 'CreationAgent doit injecter la date/heure réelle');
+
+  const indexSrc = fs.readFileSync('dkd-studio-sandbox/src/index.ts', 'utf8');
+  assert.ok(indexSrc.includes('performLiveWebSearch('), '/api/voice/chat doit utiliser performLiveWebSearch multi-sources');
+  assert.ok(indexSrc.includes('formatLiveDateTimeContext('), '/api/voice/chat doit injecter la date/heure réelle');
+  assert.ok(indexSrc.includes('[[LAUNCH_CREATION]]'), '/api/voice/chat doit relayer les demandes de création');
+});
+
+
 
 
 

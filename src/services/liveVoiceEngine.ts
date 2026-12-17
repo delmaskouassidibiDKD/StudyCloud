@@ -741,6 +741,9 @@ const DANGLING_CONTINUATION_TAIL_REGEX =
 const SHORT_COMPLETE_UTTERANCE_REGEX =
   /^(?:oui|non|ok|d['’]?accord|merci(?:\s+beaucoup)?|bonjour|salut|bonsoir|coucou|super|parfait|tr[èe]s\s+bien|continue|poursuis|reprends|vas[-\s]?y|r[ée]p[èe]te|yes|no|okay|thanks|thank\s+you|hello|hi|go\s+on)$/i;
 
+const HOLD_ON_CUE_REGEX =
+  /^(?:attends?(?:\s+un\s+(?:peu|instant|moment))?|attendez|excuse(?:z)?[-\s]?(?:moi)?|pardon|une\s+seconde|un\s+instant|un\s+moment|minute|wait(?:\s+a\s+sec(?:ond)?)?|hold\s+on|one\s+second)$/i;
+
 export function computeNaturalEndOfTurnDelayMs(
   transcript: string,
   baseGraceMs = 1800,
@@ -749,6 +752,12 @@ export function computeNaturalEndOfTurnDelayMs(
   const safeBase = Math.max(900, Math.min(4000, Math.round(baseGraceMs || 1800)));
   const trimmed = String(transcript || '').trim();
   if (!trimmed) return safeBase;
+
+  // Interjection d'interruption (« attends », « excuse-moi », « une seconde ») :
+  // l'utilisateur vient de couper l'IA pour formuler sa vraie question -> laisser un bon délai !
+  if (HOLD_ON_CUE_REGEX.test(trimmed)) {
+    return Math.min(3600, Math.max(2400, safeBase + 700));
+  }
 
   // Phrase courte et complète (« bonjour », « oui », « merci », « continue ») -> réponse naturelle sans lourdeur
   if (isFinal && SHORT_COMPLETE_UTTERANCE_REGEX.test(trimmed)) {
@@ -768,6 +777,52 @@ export function computeNaturalEndOfTurnDelayMs(
 
   // Si un fragment est encore en cours de stabilisation (interim), laisser un petit coussin supplémentaire
   return isFinal ? safeBase : Math.min(3400, safeBase + 250);
+}
+
+/**
+ * Détecte si l'utilisateur demande en vocal de LANCER / CRÉER un support dans Mes Créations
+ * (QCM, quiz, flashcards, fiche, carte mentale, vrai ou faux, exercices, devoir, infographie,
+ * image, schéma ou document PDF) afin de déléguer directement au CreationAgent (modèle choisi).
+ */
+export function detectVoiceCreationRequest(transcript: string): { isCreation: boolean; label: string } {
+  const raw = String(transcript || '').trim();
+  if (raw.length < 4) return { isCreation: false, label: '' };
+  const folded = normalizeSpeechCompare(raw)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  // Exclure les questions purement explicatives (« c'est quoi un QCM », « comment faire une carte mentale »)
+  if (/^(?:c est quoi|qu est ce qu|comment (?:fonctionne|marche)|explique moi ce qu est|definis)\b/.test(folded)) {
+    return { isCreation: false, label: '' };
+  }
+
+  const hasActionVerb =
+    /\b(?:cree|creer|crees|creez|genere|generer|generes|generez|fais|faire|fait|faites|lance|lancer|lances|lancez|prepare|preparer|fabrique|fabriquer|construis|construire|realise|realiser|dessine|dessiner|produis|produire|redige|rediger|donne moi|je veux|je voudrais|j aimerais|peux tu|tu peux|n a qu a|va|allez|create|generate|make|build|launch|start|draw)\b/.test(
+      folded
+    );
+
+  const targets: Array<{ rx: RegExp; label: string; needsVerb?: boolean }> = [
+    { rx: /\b(?:qcm|quiz|quizz|questionnaire|questions a choix multiples)\b/, label: 'ton QCM' },
+    { rx: /\b(?:vrai ou faux|vrai faux|true or false)\b/, label: 'ton Vrai ou Faux' },
+    { rx: /\b(?:flashcards?|cartes? memoires?)\b/, label: 'tes cartes mémoires' },
+    { rx: /\b(?:carte mentale|mind\s*map)\b/, label: 'ta carte mentale' },
+    { rx: /\b(?:infographie|affiche pedagogique|poster)\b/, label: 'ton infographie' },
+    { rx: /\b(?:fiche de resume|fiche resume|fiche de revision|fiche|resume structure|summary sheet)\b/, label: 'ta fiche de résumé', needsVerb: true },
+    { rx: /\b(?:devoir complet|exercices? ecrits?|serie d exercices?|exercices?)\b/, label: 'tes exercices', needsVerb: true },
+    { rx: /\b(?:document pdf|fichier pdf|pdf|support pdf)\b/, label: 'ton document PDF', needsVerb: true },
+    { rx: /\b(?:image|photo|illustration|schema|dessin|visuel)\b/, label: 'ton image', needsVerb: true },
+    { rx: /\b(?:creations?|support pedagogique|module de revision)\b/, label: 'ta création', needsVerb: true },
+  ];
+
+  for (const t of targets) {
+    if (t.rx.test(folded)) {
+      if (!t.needsVerb || hasActionVerb) {
+        return { isCreation: true, label: t.label };
+      }
+    }
+  }
+
+  return { isCreation: false, label: '' };
 }
 
 /**
@@ -2114,6 +2169,11 @@ export async function streamDirectVoiceChat(options: {
     throw new Error('Reconnectez-vous à votre compte StudyCloud pour discuter à voix haute.');
   }
 
+  let clientTimeZone = 'UTC';
+  try {
+    clientTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {}
+
   const res = await fetch(`${SANDBOX_WORKER_URL}/api/voice/chat`, {
     method: 'POST',
     headers: {
@@ -2123,6 +2183,7 @@ export async function streamDirectVoiceChat(options: {
     body: JSON.stringify({
       message: options.message,
       language: normalizeVoiceLanguageCode(options.language || 'fr'),
+      timeZone: clientTimeZone,
       assistantName: options.assistantName || 'Agent Delmas',
       conversationId: options.conversationId || '',
       priorityFileId: options.priorityFileId || '',
