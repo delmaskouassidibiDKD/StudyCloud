@@ -1071,10 +1071,13 @@ export function RightMenu({
       payload.toolType === 'image-generation' ||
       payload.toolType === 'image-enhance';
 
+    const effectiveSourceMode: 'file' | 'custom' =
+      payload.toolType === 'image-generation' ? 'custom' : payload.sourceMode;
+
     let composedPrompt = '';
     if (payload.toolType === 'infographie-image') {
       composedPrompt =
-        payload.sourceMode === 'file'
+        effectiveSourceMode === 'file'
           ? payload.userPrompt
             ? `Crée une infographie EN IMAGE du cours « ${payload.docName} ». Sujet : ${payload.userPrompt}`
             : `Crée une infographie EN IMAGE complète du cours « ${payload.docName} » couvrant toutes les parties.`
@@ -1082,16 +1085,13 @@ export function RightMenu({
     } else if (payload.toolType === 'image-enhance') {
       composedPrompt = payload.userPrompt || "Améliorer la netteté, l'éclairage et les couleurs sans changer le sujet.";
     } else if (payload.toolType === 'image-generation') {
-      composedPrompt =
-        payload.sourceMode === 'file'
-          ? `Crée une image fidèle au fichier « ${payload.docName} ». Sujet : ${payload.userPrompt}`
-          : `Crée une image. Sujet : ${payload.userPrompt}`;
+      composedPrompt = `Crée une image. Sujet : ${payload.userPrompt}`;
     } else {
       const basePrompt = matchingCard
-        ? matchingCard.getPrompt(payload.sourceMode === 'file' ? payload.docName : payload.userPrompt)
+        ? matchingCard.getPrompt(effectiveSourceMode === 'file' ? payload.docName : payload.userPrompt)
         : `Crée ${cardTitle} sur : ${payload.userPrompt || payload.docName}`;
       composedPrompt =
-        payload.sourceMode === 'file'
+        effectiveSourceMode === 'file'
           ? payload.userPrompt
             ? `${basePrompt} Précision demandée : ${payload.userPrompt}`
             : basePrompt
@@ -1123,19 +1123,17 @@ export function RightMenu({
           userPrompt: trimmedUserPrompt,
           toolType: payload.toolType,
           cardTitle,
-          docName: payload.sourceMode === 'file' ? payload.docName : '',
+          docName: effectiveSourceMode === 'file' ? payload.docName : '',
           customTitle:
-            payload.sourceMode === 'custom'
-              ? trimmedUserPrompt.slice(0, 60)
-              : payload.toolType === 'image-generation' && trimmedUserPrompt
+            effectiveSourceMode === 'custom'
               ? trimmedUserPrompt.slice(0, 72)
               : undefined,
-          sourceMode: payload.sourceMode,
+          sourceMode: effectiveSourceMode,
           customImageBase64: payload.customImageBase64,
           customImageName: payload.customImageName,
           verifiedByUser: true,
           isCreation: true,
-          hasDocument: payload.sourceMode === 'file',
+          hasDocument: effectiveSourceMode === 'file',
           directLaunch: true,
           source: 'right-menu-cards',
         },

@@ -199,43 +199,73 @@ export const HeaderMelodyControl: React.FC<HeaderMelodyControlProps> = ({
         </div>
       )}
 
-      {/* ─── BOUTON MÉLODIE (MODERNE GLASSMORPHIC) AVEC SON DROPDOWN ─── */}
-      <div className="flex flex-col items-center justify-center min-w-[56px] sm:min-w-[62px] relative" ref={dropdownRef}>
-        <button
-          type="button"
-          onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-          className={`p-2 sm:p-2.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-center active:scale-95 group relative ${
-            isDropdownOpen
-              ? 'bg-amber-500/25 text-amber-300 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.35)] ring-2 ring-amber-400/40'
-              : isDark
-              ? 'bg-slate-900/70 hover:bg-slate-800/85 text-amber-400 border-white/15 backdrop-blur-xl shadow-md hover:border-amber-400/40'
-              : 'bg-white/85 hover:bg-white text-amber-600 border-stone-200/90 shadow-sm'
-          }`}
-          title="Musiques & sons de l'utilisateur"
-        >
-          {/* Logo mélodie bien dessiné orange */}
-          <div className="relative flex items-center justify-center">
-            <Music className="w-4 h-4 text-amber-400 stroke-[2.4] drop-shadow-[0_0_6px_rgba(251,191,36,0.4)] group-hover:scale-110 transition-transform" />
-            {isAudioPlaying && (
-              <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-            )}
-          </div>
-        </button>
+      {/* ─── BOUTON MÉLODIE AVEC SON DROPDOWN ─── */}
+      <div
+        className={compact ? 'relative flex items-center' : 'flex flex-col items-center justify-center min-w-[56px] sm:min-w-[62px] relative'}
+        ref={dropdownRef}
+      >
+        {compact ? (
+          <button
+            type="button"
+            onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+            className={`px-2 py-1 rounded-lg border-2 transition-all cursor-pointer flex items-center justify-center gap-1.5 active:translate-x-0.5 active:translate-y-0.5 group relative ${
+              isDropdownOpen
+                ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border-amber-500 shadow-[1px_1px_0px_0px_#d97706]'
+                : isDark
+                ? 'bg-[#1e293b] hover:bg-[#283852] text-white border-[#334155]'
+                : 'bg-white hover:bg-stone-100 text-stone-900 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917]'
+            }`}
+            title="Musiques & sons de l'utilisateur"
+          >
+            <div className="relative flex items-center justify-center shrink-0">
+              <Music className="w-3.5 h-3.5 text-amber-500 stroke-[2.4]" />
+              {isAudioPlaying && (
+                <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
+              )}
+            </div>
+            <span className="text-xs font-extrabold leading-none whitespace-nowrap">
+              Musique
+            </span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+              className={`p-2 sm:p-2.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-center active:scale-95 group relative ${
+                isDropdownOpen
+                  ? 'bg-amber-500/25 text-amber-300 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.35)] ring-2 ring-amber-400/40'
+                  : isDark
+                  ? 'bg-slate-900/70 hover:bg-slate-800/85 text-amber-400 border-white/15 backdrop-blur-xl shadow-md hover:border-amber-400/40'
+                  : 'bg-white/85 hover:bg-white text-amber-600 border-stone-200/90 shadow-sm'
+              }`}
+              title="Musiques & sons de l'utilisateur"
+            >
+              {/* Logo mélodie bien dessiné orange */}
+              <div className="relative flex items-center justify-center">
+                <Music className="w-4 h-4 text-amber-400 stroke-[2.4] drop-shadow-[0_0_6px_rgba(251,191,36,0.4)] group-hover:scale-110 transition-transform" />
+                {isAudioPlaying && (
+                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                )}
+              </div>
+            </button>
 
-        <span
-          className={`text-[10px] sm:text-[10.5px] font-bold text-center leading-none mt-1.5 whitespace-nowrap ${
-            isDark
-              ? 'text-white drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)]'
-              : 'text-stone-700'
-          }`}
-        >
-          Musique
-        </span>
+            <span
+              className={`text-[10px] sm:text-[10.5px] font-bold text-center leading-none mt-1.5 whitespace-nowrap ${
+                isDark
+                  ? 'text-white drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)]'
+                  : 'text-stone-700'
+              }`}
+            >
+              Musique
+            </span>
+          </>
+        )}
 
         {/* ─── PETIT MENU DÉROULANT SOUS LE BOUTON MÉLODIE ─── */}
         {isDropdownOpen && (
           <div
-            className={`absolute top-full mt-2.5 right-0 z-50 w-72 max-h-80 overflow-hidden flex flex-col rounded-2xl border-2 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
+            className={`absolute top-full ${compact ? 'mt-1.5' : 'mt-2.5'} right-0 z-50 w-72 max-h-80 overflow-hidden flex flex-col rounded-2xl border-2 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
               isDarkMode
                 ? 'bg-[#0f172a]/95 border-amber-500/50 text-white divide-y divide-slate-800'
                 : 'bg-white/98 border-amber-500/70 text-stone-800 divide-y divide-stone-100 shadow-[0_15px_30px_rgba(217,119,6,0.15)]'

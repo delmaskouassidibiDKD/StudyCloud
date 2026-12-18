@@ -58,12 +58,6 @@ const ENHANCE_PRESETS = [
   'Rendu propre qualité studio pour mise en valeur produit',
 ];
 
-const FILE_IMAGE_SUGGESTIONS = [
-  'Scène réaliste illustrant concrètement le sujet principal du document',
-  'Vue détaillée en gros plan de l’élément clé décrit dans le fichier',
-  'Mise en situation concrète tirée directement du contenu du document',
-];
-
 const TOOL_LABELS: Record<CreationVerifyToolType, { title: string; confirmLabel: string; placeholderFree: string; placeholderFile: string }> = {
   'infographie-image': {
     title: 'Infographie',
@@ -161,13 +155,13 @@ export function VisualCreationVerifyModal({
   const extraFilesCount = Math.max(0, sessionFileNames.length - 1);
 
   const defaultSourceMode: 'file' | 'custom' = (() => {
+    if (toolType === 'image-generation') return 'custom';
     if (initialSourceMode) {
       if (initialSourceMode === 'file' && !hasDoc) return 'custom';
       return initialSourceMode;
     }
     if (toolType === 'image-enhance') return 'file';
     if (!hasDoc) return 'custom';
-    if (toolType === 'image-generation') return initialPrompt.trim() ? 'custom' : 'file';
     return 'file';
   })();
 
@@ -348,7 +342,6 @@ export function VisualCreationVerifyModal({
       return hasPhotoForEnhance && trimmedPrompt.length >= 3;
     }
     if (toolType === 'image-generation') {
-      if (sourceMode === 'file') return hasDoc && trimmedPrompt.length >= 3;
       return trimmedPrompt.length >= 3;
     }
     if (sourceMode === 'file') return hasDoc;
@@ -358,11 +351,12 @@ export function VisualCreationVerifyModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canConfirm) return;
+    const effectiveMode: 'file' | 'custom' = toolType === 'image-generation' ? 'custom' : sourceMode;
     onConfirm({
       toolType,
-      sourceMode,
+      sourceMode: effectiveMode,
       userPrompt: trimmedPrompt,
-      docName: sourceMode === 'file' ? (pickedImageName || detectedImageName || effectiveDocName) : '',
+      docName: effectiveMode === 'file' ? (pickedImageName || detectedImageName || effectiveDocName) : '',
       customImageBase64: toolType === 'image-enhance' && pickedImageB64 ? pickedImageB64 : undefined,
       customImageName: toolType === 'image-enhance' && pickedImageName ? pickedImageName : undefined,
     });
@@ -382,10 +376,10 @@ export function VisualCreationVerifyModal({
   const fieldLabel =
     toolType === 'image-enhance'
       ? 'Modifications souhaitées'
+      : toolType === 'image-generation'
+      ? 'Description de l’image'
       : sourceMode === 'file'
-      ? toolType === 'image-generation'
-        ? 'Élément à illustrer'
-        : 'Précision (optionnel)'
+      ? 'Précision (optionnel)'
       : 'Sujet ou description';
 
   const overlayStyle: React.CSSProperties | undefined = isMobileKeyboardOpen && viewportBox.height > 0
@@ -436,8 +430,26 @@ export function VisualCreationVerifyModal({
             isMobileKeyboardOpen ? 'px-4 py-3 space-y-3' : 'p-5 sm:p-6 space-y-5'
           }`}
         >
-          {/* Choix de la source (pour tous les modèles sauf retouche photo) */}
-          {toolType !== 'image-enhance' && (
+          {/* Mode unique Création libre pour Créer une image (aucune option fichier joint) */}
+          {toolType === 'image-generation' && (
+            <div className={`${isMobileKeyboardOpen ? 'px-3 py-2' : 'p-3.5'} rounded-lg border-2 bg-zinc-950 dark:bg-white border-zinc-950 dark:border-white text-white dark:text-zinc-950 shadow-sm flex items-center gap-2.5`}>
+              <PenLine className="w-4 h-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-xs leading-snug">Création libre</div>
+                {!isMobileKeyboardOpen && (
+                  <div className="text-[11px] text-zinc-300 dark:text-zinc-600 mt-0.5">
+                    Décrivez librement la scène, l’objet ou le visuel à générer
+                  </div>
+                )}
+              </div>
+              <span className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 bg-white dark:bg-zinc-950 border border-white dark:border-zinc-950 text-zinc-950 dark:text-white">
+                <Check className="w-2.5 h-2.5 stroke-[3]" />
+              </span>
+            </div>
+          )}
+
+          {/* Choix de la source (pour tous les outils documents uniquement, jamais pour Créer une image ni Améliorer) */}
+          {toolType !== 'image-enhance' && toolType !== 'image-generation' && (
             <div className={isMobileKeyboardOpen ? 'space-y-1.5' : 'space-y-2.5'}>
               {!isMobileKeyboardOpen && (
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -513,9 +525,7 @@ export function VisualCreationVerifyModal({
                             : 'text-zinc-500 dark:text-zinc-500'
                         }`}
                       >
-                        {toolType === 'image-generation'
-                          ? 'Scène, objet ou visuel libre'
-                          : 'Sans fichier joint'}
+                        Sans fichier joint
                       </div>
                     )}
                   </div>
@@ -656,7 +666,7 @@ export function VisualCreationVerifyModal({
               onFocus={handleTextareaFocus}
               onBlur={handleTextareaBlur}
               onChange={(e) => setPromptText(e.target.value)}
-              placeholder={sourceMode === 'file' ? config.placeholderFile : config.placeholderFree}
+              placeholder={toolType === 'image-generation' || sourceMode === 'custom' ? config.placeholderFree : config.placeholderFile}
               className={`w-full px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-[#0A0C10] border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-white focus:outline-none text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-base sm:text-sm leading-relaxed resize-y transition-colors ${
                 isMobileKeyboardOpen ? 'min-h-[88px]' : 'min-h-[136px] px-4 py-3'
               }`}
@@ -676,25 +686,6 @@ export function VisualCreationVerifyModal({
                     }`}
                   >
                     {preset.length > 40 ? preset.slice(0, 39) + '…' : preset}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {toolType === 'image-generation' && sourceMode === 'file' && hasDoc && !isMobileKeyboardOpen && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {FILE_IMAGE_SUGGESTIONS.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setPromptText(s)}
-                    className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                      trimmedPrompt === s
-                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                        : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-600'
-                    }`}
-                  >
-                    {s}
                   </button>
                 ))}
               </div>

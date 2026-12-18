@@ -3085,12 +3085,12 @@ test('Illisible File Fix & Image Generation / Photo Enhancement — Extraction f
 
   // 2. Génération d'image décrite par l'utilisateur (mode idée libre) ne doit plus bloquer sur explicitSubject === mainDocName
   assert.ok(
-    rightMenuSrc.includes("docName: payload.sourceMode === 'file' ? payload.docName : ''"),
-    'RightMenu ne doit plus injecter la description utilisateur dans docName en mode idée libre'
+    rightMenuSrc.includes("docName: effectiveSourceMode === 'file' ? payload.docName : ''"),
+    'RightMenu ne doit plus injecter la description utilisateur dans docName en mode création libre'
   );
   assert.ok(
-    chatSrc.includes('const freeUserDescription =') && chatSrc.includes('isCustomFreeMode ? freeUserDescription.length < 2'),
-    'AssistantChat doit valider uniquement la longueur de freeUserDescription en mode idée libre'
+    chatSrc.includes('const freeUserDescription =') && chatSrc.includes('if (exactUserImageDesc.length < 2)'),
+    'AssistantChat doit valider uniquement la longueur de la description utilisateur en création libre'
   );
 
   // 3. Amélioration de photo (FLUX.2 multipart/form-data input_image_0 + downscale <= 512px)
@@ -3186,8 +3186,8 @@ test('Infographie Removal & File-Grounded Image Generation — Suppression Infog
     'L’ancien fallback clipart banal ne doit plus exister dans AssistantChat'
   );
   assert.ok(
-    chatSrc.includes('context: !isCustomFreeMode && fileContextForImage ? fileContextForImage : undefined'),
-    'AssistantChat doit envoyer directement le contexte réel du fichier à generateStudyImage en mode fichier joint'
+    chatSrc.includes("const generatedUrl = await generateStudyImage({\n        prompt: imagePrompt,\n        kind: 'image',\n        creationId: params.creationId,\n      });"),
+    'AssistantChat doit générer les images en mode création libre uniquement (sans contexte fichier)'
   );
 
   // 2. extractRelevantDocExcerpts écarte la page de garde et remonte le passage exact demandé
@@ -3311,10 +3311,32 @@ test('Reload Persistence & User-First File Image Generation — Conservation Cha
   assert.ok(capturedUserMsg.includes('PRIORITY #1') && capturedUserMsg.includes('coffret sur poteau'), 'La description utilisateur doit être transmise en priorité absolue');
   assert.ok(synth.imagePrompt.includes('utility pole') && synth.imagePrompt.includes('electrical distribution box'), 'Le prompt généré doit illustrer fidèlement le coffret sur poteau');
 
-  // 4. RightMenu & AssistantChat transmettent userPrompt et scannent tout le document
+  // 4. RightMenu transmet userPrompt et la création d'image reste en mode création libre uniquement
   const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  const modalSrc = fs.readFileSync('src/components/VisualCreationVerifyModal.tsx', 'utf8');
   const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const melodySrc = fs.readFileSync('src/components/HeaderMelodyControl.tsx', 'utf8');
   assert.ok(rightMenuSrc.includes('userPrompt: trimmedUserPrompt'), 'RightMenu doit transmettre userPrompt explicitement');
-  assert.ok(chatSrc.includes('selectFocusedFileContextForImage(combinedFullDocText, imagePrompt, 24_000)'), 'AssistantChat doit scanner tout le document selon la description utilisateur');
+  assert.ok(
+    rightMenuSrc.includes("const effectiveSourceMode: 'file' | 'custom' =\n      payload.toolType === 'image-generation' ? 'custom' : payload.sourceMode;"),
+    'RightMenu doit forcer le mode création libre pour image-generation uniquement'
+  );
+  assert.ok(
+    modalSrc.includes("toolType === 'image-generation'") &&
+      modalSrc.includes('Création libre') &&
+      modalSrc.includes('Document ouvert') &&
+      modalSrc.includes('Sujet libre'),
+    'VisualCreationVerifyModal doit limiter image-generation à Création libre tout en conservant les deux choix pour les autres outils'
+  );
+  assert.ok(
+    !chatSrc.includes('fileContextForImage') && chatSrc.includes("rawExplicitType === 'image-generation'"),
+    'AssistantChat ne doit plus rattacher de fichier importé à la génération d’image'
+  );
+  assert.ok(
+    melodySrc.includes('compact ? (') &&
+      melodySrc.includes('px-2 py-1 rounded-lg border-2') &&
+      melodySrc.includes('flex items-center justify-center gap-1.5'),
+    'HeaderMelodyControl doit afficher un bouton Musique horizontal compact dans la barre supérieure'
+  );
 });
 
