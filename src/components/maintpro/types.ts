@@ -174,6 +174,7 @@ export interface MaintProState {
 export type MaintSection =
   | 'dashboard'
   | 'schedule'
+  | 'workboards'
   | 'assets'
   | 'vouchers'
   | 'billing'

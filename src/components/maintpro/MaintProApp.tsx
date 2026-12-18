@@ -14,6 +14,7 @@ import {
   Menu,
   RefreshCw,
   Settings,
+  Table2,
   Users,
   X,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ import { AssetsView } from './AssetsView';
 import { VouchersPartsView } from './VouchersPartsView';
 import { BillingView } from './BillingView';
 import { ReportsView, SettingsView, TeamView } from './TeamReportsSettingsViews';
+import { WorkBoards3DView } from './WorkBoards3DView';
 import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import {
   MaintProAPI,
@@ -742,6 +744,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   }> = [
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
     { id: 'schedule', label: 'Programme & Pannes', icon: CalendarCheck2, count: openTasksCount },
+    { id: 'workboards', label: 'Tableaux Travaux 3D', icon: Table2 },
     { id: 'assets', label: 'Équipements & QR', icon: Cog, count: stoppedMachinesCount || undefined },
     { id: 'vouchers', label: 'Bons & Pièces', icon: ClipboardList, count: pendingVouchersCount || undefined },
     { id: 'billing', label: 'Devis & Factures', icon: FileSpreadsheet },
@@ -757,6 +760,10 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     schedule: {
       title: 'Programme & Emploi du temps des pannes',
       subtitle: 'Suivi jour par jour avec report automatique des pannes non résolues',
+    },
+    workboards: {
+      title: 'Tableaux 3D — Point des Travaux Journaliers & Hebdo. / Projets',
+      subtitle: 'Tableur 3D atelier : ajout/suppression de lignes & colonnes, suivi mensuel 01→31, export Excel & PDF',
     },
     assets: {
       title: 'Parc équipements & QR Codes',
@@ -1003,7 +1010,16 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
           </div>
         )}
 
-        {/* Corps défilable */}
+        {/* Corps principal — mode plein cadre pour le tableur 3D des travaux */}
+        {activeSection === 'workboards' && !isLoading && !loadError ? (
+          <main className="flex-1 min-h-0 overflow-hidden">
+            <WorkBoards3DView
+              state={state}
+              userId={user?.id}
+              onToast={showToast}
+            />
+          </main>
+        ) : (
         <main className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5">
           <div className="max-w-[1440px] mx-auto pb-8">
             {isLoading ? (
@@ -1138,6 +1154,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
             )}
           </div>
         </main>
+        )}
       </div>
 
       {/* MODALE GLOBALE URGENCE PANNE */}

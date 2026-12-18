@@ -3437,5 +3437,107 @@ test('Staged File Cancel/Dismiss, Ready-Only Linked List & Red Duplicate Warning
   );
 });
 
+test('MaintPro — Tableaux 3D des Travaux (Journaliers & Hebdo./Projets) : structure fidèle, mutations tableur et intégration', async () => {
+  const fs = await import('node:fs');
+  const wbMod = await import('../src/components/maintpro/workBoardsTypes');
+
+  // 1. Structure exacte des 2 tableaux industriels
+  const workbook = wbMod.createDefaultWorkbook(true);
+  assert.equal(workbook.sheets.length, 2, 'Le classeur par défaut doit contenir les 2 tableaux (Journaliers + Hebdo/Projets)');
+
+  const daily = workbook.sheets.find((s) => s.kind === 'daily')!;
+  const weekly = workbook.sheets.find((s) => s.kind === 'weekly')!;
+  assert.ok(daily && weekly);
+
+  assert.equal(daily.bannerTitle, 'POINT DES TRAVAUX JOURNALIERS');
+  assert.equal(daily.leftTag, 'PANNE !');
+  assert.equal(daily.rightTag, '8H10 - 8H45');
+  assert.deepEqual(
+    daily.columns.map((c) => c.label),
+    ['N°', 'DATE', 'ZON./MAC.', 'PROBLEME', 'E', 'ACTION', 'P', 'R', 'EQUIPE', 'DELAI', 'S']
+  );
+  assert.equal(daily.columns.find((c) => c.key === 'p')?.headerColor, '#dc2626');
+  assert.equal(daily.columns.find((c) => c.key === 'deadline')?.headerColor, '#dc2626');
+  assert.equal(Object.keys(daily.dailyTracker || {}).length, 31, 'Le tableau journalier doit avoir les 31 jours (01..31)');
+
+  assert.equal(weekly.bannerTitle, 'POINT DES TRAVAUX HEBDO. / PROJETS');
+  assert.equal(weekly.rightTag, 'ZERO');
+  assert.deepEqual(
+    weekly.columns.map((c) => c.label),
+    ['N°', 'DATE', 'ZON./MAC.', 'PROBLEME', 'ACTION', 'P', 'R', 'EQUIPE', 'DELAI', 'S']
+  );
+
+  // 2. Ajout / suppression / renumérotation des lignes
+  const initialRowCount = daily.rows.length;
+  const added = wbMod.addRowToSheet(daily, 2);
+  assert.equal(added.sheet.rows.length, initialRowCount + 1);
+  assert.equal(added.sheet.rows[2].id, added.newRowId);
+  assert.equal(added.sheet.rows[2].cells.col_num, '3', 'La colonne N° doit se renuméroter automatiquement');
+
+  const afterDelRow = wbMod.deleteRowFromSheet(added.sheet, added.newRowId);
+  assert.equal(afterDelRow.rows.length, initialRowCount);
+  assert.equal(afterDelRow.rows[afterDelRow.rows.length - 1].cells.col_num, String(initialRowCount));
+
+  // 3. Ajout / renommage / redimensionnement / suppression de colonnes
+  const addedCol = wbMod.addColumnToSheet(weekly, 'Observation', {
+    insertAfterColId: 'col_action',
+    headerColor: '#1d4ed8',
+  });
+  assert.equal(addedCol.sheet.columns.length, weekly.columns.length + 1);
+  assert.equal(addedCol.sheet.columns[5].label, 'OBSERVATION');
+  assert.equal(addedCol.sheet.columns[5].headerColor, '#1d4ed8');
+
+  const renamedCol = wbMod.renameColumnInSheet(addedCol.sheet, addedCol.newColId, 'Pièce requise');
+  assert.equal(renamedCol.columns[5].label, 'PIÈCE REQUISE');
+
+  const resizedCol = wbMod.resizeColumnInSheet(renamedCol, addedCol.newColId, 180);
+  assert.equal(resizedCol.columns[5].width, 180);
+
+  // Protection de la colonne N° contre suppression
+  const tryDeleteNum = wbMod.deleteColumnFromSheet(resizedCol, 'col_num');
+  assert.equal(tryDeleteNum.columns.length, resizedCol.columns.length, 'La colonne N° ne doit pas être supprimable');
+
+  const afterDelCol = wbMod.deleteColumnFromSheet(resizedCol, addedCol.newColId);
+  assert.equal(afterDelCol.columns.length, weekly.columns.length);
+
+  // 4. Mise en forme cellule / ligne / colonne + métriques et moyenne mensuelle 01..31
+  const styled = wbMod.updateCellStyleInSheet(
+    daily,
+    daily.rows[0].id,
+    'col_problem',
+    { bold: true, color: '#dc2626', bgColor: '#fef9c3' }
+  );
+  assert.equal(styled.rows[0].styles?.col_problem?.bold, true);
+  assert.equal(styled.rows[0].styles?.col_problem?.bgColor, '#fef9c3');
+
+  const trackerAvg = wbMod.computeDailyTrackerAverage(daily.dailyTracker);
+  assert.equal(trackerAvg.filledDays, 8);
+  assert.ok(trackerAvg.average !== null && trackerAvg.average > 70 && trackerAvg.average < 90);
+
+  const metrics = wbMod.countSheetMetrics(daily);
+  assert.equal(metrics.filledRows, 11);
+  assert.equal(metrics.doneRows, 1);
+  assert.equal(metrics.priorityOneRows, 1);
+
+  // 5. Intégration dans MaintProApp et WorkBoards3DView
+  const maintAppSrc = fs.readFileSync('src/components/maintpro/MaintProApp.tsx', 'utf8');
+  const typesSrc = fs.readFileSync('src/components/maintpro/types.ts', 'utf8');
+  const viewSrc = fs.readFileSync('src/components/maintpro/WorkBoards3DView.tsx', 'utf8');
+
+  assert.ok(typesSrc.includes("'workboards'"), 'MaintSection doit inclure workboards');
+  assert.ok(
+    maintAppSrc.includes("id: 'workboards'") &&
+      maintAppSrc.includes("activeSection === 'workboards'") &&
+      maintAppSrc.includes('<WorkBoards3DView'),
+    'MaintProApp doit exposer la navigation et le rendu plein cadre de WorkBoards3DView'
+  );
+  assert.ok(
+    viewSrc.includes('createPortal(workbookShell, document.body)') &&
+      viewSrc.includes('Vue 2 tableaux') &&
+      viewSrc.includes('XLSX.writeFile'),
+    'WorkBoards3DView doit supporter le plein écran via portail, la vue 2 tableaux côte à côte et l’export Excel multi-feuilles'
+  );
+});
+
 
 
