@@ -3393,4 +3393,49 @@ test('No Empty Conversation Persistence & Universal Creation Fullscreen — Pas 
   );
 });
 
+test('Staged File Cancel/Dismiss, Ready-Only Linked List & Red Duplicate Warning — Annulation croix, promotion 2e fichier et bulle rouge doublon', async () => {
+  const fs = await import('node:fs');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const leftSrc = fs.readFileSync('src/components/LeftMenu.tsx', 'utf8');
+
+  // 1. Les fichiers non envoyés / en cours d'importation ne s'affichent PAS dans "Fichiers liés à cette conversation"
+  const linkedIdx = chatSrc.indexOf('const linkedConversationFiles = useMemo');
+  const linkedEnd = chatSrc.indexOf('const handleDeleteLinkedConversationFile =', linkedIdx);
+  assert.ok(linkedIdx > 0 && linkedEnd > linkedIdx);
+  const linkedBlock = chatSrc.slice(linkedIdx, linkedEnd);
+  assert.ok(
+    linkedBlock.includes("if (d.status !== 'ready') return;") && linkedBlock.includes('if (fid && importingFileIds[fid]) return;'),
+    'linkedConversationFiles doit exclure tout fichier non encore envoyé ou en cours d’importation'
+  );
+
+  // 2. Bouton croix (X) pour annuler un import en cours ou retirer un fichier sélectionné + promotion du 2e fichier
+  assert.ok(
+    chatSrc.includes('const cancelFileImport = useCallback') &&
+      chatSrc.includes('cancelledImportIdsRef.current.add(fid)') &&
+      chatSrc.includes('const handleDismissStagedFile = useCallback') &&
+      chatSrc.includes('onClearActiveFile?.(nextPrimary)') &&
+      chatSrc.includes('setComposerSelectionDismissed(true)'),
+    'AssistantChat doit permettre d’annuler un import en cours, de promouvoir le 2e fichier en principal et de tout fermer si dernier fichier'
+  );
+  assert.ok(
+    chatSrc.includes('data-testid="dismiss-primary-staged-file-btn"') &&
+      chatSrc.includes('data-testid="dismiss-secondary-staged-file-btn"'),
+    'Les pastilles de fichiers principal et secondaire doivent toutes deux exposer un bouton croix'
+  );
+  assert.ok(
+    leftSrc.includes('onClearActiveFile={(nextFile) =>'),
+    'LeftMenu doit transmettre onClearActiveFile à AssistantChat pour promouvoir le 2e fichier ou vider la sélection'
+  );
+
+  // 3. Détection de doublon : bulle BD rouge « Ce fichier existe déjà dans la conversation » sans bloquer l'envoi
+  assert.ok(
+    chatSrc.includes('data-duplicate-warning={isDuplicateWarningMode ? \'true\' : \'false\'}') &&
+      chatSrc.includes("bg-red-600 text-white border-red-300") &&
+      chatSrc.includes("Ce fichier existe déjà dans la conversation — appuyez sur ↑ pour l'importer quand même") &&
+      chatSrc.includes('target.isError || target.isDuplicate'),
+    'Un fichier déjà présent dans la conversation doit déclencher la bulle BD rouge tout en laissant l’utilisateur l’importer s’il le souhaite'
+  );
+});
+
+
 

@@ -4002,6 +4002,7 @@ export interface AssistantChatProps {
   attachedResources?: any[];
   setAttachedResources?: any;
   onPreviewFile?: (file: any) => void;
+  onClearActiveFile?: (nextFile?: any | null) => void;
   onDeleteStudyFile?: (fileId: string) => void;
   studyMenuFiles?: any[];
   key?: React.Key;
@@ -4014,6 +4015,7 @@ export function AssistantChat({
   attachedResources = [],
   setAttachedResources,
   onPreviewFile,
+  onClearActiveFile,
   onDeleteStudyFile,
   studyMenuFiles = [],
 }: AssistantChatProps) {
@@ -4031,6 +4033,10 @@ export function AssistantChat({
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
   const [importingFileIds, setImportingFileIds] = useState<Record<string, boolean>>({});
   const [dismissedUnsentFileHintKey, setDismissedUnsentFileHintKey] = useState<string>('');
+  const [composerSelectionDismissed, setComposerSelectionDismissed] = useState<boolean>(false);
+  const [recentlySentFileIds, setRecentlySentFileIds] = useState<Record<string, boolean>>({});
+  const importRunTokenRef = useRef<Record<string, number>>({});
+  const cancelledImportIdsRef = useRef<Set<string>>(new Set());
   const syncedAgentFilesRef = useRef<Set<string>>(new Set());
   const activeAgentStreamRef = useRef<{ convId: string; aiMsgId: string; userText: string } | null>(null);
 
@@ -4557,11 +4563,14 @@ export function AssistantChat({
       });
     });
 
-    // 2. Fichiers persistés en D1 (ai_session_documents)
+    // 2. Fichiers persistés en D1 (ai_session_documents) — UNIQUEMENT ceux réellement envoyés et prêts (status === 'ready')
     sessionDocs.forEach((d, i) => {
+      if (d.status !== 'ready') return;
+      const fid = String(d.fileId || d.id || '').trim();
+      if (fid && importingFileIds[fid]) return;
       const parsedTs = Date.parse(d.createdAt || d.updatedAt || '') || (2000 + i);
       upsert({
-        fileId: d.fileId || d.id,
+        fileId: fid,
         id: d.id,
         fileName: d.fileName,
         mimeType: d.mimeType || '',
@@ -4587,7 +4596,42 @@ export function AssistantChat({
         ? item.fileId === activePriorityCandidate || item.id === activePriorityCandidate
         : Boolean(item.isPriority),
     }));
-  }, [creationAgentFiles, sessionDocs, resolvedActiveItem, agentPriorityFileId]);
+  }, [creationAgentFiles, sessionDocs, resolvedActiveItem, agentPriorityFileId, importingFileIds]);
+
+  // Nettoyer recentlySentFileIds dès qu'un fichier quitte la sélection active (ainsi sa re-sélection future déclenche bien l'alerte doublon rouge)
+  useEffect(() => {
+    if (resolvedActiveItem || (attachedResources && attachedResources.length > 0)) {
+      setComposerSelectionDismissed(false);
+    }
+    const currentSelectedKeys = new Set<string>();
+    if (resolvedActiveItem) {
+      const aid = resolveItemStableFileId(resolvedActiveItem);
+      const aname = String(resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName || '').trim().toLowerCase();
+      if (aid) currentSelectedKeys.add(aid);
+      if (aname) currentSelectedKeys.add(`name:${aname}`);
+    }
+    (attachedResources || []).forEach((r: any) => {
+      if (!r) return;
+      const rid = resolveItemStableFileId(r);
+      const rname = String(r.name || r.title || r.fileName || '').trim().toLowerCase();
+      if (rid) currentSelectedKeys.add(rid);
+      if (rname) currentSelectedKeys.add(`name:${rname}`);
+    });
+    setRecentlySentFileIds((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const k of keys) {
+        if (currentSelectedKeys.has(k)) {
+          next[k] = true;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [resolvedActiveItem, attachedResources]);
 
   // Supprimer un fichier spécifique directement de la base de données de cette conversation (l'IA l'oublie immédiatement, sans toucher à "Fichiers importés")
   const handleDeleteLinkedConversationFile = useCallback(async (linkedFile: { fileId: string; id?: string; fileName: string }) => {
@@ -4635,10 +4679,111 @@ export function AssistantChat({
       if (agentPriorityFileId === fid) {
         setAgentPriorityFileId(null);
       }
+
+      // 5. Retirer aussi de recentlySentFileIds pour qu'il ne soit plus considéré comme envoyé
+      const lowerDeletedName = String(linkedFile.fileName || '').trim().toLowerCase();
+      setRecentlySentFileIds((prev) => {
+        const next = { ...prev };
+        delete next[fid];
+        if (lowerDeletedName) delete next[`name:${lowerDeletedName}`];
+        return next;
+      });
     } finally {
       setDeletingLinkedFileId(null);
     }
   }, [currentConversationId, currentUserId, setAttachedResources, agentPriorityFileId]);
+
+  // Annulation immédiate d'une importation / envoi de fichier en cours vers l'IA
+  const cancelFileImport = useCallback((stableId: string, item?: any) => {
+    const convId = String(currentConversationIdRef.current || currentConversationId || '').trim();
+    const fid = String(stableId || (item ? resolveItemStableFileId(item) : '') || '').trim();
+    if (!fid) return;
+
+    cancelledImportIdsRef.current.add(fid);
+    importRunTokenRef.current[fid] = (importRunTokenRef.current[fid] || 0) + 1;
+
+    setImportingFileIds((prev) => {
+      const next = { ...prev };
+      delete next[fid];
+      if (Object.keys(next).length === 0) {
+        setIsPreparingAttachment(false);
+      }
+      return next;
+    });
+
+    if (convId) {
+      syncedAgentFilesRef.current.delete(`${convId}::${fid}`);
+      removeSessionDocumentFromMemory(convId, fid, currentUserId).catch(() => {});
+      removeFileFromCreationAgent(convId, fid).catch(() => {});
+    }
+  }, [currentConversationId, currentUserId]);
+
+  // Retirer un fichier sélectionné / en cours d'importation depuis la pastille du chat
+  // Si le fichier principal est retiré et qu'il y a un 2e fichier, le 2e devient le fichier principal ; sinon tout est retiré.
+  const handleDismissStagedFile = useCallback((
+    targetItem: any,
+    options: { isPrimary: boolean; isProcessing: boolean; secondaryFiles?: any[] },
+    e?: React.MouseEvent
+  ) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (!targetItem) return;
+
+    const targetId = resolveItemStableFileId(targetItem);
+    const targetName = String(targetItem?.name || targetItem?.title || targetItem?.fileName || '').trim().toLowerCase();
+
+    // Si en cours d'importation : annuler immédiatement l'import
+    if (options.isProcessing && targetId) {
+      cancelFileImport(targetId, targetItem);
+    }
+
+    setRecentlySentFileIds((prev) => {
+      const next = { ...prev };
+      if (targetId) delete next[targetId];
+      if (targetName) delete next[`name:${targetName}`];
+      return next;
+    });
+
+    if (options.isPrimary) {
+      const remainingSecondaries = (options.secondaryFiles || []).filter((r: any) => {
+        if (!r) return false;
+        const rId = resolveItemStableFileId(r);
+        const rName = String(r?.name || r?.title || r?.fileName || '').trim().toLowerCase();
+        return (!targetId || rId !== targetId) && (!targetName || rName !== targetName);
+      });
+      const nextPrimary = remainingSecondaries[0] || null;
+      if (nextPrimary) {
+        const nextPrimaryId = resolveItemStableFileId(nextPrimary);
+        const nextPrimaryName = String(nextPrimary?.name || nextPrimary?.title || nextPrimary?.fileName || '').trim().toLowerCase();
+        setAttachedResources?.((prev: any[]) =>
+          Array.isArray(prev)
+            ? prev.filter((r: any) => {
+                const rId = resolveItemStableFileId(r);
+                const rName = String(r?.name || r?.title || r?.fileName || '').trim().toLowerCase();
+                return (!nextPrimaryId || rId !== nextPrimaryId) && (!nextPrimaryName || rName !== nextPrimaryName);
+              })
+            : prev
+        );
+        onClearActiveFile?.(nextPrimary);
+      } else {
+        setComposerSelectionDismissed(true);
+        setAttachedResources?.([]);
+        onClearActiveFile?.(null);
+      }
+      return;
+    }
+
+    // Retrait d'un fichier secondaire
+    setAttachedResources?.((prev: any[]) =>
+      Array.isArray(prev)
+        ? prev.filter((r: any) => {
+            const rId = resolveItemStableFileId(r);
+            const rName = String(r?.name || r?.title || r?.fileName || '').trim().toLowerCase();
+            return (!targetId || rId !== targetId) && (!targetName || rName !== targetName) && r?.id !== targetItem?.id;
+          })
+        : prev
+    );
+  }, [cancelFileImport, onClearActiveFile, setAttachedResources]);
 
   // IMPORTANT : AUCUNE ingestion/traitement automatique lors de la simple sélection ou navigation dans le panneau gauche.
   // L'utilisateur peut parcourir ses fichiers librement ; le fichier est traité/envoyé à l'IA UNIQUEMENT lorsqu'il clique
@@ -4651,6 +4796,20 @@ export function AssistantChat({
     if (!it || !convId) return false;
     const stableId = resolveItemStableFileId(it);
     if (!stableId) return false;
+
+    const runToken = (importRunTokenRef.current[stableId] || 0) + 1;
+    importRunTokenRef.current[stableId] = runToken;
+    cancelledImportIdsRef.current.delete(stableId);
+    const isCancelled = () =>
+      cancelledImportIdsRef.current.has(stableId) || importRunTokenRef.current[stableId] !== runToken;
+
+    const cleanupCancelled = async () => {
+      syncedAgentFilesRef.current.delete(`${convId}::${stableId}`);
+      await Promise.allSettled([
+        removeSessionDocumentFromMemory(convId, stableId, currentUserId),
+        removeFileFromCreationAgent(convId, stableId),
+      ]);
+    };
 
     const isImgItem = (item: any) => {
       if (!item) return false;
@@ -4669,6 +4828,10 @@ export function AssistantChat({
       if (isImgItem(it) && !(it as any)._preparedImage) {
         await extractImageBase64FromItem(it);
       }
+      if (isCancelled()) {
+        await cleanupCancelled();
+        return false;
+      }
 
       if (force || !isDocumentReadyInSession(convId, it)) {
         await ingestFileIntoSession({
@@ -4678,6 +4841,10 @@ export function AssistantChat({
           isSelected: true,
           force,
         });
+      }
+      if (isCancelled()) {
+        await cleanupCancelled();
+        return false;
       }
 
       if (currentUserId && currentUserId !== 'default-user') {
@@ -4694,6 +4861,10 @@ export function AssistantChat({
                 text = candidate;
               }
             } catch {}
+          }
+          if (isCancelled()) {
+            await cleanupCancelled();
+            return false;
           }
           if (text) {
             syncedAgentFilesRef.current.add(syncKey);
@@ -4713,12 +4884,17 @@ export function AssistantChat({
               const ok = await syncFileToCreationAgent(convId, payload);
               if (!ok.success) {
                 syncedAgentFilesRef.current.delete(syncKey);
-              } else if (Array.isArray(ok.files)) {
+              } else if (Array.isArray(ok.files) && !isCancelled()) {
                 setCreationAgentFiles(ok.files);
               }
             }
           }
         }
+      }
+
+      if (isCancelled()) {
+        await cleanupCancelled();
+        return false;
       }
 
       // Synchroniser la sélection active (strictement 2 fichiers max en sélection) tout en conservant les anciens fichiers en mémoire de conversation
@@ -4727,6 +4903,10 @@ export function AssistantChat({
         new Set([stableId, ...currentDocs.filter((d) => d.isSelected).map((d) => d.fileId || d.id)].filter(Boolean))
       ).slice(0, MAX_CONVERSATION_ATTACHED_FILES);
       const evictedIds = await syncSelectionToServer(convId, currentUserId, keepIds).catch(() => [] as string[]);
+      if (isCancelled()) {
+        await cleanupCancelled();
+        return false;
+      }
       if (Array.isArray(evictedIds) && evictedIds.length > 0) {
         for (const evictedId of evictedIds) {
           syncedAgentFilesRef.current.delete(`${convId}::${evictedId}`);
@@ -4743,6 +4923,13 @@ export function AssistantChat({
         }
       }
 
+      const lowerSentName = String(it.name || it.title || it.fileName || '').trim().toLowerCase();
+      setRecentlySentFileIds((prev) => ({
+        ...prev,
+        [stableId]: true,
+        ...(lowerSentName ? { [`name:${lowerSentName}`]: true } : {}),
+      }));
+
       return true;
     } catch (err) {
       console.warn('[AssistantChat] Manual file import/sync error:', err);
@@ -4751,20 +4938,22 @@ export function AssistantChat({
       setImportingFileIds((prev) => {
         const next = { ...prev };
         delete next[stableId];
+        if (Object.keys(next).length === 0) {
+          setIsPreparingAttachment(false);
+        }
         return next;
       });
-      setIsPreparingAttachment(false);
     }
   }, [currentConversationId, currentUserId, agentPriorityFileId]);
 
   const handleImportSingleFileToAi = useCallback(async (
     item: any,
-    e: React.MouseEvent,
+    e?: React.MouseEvent,
     isHead: boolean = false,
     force: boolean = false
   ) => {
-    e.preventDefault();
-    e.stopPropagation();
+    e?.preventDefault();
+    e?.stopPropagation();
     if (!item) return;
     await importAndSyncFileToAi(item, { isHead, force });
   }, [importAndSyncFileToAi]);
@@ -10686,11 +10875,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   )
                 : undefined;
               const hasExplicitSelection = Boolean(resolvedActiveName || visibleAttachedResources.length > 0);
-              const remainingMemorySlots = hasExplicitSelection
+              const remainingMemorySlots = (hasExplicitSelection || composerSelectionDismissed)
                 ? 0
                 : MAX_CONVERSATION_ATTACHED_FILES;
               const memorizedOnlyDocs = sessionDocs
                 .filter((d) => {
+                  if (d.status !== 'ready') return false;
                   const isSameAsActive =
                     Boolean(activeStableId && (d.fileId === activeStableId || d.id === activeStableId)) ||
                     Boolean(resolvedActiveName && d.fileName.toLowerCase() === resolvedActiveName.toLowerCase());
@@ -10707,22 +10897,55 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                 resolvedActiveName || visibleAttachedResources.length > 0 || memorizedOnlyDocs.length > 0
               );
 
-              // Détecter les fichiers sélectionnés qui n'ont PAS encore été envoyés à l'IA
-              const unsentSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean }> = [];
+              // Vérifier si un fichier sélectionné existe déjà dans les fichiers liés de la conversation
+              const isAlreadyLinkedInConversation = (item: any, stableId: string): boolean => {
+                const lowerName = String(item?.name || item?.title || item?.fileName || '').trim().toLowerCase();
+                return linkedConversationFiles.some((lf) => {
+                  const lfName = String(lf.fileName || '').trim().toLowerCase();
+                  return (
+                    (Boolean(stableId) && (lf.fileId === stableId || lf.id === stableId)) ||
+                    (Boolean(lowerName) && Boolean(lfName) && lfName === lowerName)
+                  );
+                });
+              };
+              const isFreshlySentThisSelection = (item: any, stableId: string): boolean => {
+                const lowerName = String(item?.name || item?.title || item?.fileName || '').trim().toLowerCase();
+                return Boolean(
+                  (stableId && recentlySentFileIds[stableId]) ||
+                  (lowerName && recentlySentFileIds[`name:${lowerName}`])
+                );
+              };
+
+              // Détecter les fichiers sélectionnés non encore envoyés OU déjà présents dans la conversation (doublon)
+              const unsentSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean; isDuplicate: boolean }> = [];
+              const duplicateSelectedTargets: Array<{ item: any; id: string; isPrimary: boolean; isError: boolean; isDuplicate: boolean }> = [];
               if (resolvedActiveName && resolvedActiveItem) {
                 const isImportingThis = Boolean(activeStableId && importingFileIds[activeStableId]);
                 const isDocProcessing =
                   isImportingThis ||
                   activeDocState?.status === 'extracting' ||
                   activeDocState?.status === 'indexing';
-                const isDocReady = activeDocState?.status === 'ready';
-                if (!isDocReady && !isDocProcessing) {
-                  unsentSelectedTargets.push({
-                    item: resolvedActiveItem,
-                    id: activeStableId || resolvedActiveName,
-                    isPrimary: true,
-                    isError: activeDocState?.status === 'error',
-                  });
+                const alreadyInConv = isAlreadyLinkedInConversation(resolvedActiveItem, activeStableId);
+                const freshlySent = isFreshlySentThisSelection(resolvedActiveItem, activeStableId);
+                const isDocReady = activeDocState?.status === 'ready' && !isImportingThis;
+                if (!isDocProcessing) {
+                  if (alreadyInConv && !freshlySent) {
+                    duplicateSelectedTargets.push({
+                      item: resolvedActiveItem,
+                      id: activeStableId || resolvedActiveName,
+                      isPrimary: true,
+                      isError: activeDocState?.status === 'error',
+                      isDuplicate: true,
+                    });
+                  } else if (!isDocReady && !alreadyInConv) {
+                    unsentSelectedTargets.push({
+                      item: resolvedActiveItem,
+                      id: activeStableId || resolvedActiveName,
+                      isPrimary: true,
+                      isError: activeDocState?.status === 'error',
+                      isDuplicate: false,
+                    });
+                  }
                 }
               }
               visibleAttachedResources.forEach((res: any) => {
@@ -10737,49 +10960,91 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   isImportingThis ||
                   resState?.status === 'extracting' ||
                   resState?.status === 'indexing';
-                const isResReady = resState?.status === 'ready';
-                if (!isResReady && !isResProcessing) {
-                  unsentSelectedTargets.push({
-                    item: res,
-                    id: resId || String(res.name || ''),
-                    isPrimary: false,
-                    isError: resState?.status === 'error',
-                  });
+                const alreadyInConv = isAlreadyLinkedInConversation(res, resId);
+                const freshlySent = isFreshlySentThisSelection(res, resId);
+                const isResReady = resState?.status === 'ready' && !isImportingThis;
+                if (!isResProcessing) {
+                  if (alreadyInConv && !freshlySent) {
+                    duplicateSelectedTargets.push({
+                      item: res,
+                      id: resId || String(res.name || ''),
+                      isPrimary: false,
+                      isError: resState?.status === 'error',
+                      isDuplicate: true,
+                    });
+                  } else if (!isResReady && !alreadyInConv) {
+                    unsentSelectedTargets.push({
+                      item: res,
+                      id: resId || String(res.name || ''),
+                      isPrimary: false,
+                      isError: resState?.status === 'error',
+                      isDuplicate: false,
+                    });
+                  }
                 }
               });
-              const unsentHintKey = unsentSelectedTargets.map((u) => u.id).sort().join('|');
+
+              const isDuplicateWarningMode = duplicateSelectedTargets.length > 0;
+              const activeBubbleTargets = isDuplicateWarningMode ? duplicateSelectedTargets : unsentSelectedTargets;
+              const unsentHintKey =
+                (isDuplicateWarningMode ? 'dup:' : 'new:') +
+                activeBubbleTargets.map((u) => u.id).sort().join('|');
               const showUnsentComicBubble =
-                unsentSelectedTargets.length > 0 && dismissedUnsentFileHintKey !== unsentHintKey;
+                activeBubbleTargets.length > 0 && dismissedUnsentFileHintKey !== unsentHintKey;
 
               return (
                 <>
-                  {/* Bulle de dialogue BD au-dessus du fichier sélectionné pour rappeler d'appuyer sur la flèche ↑ */}
+                  {/* Bulle de dialogue BD au-dessus du fichier sélectionné : ROUGE si doublon déjà dans la conversation, AMBRE si non encore envoyé */}
                   {showUnsentComicBubble && (
                     <div className="relative flex items-start justify-start pt-0.5 pb-1 animate-fadeIn">
                       <div
                         role="status"
                         data-testid="unsent-file-comic-bubble"
-                        className="relative inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-2xl bg-amber-400 text-stone-950 border-2 border-amber-200 shadow-[0_6px_18px_rgba(245,158,11,0.38)]"
+                        data-duplicate-warning={isDuplicateWarningMode ? 'true' : 'false'}
+                        className={`relative inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-2xl border-2 ${
+                          isDuplicateWarningMode
+                            ? 'bg-red-600 text-white border-red-300 shadow-[0_6px_18px_rgba(220,38,38,0.45)]'
+                            : 'bg-amber-400 text-stone-950 border-amber-200 shadow-[0_6px_18px_rgba(245,158,11,0.38)]'
+                        }`}
                       >
                         <button
                           type="button"
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            unsentSelectedTargets.forEach((target) => {
-                              handleImportSingleFileToAi(target.item, undefined, target.isPrimary, target.isError);
+                            activeBubbleTargets.forEach((target) => {
+                              handleImportSingleFileToAi(
+                                target.item,
+                                undefined,
+                                target.isPrimary,
+                                target.isError || target.isDuplicate
+                              );
                             });
                           }}
                           className="flex items-center gap-1.5 text-left text-[11px] sm:text-xs font-extrabold leading-tight cursor-pointer hover:opacity-90"
-                          title="Cliquer pour envoyer maintenant le fichier à l'IA"
+                          title={
+                            isDuplicateWarningMode
+                              ? "Ce fichier existe déjà dans la conversation — cliquez pour l'importer quand même"
+                              : "Cliquer pour envoyer maintenant le fichier à l'IA"
+                          }
                         >
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-stone-950 text-amber-300 shrink-0">
+                          <span
+                            className={`inline-flex items-center justify-center w-5 h-5 rounded-full shrink-0 ${
+                              isDuplicateWarningMode
+                                ? 'bg-white text-red-600'
+                                : 'bg-stone-950 text-amber-300'
+                            }`}
+                          >
                             <Upload className="w-3 h-3 stroke-[2.75]" />
                           </span>
                           <span>
-                            {unsentSelectedTargets.length > 1
-                              ? "Fichiers non envoyés — appuyez sur la flèche ↑ pour les envoyer à l'IA"
-                              : "Fichier non envoyé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"}
+                            {isDuplicateWarningMode
+                              ? activeBubbleTargets.length > 1
+                                ? "Ces fichiers existent déjà dans la conversation — appuyez sur ↑ pour les importer quand même"
+                                : "Ce fichier existe déjà dans la conversation — appuyez sur ↑ pour l'importer quand même"
+                              : activeBubbleTargets.length > 1
+                                ? "Fichiers non envoyés — appuyez sur la flèche ↑ pour les envoyer à l'IA"
+                                : "Fichier non envoyé — appuyez sur la flèche ↑ pour l'envoyer à l'IA"}
                           </span>
                         </button>
                         <button
@@ -10789,7 +11054,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             e.stopPropagation();
                             setDismissedUnsentFileHintKey(unsentHintKey);
                           }}
-                          className="p-0.5 rounded-full hover:bg-stone-950/15 text-stone-900 shrink-0 cursor-pointer"
+                          className={`p-0.5 rounded-full shrink-0 cursor-pointer ${
+                            isDuplicateWarningMode
+                              ? 'hover:bg-white/20 text-white'
+                              : 'hover:bg-stone-950/15 text-stone-900'
+                          }`}
                           title="Fermer l'indication"
                           aria-label="Fermer l'indication"
                         >
@@ -10798,7 +11067,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                         {/* Pointe triangulaire de bulle de bande dessinée pointant vers la flèche d'envoi */}
                         <span
                           aria-hidden="true"
-                          className="absolute -bottom-[7px] left-10 w-3 h-3 bg-amber-400 border-r-2 border-b-2 border-amber-200 rotate-45 pointer-events-none"
+                          className={`absolute -bottom-[7px] left-10 w-3 h-3 border-r-2 border-b-2 rotate-45 pointer-events-none ${
+                            isDuplicateWarningMode
+                              ? 'bg-red-600 border-red-300'
+                              : 'bg-amber-400 border-amber-200'
+                          }`}
                         />
                       </div>
                     </div>
@@ -10819,28 +11092,34 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           isImportingThis ||
                           activeDocState?.status === 'extracting' ||
                           activeDocState?.status === 'indexing';
-                        const isDocReady = activeDocState?.status === 'ready';
+                        const isDocAlreadyLinked = isAlreadyLinkedInConversation(resolvedActiveItem, activeStableId);
+                        const isDocDuplicateWarn = isDocAlreadyLinked && !isFreshlySentThisSelection(resolvedActiveItem, activeStableId) && !isDocProcessing;
+                        const isDocReady = activeDocState?.status === 'ready' && !isImportingThis && !isDocDuplicateWarn;
                         const isDocError = activeDocState?.status === 'error';
                         return (
                           <div
                             onClick={() => handleInspectIndividualFile(resolvedActiveItem)}
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[230px] sm:max-w-[290px] shrink-0 border cursor-pointer transition-colors ${
+                            className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[245px] sm:max-w-[310px] shrink-0 border cursor-pointer transition-colors ${
                               isDocError
                                 ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
-                                : 'bg-orange-500/10 border-orange-500/40 hover:bg-orange-500/20'
+                                : isDocDuplicateWarn
+                                  ? 'bg-red-500/15 border-red-500/60 hover:bg-red-500/25'
+                                  : 'bg-orange-500/10 border-orange-500/40 hover:bg-orange-500/20'
                             }`}
                             title={
                               isDocError
                                 ? (activeDocState?.errorMessage || "Erreur d'analyse du document")
-                                : isDocReady
-                                  ? "Fichier envoyé et prêt pour l'IA"
-                                  : "Fichier sélectionné — cliquez sur la flèche pour l'envoyer à l'IA"
+                                : isDocDuplicateWarn
+                                  ? "Ce fichier existe déjà dans la conversation — cliquez sur ↑ pour l'importer quand même"
+                                  : isDocReady
+                                    ? "Fichier envoyé et prêt pour l'IA"
+                                    : "Fichier sélectionné — cliquez sur la flèche pour l'envoyer à l'IA"
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               <FileIconBadge fileName={resolvedActiveName} size={16} />
                             </div>
-                            <span className="text-[10px] sm:text-[11px] font-bold text-orange-300 truncate">
+                            <span className={`text-[10px] sm:text-[11px] font-bold truncate ${isDocDuplicateWarn ? 'text-red-200' : 'text-orange-300'}`}>
                               {resolvedActiveName}
                             </span>
                             {isDocError && (
@@ -10851,22 +11130,26 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             <button
                               type="button"
                               disabled={isDocProcessing}
-                              onClick={(e) => handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError)}
+                              onClick={(e) => handleImportSingleFileToAi(resolvedActiveItem, e, true, isDocError || isDocDuplicateWarn)}
                               className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
                                 isDocReady
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
-                                  : isDocError
-                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                    : 'bg-orange-500/30 text-orange-100 hover:bg-orange-500 hover:text-white ring-1 ring-amber-300/60'
+                                  : isDocDuplicateWarn
+                                    ? 'bg-red-600/80 text-white hover:bg-red-500 ring-1 ring-red-300/70'
+                                    : isDocError
+                                      ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
+                                      : 'bg-orange-500/30 text-orange-100 hover:bg-orange-500 hover:text-white ring-1 ring-amber-300/60'
                               }`}
                               title={
                                 isDocProcessing
                                   ? "Envoi et traitement en cours..."
-                                  : isDocReady
-                                    ? "Fichier envoyé et prêt pour l'IA"
-                                    : isDocError
-                                      ? "Réessayer l'envoi à l'IA"
-                                      : "Importer et envoyer ce fichier à l'IA"
+                                  : isDocDuplicateWarn
+                                    ? "Ce fichier existe déjà — cliquer pour l'importer quand même"
+                                    : isDocReady
+                                      ? "Fichier envoyé et prêt pour l'IA"
+                                      : isDocError
+                                        ? "Réessayer l'envoi à l'IA"
+                                        : "Importer et envoyer ce fichier à l'IA"
                               }
                             >
                               {isDocProcessing ? (
@@ -10876,6 +11159,30 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                               ) : (
                                 <Upload className="w-3 h-3" />
                               )}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="dismiss-primary-staged-file-btn"
+                              onClick={(e) =>
+                                handleDismissStagedFile(
+                                  resolvedActiveItem,
+                                  {
+                                    isPrimary: true,
+                                    isProcessing: isDocProcessing,
+                                    secondaryFiles: visibleAttachedResources,
+                                  },
+                                  e
+                                )
+                              }
+                              className={`p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                                isDocProcessing
+                                  ? 'bg-red-500/25 text-red-200 hover:bg-red-500 hover:text-white'
+                                  : 'text-orange-300/80 hover:text-white hover:bg-orange-500/35'
+                              }`}
+                              title={isDocProcessing ? "Annuler l'importation en cours" : "Retirer ce fichier sélectionné"}
+                              aria-label={isDocProcessing ? "Annuler l'importation" : "Retirer le fichier"}
+                            >
+                              <X className="w-3 h-3" />
                             </button>
                           </div>
                         );
@@ -10894,48 +11201,58 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           isImportingThis ||
                           resState?.status === 'extracting' ||
                           resState?.status === 'indexing';
-                        const isResReady = resState?.status === 'ready';
+                        const isResAlreadyLinked = isAlreadyLinkedInConversation(res, resId);
+                        const isResDuplicateWarn = isResAlreadyLinked && !isFreshlySentThisSelection(res, resId) && !isResProcessing;
+                        const isResReady = resState?.status === 'ready' && !isImportingThis && !isResDuplicateWarn;
                         const isResError = resState?.status === 'error';
                         return (
                           <div
                             key={res.id || res.name}
                             onClick={() => handleInspectIndividualFile(res)}
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[220px] sm:max-w-[270px] shrink-0 border cursor-pointer transition-colors ${
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-[230px] sm:max-w-[280px] shrink-0 border cursor-pointer transition-colors ${
                               isResError
                                 ? 'bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20'
-                                : 'bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20'
+                                : isResDuplicateWarn
+                                  ? 'bg-red-500/15 border-red-500/60 hover:bg-red-500/25'
+                                  : 'bg-blue-500/10 border-blue-500/40 hover:bg-blue-500/20'
                             }`}
                             title={
-                              isResReady
-                                ? "Fichier envoyé et prêt pour l'IA"
-                                : "Fichier ajouté au contexte — cliquez sur la flèche pour l'envoyer à l'IA"
+                              isResDuplicateWarn
+                                ? "Ce fichier existe déjà dans la conversation — cliquez sur ↑ pour l'importer quand même"
+                                : isResReady
+                                  ? "Fichier envoyé et prêt pour l'IA"
+                                  : "Fichier ajouté au contexte — cliquez sur la flèche pour l'envoyer à l'IA"
                             }
                           >
                             <div className="shrink-0 flex items-center justify-center">
                               <FileIconBadge fileName={res.name} size={16} />
                             </div>
-                            <span className="text-[10px] sm:text-[11px] font-bold text-blue-300 truncate">
+                            <span className={`text-[10px] sm:text-[11px] font-bold truncate ${isResDuplicateWarn ? 'text-red-200' : 'text-blue-300'}`}>
                               {res.name}
                             </span>
                             <button
                               type="button"
                               disabled={isResProcessing}
-                              onClick={(e) => handleImportSingleFileToAi(res, e, false, isResError)}
+                              onClick={(e) => handleImportSingleFileToAi(res, e, false, isResError || isResDuplicateWarn)}
                               className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
                                 isResReady
                                   ? 'text-emerald-400 hover:bg-emerald-600/25'
-                                  : isResError
-                                    ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
-                                    : 'bg-blue-500/30 text-blue-100 hover:bg-blue-500 hover:text-white ring-1 ring-amber-300/60'
+                                  : isResDuplicateWarn
+                                    ? 'bg-red-600/80 text-white hover:bg-red-500 ring-1 ring-red-300/70'
+                                    : isResError
+                                      ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500 hover:text-white'
+                                      : 'bg-blue-500/30 text-blue-100 hover:bg-blue-500 hover:text-white ring-1 ring-amber-300/60'
                               }`}
                               title={
                                 isResProcessing
                                   ? "Envoi et traitement en cours..."
-                                  : isResReady
-                                    ? "Fichier envoyé et prêt pour l'IA"
-                                    : isResError
-                                      ? "Réessayer l'envoi à l'IA"
-                                      : "Importer et envoyer ce fichier à l'IA"
+                                  : isResDuplicateWarn
+                                    ? "Ce fichier existe déjà — cliquer pour l'importer quand même"
+                                    : isResReady
+                                      ? "Fichier envoyé et prêt pour l'IA"
+                                      : isResError
+                                        ? "Réessayer l'envoi à l'IA"
+                                        : "Importer et envoyer ce fichier à l'IA"
                               }
                             >
                               {isResProcessing ? (
@@ -10948,13 +11265,16 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                             </button>
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                handleRemoveAttachment(res);
-                              }}
-                              className="ml-0.5 text-blue-400 hover:text-white p-0.5 rounded-full hover:bg-blue-700/50 transition-colors cursor-pointer"
-                              title={`Retirer ${desc.article}`}
+                              data-testid="dismiss-secondary-staged-file-btn"
+                              onClick={(e) =>
+                                handleDismissStagedFile(res, { isPrimary: false, isProcessing: isResProcessing }, e)
+                              }
+                              className={`ml-0.5 p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                                isResProcessing
+                                  ? 'bg-red-500/25 text-red-200 hover:bg-red-500 hover:text-white'
+                                  : 'text-blue-400 hover:text-white hover:bg-blue-700/50'
+                              }`}
+                              title={isResProcessing ? "Annuler l'importation en cours" : `Retirer ${desc.article}`}
                             >
                               <X className="w-3 h-3" />
                             </button>

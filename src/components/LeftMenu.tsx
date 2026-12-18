@@ -1979,6 +1979,11 @@ export function LeftMenu({
           attachedResources={attachedResources}
           setAttachedResources={setAttachedResources}
           onPreviewFile={(file) => handleOpenPreviewFile(file, Boolean(file?.isStudyImport || file?.isLeftMenuImport))}
+          onClearActiveFile={(nextFile) => {
+            if (setActivePreviewItem) {
+              setActivePreviewItem(nextFile || null);
+            }
+          }}
           onDeleteStudyFile={handleDeleteImportedFile}
           studyMenuFiles={menuFiles}
         />
