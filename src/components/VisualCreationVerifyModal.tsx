@@ -59,9 +59,9 @@ const ENHANCE_PRESETS = [
 ];
 
 const FILE_IMAGE_SUGGESTIONS = [
-  'Illustration globale des notions clés du fichier',
-  'Schéma explicatif visuel clair du chapitre principal',
-  'Scène concrète illustrant une application pratique du cours',
+  'Scène réaliste illustrant concrètement le sujet principal du document',
+  'Vue détaillée en gros plan de l’élément clé décrit dans le fichier',
+  'Mise en situation concrète tirée directement du contenu du document',
 ];
 
 const TOOL_LABELS: Record<CreationVerifyToolType, { title: string; confirmLabel: string; placeholderFree: string; placeholderFile: string }> = {

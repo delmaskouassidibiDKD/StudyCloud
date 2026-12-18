@@ -2375,6 +2375,7 @@ export async function generateStudyImage(options: {
   mode?: 'generate' | 'enhance';
   imageBase64?: string;
   context?: string;
+  fileName?: string;
   creationId?: string;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -2398,6 +2399,7 @@ export async function generateStudyImage(options: {
       mode: options.mode || 'generate',
       imageBase64: preparedImageBase64,
       context: options.context,
+      fileName: options.fileName,
       creationId: options.creationId,
     }),
     signal,

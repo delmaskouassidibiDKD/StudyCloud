@@ -38,7 +38,12 @@ import { ProjectSandbox } from "./sandboxDo";
 import { DirectoryBackupGateway } from "./sandboxEngine";
 import { StudioAgent } from "./studioAgent";
 import { CreationAgent } from "./creationAgent";
-import { enhanceWorkspaceImageBase64, generateWorkspaceImageBase64, stripDataUrlBase64Prefix } from "./imageGen";
+import {
+  enhanceWorkspaceImageBase64,
+  generateWorkspaceImageBase64,
+  stripDataUrlBase64Prefix,
+  synthesizeGroundedImagePrompt,
+} from "./imageGen";
 import { generateEducationalInfographicPosterPng } from "./infographicPoster";
 import { formatLiveDateTimeContext, performLiveWebSearch, promptNeedsWebSearch } from "./webSearch";
 
@@ -818,8 +823,23 @@ export default {
           );
         }
 
-        const effectivePrompt = promptRaw;
-        await reportD1Stage(2, 44, "Préparation de la composition visuelle…");
+        const fileContext = typeof body?.context === "string" ? body.context.trim() : "";
+        const fileName = typeof body?.fileName === "string" ? body.fileName.trim() : "";
+        let effectivePrompt = promptRaw;
+        let synthesizedTitle: string | undefined;
+
+        if (fileContext.length >= 20) {
+          await reportD1Stage(2, 42, "Analyse du fichier et conception de la scène visuelle…");
+          const grounded = await synthesizeGroundedImagePrompt(env, {
+            userRequest: promptRaw,
+            fileContext,
+            fileName: fileName || undefined,
+          });
+          effectivePrompt = grounded.imagePrompt;
+          synthesizedTitle = grounded.title;
+        } else {
+          await reportD1Stage(2, 44, "Préparation de la composition visuelle…");
+        }
         await reportD1Stage(3, 68, "Génération de l'image haute définition…");
         generated = await generateWorkspaceImageBase64(
           env,
@@ -853,6 +873,7 @@ export default {
           {
             success: true,
             url: `/api/images/file/${imgId}.${ext}`,
+            title: synthesizedTitle || undefined,
             modelUsed: generated.modelUsed || undefined,
           },
           200,
@@ -1022,7 +1043,7 @@ export default {
         `LANGUE : réponds naturellement en ${targetLangLabel}. Si l'utilisateur te parle clairement dans une autre langue (anglais, espagnol, allemand, arabe, chinois, etc.) ou te demande de parler une autre langue, réponds immédiatement et entièrement dans cette langue.`,
         liveDateTime.promptBlock,
         `DÉCLENCHEMENT DES CRÉATIONS (TRÈS IMPORTANT) :`,
-        `- Si l'utilisateur demande de CRÉER, GÉNÉRER ou LANCER un support dans le menu Mes Créations (QCM, quiz, questionnaire, vrai ou faux, flashcards / cartes mémoires, carte mentale, fiche de résumé, exercices, devoir, infographie, image, schéma, document PDF), NE RÉCITE JAMAIS les questions ou la création à l'oral !`,
+        `- Si l'utilisateur demande de CRÉER, GÉNÉRER ou LANCER un support dans le menu Mes Créations (QCM, quiz, questionnaire, vrai ou faux, flashcards / cartes mémoires, carte mentale, fiche de résumé, exercices, devoir, image, document PDF), NE RÉCITE JAMAIS les questions ou la création à l'oral !`,
         `- Réponds alors EXCLUSIVEMENT par le jeton exact [[LAUNCH_CREATION]] (rien d'autre) afin que StudyCloud lance immédiatement l'agent de création avec le modèle choisi par l'utilisateur.`,
         `- Attention : si l'utilisateur demande simplement d'EXPLIQUER un cours ou de discuter (sans créer de support), réponds normalement à l'oral sans ce jeton.`,
         `RÈGLE ABSOLUE SUR LES NOMS DE FICHIERS (TRÈS IMPORTANT) :`,

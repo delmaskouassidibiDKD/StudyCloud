@@ -942,25 +942,6 @@ export function RightMenu({
         : "Crée une image"
     },
     {
-      id: 'infographie-image',
-      title: 'Infographie',
-      badge: 'Image',
-      iconColor: '#38bdf8',
-      icon: (
-        <div className="flex items-center justify-center w-5 h-5 text-[#38bdf8]">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
-            <rect width="16" height="16" x="4" y="4" rx="2" />
-            <path d="M4 9.5h16M9.5 9.5V20" />
-            <circle cx="14.5" cy="14.5" r="1.6" />
-          </svg>
-        </div>
-      ),
-      toolType: 'infographie-image',
-      getPrompt: (doc) => doc
-        ? `Crée une infographie EN IMAGE (grande affiche) du cours « ${doc} » : analyse d'abord tout le document avec tes outils de lecture, pense les sections à partir de son contenu réel uniquement, puis génère l'affiche dans Mes Créations.`
-        : "Crée une infographie en image de mon cours"
-    },
-    {
       id: 'image-enhance',
       title: 'Améliorer une image',
       iconColor: '#f472b6',

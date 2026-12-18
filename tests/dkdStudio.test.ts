@@ -3170,4 +3170,59 @@ test('Photo Enhancement Strict Image Detector — Magic Numbers bloque PDF, fich
   );
 });
 
+test('Infographie Removal & File-Grounded Image Generation — Suppression Infographie + prompt visuel fidèle au fichier et à la description', async () => {
+  const fs = await import('node:fs');
+  const {
+    extractRelevantDocExcerpts,
+    synthesizeGroundedImagePrompt,
+  } = await import('../dkd-studio-sandbox/src/imageGen');
+
+  // 1. Infographie retirée de RightMenu proposalCards
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  assert.ok(!rightMenuSrc.includes("id: 'infographie-image'"), 'La carte Infographie doit être supprimée de RightMenu');
+  assert.ok(
+    !chatSrc.includes('Clean modern flat design, drawn characters, simple diagrams and icons'),
+    'L’ancien fallback clipart banal ne doit plus exister dans AssistantChat'
+  );
+  assert.ok(
+    chatSrc.includes('context: !isCustomFreeMode && fileContextForImage ? fileContextForImage : undefined'),
+    'AssistantChat doit envoyer directement le contexte réel du fichier à generateStudyImage en mode fichier joint'
+  );
+
+  // 2. extractRelevantDocExcerpts écarte la page de garde et remonte le passage exact demandé
+  const sampleDoc = [
+    'MINISTÈRE DE L’ENSEIGNEMENT SUPÉRIEUR\nRépublique de Côte d’Ivoire\nFaculté des Sciences\nAnnée académique 2026-2027\nTable des matières',
+    'Chapitre 1 : Introduction générale aux réseaux de distribution électrique domestique.',
+    'Chapitre 4 : La turbine hydraulique Pelton utilise un jet d’eau haute pression frappant des augets en acier courbés montés autour d’une roue métallique pour entraîner l’alternateur.',
+  ].join('\n\n');
+  const excerpt = extractRelevantDocExcerpts(sampleDoc, 'une photo réaliste de la turbine Pelton avec jet d’eau sur les augets en acier', 280);
+  assert.ok(excerpt.includes('Pelton') && excerpt.includes('augets'), 'Le passage pertinent sur la turbine Pelton doit être sélectionné en priorité');
+  assert.ok(!excerpt.includes('Table des matières'), 'La page de garde administrative doit être écartée');
+
+  // 3. synthesizeGroundedImagePrompt synthétise un prompt anglais concret via Workers AI
+  const mockEnv: any = {
+    AI: {
+      async run() {
+        return {
+          response: JSON.stringify({
+            title: 'Turbine Pelton en action',
+            imagePrompt:
+              'Close-up photorealistic industrial photograph of a stainless steel Pelton hydroelectric turbine wheel with curved double-cup buckets struck by a high-pressure glistening water jet inside a hydroelectric plant, dramatic studio lighting, sharp metallic reflections, no text',
+          }),
+        };
+      },
+    },
+  };
+  const synthesized = await synthesizeGroundedImagePrompt(mockEnv, {
+    userRequest: 'Photo réaliste de la turbine Pelton décrite dans le cours',
+    fileContext: sampleDoc,
+    fileName: 'Cours_Hydraulique.pdf',
+  });
+  assert.equal(synthesized.grounded, true);
+  assert.equal(synthesized.title, 'Turbine Pelton en action');
+  assert.ok(synthesized.imagePrompt.includes('Pelton') && !synthesized.imagePrompt.includes('drawn characters'));
+});
+
+
 

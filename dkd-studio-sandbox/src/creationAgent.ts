@@ -1112,8 +1112,8 @@ ${invokedExcerpts.length > 0 ? `\n\n${invokedExcerpts.join("\n\n")}` : ""}
 ${recentCreationsNote}
 
 RÈGLE D'OR DES CRÉATIONS PÉDAGOGIQUES (UNIQUEMENT QUAND DEMANDÉ) :
-Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Infographie, Image, Document PDF structuré) :
-- APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_infographic\`, \`create_document\`, \`create_image\`, \`create_infographic_image\`).
+Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un support (QCM / Questionnaire, Vrai ou Faux, Cartes Mémoires / Flashcards, Carte Mentale, Fiche de Résumé, Exercices Écrits, Devoir Complet, Image, Document PDF structuré) :
+- APPELLE DIRECTEMENT l'outil structuré correspondant (\`create_quiz\`, \`create_true_false\`, \`create_flashcards\`, \`create_mindmap\`, \`create_summary\`, \`create_exercises\`, \`create_document\`, \`create_image\`).
 - Ne colle JAMAIS de JSON brut dans le chat et ne récite JAMAIS les questions du QCM au lieu d'appeler l'outil !
 - EXIGENCES DE QUALITÉ PAR FORMAT :
   * QCM (\`create_quiz\`) : 6 à 12 questions progressives, choix plausibles, et une \`explanation\` complète pour chaque réponse.
@@ -1122,8 +1122,8 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
   * Fiche de Résumé (\`create_summary\`) : synthèse claire, définitions exactes, formules LaTeX commentées, un \`worked_example\` résolu étape par étape et les pièges d'examen (\`traps_and_tips\`).
   * Carte Mentale (\`create_mindmap\`) : arborescence à 3 niveaux avec \`details\` explicatifs sur chaque branche.
   * Exercices / Devoir (\`create_exercises\`) : difficulté progressive et \`sampleAnswer\` rédigé étape par étape avec \`tips\`.
-  * Infographie / Document PDF : données vérifiées du cours, hiérarchie propre.
-  * Image (\`create_image\`) / Infographie en IMAGE (\`create_infographic_image\`) : lis D'ABORD le fichier concerné avec \`read_file_content\`/\`search_conversation_files\` et appuie-toi UNIQUEMENT sur ses concepts réels. Pour l'infographie en image, pense 3 à 8 sections fidèles au cours AVANT d'appeler l'outil, puis décris fidèlement le sujet dans le prompt visuel. Si AUCUN fichier n'est disponible ET qu'aucun sujet précis n'est donné, n'appelle AUCUN outil de création : demande poliment à l'utilisateur de sélectionner son document ou de décrire le sujet. Ne génère jamais d'image au hasard sans lien avec le cours ou le sujet demandé.
+  * Document PDF : données vérifiées du cours, hiérarchie propre.
+  * Image (\`create_image\`) : lis D'ABORD le fichier concerné avec \`read_file_content\`/\`search_conversation_files\` et combine fidèlement la demande exacte de l'utilisateur avec les détails visuels réels du document. Si AUCUN fichier n'est disponible ET qu'aucun sujet précis n'est donné, n'appelle AUCUN outil de création : demande poliment à l'utilisateur de sélectionner son document ou de décrire le sujet. Ne génère jamais d'image au hasard sans lien avec le cours ou le sujet demandé.
 - Une fois l'outil exécuté, confirme en 2 phrases simples et naturelles que c'est prêt dans « Mes Créations ».`;
 
       const defaultSourceName = explicitTarget?.file?.fileName || priorityFile?.fileName || "Cours StudyCloud";

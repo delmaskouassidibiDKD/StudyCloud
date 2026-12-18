@@ -2475,10 +2475,7 @@ export function detectAllCreationFormats(
     addFormat('devoir-complet', /(?<![\p{L}\p{N}])(?:devoirs?\s+complets?|sujets?\s+d['’]examens?|[eé]preuves?\s+d['’]examens?|devoirs?\s+d['’]examens?|examens?\s+complets?|examens?\s+blancs?|devoirs?\s+surveill[eé]s?)(?![\p{L}\p{N}])/iu);
   }
 
-  // 6. Infographie
-  if (/(?<![\p{L}\p{N}])(?:infographies?|fiches?\s+visuelles?|posters?\s+p[eé]dagogiques?)(?![\p{L}\p{N}])/iu.test(t)) {
-    addFormat('infographie', /(?<![\p{L}\p{N}])(?:infographies?|fiches?\s+visuelles?|posters?\s+p[eé]dagogiques?)(?![\p{L}\p{N}])/iu);
-  }
+  // 6. Document PDF (Infographie retirée des outils de création)
 
   // 7. Document PDF
   if (/(?<![\p{L}\p{N}])(?:documents?\s+pdf|polycopi[eé]s?|polycopies?|g[eé]n[eé]rer\s+un\s+pdf|cr[eé]er\s+un\s+pdf|faire\s+un\s+pdf|export\s+pdf)(?![\p{L}\p{N}])/iu.test(t)) {
@@ -6764,6 +6761,7 @@ export function AssistantChat({
       // BRANCHE IMAGE SIMPLE (image-generation : Idée libre OU Fichier joint)
       // ------------------------------------------------------------------
       let imagePrompt = '';
+      let fileContextForImage = '';
       let branchTitle = (
         isCustomFreeMode
           ? freeUserDescription || params.creationTitle || 'Image IA'
@@ -6775,59 +6773,40 @@ export function AssistantChat({
         // Mode idée libre / imaginaire : respecter strictement l'idée de l'utilisateur sans injecter de cours
         imagePrompt = `${freeUserDescription}. High quality, crisp professional visual composition, vibrant natural lighting, rich details, no watermark.`;
       } else {
-        try {
-          const analysisPrompt = `Analyse ce fichier et retourne UNIQUEMENT un JSON {"title":"...","imagePrompt":"..."} : imagePrompt = prompt anglais détaillé pour une image fidèle au sujet${explicitSubject ? ` « ${explicitSubject} »` : ''} et au contenu réel du fichier ci-dessous, sans rien inventer d'étranger au fichier.\nFichier:\n${docTextForImage.slice(0, 9000)}`;
-          const analysisRes: any = await Promise.race([
-            sendChatMessageToAi({
-              messages: [{ role: 'user', content: analysisPrompt }],
-              prompt: analysisPrompt,
-              message: analysisPrompt,
-              userId: resolvedAccountUserId || params.targetUserId,
-              sessionId: params.targetConvId,
-              conversationId: params.targetConvId,
-              creationId: params.creationId,
-              creationTitle: params.creationTitle,
-              model: params.selectedModel,
-              selectedModel: params.selectedModel,
-              delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
-              apiKey: getGeminiApiKey() || undefined,
-              requested_type: rawExplicitType as any,
-              isAgentCreationTask: true,
-              mode: 'agent_creation',
-              attachedFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-              attachedFileName: params.mainDocName,
-              attachedFileContent: docTextForImage ? docTextForImage.slice(0, 20000) : undefined,
-              primaryFileId: resolveItemStableFileId(params.resolvedActiveItem || params.allDocs?.[0]) || sessionDocs.find((d) => d.status === 'ready')?.fileId || undefined,
-              primaryFileName: params.mainDocName || undefined,
-              sessionDocumentIds: sessionDocs.filter((d) => d.status === 'ready').map((d) => d.fileId),
-            }).catch(() => null),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 40_000)),
-          ]);
-          const rawAnalysis = String(analysisRes?.raw_response || analysisRes?.rawResponse || analysisRes?.response || analysisRes?.chat_response || '');
-          const jsonMatch = rawAnalysis.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            const parsedAnalysis = JSON.parse(jsonMatch[0]);
-            if (parsedAnalysis?.imagePrompt && String(parsedAnalysis.imagePrompt).trim().length >= 12) {
-              imagePrompt = String(parsedAnalysis.imagePrompt).trim().slice(0, 1100);
-              if (parsedAnalysis?.title && String(parsedAnalysis.title).trim()) {
-                branchTitle = String(parsedAnalysis.title).trim().slice(0, 140);
-              }
-            }
-          }
-        } catch { }
-        if (!imagePrompt) {
-          const excerpt = docTextForImage.replace(/\s+/g, ' ').slice(0, 500);
-          imagePrompt = `Educational illustration about "${explicitSubject || params.mainDocName}". Lesson content inspiration: ${excerpt}. Clean modern flat design, drawn characters, simple diagrams and icons, bright friendly colors, sharp details, no watermark.`;
+        // Mode fichier joint : transmettre la demande EXACTE de l'utilisateur + le contenu réel du fichier
+        // directement à l'architecte visuel Cloudflare Workers AI (sans passer par agent_creation ni clipart banal)
+        const stripMarkersForImage = (raw: string): string =>
+          String(raw || '')
+            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, '\n')
+            .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, ' ')
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        if (collectedDocsList.length > 1) {
+          fileContextForImage = mergeDocumentsEqually(
+            collectedDocsList.map((d) => ({ name: d.name, text: stripMarkersForImage(d.text) })),
+            20_000
+          );
+        } else {
+          fileContextForImage = stripMarkersForImage(docTextForImage).slice(0, 20_000);
         }
+        imagePrompt = (explicitSubject && !isFilenameOnlySubject
+          ? explicitSubject
+          : freeUserDescription || params.mainDocName || 'Illustration fidèle au document'
+        ).trim();
       }
       aiBackgroundManager.reportProgress(params.creationId, {
-        stage: 3,
-        progressPercent: 60,
-        progressText: "Génération de l'image haute définition…",
+        stage: 2,
+        progressPercent: 38,
+        progressText: isCustomFreeMode
+          ? 'Préparation de la scène visuelle…'
+          : 'Lecture du fichier et conception fidèle de la scène…',
       });
       const generatedUrl = await generateStudyImage({
         prompt: imagePrompt,
         kind: 'image',
+        context: !isCustomFreeMode && fileContextForImage ? fileContextForImage : undefined,
+        fileName: !isCustomFreeMode ? params.mainDocName || undefined : undefined,
         creationId: params.creationId,
       });
       return await finishImageBranchCreation(
@@ -7564,16 +7543,17 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       if (mime.includes('svg') || /\.svg$/i.test(name)) return false;
       return Boolean((mime.startsWith('image/') && !mime.includes('svg')) || /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(name));
     });
-    const directTextImageKind: 'image-generation' | 'infographie-image' | 'image-enhance' | null = (() => {
-      if (/\binfographie\b/i.test(userText) && /\b(fais|crée|génère|genere|créer|générer)\b/i.test(userText)) return 'infographie-image';
+    const directTextImageKind: 'image-generation' | 'image-enhance' | null = (() => {
       if (/\b(génère|genere|crée|cree|dessine)\b[^.]{0,30}\b(image|illustration|visuel)\b/i.test(userText)) return 'image-generation';
       if (/\b(améliore|améliorer|corrige|embellis|retouche)\b[^.]{0,40}\b(photo|image)\b/i.test(userText) && attachedImgItemForImage) return 'image-enhance';
       return null;
     })();
     const activeImageMode =
-      requestedTypeOverride === 'image-generation' || requestedTypeOverride === 'infographie-image' || requestedTypeOverride === 'image-enhance'
+      requestedTypeOverride === 'image-generation' || requestedTypeOverride === 'image-enhance'
         ? requestedTypeOverride
-        : pendingImageMode || directTextImageKind;
+        : pendingImageMode && pendingImageMode !== 'infographie-image'
+        ? pendingImageMode
+        : directTextImageKind;
     if (activeImageMode) {
       try {
         const strippedPrompt = userText
@@ -7586,14 +7566,10 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
         const hasExplicitText = strippedPrompt.length >= 3 && !/^(une|un|la|le)?\s*(image|illustration|visuel|infographie|photo)$/i.test(strippedPrompt);
 
         // VÉRIFICATION OBLIGATOIRE : ne jamais lancer automatiquement une génération
-        // d'image, d'infographie ou de retouche photo depuis le chat sans confirmation !
+        // d'image ou de retouche photo depuis le chat sans confirmation !
         const suggestedSourceMode: 'file' | 'custom' =
           activeImageMode === 'image-enhance'
             ? 'file'
-            : activeImageMode === 'infographie-image'
-            ? hasLoadedCourseDoc
-              ? 'file'
-              : 'custom'
             : hasExplicitText && !/\b(cours|fichier|document|pdf)\b/i.test(userText)
             ? 'custom'
             : hasLoadedCourseDoc
@@ -7614,11 +7590,7 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
         }
 
         let finalText = '';
-        if (activeImageMode === 'infographie-image') {
-          finalText = !hasLoadedCourseDoc && !hasExplicitText
-            ? "Sur quel cours ou sujet voulez-vous créer cette infographie ? Aucun document n'est ouvert actuellement : j'ai ouvert l'écran de vérification dans le Studio de Créations pour que vous précisiez le sujet (ou choisissiez votre cours) avant de confirmer."
-            : "Par sécurité avant de lancer la génération, j'ai préparé l'écran de vérification dans le Studio de Créations : vérifiez le cours ou le sujet puis cliquez sur « Confirmer et générer l’affiche ».";
-        } else if (activeImageMode === 'image-enhance') {
+        if (activeImageMode === 'image-enhance') {
           finalText = "Par sécurité avant de retoucher votre photo, j'ai ouvert l'écran de vérification dans le Studio de Créations : choisissez ou confirmez la photo à retoucher ainsi que les améliorations voulues, puis cliquez sur « Confirmer et retoucher ».";
         } else {
           finalText = !hasExplicitText
@@ -8243,9 +8215,9 @@ CONSIGNES STRICTES POUR TA RÉPONSE DE CHAT :
       } else if (hasEducationalContext && !needsMultiDocClarification) {
         systemContent += `\n\n[RÈGLE D'ORCHESTRATION DES AGENTS DE CRÉATION] :
 - Si le message de l'étudiant est une question de cours, un exercice à résoudre ou une discussion normale : réponds directement et pédagogiquement sans parler de création.
-- Si l'étudiant te demande de créer un ou plusieurs supports interactifs (Carte Mentale, Questionnaire QCM, Questionnaire Test, Vrai ou Faux, Vrai ou Faux Test, Cartes Mémoires, Fiche de Résumé / Révision, Exercices Écrits, Devoir Complet, Infographie, Document PDF), confirme-lui chaleureusement le lancement de ses supports sur ${mainDocName ? `son document actif « ${mainDocName} »` : 'son sujet'} et ajoute OBLIGATOIREMENT à la toute fin de ta réponse la balise :
+- Si l'étudiant te demande de créer un ou plusieurs supports interactifs (Carte Mentale, Questionnaire QCM, Questionnaire Test, Vrai ou Faux, Vrai ou Faux Test, Cartes Mémoires, Fiche de Résumé / Révision, Exercices Écrits, Devoir Complet, Document PDF), confirme-lui chaleureusement le lancement de ses supports sur ${mainDocName ? `son document actif « ${mainDocName} »` : 'son sujet'} et ajoute OBLIGATOIREMENT à la toute fin de ta réponse la balise :
 [LANCER_AGENTS: format1, format2]
-(valeurs possibles : carte-mentale, carte-mentale-2, questionnaire, questionnaire-test, vrai-ou-faux, vrai-ou-faux-test, carte-memoire, resume, exercices-ecrits, devoir-complet, infographie, pdf).`;
+(valeurs possibles : carte-mentale, carte-mentale-2, questionnaire, questionnaire-test, vrai-ou-faux, vrai-ou-faux-test, carte-memoire, resume, exercices-ecrits, devoir-complet, pdf).`;
       }
 
       const activeChatLangObj = SUPPORTED_CHAT_LANGUAGES.find(l => l.code === chatLanguage) || SUPPORTED_CHAT_LANGUAGES[0];
