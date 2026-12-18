@@ -1689,7 +1689,7 @@ export function LeftMenu({
         isAssistantOpen ? 'bg-[#1e2024]' : 'bg-[#FDFBF7]'
       } ${
         isCenterFullscreen || isRightFullscreen ? 'hidden' : (mobilePreviewTab === 0 ? 'flex' : 'hidden md:flex')
-      } flex flex-col pt-[44px] overflow-hidden transition-colors ${
+      } flex-col pt-[44px] overflow-hidden transition-colors ${
         isDraggingOver ? 'ring-4 ring-orange-500 ring-inset bg-orange-50/30' : ''
       }`}
     >

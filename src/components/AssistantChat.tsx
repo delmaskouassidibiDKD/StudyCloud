@@ -5377,13 +5377,59 @@ export function AssistantChat({
     }
   }, [messages, isTyping, isWaitingServer]);
 
+  const persistedConvIdsRef = useRef<Set<string>>(new Set());
+
+  // Enregistre la conversation dans Cloudflare D1 UNIQUEMENT lorsqu'il y a une vraie activité
+  // (message écrit dans le chat OU création lancée dans cette session). Jamais à vide.
+  const ensureConversationPersisted = useCallback(
+    async (convId: string, titleHint: string) => {
+      if (!convId || convId.startsWith('creation-') || !currentUserId) return;
+      const cleanTitle = (titleHint || '').replace(/\s+/g, ' ').trim();
+      const resolvedTitle = cleanTitle
+        ? cleanTitle.slice(0, 48) + (cleanTitle.length > 48 ? '...' : '')
+        : 'Discussion';
+
+      const alreadyPersisted = persistedConvIdsRef.current.has(convId);
+      const shouldUpgradeTitle =
+        currentConversationIdRef.current === convId &&
+        currentConversationTitle === 'Nouvelle discussion' &&
+        resolvedTitle !== 'Nouvelle discussion';
+
+      if (alreadyPersisted && !shouldUpgradeTitle) return;
+
+      persistedConvIdsRef.current.add(convId);
+      if (currentConversationIdRef.current === convId && (shouldUpgradeTitle || !alreadyPersisted)) {
+        setCurrentConversationTitle(resolvedTitle);
+      }
+
+      try {
+        await StudyCloudAPI.createAiConversation({
+          id: convId,
+          userId: currentUserId,
+          title: resolvedTitle,
+        });
+      } catch {
+        persistedConvIdsRef.current.delete(convId);
+      }
+    },
+    [currentUserId, currentConversationTitle]
+  );
+
   // Chargement de la liste des conversations (Historique Gemini) depuis Cloudflare D1
   const loadConversations = async () => {
+    const isValidNonEmptyConversation = (c: any): boolean => {
+      if (!c || !c.id) return false;
+      if (String(c.id).startsWith('creation-')) return false;
+      if (String(c.title || '').startsWith('Conçois un ')) return false;
+      if (typeof c.message_count === 'number' && c.message_count <= 0) return false;
+      return true;
+    };
     try {
       const res = await StudyCloudAPI.getAiConversations(currentUserId);
       if (res && res.success && Array.isArray(res.data)) {
-        // Filtrer strictement les conversations réelles du chat en éliminant les créations directes
-        const filtered = sortConversations(res.data.filter((c: any) => !c.id?.startsWith('creation-') && !c.title?.startsWith('Conçois un ')));
+        // Filtrer strictement les conversations réelles du chat en éliminant les créations directes et les discussions vides
+        const filtered = sortConversations(res.data.filter(isValidNonEmptyConversation));
+        persistedConvIdsRef.current = new Set(filtered.map((c: any) => String(c.id)));
         setConversations(filtered);
         safeSetItem('studycloud_conversations_cache', JSON.stringify(filtered));
       }
@@ -5394,7 +5440,9 @@ export function AssistantChat({
         try {
           const parsed = JSON.parse(local);
           if (Array.isArray(parsed)) {
-            setConversations(sortConversations(parsed.filter((c: any) => !c.id?.startsWith('creation-') && !c.title?.startsWith('Conçois un '))));
+            const filtered = sortConversations(parsed.filter(isValidNonEmptyConversation));
+            persistedConvIdsRef.current = new Set(filtered.map((c: any) => String(c.id)));
+            setConversations(filtered);
           }
         } catch { }
       }
@@ -5823,12 +5871,9 @@ export function AssistantChat({
     safeLocalStorageRemove(`studycloud_analyzed_media_${currentUserId}_${newId}`);
     delete analyzedMediaPerConvRef.current[`${currentUserId}_${newId}`];
 
-    // Initialisation D1
-    StudyCloudAPI.createAiConversation({
-      id: newId,
-      userId: currentUserId,
-      title: 'Nouvelle discussion',
-    }).catch(() => { });
+    // RÈGLE STRICTE : Ne JAMAIS enregistrer une nouvelle conversation vide en base D1.
+    // Elle reste un brouillon en mémoire jusqu'à ce qu'un message soit écrit ou qu'une création soit lancée.
+    persistedConvIdsRef.current.delete(newId);
   };
 
   // Épingler / Désépingler une session (liée à l'utilisateur en base D1, le dernier épinglage passe en tête)
@@ -7506,14 +7551,26 @@ DIRECTIVES STRICTES DE VARIÉTÉ ET NON-RÉPÉTITION :
       setConversationWaiting(targetConvId, true);
     }
 
-    // Sauvegarde Cloudflare D1 immédiate du message utilisateur (horodatage garanti AVANT l'IA)
-    StudyCloudAPI.saveAiMessage({
-      id: newUserMsgId,
-      conversationId: targetConvId,
-      role: 'user',
-      content: userText,
-      created_at: new Date(Date.now() - 50).toISOString(),
-    }).catch(() => { });
+    // Enregistrer la conversation en base D1 uniquement maintenant qu'il y a une vraie écriture utilisateur,
+    // puis sauvegarder le message utilisateur et rafraîchir l'historique.
+    const needsPersistForUserMsg = convBaseMessages.length === 0 || !persistedConvIdsRef.current.has(targetConvId);
+    const persistThenSaveUserMsg = async () => {
+      if (needsPersistForUserMsg) {
+        const generatedTitle = userText.slice(0, 38).trim() + (userText.length > 38 ? '...' : '');
+        await ensureConversationPersisted(targetConvId, generatedTitle);
+      }
+      await StudyCloudAPI.saveAiMessage({
+        id: newUserMsgId,
+        conversationId: targetConvId,
+        role: 'user',
+        content: userText,
+        created_at: new Date(Date.now() - 50).toISOString(),
+      });
+      if (needsPersistForUserMsg) {
+        loadConversations();
+      }
+    };
+    persistThenSaveUserMsg().catch(() => { });
 
     // Génération d'image / infographie en image / amélioration de photo :
     // flux dédié (menu Création ou demande directe dans le message), sans
@@ -8164,15 +8221,10 @@ TA MISSION DANS LE CHAT :
           : getLiveAiActivity(userText, initialDocNames, 0, effectiveRequestedType)));
       setAiActivityText(initialLiveStatus);
 
-      // Mise à jour du titre de conversation si c'est le 1er message
-      if (messages.length === 0) {
+      // Persistance garantie si le titre n'a pas encore été enregistré
+      if (!persistedConvIdsRef.current.has(targetConvId)) {
         const generatedTitle = userText.slice(0, 38).trim() + (userText.length > 38 ? '...' : '');
-        setCurrentConversationTitle(generatedTitle);
-        StudyCloudAPI.createAiConversation({
-          id: currentConversationId,
-          userId: currentUserId,
-          title: generatedTitle,
-        }).then(() => loadConversations()).catch(() => { });
+        ensureConversationPersisted(targetConvId, generatedTitle).catch(() => {});
       }
 
       const isHesitating = /(je ne sais pas|que (peux|doit|puis)-tu|propose|id[eé]es|aide-moi à (choisir|r[eé]viser)|quelles options|que me conseilles-tu|conseille-moi|que faire)/i.test(userText);
@@ -9599,14 +9651,27 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
     if (currentConversationIdRef.current === targetConvId) {
       setMessages(nextConvMsgs);
     }
-    StudyCloudAPI.saveAiMessage({
-      id: confirmMsgId,
-      conversationId: targetConvId,
-      role: 'assistant',
-      content: confirmMsg.text,
-      created_at: new Date().toISOString(),
-      metadata: { model: currentModelDisplay || 'Agent Delmas', tokens: 0, credits: 0 }
-    }).catch(() => {});
+    // Enregistrer la conversation en base D1 puisqu'une création réelle vient d'y être lancée,
+    // puis sauvegarder le message de confirmation et rafraîchir l'historique.
+    const creationConvTitle = displaySubject
+      ? `${formatTitle} : ${displaySubject}`
+      : formatTitle;
+    const persistThenSaveCreationMsg = async () => {
+      const wasPersisted = persistedConvIdsRef.current.has(targetConvId);
+      await ensureConversationPersisted(targetConvId, creationConvTitle);
+      await StudyCloudAPI.saveAiMessage({
+        id: confirmMsgId,
+        conversationId: targetConvId,
+        role: 'assistant',
+        content: confirmMsg.text,
+        created_at: new Date().toISOString(),
+        metadata: { model: currentModelDisplay || 'Agent Delmas', tokens: 0, credits: 0 }
+      });
+      if (!wasPersisted) {
+        loadConversations();
+      }
+    };
+    persistThenSaveCreationMsg().catch(() => {});
   };
 
   // Références toujours fraîches pour éviter toute fermeture obsolète (stale closure) dans les écouteurs globaux

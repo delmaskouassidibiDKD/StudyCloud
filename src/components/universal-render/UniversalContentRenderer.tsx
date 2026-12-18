@@ -120,15 +120,25 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
 
   useEffect(() => {
     setContentZoom(100);
+    setIsViewerFullscreen(false);
   }, [item?.id]);
 
   useEffect(() => {
     if (!isViewerFullscreen) return;
+    const prevOverflow = typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsViewerFullscreen(false);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = prevOverflow;
+      }
+    };
   }, [isViewerFullscreen]);
 
   if (!item) return null;
@@ -330,10 +340,11 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
     }
   };
 
-  return (
+  const viewerElement = (
     <div
+      data-viewer-fullscreen={isViewerFullscreen ? 'true' : 'false'}
       className={`${
-        isViewerFullscreen ? 'fixed inset-0 z-[9998]' : 'w-full h-full relative'
+        isViewerFullscreen ? 'fixed inset-0 z-[9999999] w-screen h-screen' : 'w-full h-full relative'
       } flex flex-col ${isWhiteDoc ? 'bg-white text-stone-900' : 'bg-[#0D1017] text-zinc-100'} overflow-hidden`}
     >
       {/* Barre d'en-tête propre avec Zoom, Plein écran et Téléchargement universel */}
@@ -398,12 +409,17 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
               <button
                 type="button"
                 onClick={() => setIsViewerFullscreen((f) => !f)}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  isWhiteDoc ? 'text-stone-600 hover:bg-stone-100' : 'text-zinc-300 hover:bg-zinc-800'
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isViewerFullscreen
+                    ? 'bg-orange-500 hover:bg-orange-400 text-white font-bold text-[11px]'
+                    : isWhiteDoc
+                    ? 'text-stone-600 hover:bg-stone-100'
+                    : 'text-zinc-300 hover:bg-zinc-800'
                 }`}
-                title={isViewerFullscreen ? 'Quitter le plein écran' : 'Afficher en plein écran'}
+                title={isViewerFullscreen ? 'Quitter le plein écran (Échap)' : 'Afficher en plein écran'}
               >
                 {isViewerFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                {isViewerFullscreen && <span>Réduire</span>}
               </button>
               <button
                 type="button"
@@ -470,6 +486,11 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
       </div>
     </div>
   );
+
+  if (isViewerFullscreen && typeof document !== 'undefined') {
+    return createPortal(viewerElement, document.body);
+  }
+  return viewerElement;
 }
 
 function StandaloneImageViewer({

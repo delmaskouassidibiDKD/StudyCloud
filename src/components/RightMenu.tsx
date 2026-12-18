@@ -1869,7 +1869,7 @@ export function RightMenu({
 
   return (
     <div
-      className={`w-full h-full pointer-events-auto relative bg-[#131417] flex flex-col pt-[44px] overflow-hidden ${
+      className={`w-full h-full pointer-events-auto relative bg-[#131417] flex-col pt-[44px] overflow-hidden ${
         isCenterFullscreen
           ? 'hidden'
           : isMobileScreen
@@ -1880,7 +1880,7 @@ export function RightMenu({
       }`}
     >
       {/* Poignée de redimensionnement entre CenterMenu et RightMenu */}
-      {setIsResizingRight && (
+      {setIsResizingRight && !isRightFullscreen && (
         <div
           className="hidden md:flex absolute -left-[9px] top-0 bottom-0 w-[18px] cursor-col-resize z-50 justify-center items-center group select-none"
           onMouseDown={(e) => {
@@ -2236,7 +2236,7 @@ export function RightMenu({
 
         {/* Si une création est active et prête : UniversalContentRenderer sur fond opaque net (zéro flou DotField) */}
         {activeCreation && creationPhase === 'idle' && activeCreation.status !== 'error' && activeCreation.status !== 'failed' && activeCreation.content?.status !== 'failed' && (
-          <div className="absolute inset-0 z-20 overflow-hidden flex flex-col bg-[#0D1017] animate-fadeIn">
+          <div className="absolute inset-0 z-20 overflow-hidden flex flex-col bg-[#0D1017]">
             <UniversalContentRenderer
               item={activeCreation}
               onClose={() => setActiveCreation(null)}

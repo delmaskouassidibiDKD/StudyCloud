@@ -3340,3 +3340,57 @@ test('Reload Persistence & User-First File Image Generation — Conservation Cha
   );
 });
 
+test('No Empty Conversation Persistence & Universal Creation Fullscreen — Pas d’enregistrement à vide et plein écran propre sur toutes les créations', async () => {
+  const fs = await import('node:fs');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  const backendSrc = fs.readFileSync('cloudflare-os/packages/workshop-backend/src/server.ts', 'utf8');
+  const universalSrc = fs.readFileSync('src/components/universal-render/UniversalContentRenderer.tsx', 'utf8');
+  const leftSrc = fs.readFileSync('src/components/LeftMenu.tsx', 'utf8');
+  const centerSrc = fs.readFileSync('src/components/CenterMenu.tsx', 'utf8');
+  const rightSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+
+  // 1. Nouvelle conversation vide jamais enregistrée en D1
+  const newConvStart = chatSrc.indexOf('const handleStartNewConversation =');
+  const newConvEnd = chatSrc.indexOf('const handleTogglePinConversation =', newConvStart);
+  assert.ok(newConvStart > 0 && newConvEnd > newConvStart, 'handleStartNewConversation doit exister');
+  const newConvBody = chatSrc.slice(newConvStart, newConvEnd);
+  assert.ok(
+    !newConvBody.includes('StudyCloudAPI.createAiConversation'),
+    'handleStartNewConversation ne doit plus enregistrer une conversation vide en base D1'
+  );
+  assert.ok(
+    chatSrc.includes('const ensureConversationPersisted = useCallback') &&
+      chatSrc.includes('await ensureConversationPersisted(targetConvId, generatedTitle)') &&
+      chatSrc.includes('await ensureConversationPersisted(targetConvId, creationConvTitle)'),
+    'La conversation ne doit être enregistrée que lorsqu’un message est écrit ou qu’une création est lancée'
+  );
+  assert.ok(
+    chatSrc.includes('typeof c.message_count === \'number\' && c.message_count <= 0'),
+    'loadConversations doit écarter toute conversation vide (0 message)'
+  );
+  assert.ok(
+    backendSrc.includes('EXISTS (\n               SELECT 1 FROM messages m\n               WHERE m.conversation_id = c.id'),
+    'GET /api/ai/conversations doit filtrer les conversations vides sans aucun message'
+  );
+
+  // 2. Plein écran propre pour TOUTES les créations (portail document.body + aucun conflit hidden/flex sur les 3 colonnes)
+  assert.ok(
+    universalSrc.includes('if (isViewerFullscreen && typeof document !== \'undefined\') {\n    return createPortal(viewerElement, document.body);\n  }') &&
+      universalSrc.includes("isViewerFullscreen ? 'fixed inset-0 z-[9999999] w-screen h-screen' : 'w-full h-full relative'"),
+    'UniversalContentRenderer doit utiliser createPortal(..., document.body) à z-[9999999] en plein écran pour toutes les créations'
+  );
+  assert.ok(
+    !leftSrc.includes("isCenterFullscreen || isRightFullscreen ? 'hidden' : (mobilePreviewTab === 0 ? 'flex' : 'hidden md:flex')\n      } flex flex-col"),
+    'LeftMenu ne doit plus combiner hidden et flex en même temps lors du plein écran'
+  );
+  assert.ok(
+    !centerSrc.includes("flex flex-col animate-fadeIn relative pointer-events-auto overflow-hidden bg-white dark:bg-[#0b0f19] pt-[44px] ${isRightFullscreen ? 'hidden'"),
+    'CenterMenu ne doit plus combiner flex et hidden en même temps lors du plein écran'
+  );
+  assert.ok(
+    !rightSrc.includes("bg-[#131417] flex flex-col pt-[44px] overflow-hidden ${\n        isCenterFullscreen\n          ? 'hidden'"),
+    'RightMenu ne doit plus combiner flex et hidden en même temps lors du plein écran'
+  );
+});
+
+

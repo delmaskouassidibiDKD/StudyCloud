@@ -4823,7 +4823,17 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         await ensureConversationsSchema(db);
 
         const { results } = await db.prepare(
-          "SELECT id, user_id, title, COALESCE(is_pinned, 0) AS is_pinned, pinned_at, created_at, updated_at FROM conversations WHERE user_id = ? ORDER BY COALESCE(is_pinned, 0) DESC, COALESCE(pinned_at, '') DESC, updated_at DESC, created_at DESC"
+          `SELECT c.id, c.user_id, c.title, COALESCE(c.is_pinned, 0) AS is_pinned, c.pinned_at, c.created_at, c.updated_at,
+                  (SELECT COUNT(1) FROM messages m WHERE m.conversation_id = c.id AND m.id NOT LIKE 'ai-bg-%' AND m.id NOT LIKE 'agent-%') AS message_count
+           FROM conversations c
+           WHERE c.user_id = ?
+             AND EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.conversation_id = c.id
+                 AND m.id NOT LIKE 'ai-bg-%'
+                 AND m.id NOT LIKE 'agent-%'
+             )
+           ORDER BY COALESCE(c.is_pinned, 0) DESC, COALESCE(c.pinned_at, '') DESC, c.updated_at DESC, c.created_at DESC`
         ).bind(userId).all();
 
         return new Response(JSON.stringify({
