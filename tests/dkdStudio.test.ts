@@ -3163,5 +3163,11 @@ test('Photo Enhancement Strict Image Detector — Magic Numbers bloque PDF, fich
   assert.ok(modalSrc.includes('validatePhotoForEnhancementAsync') && modalSrc.includes('<IncompatibleFormatModal'), 'VisualCreationVerifyModal doit utiliser le détecteur strict + IncompatibleFormatModal');
   assert.ok(chatSrc.includes('isValidRasterImageBase64(enhanceSourceB64)'), 'AssistantChat doit bloquer tout payload non image avant appel IA');
   assert.ok(workerIdxSrc.includes('isValidRasterHeader'), 'Le worker /api/images/generate doit valider les Magic Numbers image côté serveur');
+  const universalSrc = fs.readFileSync('src/components/universal-render/UniversalContentRenderer.tsx', 'utf8');
+  assert.ok(
+    universalSrc.includes('createPortal(viewerContent, document.body)') && universalSrc.includes('z-[9999999]'),
+    'Le mode plein écran de StandaloneImagePosterViewer doit utiliser un portail document.body pour ne jamais être recouvert par le menu chat ou l’en-tête'
+  );
 });
+
 

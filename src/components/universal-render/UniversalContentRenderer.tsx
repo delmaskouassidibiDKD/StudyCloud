@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, Component, useState, useEffect, useRef, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { UniversalItem } from './types';
 import { Loader2, X, Sparkles, RefreshCw, AlertCircle, Maximize2, Minimize2, ZoomIn, ZoomOut, Download, Sun, Moon } from 'lucide-react';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
@@ -539,12 +540,29 @@ function StandaloneImageViewer({
 
   useEffect(() => {
     if (!isFull) return;
+    const prevOverflow = typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFull(false);
+      if (e.key === 'Escape') {
+        setZoom(100);
+        setIsFull(false);
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = prevOverflow;
+      }
+    };
   }, [isFull]);
+
+  const toggleFullscreen = useCallback(() => {
+    setZoom(100);
+    setIsFull((f) => !f);
+  }, []);
 
   // Mesurer dynamiquement la largeur réelle du conteneur pour calculer un rendu 2D sans rognage gauche/droite
   useEffect(() => {
@@ -708,7 +726,7 @@ function StandaloneImageViewer({
       vp.removeEventListener('touchcancel', onTouchEnd);
       vp.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoomAtClientPoint]);
+  }, [applyZoomAtClientPoint, isFull]);
 
   // Glisser-déplacer à la souris sur ordinateur lorsque l'image est agrandie
   useEffect(() => {
@@ -775,11 +793,15 @@ function StandaloneImageViewer({
   const displayWidthPx = Math.round(baseWidth * (zoom / 100));
   const canvasWidthPx = Math.max(viewportWidth || availableWidth, displayWidthPx + horizontalPad);
 
-  return (
+  const fitFullViewport = isFull && zoom === 100 && !isInfographic;
+
+  const viewerContent = (
     <div
+      data-testid="standalone-image-viewer"
+      data-fullscreen={isFull ? 'true' : 'false'}
       className={
         isFull
-          ? `fixed inset-0 z-[9999] flex flex-col ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#0B0E17]'}`
+          ? `fixed inset-0 z-[9999999] w-screen h-screen flex flex-col overflow-hidden ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#080B12]'}`
           : `w-full h-full flex flex-col ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#111521]'}`
       }
     >
@@ -848,12 +870,12 @@ function StandaloneImageViewer({
           </button>
           <button
             type="button"
-            onClick={() => setIsFull((f) => !f)}
+            onClick={toggleFullscreen}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer shadow-sm"
             title={isFull ? 'Quitter le plein écran' : 'Afficher en plein écran'}
           >
             {isFull ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{isFull ? 'Réduire' : 'Plein écran'}</span>
+            <span className={isFull ? 'inline' : 'hidden sm:inline'}>{isFull ? 'Réduire' : 'Plein écran'}</span>
           </button>
           {status === 'loaded' && (
             <button
@@ -864,6 +886,21 @@ function StandaloneImageViewer({
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">PNG HD</span>
+            </button>
+          )}
+          {isFull && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                lightBackdrop
+                  ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                  : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200'
+              }`}
+              title="Fermer le plein écran (Échap)"
+              aria-label="Fermer le plein écran"
+            >
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -881,7 +918,7 @@ function StandaloneImageViewer({
           touchAction: isPinching ? 'none' : 'pan-x pan-y',
           WebkitOverflowScrolling: 'touch',
         }}
-        className={`flex-1 w-full min-h-[320px] overflow-auto select-none ${
+        className={`flex-1 w-full min-h-0 overflow-auto select-none ${
           zoom > 100
             ? isDraggingMouse
               ? 'cursor-grabbing'
@@ -911,11 +948,14 @@ function StandaloneImageViewer({
           </div>
         ) : (
           <div
-            style={{
-              width: `${canvasWidthPx}px`,
-              minHeight: '100%',
-            }}
-            className="relative flex items-start justify-center p-3 sm:p-6 box-border"
+            style={
+              fitFullViewport
+                ? { width: '100%', height: '100%' }
+                : { width: `${canvasWidthPx}px`, minHeight: '100%' }
+            }
+            className={`relative flex justify-center p-3 sm:p-6 box-border ${
+              fitFullViewport ? 'items-center' : 'items-start'
+            }`}
           >
             {status === 'loading' && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-500 pointer-events-none">
@@ -928,11 +968,22 @@ function StandaloneImageViewer({
               alt={title}
               draggable={false}
               crossOrigin="anonymous"
-              style={{
-                width: `${displayWidthPx}px`,
-                maxWidth: 'none',
-              }}
-              className={`block h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${
+              style={
+                fitFullViewport
+                  ? {
+                      maxWidth: 'calc(100vw - 48px)',
+                      maxHeight: 'calc(100vh - 96px)',
+                      width: 'auto',
+                      height: 'auto',
+                    }
+                  : {
+                      width: `${displayWidthPx}px`,
+                      maxWidth: 'none',
+                    }
+              }
+              className={`block object-contain rounded-2xl shadow-2xl transition-opacity duration-300 ${
+                fitFullViewport ? '' : 'h-auto'
+              } ${
                 lightBackdrop ? 'border border-zinc-200 bg-white' : 'border border-white/10'
               } ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
               onLoad={() => setStatus('loaded')}
@@ -943,6 +994,26 @@ function StandaloneImageViewer({
       </div>
     </div>
   );
+
+  if (isFull && typeof document !== 'undefined') {
+    return (
+      <>
+        <div className={`w-full h-full flex items-center justify-center ${lightBackdrop ? 'bg-[#F3F4F6]' : 'bg-[#111521]'}`}>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer shadow-sm"
+          >
+            <Minimize2 className="w-4 h-4" />
+            <span>Quitter le plein écran</span>
+          </button>
+        </div>
+        {createPortal(viewerContent, document.body)}
+      </>
+    );
+  }
+
+  return viewerContent;
 }
 
 export default UniversalContentRenderer;
