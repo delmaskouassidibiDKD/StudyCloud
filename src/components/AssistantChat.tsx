@@ -6235,6 +6235,7 @@ export function AssistantChat({
     activeAudioInfo?: { audioBase64: string; mimeType: string } | null;
     activeVideoInfo?: { videoBase64?: string; videoFrames: Array<{ base64: string; mimeType: string; timestamp: number }>; mimeType: string } | null;
     sourceMode?: 'file' | 'custom';
+    userPrompt?: string;
     customImageBase64?: string;
     explicitTargetOnly?: boolean;
   }): Promise<{ response?: string; creation?: any; async?: boolean; status?: string }> => {
@@ -6760,47 +6761,165 @@ export function AssistantChat({
       // ------------------------------------------------------------------
       // BRANCHE IMAGE SIMPLE (image-generation : Idée libre OU Fichier joint)
       // ------------------------------------------------------------------
+      const cleanImageInstructionWrapper = (raw: string): string =>
+        String(raw || '')
+          .replace(/^Cr[ée]e\s+une?\s+image(?:\s+fid[èe]le\s+au\s+fichier\s+[«"].*?[»"])?\.?\s*/i, '')
+          .replace(/^(?:G[ée]n[èe]re|Fais(?:-moi)?|Dessine|Cr[ée]er?)\s+une?\s+(?:image|photo|illustration)(?:\s+(?:de|du|des|sur|d['’]))?\s*/i, '')
+          .replace(/^Sujet\s*:\s*/i, '')
+          .trim();
+
+      const explicitUserPromptParam = String(params.userPrompt || '').trim();
+      const exactUserImageDesc = (
+        explicitUserPromptParam ||
+        (explicitSubject && !isFilenameOnlySubject ? explicitSubject : '') ||
+        cleanImageInstructionWrapper(freeUserDescription || params.userText || '')
+      ).trim();
+
+      const normalizeImgStem = (w: string): string => {
+        const clean = w
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]/g, '');
+        if (clean.length >= 5 && clean.endsWith('aux')) return clean.slice(0, -3) + 'au';
+        if (clean.length >= 5 && clean.endsWith('eux')) return clean.slice(0, -1);
+        if (clean.length >= 4 && clean.endsWith('es')) return clean.slice(0, -1);
+        if (clean.length >= 4 && (clean.endsWith('s') || clean.endsWith('x'))) return clean.slice(0, -1);
+        return clean;
+      };
+
+      const selectFocusedFileContextForImage = (fullText: string, query: string, maxChars = 24_000): string => {
+        const cleanFull = String(fullText || '').trim();
+        if (!cleanFull) return '';
+        if (cleanFull.length <= maxChars) return cleanFull;
+
+        const stop = new Set([
+          'les', 'des', 'une', 'pour', 'avec', 'dans', 'sur', 'par', 'que', 'qui', 'quoi',
+          'est', 'sont', 'etre', 'faire', 'fait', 'cree', 'creer', 'genere', 'generer',
+          'image', 'photo', 'visuel', 'illustration', 'fichier', 'document', 'rapport',
+          'cours', 'page', 'mon', 'ton', 'son', 'mes', 'tes', 'ses', 'cette', 'tout',
+        ]);
+        const queryStems = Array.from(
+          new Set(
+            String(query || '')
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/[^a-z0-9\s]/g, ' ')
+              .split(/\s+/)
+              .filter((t) => t.length >= 3 && !stop.has(t))
+              .map(normalizeImgStem)
+              .filter((t) => t.length >= 3)
+          )
+        );
+        if (queryStems.length === 0) return cleanFull.slice(0, maxChars);
+
+        const rawBlocks = cleanFull.split(/\n{2,}/).map((b) => b.trim()).filter((b) => b.length >= 20);
+        const chunks: string[] = [];
+        for (const blk of rawBlocks) {
+          if (blk.length <= 700) {
+            chunks.push(blk);
+          } else {
+            for (let i = 0; i < blk.length; i += 560) {
+              const piece = blk.slice(i, i + 640).trim();
+              if (piece.length >= 20) chunks.push(piece);
+            }
+          }
+        }
+        if (chunks.length === 0) return cleanFull.slice(0, maxChars);
+
+        const scored = chunks.map((text, idx) => {
+          const words = text
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .split(/\s+/)
+            .filter((w) => w.length >= 3);
+          const wordStems = new Set(words.map(normalizeImgStem));
+          const joined = words.join(' ');
+          let hits = 0;
+          let score = 0;
+          for (const st of queryStems) {
+            if (wordStems.has(st) || joined.includes(st)) {
+              hits += 1;
+              score += st.length >= 6 ? 7 : 5;
+            }
+          }
+          if (hits >= 2) score += hits * 14;
+          return { idx, text, hits, score };
+        });
+
+        const selected = new Set<number>();
+        let used = 0;
+        const matched = scored.filter((s) => s.hits > 0).sort((a, b) => b.score - a.score || a.idx - b.idx);
+        for (const m of matched) {
+          for (const neighborIdx of [m.idx, m.idx - 1, m.idx + 1]) {
+            if (neighborIdx < 0 || neighborIdx >= chunks.length || selected.has(neighborIdx)) continue;
+            const piece = chunks[neighborIdx];
+            if (used + piece.length + 4 > maxChars * 0.88) continue;
+            selected.add(neighborIdx);
+            used += piece.length + 4;
+          }
+          if (used >= maxChars * 0.85) break;
+        }
+
+        // Compléter avec un bref aperçu d'introduction du document pour le contexte domaine
+        for (const item of scored) {
+          if (selected.has(item.idx)) continue;
+          if (used + item.text.length + 4 > Math.min(maxChars, used + 2400)) break;
+          selected.add(item.idx);
+          used += item.text.length + 4;
+        }
+
+        return scored
+          .filter((s) => selected.has(s.idx))
+          .sort((a, b) => a.idx - b.idx)
+          .map((s) => s.text)
+          .join('\n\n')
+          .slice(0, maxChars);
+      };
+
       let imagePrompt = '';
       let fileContextForImage = '';
       let branchTitle = (
         isCustomFreeMode
           ? freeUserDescription || params.creationTitle || 'Image IA'
-          : explicitSubject && !isFilenameOnlySubject
-          ? explicitSubject
-          : params.creationTitle || 'Image IA'
+          : exactUserImageDesc || params.creationTitle || 'Image IA'
       ).slice(0, 120);
       if (isCustomFreeMode) {
         // Mode idée libre / imaginaire : respecter strictement l'idée de l'utilisateur sans injecter de cours
-        imagePrompt = `${freeUserDescription}. High quality, crisp professional visual composition, vibrant natural lighting, rich details, no watermark.`;
+        imagePrompt = `${exactUserImageDesc || freeUserDescription}. High quality, crisp professional visual composition, vibrant natural lighting, rich details, no watermark.`;
       } else {
-        // Mode fichier joint : transmettre la demande EXACTE de l'utilisateur + le contenu réel du fichier
-        // directement à l'architecte visuel Cloudflare Workers AI (sans passer par agent_creation ni clipart banal)
+        // Mode fichier joint : scanner L'INTÉGRALITÉ du document pour remonter les passages exacts correspondant
+        // à la description de l'utilisateur (même à la page 40+), puis envoyer la description utilisateur en PRIORITÉ #1
         const stripMarkersForImage = (raw: string): string =>
           String(raw || '')
-            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, '\n')
+            .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, '\n\n')
             .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, ' ')
             .replace(/[ \t]{2,}/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
-        if (collectedDocsList.length > 1) {
-          fileContextForImage = mergeDocumentsEqually(
-            collectedDocsList.map((d) => ({ name: d.name, text: stripMarkersForImage(d.text) })),
-            20_000
-          );
-        } else {
-          fileContextForImage = stripMarkersForImage(docTextForImage).slice(0, 20_000);
-        }
-        imagePrompt = (explicitSubject && !isFilenameOnlySubject
-          ? explicitSubject
-          : freeUserDescription || params.mainDocName || 'Illustration fidèle au document'
+        const combinedFullDocText =
+          collectedDocsList.length > 1
+            ? collectedDocsList
+                .map((d) => `=== ${d.name} ===\n${stripMarkersForImage(d.text)}`)
+                .join('\n\n')
+            : stripMarkersForImage(docTextForImage);
+
+        imagePrompt = (
+          exactUserImageDesc ||
+          params.mainDocName ||
+          'Illustration fidèle au document'
         ).trim();
+        fileContextForImage = selectFocusedFileContextForImage(combinedFullDocText, imagePrompt, 24_000);
       }
       aiBackgroundManager.reportProgress(params.creationId, {
         stage: 2,
         progressPercent: 38,
         progressText: isCustomFreeMode
           ? 'Préparation de la scène visuelle…'
-          : 'Lecture du fichier et conception fidèle de la scène…',
+          : 'Recherche dans le fichier selon votre description…',
       });
       const generatedUrl = await generateStudyImage({
         prompt: imagePrompt,
@@ -9591,6 +9710,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         activeDocumentInfo: null,
         activeImageInfo: null,
         sourceMode: detail?.sourceMode,
+        userPrompt: typeof detail?.userPrompt === 'string' ? detail.userPrompt.trim() : undefined,
         customImageBase64: detail?.customImageBase64,
       });
     });

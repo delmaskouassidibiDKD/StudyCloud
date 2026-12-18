@@ -1410,13 +1410,13 @@ export default function App() {
   const docSpeech = useDocumentSpeech();
   const [activePreviewItemState, setActivePreviewItemState] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean; folderName?: string; lockFullscreen?: boolean } | null>(() => {
     try {
-      if (localStorage.getItem('studycloud_is_study_space_open') === 'true') {
-        const raw = localStorage.getItem('studycloud_active_preview_item');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && (parsed.id || parsed.name)) {
-            return { ...parsed, isUploading: false };
-          }
+      const raw = localStorage.getItem('studycloud_active_preview_item');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.id || parsed.name)) {
+          const cleanUrl = typeof parsed.url === 'string' && parsed.url.startsWith('blob:') ? '' : parsed.url;
+          const cleanPreviewUrl = typeof parsed.previewUrl === 'string' && parsed.previewUrl.startsWith('blob:') ? '' : parsed.previewUrl;
+          return { ...parsed, url: cleanUrl, previewUrl: cleanPreviewUrl, isUploading: false };
         }
       }
     } catch { }
@@ -1434,7 +1434,17 @@ export default function App() {
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isStudySpaceOpen, setIsStudySpaceOpen] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('studycloud_is_study_space_open') === 'true';
+      if (
+        localStorage.getItem('studycloud_is_study_space_open') === 'true' ||
+        localStorage.getItem('studycloud_is_assistant_open') === 'true'
+      ) {
+        return true;
+      }
+      const rawPreview = localStorage.getItem('studycloud_active_preview_item');
+      if (rawPreview) {
+        const parsed = JSON.parse(rawPreview);
+        if (parsed && (parsed.id || parsed.name)) return true;
+      }
     } catch { }
     return false;
   });
@@ -1556,10 +1566,13 @@ export default function App() {
     return () => window.removeEventListener('studycloud_new_conversation', handleNewConv);
   }, []);
 
-  // Synchronise currentTab avec previewOwnerTab si un preview actif est restauré
+  // Synchronise currentTab avec previewOwnerTab si l'Espace d'étude ou un aperçu actif est restauré après rechargement / mise à jour
   useEffect(() => {
-    if (activePreviewItemState && previewOwnerTab && currentTab !== previewOwnerTab) {
-      setCurrentTab(previewOwnerTab);
+    if (isStudySpaceOpen || activePreviewItemState) {
+      const targetTab = previewOwnerTab || 'folders';
+      if (currentTab !== targetTab) {
+        setCurrentTab(targetTab);
+      }
     }
   }, []);
 
@@ -1631,7 +1644,72 @@ export default function App() {
   const [isResizingRight, setIsResizingRight] = useState(false);
   const [isCenterFullscreen, setIsCenterFullscreen] = useState<boolean>(false);
   const [isRightFullscreen, setIsRightFullscreen] = useState(false);
-  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [isAssistantOpen, setIsAssistantOpen] = useState<boolean>(() => {
+    try {
+      return (
+        localStorage.getItem('studycloud_is_assistant_open') === 'true' &&
+        (localStorage.getItem('studycloud_is_study_space_open') === 'true' ||
+          Boolean(localStorage.getItem('studycloud_active_preview_item')))
+      );
+    } catch { }
+    return false;
+  });
+
+  useEffect(() => {
+    try {
+      if (isAssistantOpen) {
+        localStorage.setItem('studycloud_is_assistant_open', 'true');
+      } else {
+        localStorage.removeItem('studycloud_is_assistant_open');
+      }
+    } catch { }
+  }, [isAssistantOpen]);
+
+  // Sauvegarde synchrone de la position exacte (Chat ouvert + Fichier actif au milieu + Onglet) avant rechargement ou mise à jour
+  const studyPersistRef = useRef({
+    isStudySpaceOpen,
+    isAssistantOpen,
+    activePreviewItemState,
+    previewOwnerTab,
+    mobilePreviewTab,
+    currentTab,
+  });
+  studyPersistRef.current = {
+    isStudySpaceOpen,
+    isAssistantOpen,
+    activePreviewItemState,
+    previewOwnerTab,
+    mobilePreviewTab,
+    currentTab,
+  };
+
+  useEffect(() => {
+    const flushStudySessionState = () => {
+      try {
+        const snap = studyPersistRef.current;
+        if (snap.isStudySpaceOpen || snap.isAssistantOpen || snap.activePreviewItemState) {
+          localStorage.setItem('studycloud_is_study_space_open', 'true');
+          localStorage.setItem('studycloud_preview_owner_tab', snap.previewOwnerTab || snap.currentTab || 'folders');
+          localStorage.setItem('studycloud_mobile_preview_tab', String(snap.mobilePreviewTab));
+        }
+        if (snap.isAssistantOpen) {
+          localStorage.setItem('studycloud_is_assistant_open', 'true');
+        }
+        if (snap.activePreviewItemState) {
+          const sanitized = sanitizeItemForStorage(snap.activePreviewItemState);
+          localStorage.setItem('studycloud_active_preview_item', JSON.stringify(sanitized));
+        }
+      } catch { }
+    };
+    window.addEventListener('studycloud_before_update_reload', flushStudySessionState);
+    window.addEventListener('beforeunload', flushStudySessionState);
+    window.addEventListener('pagehide', flushStudySessionState);
+    return () => {
+      window.removeEventListener('studycloud_before_update_reload', flushStudySessionState);
+      window.removeEventListener('beforeunload', flushStudySessionState);
+      window.removeEventListener('pagehide', flushStudySessionState);
+    };
+  }, []);
 
   // Menu des actions de l'en-tête d'aperçu (3 traits : Horloge, Partager, Télécharger)
   const [isHeaderActionsMenuOpen, setIsHeaderActionsMenuOpen] = useState(false);
@@ -1651,6 +1729,7 @@ export default function App() {
     } else {
       setActivePreviewItemState(null);
     }
+    setIsAssistantOpen(false);
     setIsStudySpaceOpen(false);
   }, 'app-preview-study-space');
   useBackHandler(currentTab !== 'folders', () => setCurrentTab('folders'), 'app-tab-navigation');
@@ -3089,9 +3168,11 @@ export default function App() {
                     // Laisser la lecture vocale continuer en tâche de fond !
                     setActivePreviewItemState(null);
                   }
+                  setIsAssistantOpen(false);
                   setIsStudySpaceOpen(false);
                   setActiveFolderDetail(null);
                   setIsStudySpaceFullscreen(false);
+                  safeLocalStorageRemove('studycloud_is_assistant_open');
                   safeLocalStorageRemove('studycloud_current_conversation_id');
                 }}
                 className="flex items-center gap-1 px-2 py-0.5 md:px-2.5 md:py-1 bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white font-extrabold text-[10px] md:text-xs rounded-md md:rounded-lg border-[1.5px] md:border-2 border-stone-800 dark:border-[#334155] shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer touch-manipulation shrink-0"

@@ -75,6 +75,12 @@ export function purgeVolatileStorage(): void {
         k !== 'unifolder_ai_history' &&
         k !== 'studycloud_active_creation' &&
         k !== 'studycloud_current_conversation_id' &&
+        k !== 'studycloud_is_study_space_open' &&
+        k !== 'studycloud_is_assistant_open' &&
+        k !== 'studycloud_active_preview_item' &&
+        k !== 'studycloud_preview_owner_tab' &&
+        k !== 'studycloud_mobile_preview_tab' &&
+        k !== 'studycloud_attached_resources' &&
         !k.startsWith('studycloud_conv_creations_')
       ) {
         try {
@@ -123,33 +129,46 @@ export function sanitizeItemForStorage(item: any): any {
   // Clone léger
   const clean = { ...item };
 
-  // Retirer les URLs volumineuses (data: base64)
-  if (typeof clean.url === 'string' && (clean.url.startsWith('data:') || clean.url.length > 500)) {
-    // Si c'est une data URL, on la vide pour le localStorage car le blob est dans IndexedDB ou sur R2
+  // Retirer les URLs volumineuses (data: base64) et les blob: URLs éphémères qui deviennent invalides après rechargement
+  if (typeof clean.url === 'string' && (clean.url.startsWith('data:') || clean.url.startsWith('blob:') || clean.url.length > 500)) {
+    // Si c'est une data/blob URL, on la vide pour le localStorage car le blob est dans IndexedDB ou sur R2
     clean.url = '';
   }
 
-  if (typeof clean.previewUrl === 'string' && (clean.previewUrl.startsWith('data:') || clean.previewUrl.length > 500)) {
+  if (typeof clean.previewUrl === 'string' && (clean.previewUrl.startsWith('data:') || clean.previewUrl.startsWith('blob:') || clean.previewUrl.length > 500)) {
     clean.previewUrl = '';
   }
 
-  if (typeof clean.thumbnail_url === 'string' && (clean.thumbnail_url.startsWith('data:') || clean.thumbnail_url.length > 500)) {
+  if (typeof clean.audioUrl === 'string' && (clean.audioUrl.startsWith('data:') || clean.audioUrl.startsWith('blob:') || clean.audioUrl.length > 500)) {
+    clean.audioUrl = '';
+  }
+
+  if (typeof clean.thumbnail_url === 'string' && (clean.thumbnail_url.startsWith('data:') || clean.thumbnail_url.startsWith('blob:') || clean.thumbnail_url.length > 500)) {
     clean.thumbnail_url = '';
   }
 
   // Protéger contre les images lourdes en base64 dans les notes Keep
-  if (typeof clean.imageUrl === 'string' && (clean.imageUrl.startsWith('data:') || clean.imageUrl.length > 1000)) {
+  if (typeof clean.imageUrl === 'string' && (clean.imageUrl.startsWith('data:') || clean.imageUrl.startsWith('blob:') || clean.imageUrl.length > 1000)) {
     clean.imageUrl = '';
   }
 
-  if (typeof clean.image === 'string' && (clean.image.startsWith('data:') || clean.image.length > 1000)) {
+  if (typeof clean.image === 'string' && (clean.image.startsWith('data:') || clean.image.startsWith('blob:') || clean.image.length > 1000)) {
     clean.image = '';
+  }
+
+  // Éviter que des extractions textuelles volumineuses fassent échouer localStorage.setItem (QuotaExceededError)
+  if (typeof clean.textContent === 'string' && clean.textContent.length > 4000) {
+    clean.textContent = clean.textContent.slice(0, 4000);
+  }
+  if (typeof clean.content === 'string' && clean.content.length > 4000 && !clean.isNote && clean.category !== 'notes') {
+    clean.content = clean.content.slice(0, 4000);
   }
 
   // Nettoyer les propriétés inutiles ou trop lourdes
   delete clean.blob;
   delete clean.rawFile;
   delete clean.file;
+  delete clean.dataUrl;
 
   return clean;
 }

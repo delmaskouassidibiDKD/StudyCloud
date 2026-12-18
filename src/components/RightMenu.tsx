@@ -1115,14 +1115,21 @@ export function RightMenu({
         : 'Analyse du sujet et structuration du contenu...'
     );
 
+    const trimmedUserPrompt = String(payload.userPrompt || '').trim();
     window.dispatchEvent(
       new CustomEvent('studycloud-trigger-creation', {
         detail: {
           prompt: composedPrompt,
+          userPrompt: trimmedUserPrompt,
           toolType: payload.toolType,
           cardTitle,
           docName: payload.sourceMode === 'file' ? payload.docName : '',
-          customTitle: payload.sourceMode === 'custom' ? payload.userPrompt.trim().slice(0, 60) : undefined,
+          customTitle:
+            payload.sourceMode === 'custom'
+              ? trimmedUserPrompt.slice(0, 60)
+              : payload.toolType === 'image-generation' && trimmedUserPrompt
+              ? trimmedUserPrompt.slice(0, 72)
+              : undefined,
           sourceMode: payload.sourceMode,
           customImageBase64: payload.customImageBase64,
           customImageName: payload.customImageName,

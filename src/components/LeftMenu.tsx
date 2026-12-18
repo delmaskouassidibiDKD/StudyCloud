@@ -462,10 +462,16 @@ export function LeftMenu({
     };
   }, [setIsAssistantOpen]);
 
-  // Réinitialisation de la session active du chat UNIQUEMENT quand on quitte l'Espace d'étude
+  // Réinitialisation de la session active du chat UNIQUEMENT quand l'utilisateur a quitté volontairement l'Espace d'étude (jamais sur rechargement/mise à jour)
   useEffect(() => {
     return () => {
-      safeLocalStorageRemove('studycloud_current_conversation_id');
+      try {
+        const stillInStudySpace = localStorage.getItem('studycloud_is_study_space_open') === 'true';
+        const isUpdateReload = sessionStorage.getItem('studycloud_restore_after_update') === '1';
+        if (!stillInStudySpace && !isUpdateReload) {
+          safeLocalStorageRemove('studycloud_current_conversation_id');
+        }
+      } catch {}
     };
   }, []);
 

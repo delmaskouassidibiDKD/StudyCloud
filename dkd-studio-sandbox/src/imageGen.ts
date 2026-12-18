@@ -355,7 +355,11 @@ export async function enhanceWorkspaceImageBase64(
   const buildFlux2EnhanceMultipart = (includeSteps?: number) => {
     const form = new FormData();
     form.append("prompt", cleanPrompt);
-    form.append("input_image_0", new Blob([imageBytes], { type: mime }), `source.${detectedExt}`);
+    const exactBuffer = imageBytes.buffer.slice(
+      imageBytes.byteOffset,
+      imageBytes.byteOffset + imageBytes.byteLength
+    ) as ArrayBuffer;
+    form.append("input_image_0", new Blob([exactBuffer], { type: mime }), `source.${detectedExt}`);
     form.append("width", "1024");
     form.append("height", "1024");
     if (includeSteps) form.append("steps", String(includeSteps));
@@ -415,7 +419,7 @@ export async function enhanceWorkspaceImageBase64(
 const IMAGE_QUERY_STOPWORDS = new Set([
   "les", "des", "une", "pour", "avec", "dans", "sur", "par", "que", "qui", "quoi",
   "est", "sont", "etre", "faire", "fait", "cree", "creer", "genere", "generer",
-  "image", "photo", "visuel", "illustration", "fichier", "document", "cours", "page",
+  "image", "photo", "visuel", "illustration", "fichier", "document", "rapport", "cours", "page",
   "mon", "ton", "son", "mes", "tes", "ses", "nos", "vos", "leur", "leurs", "ceci",
   "cela", "cette", "cet", "ces", "tout", "tous", "toute", "toutes", "plus", "moins",
   "tres", "bien", "comme", "aussi", "mais", "donc", "alors", "puis", "entre", "vers",
@@ -432,15 +436,20 @@ function normalizeSearchToken(raw: string): string {
     .trim();
 }
 
-/**
- * Extrait les passages les plus pertinents d'un fichier par rapport à la description
- * exacte de l'utilisateur, en écartant les pages de garde / sommaires / en-têtes administratifs.
- */
-export function extractRelevantDocExcerpts(
+export function normalizeFrenchStem(token: string): string {
+  const clean = normalizeSearchToken(token).replace(/\s+/g, "");
+  if (clean.length >= 5 && clean.endsWith("aux")) return `${clean.slice(0, -3)}au`;
+  if (clean.length >= 5 && clean.endsWith("eux")) return clean.slice(0, -1);
+  if (clean.length >= 4 && clean.endsWith("es")) return clean.slice(0, -1);
+  if (clean.length >= 4 && (clean.endsWith("s") || clean.endsWith("x"))) return clean.slice(0, -1);
+  return clean;
+}
+
+export function extractRelevantDocExcerptsDetailed(
   fileContext: string,
   userRequest: string,
   maxChars = 6500
-): string {
+): { excerpt: string; matchCount: number; matchedKeywords: string[] } {
   const cleaned = String(fileContext || "")
     .replace(/\[-{2,}\s*Page\s*\d+\s*\/\s*\d+\s*-{2,}\]/gi, "\n\n")
     .replace(/\bPage\s+\d+\s*(?:\/|sur)\s*\d+\b/gi, " ")
@@ -449,13 +458,13 @@ export function extractRelevantDocExcerpts(
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  if (!cleaned) return "";
+  if (!cleaned) return { excerpt: "", matchCount: 0, matchedKeywords: [] };
 
   // Découper en blocs lisibles de ~350–650 caractères
   const rawBlocks = cleaned
     .split(/\n{2,}/)
     .map((b) => b.trim())
-    .filter((b) => b.length >= 25);
+    .filter((b) => b.length >= 20);
 
   const chunks: string[] = [];
   for (const block of rawBlocks) {
@@ -464,19 +473,23 @@ export function extractRelevantDocExcerpts(
     } else {
       for (let i = 0; i < block.length; i += 520) {
         const piece = block.slice(i, i + 600).trim();
-        if (piece.length >= 25) chunks.push(piece);
+        if (piece.length >= 20) chunks.push(piece);
       }
     }
   }
-  if (chunks.length === 0) return cleaned.slice(0, maxChars);
+  if (chunks.length === 0) return { excerpt: cleaned.slice(0, maxChars), matchCount: 0, matchedKeywords: [] };
 
-  const queryTokens = Array.from(
+  const queryRawTokens = Array.from(
     new Set(
       normalizeSearchToken(userRequest)
         .split(" ")
         .filter((w) => w.length >= 3 && !IMAGE_QUERY_STOPWORDS.has(w))
     )
   );
+  const queryEntries = queryRawTokens.map((raw) => ({
+    raw,
+    stem: normalizeFrenchStem(raw),
+  }));
 
   const isBoilerplateCover = (text: string): boolean => {
     const norm = normalizeSearchToken(text);
@@ -492,48 +505,95 @@ export function extractRelevantDocExcerpts(
       "tous droits reserves",
       "isbn",
       "copyright",
+      "remerciements",
+      "dedicace",
     ].filter((kw) => norm.includes(kw)).length;
     return boilerplateHits >= 2 || (norm.length < 180 && boilerplateHits >= 1);
   };
 
+  const matchedKeywordSet = new Set<string>();
   const scored = chunks.map((text, idx) => {
     const norm = normalizeSearchToken(text);
+    const chunkWords = norm.split(" ").filter((w) => w.length >= 3);
+    const chunkStems = new Set(chunkWords.map(normalizeFrenchStem));
+
+    let distinctHits = 0;
     let score = 0;
-    for (const tok of queryTokens) {
-      if (norm.includes(tok)) {
-        score += tok.length >= 6 ? 5 : 3;
+    for (const q of queryEntries) {
+      const matched =
+        norm.includes(q.raw) ||
+        (q.stem.length >= 3 && (chunkStems.has(q.stem) || norm.includes(q.stem)));
+      if (matched) {
+        distinctHits += 1;
+        matchedKeywordSet.add(q.raw);
+        score += q.stem.length >= 6 ? 7 : 5;
       }
     }
+    // Bonus massif quand PLUSIEURS mots clés de la description apparaissent ensemble (ex: "coffret" + "poteau")
+    if (distinctHits >= 2) {
+      score += distinctHits * 15;
+    }
     if (isBoilerplateCover(text)) {
-      score -= 8;
+      score -= 10;
     }
-    // Bonus léger pour les paragraphes riches en contenu concret (hors page de garde)
-    if (text.length >= 120 && !isBoilerplateCover(text)) {
-      score += 1;
-    }
-    return { idx, text, score };
+    return { idx, text, distinctHits, score };
   });
 
-  // Trier par pertinence décroissante, puis garder l'ordre naturel pour la lecture LLM
+  const matchingChunks = scored
+    .filter((s) => s.distinctHits > 0)
+    .sort((a, b) => b.score - a.score || b.distinctHits - a.distinctHits || a.idx - b.idx);
+
   const selectedIndices = new Set<number>();
   let total = 0;
-  const byScore = [...scored].sort((a, b) => b.score - a.score || a.idx - b.idx);
 
-  for (const item of byScore) {
-    if (total + item.text.length + 4 > maxChars) continue;
-    selectedIndices.add(item.idx);
-    total += item.text.length + 4;
-    if (total >= maxChars * 0.85) break;
-  }
+  const isUnrelatedSectionBoundary = (text: string): boolean =>
+    /^(?:chapitre|partie|section|annexe|bilan|conclusion|remerciements|sommaire|table\s+des\s+mati[èe]res)\b/i.test(
+      text.trim()
+    );
 
-  // Compléter avec un peu de contexte général du corps du document s'il reste de la place
-  for (const item of scored) {
-    if (selectedIndices.has(item.idx)) continue;
-    if (isBoilerplateCover(item.text)) continue;
-    if (total + item.text.length + 4 > maxChars) continue;
-    selectedIndices.add(item.idx);
-    total += item.text.length + 4;
-    if (total >= maxChars) break;
+  if (matchingChunks.length > 0) {
+    // 1. Prendre d'abord les passages qui correspondent directement à la description utilisateur + voisins du même contexte uniquement
+    for (const item of matchingChunks) {
+      if (!selectedIndices.has(item.idx) && total + item.text.length + 4 <= maxChars * 0.92) {
+        selectedIndices.add(item.idx);
+        total += item.text.length + 4;
+      }
+      for (const candidateIdx of [item.idx - 1, item.idx + 1]) {
+        if (candidateIdx < 0 || candidateIdx >= chunks.length || selectedIndices.has(candidateIdx)) continue;
+        const candidate = scored[candidateIdx];
+        if (isBoilerplateCover(candidate.text)) continue;
+        // Ne pas injecter un autre chapitre/section sans aucun mot-clé en commun
+        if (candidate.distinctHits === 0 && isUnrelatedSectionBoundary(candidate.text)) continue;
+        if (total + candidate.text.length + 4 > maxChars * 0.9) continue;
+        selectedIndices.add(candidateIdx);
+        total += candidate.text.length + 4;
+      }
+      if (total >= maxChars * 0.85) break;
+    }
+
+    // 2. Ajouter au maximum 1 court bloc d'introduction du domaine (~400 chars) seulement si le total est très court
+    if (total < 240) {
+      const domainIntro = scored.find(
+        (s) =>
+          !selectedIndices.has(s.idx) &&
+          !isBoilerplateCover(s.text) &&
+          !isUnrelatedSectionBoundary(s.text) &&
+          s.text.length >= 80
+      );
+      if (domainIntro && total + domainIntro.text.length + 4 <= maxChars) {
+        selectedIndices.add(domainIntro.idx);
+        total += domainIntro.text.length + 4;
+      }
+    }
+  } else {
+    // Aucun mot exact trouvé : garder le corps utile du document (hors page de garde) pour le contexte de domaine
+    for (const item of scored) {
+      if (isBoilerplateCover(item.text)) continue;
+      if (total + item.text.length + 4 > maxChars) continue;
+      selectedIndices.add(item.idx);
+      total += item.text.length + 4;
+      if (total >= maxChars) break;
+    }
   }
 
   const ordered = scored
@@ -541,13 +601,31 @@ export function extractRelevantDocExcerpts(
     .sort((a, b) => a.idx - b.idx)
     .map((s) => s.text);
 
-  return ordered.join("\n\n").slice(0, maxChars);
+  return {
+    excerpt: ordered.join("\n\n").slice(0, maxChars),
+    matchCount: matchingChunks.length,
+    matchedKeywords: Array.from(matchedKeywordSet),
+  };
+}
+
+/**
+ * Extrait les passages les plus pertinents d'un fichier par rapport à la description
+ * exacte de l'utilisateur, en écartant les pages de garde / sommaires / en-têtes administratifs.
+ */
+export function extractRelevantDocExcerpts(
+  fileContext: string,
+  userRequest: string,
+  maxChars = 6500
+): string {
+  return extractRelevantDocExcerptsDetailed(fileContext, userRequest, maxChars).excerpt;
 }
 
 /**
  * Transforme une demande utilisateur + les passages pertinents du fichier joint
- * en un prompt visuel ANGLAIS concret, fidèle à la fois au fichier et à ce que
- * l'utilisateur demande — sans jamais tomber dans du clipart éducatif banal.
+ * en un prompt visuel ANGLAIS concret :
+ *  - PRIORITÉ #1 ABSOLUE : ce que l'utilisateur a écrit (ex: "coffret sur poteau")
+ *  - ENRICHISSEMENT #2 : les détails techniques/visuels réels tirés des passages correspondants du fichier
+ * Sans jamais dériver vers un autre sujet du rapport ni vers du clipart banal.
  */
 export async function synthesizeGroundedImagePrompt(
   env: Env,
@@ -555,7 +633,8 @@ export async function synthesizeGroundedImagePrompt(
 ): Promise<{ imagePrompt: string; title?: string; grounded: boolean }> {
   const userRequest = String(options.userRequest || "").trim();
   const fileName = String(options.fileName || "").trim();
-  const relevantExcerpt = extractRelevantDocExcerpts(options.fileContext, userRequest, 6500);
+  const detailed = extractRelevantDocExcerptsDetailed(options.fileContext, userRequest, 6500);
+  const relevantExcerpt = detailed.excerpt;
 
   if (!relevantExcerpt) {
     return {
@@ -564,25 +643,33 @@ export async function synthesizeGroundedImagePrompt(
     };
   }
 
-  const systemPrompt = `You are an expert visual art director for an AI image generator (FLUX / Lucid Origin).
-Your task is to turn the user's request AND the attached document excerpt into ONE vivid, accurate English image-generation prompt.
+  const systemPrompt = `You are a precision visual director for an AI image generator (FLUX / Lucid Origin).
+Your job is to produce ONE accurate, photorealistic or stylistically matching English image-generation prompt by combining TWO inputs in strict priority order:
 
-STRICT RULES:
-1. OBEY THE USER'S EXACT REQUEST FIRST (subject, scene, action, angle, mood, style).
-2. GROUND EVERY CONCRETE VISUAL DETAIL IN THE ATTACHED DOCUMENT: extract the real objects, environment, characters, animals, machines, anatomy, historical era, plants, architecture, colors, or phenomena actually described in the document excerpt.
-3. Describe ONLY tangible, visible elements (subject, pose/action, environment, lighting, textures, composition, art style).
-4. NEVER default to generic "flat design", "drawn cartoon characters", "icons", "infographic", or "school clipart" unless the user explicitly requested a cartoon or diagram.
-5. NEVER include written text, labels, letters, captions, or watermarks in the visual prompt.
-6. Output STRICT JSON ONLY (no markdown, no explanation):
-{"title":"<short French title, 3 to 7 words>","imagePrompt":"<detailed English image prompt, 45 to 110 words>"}`;
+STEP 1 — MANDATORY PRIMARY SUBJECT (USER VISUAL DESCRIPTION):
+- Read the USER VISUAL DESCRIPTION first. That EXACT physical object/scene MUST be the unmistakable central hero of the image, explicitly described in the VERY FIRST SENTENCE of "imagePrompt" in clear, concrete English.
+- Example: if the user writes "coffret sur poteau" on an electrical report, the VERY FIRST SENTENCE MUST depict weatherproof electrical distribution boxes / cabinets securely mounted on a utility pole (concrete or wooden power pole with cables/conduits).
+- NEVER ignore, dilute, or replace the user's requested subject with another topic from the document.
 
-  const userMsg = `${fileName ? `DOCUMENT NAME: ${fileName}\n` : ""}USER REQUEST: ${userRequest || "Illustrate the core subject of this document"}
+STEP 2 — DOCUMENT TECHNICAL GROUNDING:
+- Read the MATCHING EXCERPTS FROM THE ATTACHED DOCUMENT to understand the real-world domain, materials, equipment specs, environment, cables, colors, and context of what the user asked for.
+- Extract ONLY concrete visible details that enrich the user's exact requested subject.
+${detailed.matchCount === 0 ? "- NOTE: The exact user words did not appear verbatim in the excerpt, so follow the USER VISUAL DESCRIPTION 100% strictly as the visual subject and use the document ONLY for general field/setting consistency." : `- Matched document keywords: ${detailed.matchedKeywords.join(", ")}.`}
 
-RELEVANT DOCUMENT EXCERPT:
+STRICT NEGATIVE RULES:
+- NEVER generate an office, desk, people reading a report, generic charts, flat icons, cartoon characters, or school clipart unless the user explicitly asked for them.
+- NEVER put written text, labels, letters, captions, or watermarks in the image.
+- Output STRICT JSON ONLY (no markdown fences, no commentary):
+{"title":"<short French title matching the user request, 3 to 7 words>","imagePrompt":"<concrete English image prompt, 55 to 120 words, starting immediately with the exact user-requested visual subject>"}`;
+
+  const userMsg = `USER VISUAL DESCRIPTION (PRIORITY #1 — MUST BE THE MAIN SUBJECT): ${userRequest || "Illustrate the core subject of this document"}
+${fileName ? `ATTACHED DOCUMENT NAME: ${fileName}\n` : ""}
+MATCHING EXCERPTS FROM ATTACHED DOCUMENT (USE TO ENRICH THE EXACT SUBJECT ABOVE):
 ${relevantExcerpt}`;
 
   const models = [
     "@cf/google/gemma-4-26b-a4b-it",
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "@cf/meta/llama-3.1-8b-instruct-fast",
   ];
 
@@ -595,8 +682,8 @@ ${relevantExcerpt}`;
               { role: "system", content: systemPrompt },
               { role: "user", content: userMsg },
             ],
-            max_tokens: 420,
-            temperature: 0.35,
+            max_tokens: 460,
+            temperature: 0.25,
           }),
           15_000
         );
@@ -608,26 +695,39 @@ ${relevantExcerpt}`;
         ).trim();
         const jsonMatch = rawText.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          const promptOut = String(parsed?.imagePrompt || "").trim();
-          const titleOut = String(parsed?.title || "").trim();
-          if (promptOut.length >= 24) {
-            return {
-              imagePrompt: promptOut.slice(0, 1200),
-              title: titleOut ? titleOut.slice(0, 120) : undefined,
-              grounded: true,
-            };
-          }
+          try {
+            const parsed = JSON.parse(jsonMatch[0]);
+            const promptOut = String(parsed?.imagePrompt || "").trim();
+            const titleOut = String(parsed?.title || "").trim();
+            if (promptOut.length >= 24) {
+              return {
+                imagePrompt: promptOut.slice(0, 1200),
+                title: titleOut ? titleOut.slice(0, 120) : undefined,
+                grounded: true,
+              };
+            }
+          } catch {}
+        }
+        // Si le modèle a répondu directement en anglais sans JSON, exploiter la description proprement
+        const cleanProse = rawText.replace(/^```[\w]*\s*|\s*```$/g, "").trim();
+        if (cleanProse.length >= 40 && !cleanProse.startsWith("{") && !/sorry|cannot/i.test(cleanProse)) {
+          return {
+            imagePrompt: cleanProse.slice(0, 1200),
+            title: userRequest ? userRequest.slice(0, 100) : undefined,
+            grounded: true,
+          };
         }
       } catch {}
     }
   }
 
-  // Secours propre si le LLM est indisponible : priorité absolue à la demande utilisateur + extrait ciblé (sans clipart banal)
-  const cleanShortExcerpt = relevantExcerpt.replace(/\s+/g, " ").slice(0, 320);
+  // Secours propre si le LLM est indisponible : priorité absolue à la demande utilisateur en premier
+  const cleanShortExcerpt = relevantExcerpt.replace(/\s+/g, " ").slice(0, 260);
   return {
-    imagePrompt: `${userRequest}. Scene faithfully grounded in these exact source details: ${cleanShortExcerpt}. Rich realistic visual composition, sharp details, natural cinematic lighting, no text, no watermark.`,
+    imagePrompt: `Main subject: ${userRequest}. Realistic technical scene faithfully showing ${userRequest}, with contextual details from the document: ${cleanShortExcerpt}. Sharp photographic clarity, natural daylight, authentic real-world textures, no text, no watermark.`,
+    title: userRequest ? userRequest.slice(0, 100) : undefined,
     grounded: true,
   };
 }
+
 

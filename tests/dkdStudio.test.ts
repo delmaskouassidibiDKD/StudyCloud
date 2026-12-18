@@ -3251,3 +3251,70 @@ test('Creation Notification — Bannière carrée noire professionnelle (livre b
   assert.ok(appSrc.includes('onOpenCreation={(detail) =>'), 'App.tsx doit câbler onOpenCreation sur HeadsUpNotificationCenter');
   assert.ok(rightMenuSrc.includes('__studycloudPendingOpenCreation'), 'RightMenu doit ouvrir immédiatement une création cliquée depuis un autre menu');
 });
+
+test('Reload Persistence & User-First File Image Generation — Conservation Chat + fichier central au rechargement et priorité description utilisateur (ex: coffret sur poteau)', async () => {
+  const fs = await import('node:fs');
+  const {
+    normalizeFrenchStem,
+    extractRelevantDocExcerptsDetailed,
+    synthesizeGroundedImagePrompt,
+  } = await import('../dkd-studio-sandbox/src/imageGen');
+
+  // 1. Persistance Chat + fichier central au rechargement / mise à jour
+  const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+  const safeStorageSrc = fs.readFileSync('src/utils/safeStorage.ts', 'utf8');
+  const leftMenuSrc = fs.readFileSync('src/components/LeftMenu.tsx', 'utf8');
+  assert.ok(appSrc.includes("localStorage.getItem('studycloud_is_assistant_open') === 'true'"), 'App.tsx doit restaurer le menu Chat ouvert après rechargement');
+  assert.ok(appSrc.includes("window.addEventListener('studycloud_before_update_reload', flushStudySessionState)"), 'App.tsx doit sauvegarder Chat + fichier actif avant une mise à jour');
+  assert.ok(safeStorageSrc.includes("k !== 'studycloud_active_preview_item'") && safeStorageSrc.includes("k !== 'studycloud_is_assistant_open'"), 'safeStorage doit protéger le fichier central et l’état du Chat contre la purge');
+  assert.ok(safeStorageSrc.includes("clean.url.startsWith('blob:')"), 'sanitizeItemForStorage doit nettoyer les blob: URLs expirées');
+  assert.ok(leftMenuSrc.includes("const stillInStudySpace = localStorage.getItem('studycloud_is_study_space_open') === 'true'"), 'LeftMenu ne doit pas effacer la conversation active sur rechargement');
+
+  // 2. Correspondance singulier/pluriel + extraction ciblée dans un long rapport (ex: coffret sur poteau)
+  assert.equal(normalizeFrenchStem('coffrets'), normalizeFrenchStem('coffret'));
+  assert.equal(normalizeFrenchStem('poteaux'), normalizeFrenchStem('poteau'));
+
+  const longReport = [
+    'MINISTÈRE DE L’ÉNERGIE\nRapport de stage BTS Électrotechnique\nAnnée académique 2026-2027\nSommaire et Remerciements',
+    'Chapitre 1 : Présentation générale de l’entreprise, historique des agences commerciales, organigramme administratif et gestion des ressources humaines au siège social.',
+    'Chapitre 2 : Procédures administratives de facturation clientèle, archivage comptable et accueil dans les guichets régionaux.',
+    'Chapitre 5 : Installation des coffrets de branchement et de comptage basse tension fixés sur les poteaux en béton armé. Chaque coffret étanche en polycarbonate gris est monté sur poteau par feuillard inoxydable avec descente de câble torsadé aérien et disjoncteur de protection.',
+    'Chapitre 6 : Bilan financier annuel et perspectives commerciales de l’entreprise.',
+  ].join('\n\n');
+
+  const extracted = extractRelevantDocExcerptsDetailed(longReport, 'coffret sur poteau', 900);
+  assert.ok(extracted.matchCount >= 1, 'Le passage parlant des coffrets sur poteaux doit être trouvé même au pluriel');
+  assert.ok(extracted.excerpt.includes('coffrets de branchement') && extracted.excerpt.includes('poteaux en béton armé'), 'L’extrait ciblé doit contenir la section exacte sur les coffrets sur poteau');
+  assert.ok(!extracted.excerpt.includes('archivage comptable'), 'Les chapitres hors sujet ne doivent pas diluer le prompt visuel');
+
+  // 3. Synthèse priorité #1 description utilisateur + enrichissement fichier
+  let capturedUserMsg = '';
+  const mockEnv: any = {
+    AI: {
+      async run(_model: string, input: any) {
+        capturedUserMsg = String(input?.messages?.[1]?.content || '');
+        return {
+          response: JSON.stringify({
+            title: 'Coffret électrique sur poteau',
+            imagePrompt:
+              'Daytime technical photograph of a gray weatherproof polycarbonate electrical distribution box (coffret de branchement) strapped with stainless steel bands onto a tall reinforced concrete utility pole, twisted aerial power cables descending into the box, realistic street distribution network background, crisp details, no text',
+          }),
+        };
+      },
+    },
+  };
+  const synth = await synthesizeGroundedImagePrompt(mockEnv, {
+    userRequest: 'coffret sur poteau',
+    fileContext: longReport,
+    fileName: 'Rapport_Reseau_BT.pdf',
+  });
+  assert.ok(capturedUserMsg.includes('PRIORITY #1') && capturedUserMsg.includes('coffret sur poteau'), 'La description utilisateur doit être transmise en priorité absolue');
+  assert.ok(synth.imagePrompt.includes('utility pole') && synth.imagePrompt.includes('electrical distribution box'), 'Le prompt généré doit illustrer fidèlement le coffret sur poteau');
+
+  // 4. RightMenu & AssistantChat transmettent userPrompt et scannent tout le document
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
+  const chatSrc = fs.readFileSync('src/components/AssistantChat.tsx', 'utf8');
+  assert.ok(rightMenuSrc.includes('userPrompt: trimmedUserPrompt'), 'RightMenu doit transmettre userPrompt explicitement');
+  assert.ok(chatSrc.includes('selectFocusedFileContextForImage(combinedFullDocText, imagePrompt, 24_000)'), 'AssistantChat doit scanner tout le document selon la description utilisateur');
+});
+
