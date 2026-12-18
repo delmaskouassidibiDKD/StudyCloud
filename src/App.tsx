@@ -37,6 +37,7 @@ import { UploadQueue } from './services/uploadQueue';
 import { checkAndPerformWallpaperAutoRotation } from './utils/wallpaperHelper';
 import { purgeVolatileStorage, safeLocalStorageRemove, sanitizeItemForStorage } from './utils/safeStorage';
 import { documentSpeechService, useDocumentSpeech } from './services/documentSpeechService';
+import { aiBackgroundManager } from './services/aiBackgroundManager';
 import { getLegalPortalUrl } from './services/api';
 
 import { FoldersView } from './components/FoldersView';
@@ -2400,11 +2401,41 @@ export default function App() {
       setCurrentTab('library');
     };
     window.addEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+
+    const handleGlobalOpenCreation = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || (!detail.creation && !detail.creationId)) return;
+      try {
+        (window as any).__studycloudPendingOpenCreation = {
+          creation: detail.creation,
+          creationId: detail.creationId,
+          ts: Date.now(),
+        };
+      } catch {}
+      setIsClipTokOpen(false);
+      setGlobalNotificationsModal((prev) => (prev.open ? { ...prev, open: false } : prev));
+      setCurrentTab('folders');
+      setPreviewOwnerTab('folders');
+      setIsStudySpaceOpen(true);
+      setMobilePreviewTab(2);
+    };
+    window.addEventListener('studycloud-open-creation', handleGlobalOpenCreation);
+
     return () => {
       window.removeEventListener('studycloud_open_study_space', handleStudyCloudOpenSpace);
       window.removeEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+      window.removeEventListener('studycloud-open-creation', handleGlobalOpenCreation);
     };
   }, []);
+
+  // Maintenir le polling cloud des créations IA actif globalement sur tous les menus tant que l'utilisateur est connecté
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (aiBackgroundManager.getRunningCount() > 0) {
+      aiBackgroundManager.ensureCloudPollerStarted();
+      aiBackgroundManager.syncCloudTasksFromD1();
+    }
+  }, [isAuthenticated, currentTab, isStudySpaceOpen]);
 
   const handleAddFolder = (newFolder: SharedFolder) => {
     setFolders((prev) => [newFolder, ...prev]);
@@ -3571,6 +3602,32 @@ export default function App() {
             open: true,
             section: (section || 'all') as NotificationSidebarSection,
           });
+        }}
+        onOpenCreation={(detail) => {
+          try {
+            (window as any).__studycloudPendingOpenCreation = {
+              creation: detail.creationPayload,
+              creationId: detail.creationId,
+              ts: Date.now(),
+            };
+          } catch {}
+          setIsClipTokOpen(false);
+          setGlobalNotificationsModal((prev) => (prev.open ? { ...prev, open: false } : prev));
+          setCurrentTab('folders');
+          setPreviewOwnerTab('folders');
+          setIsStudySpaceOpen(true);
+          setMobilePreviewTab(2);
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 2 } }));
+            window.dispatchEvent(
+              new CustomEvent('studycloud-open-creation', {
+                detail: {
+                  creation: detail.creationPayload,
+                  creationId: detail.creationId,
+                },
+              })
+            );
+          }, 200);
         }}
       />
 

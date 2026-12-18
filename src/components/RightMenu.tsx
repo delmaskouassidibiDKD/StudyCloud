@@ -1828,6 +1828,16 @@ export function RightMenu({
     window.addEventListener('trigger-creation-generate', handleTriggerCreationGenerate as any);
     window.addEventListener('offline', handleOffline);
 
+    // Si l'utilisateur vient de toucher une bannière "Création prête" depuis un autre menu,
+    // ouvrir immédiatement la création dès le montage du Studio.
+    try {
+      const pending = (window as any).__studycloudPendingOpenCreation;
+      if (pending && Date.now() - Number(pending.ts || 0) < 15000) {
+        (window as any).__studycloudPendingOpenCreation = null;
+        handleOpenCreation({ detail: pending });
+      }
+    } catch {}
+
     return () => {
       window.removeEventListener('ai-creation-ready', handleCreationReady as any);
       window.removeEventListener('studycloud-creation-enqueued', handleCreationEnqueued as any);

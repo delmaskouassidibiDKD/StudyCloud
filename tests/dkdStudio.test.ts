@@ -3224,5 +3224,30 @@ test('Infographie Removal & File-Grounded Image Generation — Suppression Infog
   assert.ok(synthesized.imagePrompt.includes('Pelton') && !synthesized.imagePrompt.includes('drawn characters'));
 });
 
+test('Creation Notification — Bannière carrée noire professionnelle (livre blanc, ligne verte, texte blanc, sans étoiles, portail global sur tous les menus)', async () => {
+  const fs = await import('node:fs');
+  const notifSrc = fs.readFileSync('src/components/HeadsUpNotificationCenter.tsx', 'utf8');
+  const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+  const rightMenuSrc = fs.readFileSync('src/components/RightMenu.tsx', 'utf8');
 
+  // 1. Portail global au sommet du body avec z-[9999999] + écoute globale ai-creation-ready
+  assert.ok(notifSrc.includes('createPortal(content, document.body)'), 'HeadsUpNotificationCenter doit utiliser createPortal sur document.body');
+  assert.ok(notifSrc.includes('z-[9999999]'), 'La bannière doit rester au-dessus de tous les menus');
+  assert.ok(notifSrc.includes("window.addEventListener('ai-creation-ready', onCreationReady)"), 'HeadsUpNotificationCenter doit écouter ai-creation-ready partout');
 
+  // 2. Design carré pure black professionnel pour ai_creation (BookOpen, 1ère ligne verte, reste blanc, zéro étoiles)
+  const creationBlockIdx = notifSrc.lastIndexOf("if (item.kind === 'ai_creation')");
+  assert.ok(creationBlockIdx > 0, 'Un rendu dédié doit exister pour kind === ai_creation');
+  const creationBlock = notifSrc.slice(creationBlockIdx, creationBlockIdx + 2400);
+  assert.ok(creationBlock.includes('rounded-none bg-black'), 'La bannière création doit être carrée et noire');
+  assert.ok(creationBlock.includes('<BookOpen'), 'La bannière création doit afficher une icône livre');
+  assert.ok(creationBlock.includes('text-emerald-400'), 'La première ligne doit être verte');
+  assert.ok(creationBlock.includes('text-white'), 'Le reste du texte doit être blanc');
+  assert.ok(!creationBlock.includes('#A855F7') && !creationBlock.includes('#E879F9') && !creationBlock.includes('ClipChatLogo'), 'Aucun violet ni logo ClipChat ne doit apparaître sur la notification de création');
+  assert.ok(notifSrc.includes('stripSparkleSymbols'), 'Les symboles étoiles doivent être nettoyés automatiquement');
+
+  // 3. Visibilité & navigation globale depuis n’importe quel menu dans App.tsx et RightMenu.tsx
+  assert.ok(appSrc.includes("import { aiBackgroundManager } from './services/aiBackgroundManager'"), 'App.tsx doit charger aiBackgroundManager globalement');
+  assert.ok(appSrc.includes('onOpenCreation={(detail) =>'), 'App.tsx doit câbler onOpenCreation sur HeadsUpNotificationCenter');
+  assert.ok(rightMenuSrc.includes('__studycloudPendingOpenCreation'), 'RightMenu doit ouvrir immédiatement une création cliquée depuis un autre menu');
+});
