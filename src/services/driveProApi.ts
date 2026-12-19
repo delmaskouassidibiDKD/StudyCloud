@@ -403,12 +403,14 @@ export const DriveProAPI = {
     resourceType: 'file' | 'folder';
     resourceId: string;
     recipient: string;
+    recipientName: string;
     permission: 'viewer' | 'editor';
     expiresAt?: number | null;
   }): Promise<{ success: boolean; id?: string; share?: DriveProUserShare; updated?: boolean }> {
     return dpRequest('/api/drive-pro/shares/user', {
       method: 'POST',
       body: params,
+      notifyStorage: true,
     });
   },
 
@@ -416,12 +418,14 @@ export const DriveProAPI = {
     return dpRequest(`/api/drive-pro/shares/user/${encodeURIComponent(shareRecId)}`, {
       method: 'PATCH',
       body: patch,
+      notifyStorage: true,
     });
   },
 
   revokeUserShare(shareRecId: string): Promise<{ success: boolean }> {
     return dpRequest(`/api/drive-pro/shares/user/${encodeURIComponent(shareRecId)}`, {
       method: 'DELETE',
+      notifyStorage: true,
     });
   },
 
@@ -434,12 +438,14 @@ export const DriveProAPI = {
     return dpRequest('/api/drive-pro/shares/link', {
       method: 'POST',
       body: params,
+      notifyStorage: true,
     });
   },
 
   revokeShareLink(linkId: string): Promise<{ success: boolean }> {
     return dpRequest(`/api/drive-pro/shares/link/${encodeURIComponent(linkId)}`, {
       method: 'DELETE',
+      notifyStorage: true,
     });
   },
 
@@ -454,10 +460,19 @@ export const DriveProAPI = {
     return dpRequest(`/api/drive-pro/activities?${qs.toString()}`);
   },
 
+  clearActivities(): Promise<{ success: boolean; cleared: number; clearedBefore: number }> {
+    return dpRequest('/api/drive-pro/activities', {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
   savePreferences(prefs: DriveProPreferences): Promise<{ success: boolean; preferences: DriveProPreferences }> {
     return dpRequest('/api/drive-pro/preferences', {
       method: 'PUT',
       body: prefs,
+      notifyStorage: true,
     });
   },
 };

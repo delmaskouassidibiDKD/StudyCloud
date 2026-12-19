@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Check,
   Clock,
   Copy,
@@ -236,7 +238,13 @@ export const DriveProDashboardView: React.FC<{
 // 2. RECENT / ACTIVITÉ FILTRABLE
 // ============================================================================
 
-export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ lang }) => {
+export const DriveProRecentActivityView: React.FC<{
+  lang: 'fr' | 'en';
+  notificationsEnabled: boolean;
+  onToggleNotifications: () => void;
+  onClearActivities: () => void;
+  refreshKey?: number;
+}> = ({ notificationsEnabled, onToggleNotifications, onClearActivities, refreshKey = 0 }) => {
   const [period, setPeriod] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [actionFilter, setActionFilter] = useState('all');
   const [activities, setActivities] = useState<DriveProActivity[]>([]);
@@ -248,43 +256,73 @@ export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ la
       .then((res) => setActivities(res.activities || []))
       .catch(() => setActivities([]))
       .finally(() => setLoading(false));
-  }, [period, actionFilter]);
+  }, [period, actionFilter, refreshKey]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[22px] font-semibold text-[#E7EDF2]">
-            {lang === 'fr' ? 'Activité & Récents' : 'Recent Activity'}
+            Activité & Récents
           </h1>
           <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
-            {lang === 'fr'
-              ? 'Historique chronologique des imports, consultations, téléchargements et partages'
-              : 'Chronological log of uploads, views, downloads and shares'}
+            Historique chronologique relié à votre espace de stockage StudyCloud
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleNotifications}
+            title={notificationsEnabled ? 'Désactiver les notifications' : 'Activer les notifications'}
+            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-md border text-[12px] font-medium transition-colors cursor-pointer ${
+              notificationsEnabled
+                ? 'bg-[#18222D] hover:bg-[#263744] border-[#293746] text-[#E7EDF2]'
+                : 'bg-[#2A1F24] hover:bg-[#3A2830] border-[#E85E55]/40 text-[#FCA5A5]'
+            }`}
+          >
+            {notificationsEnabled ? (
+              <>
+                <Bell className="w-3.5 h-3.5 text-[#18C76A]" />
+                <span>Notifications actives</span>
+              </>
+            ) : (
+              <>
+                <BellOff className="w-3.5 h-3.5 text-[#E85E55]" />
+                <span>Notifications désactivées</span>
+              </>
+            )}
+          </button>
+          {activities.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearActivities}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md bg-[#E85E55]/15 hover:bg-[#E85E55]/25 border border-[#E85E55]/40 text-[#FCA5A5] text-[12px] font-medium transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Tout vider</span>
+            </button>
+          )}
           <select
             value={period}
             onChange={(e) => setPeriod(e.target.value as any)}
-            className="h-9 px-3 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none"
+            className="h-9 px-3 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none cursor-pointer"
           >
-            <option value="all">{lang === 'fr' ? 'Toute période' : 'All time'}</option>
-            <option value="today">{lang === 'fr' ? 'Aujourd’hui' : 'Today'}</option>
-            <option value="7d">{lang === 'fr' ? '7 derniers jours' : 'Last 7 days'}</option>
-            <option value="30d">{lang === 'fr' ? '30 derniers jours' : 'Last 30 days'}</option>
+            <option value="all" className="bg-[#1B2632] text-[#E7EDF2]">Toute période</option>
+            <option value="today" className="bg-[#1B2632] text-[#E7EDF2]">Aujourd’hui</option>
+            <option value="7d" className="bg-[#1B2632] text-[#E7EDF2]">7 derniers jours</option>
+            <option value="30d" className="bg-[#1B2632] text-[#E7EDF2]">30 derniers jours</option>
           </select>
           <select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="h-9 px-3 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none"
+            className="h-9 px-3 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none cursor-pointer"
           >
-            <option value="all">Tous les événements</option>
-            <option value="upload">Imports & créations</option>
-            <option value="download">Téléchargements & aperçus</option>
-            <option value="rename">Modifications & déplacements</option>
-            <option value="share">Partages & permissions</option>
-            <option value="trash">Corbeille & restaurations</option>
+            <option value="all" className="bg-[#1B2632] text-[#E7EDF2]">Tous les événements</option>
+            <option value="upload" className="bg-[#1B2632] text-[#E7EDF2]">Imports & créations</option>
+            <option value="download" className="bg-[#1B2632] text-[#E7EDF2]">Téléchargements & aperçus</option>
+            <option value="rename" className="bg-[#1B2632] text-[#E7EDF2]">Modifications & déplacements</option>
+            <option value="share" className="bg-[#1B2632] text-[#E7EDF2]">Partages & permissions</option>
+            <option value="trash" className="bg-[#1B2632] text-[#E7EDF2]">Corbeille & restaurations</option>
           </select>
         </div>
       </div>
@@ -552,8 +590,8 @@ export const DriveProSharesView: React.FC<{
                     }}
                     className="h-8 px-2 rounded bg-[#141E27] border border-[#293746] text-[12px] text-[#E7EDF2]"
                   >
-                    <option value="viewer">Lecteur</option>
-                    <option value="editor">Éditeur</option>
+                    <option value="viewer" className="bg-[#1B2632] text-[#E7EDF2]">Lecteur</option>
+                    <option value="editor" className="bg-[#1B2632] text-[#E7EDF2]">Éditeur</option>
                   </select>
                   <button
                     type="button"
@@ -711,8 +749,8 @@ export const DriveProSettingsView: React.FC<{
               onChange={(e) => savePref({ viewMode: e.target.value as 'grid' | 'list' })}
               className="w-full h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] text-[#E7EDF2]"
             >
-              <option value="grid">Grille de cartes</option>
-              <option value="list">Liste détaillée (tableau)</option>
+              <option value="grid" className="bg-[#1B2632] text-[#E7EDF2]">Grille de cartes</option>
+              <option value="list" className="bg-[#1B2632] text-[#E7EDF2]">Liste détaillée (tableau)</option>
             </select>
           </div>
           <div>
@@ -722,12 +760,41 @@ export const DriveProSettingsView: React.FC<{
               onChange={(e) => savePref({ sortBy: e.target.value as DriveProSortBy })}
               className="w-full h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] text-[#E7EDF2]"
             >
-              <option value="updated_at">Dernière modification</option>
-              <option value="name">Nom</option>
-              <option value="size">Taille</option>
-              <option value="type">Type de fichier</option>
+              <option value="updated_at" className="bg-[#1B2632] text-[#E7EDF2]">Dernière modification</option>
+              <option value="name" className="bg-[#1B2632] text-[#E7EDF2]">Nom</option>
+              <option value="size" className="bg-[#1B2632] text-[#E7EDF2]">Taille</option>
+              <option value="type" className="bg-[#1B2632] text-[#E7EDF2]">Type de fichier</option>
             </select>
           </div>
+        </div>
+        <div className="pt-3 border-t border-[#293746] flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[13px] font-medium text-[#E7EDF2]">Notifications & alertes</div>
+            <div className="text-[11.5px] text-[#7E94A6]">
+              Afficher les alertes de partages entrants et d’activités dans la barre supérieure
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => savePref({ notificationsEnabled: preferences.notificationsEnabled === false })}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md border text-[12px] font-medium cursor-pointer transition-colors ${
+              preferences.notificationsEnabled !== false
+                ? 'bg-[#18C76A]/15 border-[#18C76A]/40 text-[#18C76A]'
+                : 'bg-[#141E27] border-[#293746] text-[#9AAAB6]'
+            }`}
+          >
+            {preferences.notificationsEnabled !== false ? (
+              <>
+                <Bell className="w-3.5 h-3.5" />
+                <span>Activées</span>
+              </>
+            ) : (
+              <>
+                <BellOff className="w-3.5 h-3.5" />
+                <span>Désactivées</span>
+              </>
+            )}
+          </button>
         </div>
       </section>
 
@@ -761,6 +828,9 @@ export const DriveProSettingsView: React.FC<{
             Dont Espace Cloud Pro : {formatDriveBytes(bootstrap.storage.driveProBytes)} ({bootstrap.storage.driveProFilesCount} fichiers)
           </span>
         </div>
+        <p className="text-[11.5px] text-[#7E94A6]">
+          Tous vos fichiers, versions, dossiers, partages, favoris et journaux d’activités sont reliés à votre quota StudyCloud.
+        </p>
       </section>
 
       {/* Sécurité */}

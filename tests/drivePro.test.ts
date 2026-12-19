@@ -13,12 +13,13 @@ function createSqliteD1() {
     CREATE TABLE users (
       id TEXT PRIMARY KEY,
       name TEXT,
-      email TEXT UNIQUE
+      email TEXT UNIQUE,
+      avatar_url TEXT
     );
-    INSERT INTO users (id, name, email) VALUES
-      ('user_alice', 'Alice Pro', 'alice@enterprise.test'),
-      ('user_bob', 'Bob Collaborateur', 'bob@enterprise.test'),
-      ('user_charlie', 'Charlie Externe', 'charlie@enterprise.test');
+    INSERT INTO users (id, name, email, avatar_url) VALUES
+      ('user_alice', 'Alice Pro', 'alice@enterprise.test', 'https://cdn.studycloud.test/avatars/alice.png'),
+      ('user_bob', 'Bob Collaborateur', 'bob@enterprise.test', NULL),
+      ('user_charlie', 'Charlie Externe', 'charlie@enterprise.test', NULL);
   `);
 
   const makeStmt = (sql: string, args: any[] = []) => ({
@@ -418,11 +419,11 @@ test('4. Partage utilisateur (Lecteur / Éditeur / Révocation) & Lien public r�
   assert.equal(htmlMedia.status, 200);
   assert.ok((htmlMedia.headers.get('Content-Disposition') || '').startsWith('attachment;'));
 
-  // Partager à Bob en mode 'viewer'
+  // Partager à Bob en mode 'viewer' (e-mail + nom StudyCloud requis)
   const shareRes = await h.callApi('/api/drive-pro/shares/user', {
     method: 'POST',
     token: 'token-alice',
-    json: { resourceType: 'file', resourceId: file.id, recipient: 'bob@enterprise.test', permission: 'viewer' },
+    json: { resourceType: 'file', resourceId: file.id, recipient: 'bob@enterprise.test', recipientName: 'Bob Collaborateur', permission: 'viewer' },
   });
   assert.equal(shareRes.status, 201);
   const recipientShare = (await shareRes.json()).share;
@@ -640,11 +641,11 @@ test('7. Anti-escalade collaborateur editor, anti-fuite breadcrumbs & copyFile s
   });
   const sharedFile = (await docRes.json()).file;
 
-  // Alice partage SharedSub à Bob en mode editor
+  // Alice partage SharedSub à Bob en mode editor (e-mail + nom StudyCloud)
   const shareFolderRes = await h.callApi('/api/drive-pro/shares/user', {
     method: 'POST',
     token: 'token-alice',
-    json: { resourceType: 'folder', resourceId: sharedFolder.id, recipient: 'bob@enterprise.test', permission: 'editor' },
+    json: { resourceType: 'folder', resourceId: sharedFolder.id, recipient: 'bob@enterprise.test', recipientName: 'Bob Collaborateur', permission: 'editor' },
   });
   assert.equal(shareFolderRes.status, 201);
 
@@ -882,4 +883,89 @@ test('9. Liens publics PBKDF2 v2, dossier récursif, sécurité headers/expirati
   const actsRes = await (await h.callApi('/api/drive-pro/activities?action=trash&limit=10', { token: 'token-alice' })).json();
   assert.ok(actsRes.activities.some((a: any) => a.action === 'delete_permanent'));
   assert.ok(actsRes.activities.every((a: any) => ['trash', 'delete_permanent', 'empty_trash', 'restore', 'restore_version'].includes(a.action)));
+});
+
+test('10. Double vérification partage (e-mail + nom anti-énumération), avatar StudyCloud, notifications on/off & vidage activités lié au stockage', async () => {
+  const h = createDriveProHarness();
+
+  // Bootstrap renvoie bien la vraie photo de profil (users.avatar_url) et notificationsEnabled = true
+  const boot1 = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
+  assert.equal(boot1.user.avatarUrl, 'https://cdn.studycloud.test/avatars/alice.png');
+  assert.equal(boot1.preferences.notificationsEnabled, true);
+
+  // Créer un fichier pour tester le partage double vérification
+  const up = await h.uploadFile({
+    token: 'token-alice',
+    name: 'Confidentiel.txt',
+    content: 'Document entreprise',
+    mimeType: 'text/plain',
+  });
+  const file = (await up.json()).file;
+
+  // 1) Sans nom StudyCloud -> 400
+  const noName = await h.callApi('/api/drive-pro/shares/user', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'file', resourceId: file.id, recipient: 'bob@enterprise.test', permission: 'viewer' },
+  });
+  assert.equal(noName.status, 400);
+
+  // 2) Bon e-mail + mauvais nom -> 404 avec le MÊME message anti-énumération qu'un e-mail inexistant
+  const wrongNameRes = await h.callApi('/api/drive-pro/shares/user', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'file', resourceId: file.id, recipient: 'bob@enterprise.test', recipientName: 'Faux Nom', permission: 'viewer' },
+  });
+  const unknownEmailRes = await h.callApi('/api/drive-pro/shares/user', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'file', resourceId: file.id, recipient: 'inconnu@enterprise.test', recipientName: 'Faux Nom', permission: 'viewer' },
+  });
+  assert.equal(wrongNameRes.status, 404);
+  assert.equal(unknownEmailRes.status, 404);
+  assert.equal((await wrongNameRes.json()).error, (await unknownEmailRes.json()).error);
+
+  // 3) Bon e-mail + nom valide (insensible casse/espaces) -> 201 + recalcul stockage
+  const recalcBeforeShare = h.getRecalcCalls();
+  const okShare = await h.callApi('/api/drive-pro/shares/user', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'file', resourceId: file.id, recipient: 'BOB@enterprise.test', recipientName: '  bob   collaborateur  ', permission: 'viewer' },
+  });
+  assert.equal(okShare.status, 201);
+  assert.ok(h.getRecalcCalls() > recalcBeforeShare);
+
+  // 4) Désactivation persistante des notifications en D1
+  const prefRes = await h.callApi('/api/drive-pro/preferences', {
+    method: 'PUT',
+    token: 'token-alice',
+    json: { notificationsEnabled: false },
+  });
+  assert.equal(prefRes.status, 200);
+  const boot2 = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
+  assert.equal(boot2.preferences.notificationsEnabled, false);
+
+  // 5) Vider toutes les activités / notifications -> purge D1 réelle + baisse du stockage comptabilisé + recalcul quota
+  const usageBeforeClear = await computeDriveProStorageUsage(h.db, 'user_alice');
+  const actsBefore = await (await h.callApi('/api/drive-pro/activities', { token: 'token-alice' })).json();
+  assert.ok(actsBefore.activities.length >= 2);
+
+  const recalcBeforeClear = h.getRecalcCalls();
+  const clearRes = await h.callApi('/api/drive-pro/activities', {
+    method: 'DELETE',
+    token: 'token-alice',
+  });
+  assert.equal(clearRes.status, 200);
+  const clearJson = await clearRes.json();
+  assert.ok(clearJson.cleared >= 2);
+  assert.ok(h.getRecalcCalls() > recalcBeforeClear);
+
+  const usageAfterClear = await computeDriveProStorageUsage(h.db, 'user_alice');
+  assert.ok(usageAfterClear.d1RowsCount < usageBeforeClear.d1RowsCount, 'Les lignes D1 doivent diminuer après purge des activités');
+  assert.ok(usageAfterClear.totalBytes < usageBeforeClear.totalBytes, 'Le stockage total doit diminuer après purge des activités');
+
+  const actsAfter = await (await h.callApi('/api/drive-pro/activities', { token: 'token-alice' })).json();
+  assert.equal(actsAfter.activities.length, 0);
+  const boot3 = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
+  assert.equal(boot3.recentActivities.length, 0);
 });

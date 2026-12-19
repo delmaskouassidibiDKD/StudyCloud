@@ -222,12 +222,12 @@ export const DriveProNameModal: React.FC<{
                 onChange={(e) => setCategoryTag(e.target.value)}
                 className="w-full h-10 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] outline-none"
               >
-                <option value="general">Général (Fichiers)</option>
-                <option value="documents">Documents</option>
-                <option value="images">Images</option>
-                <option value="projects">Projets</option>
-                <option value="design">Design</option>
-                <option value="other">Autres</option>
+                <option value="general" className="bg-[#1B2632] text-[#E7EDF2]">Général (Fichiers)</option>
+                <option value="documents" className="bg-[#1B2632] text-[#E7EDF2]">Documents</option>
+                <option value="images" className="bg-[#1B2632] text-[#E7EDF2]">Images</option>
+                <option value="projects" className="bg-[#1B2632] text-[#E7EDF2]">Projets</option>
+                <option value="design" className="bg-[#1B2632] text-[#E7EDF2]">Design</option>
+                <option value="other" className="bg-[#1B2632] text-[#E7EDF2]">Autres</option>
               </select>
             </div>
           )}
@@ -412,6 +412,7 @@ export const DriveProShareModal: React.FC<{
 }> = ({ target, onClose, onChanged }) => {
   const [tab, setTab] = useState<'users' | 'links'>('users');
   const [recipient, setRecipient] = useState('');
+  const [recipientName, setRecipientName] = useState('');
   const [permission, setPermission] = useState<'viewer' | 'editor'>('viewer');
   const [userExpires, setUserExpires] = useState('');
   const [linkPassword, setLinkPassword] = useState('');
@@ -422,6 +423,7 @@ export const DriveProShareModal: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const todayIso = new Date().toISOString().split('T')[0];
 
   const loadExistingShares = async () => {
     if (!target) return;
@@ -449,6 +451,7 @@ export const DriveProShareModal: React.FC<{
     if (target) {
       setErr('');
       setRecipient('');
+      setRecipientName('');
       setLinkPassword('');
       setLinkExpires('');
       setUserExpires('');
@@ -460,7 +463,10 @@ export const DriveProShareModal: React.FC<{
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipient.trim()) return;
+    if (!recipient.trim() || !recipientName.trim()) {
+      setErr('Veuillez renseigner l’adresse e-mail et le nom exact du compte StudyCloud.');
+      return;
+    }
     setSubmitting(true);
     setErr('');
     try {
@@ -468,10 +474,12 @@ export const DriveProShareModal: React.FC<{
         resourceType: target.type,
         resourceId: target.id,
         recipient: recipient.trim(),
+        recipientName: recipientName.trim(),
         permission,
         expiresAt: userExpires ? new Date(`${userExpires}T23:59:59`).getTime() : null,
       });
       setRecipient('');
+      setRecipientName('');
       setUserExpires('');
       await loadExistingShares();
       onChanged();
@@ -574,36 +582,52 @@ export const DriveProShareModal: React.FC<{
           {tab === 'users' ? (
             <>
               <form onSubmit={handleAddUser} className="space-y-3">
-                <div className="flex flex-col sm:flex-row gap-2">
+                <p className="text-[11.5px] text-[#9AAAB6]">
+                  Vérification de sécurité : saisissez l’adresse e-mail et le nom exact du compte StudyCloud du destinataire.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="email"
+                    required
                     value={recipient}
                     onChange={(e) => setRecipient(e.target.value)}
                     placeholder="Adresse e-mail StudyCloud"
-                    className="flex-1 h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] outline-none"
+                    className="w-full h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] placeholder-[#6C8090] outline-none"
                   />
-                  <select
-                    value={permission}
-                    onChange={(e) => setPermission(e.target.value as 'viewer' | 'editor')}
-                    className="h-9 px-2.5 rounded-md bg-[#141E27] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none"
-                  >
-                    <option value="viewer">Lecteur</option>
-                    <option value="editor">Éditeur</option>
-                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={recipientName}
+                    onChange={(e) => setRecipientName(e.target.value)}
+                    placeholder="Nom du compte StudyCloud"
+                    className="w-full h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] placeholder-[#6C8090] outline-none"
+                  />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-[12px] text-[#9AAAB6]">
-                    <span>Expiration (optionnel) :</span>
-                    <input
-                      type="date"
-                      value={userExpires}
-                      onChange={(e) => setUserExpires(e.target.value)}
-                      className="h-8 px-2 rounded bg-[#141E27] border border-[#293746] text-[12px] text-[#E7EDF2]"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={permission}
+                      onChange={(e) => setPermission(e.target.value as 'viewer' | 'editor')}
+                      aria-label="Rôle du destinataire"
+                      className="h-8 px-2.5 rounded-md bg-[#141E27] border border-[#293746] text-[12px] text-[#E7EDF2] outline-none cursor-pointer"
+                    >
+                      <option value="viewer" className="bg-[#1B2632] text-[#E7EDF2]">Lecteur</option>
+                      <option value="editor" className="bg-[#1B2632] text-[#E7EDF2]">Éditeur</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-[12px] text-[#9AAAB6]">
+                      <span>Expire :</span>
+                      <input
+                        type="date"
+                        min={todayIso}
+                        value={userExpires}
+                        onChange={(e) => setUserExpires(e.target.value)}
+                        className="h-8 px-2 rounded bg-[#141E27] border border-[#293746] text-[12px] text-[#E7EDF2]"
+                      />
+                    </label>
+                  </div>
                   <button
                     type="submit"
-                    disabled={submitting || !recipient.trim()}
+                    disabled={submitting || !recipient.trim() || !recipientName.trim()}
                     className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -659,8 +683,8 @@ export const DriveProShareModal: React.FC<{
                           }}
                           className="h-7 px-2 rounded bg-[#141E27] border border-[#293746] text-[11.5px] text-[#E7EDF2]"
                         >
-                          <option value="viewer">Lecteur</option>
-                          <option value="editor">Éditeur</option>
+                          <option value="viewer" className="bg-[#1B2632] text-[#E7EDF2]">Lecteur</option>
+                          <option value="editor" className="bg-[#1B2632] text-[#E7EDF2]">Éditeur</option>
                         </select>
                         <button
                           type="button"
@@ -702,6 +726,7 @@ export const DriveProShareModal: React.FC<{
                     <label className="block text-[11.5px] text-[#9AAAB6] mb-1">Expiration (optionnel)</label>
                     <input
                       type="date"
+                      min={todayIso}
                       value={linkExpires}
                       onChange={(e) => setLinkExpires(e.target.value)}
                       className="w-full h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] text-[12.5px] text-[#E7EDF2] outline-none focus:border-[#E37835]"

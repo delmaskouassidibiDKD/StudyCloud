@@ -284,6 +284,8 @@ async function ensureDriveProTables(db: any): Promise<void> {
       language TEXT NOT NULL DEFAULT 'fr',
       sort_by TEXT NOT NULL DEFAULT 'updated_at',
       sort_dir TEXT NOT NULL DEFAULT 'desc',
+      notifications_enabled INTEGER NOT NULL DEFAULT 1,
+      activities_cleared_before INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     )`,
 
@@ -295,7 +297,25 @@ async function ensureDriveProTables(db: any): Promise<void> {
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
+  // Migrations douces pour les bases déjà créées avant l'ajout de notifications_enabled / activities_cleared_before
+  await db
+    .prepare('ALTER TABLE dp_user_preferences ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1')
+    .run()
+    .catch(() => {});
+  await db
+    .prepare('ALTER TABLE dp_user_preferences ADD COLUMN activities_cleared_before INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
   initializedDriveProDbs.add(db);
+}
+
+function normalizeIdentityName(input: unknown): string {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
 }
 
 // ============================================================================
@@ -1014,20 +1034,26 @@ export async function computeDriveProStorageUsage(
         .first()
         .catch(() => ({})),
       db
-        .prepare(`SELECT COUNT(*) as cnt FROM dp_favorites WHERE user_id = ?`)
+        .prepare(
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(resource_type) + LENGTH(resource_id)), 0) as textBytes
+           FROM dp_favorites WHERE user_id = ?`
+        )
         .bind(userId)
         .first()
         .catch(() => ({})),
       db
         .prepare(
-          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(resource_name) + LENGTH(metadata_json)), 0) as textBytes
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(action) + LENGTH(resource_type) + LENGTH(resource_name) + LENGTH(metadata_json)), 0) as textBytes
            FROM dp_activities WHERE owner_id = ?`
         )
         .bind(userId)
         .first()
         .catch(() => ({})),
       db
-        .prepare(`SELECT COUNT(*) as cnt FROM dp_user_preferences WHERE user_id = ?`)
+        .prepare(
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(view_mode) + LENGTH(language) + LENGTH(sort_by) + LENGTH(sort_dir)), 0) as textBytes
+           FROM dp_user_preferences WHERE user_id = ?`
+        )
         .bind(userId)
         .first()
         .catch(() => ({})),
@@ -1056,7 +1082,9 @@ export async function computeDriveProStorageUsage(
       Number(foldersRow?.textBytes || 0) +
       Number(sharesRow?.textBytes || 0) +
       Number(recRow?.textBytes || 0) +
-      Number(actRow?.textBytes || 0);
+      Number(favRow?.textBytes || 0) +
+      Number(actRow?.textBytes || 0) +
+      Number(prefRow?.textBytes || 0);
 
     const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
 
@@ -1631,14 +1659,19 @@ export async function handleDriveProRoutes(
   // --------------------------------------------------------------------------
   if (path === '/api/drive-pro/bootstrap' && method === 'GET') {
     const now = Date.now();
-    const [quota, driveUsage, prefsRow, countsRow, foldersCountRow, favCountRow, sharedWithMeRow, sharedByMeRow, recentFilesRes, recentActsRes]: any[] =
+    const [quota, driveUsage, userRow, prefsRow, countsRow, foldersCountRow, favCountRow, sharedWithMeRow, sharedByMeRow, recentFilesRes]: any[] =
       await Promise.all([
         deps.checkStorageQuota
           ? deps.checkStorageQuota(userId, 0).catch(() => null)
           : Promise.resolve(null),
         computeDriveProStorageUsage(db, userId, rawEnv),
         db
-          .prepare('SELECT view_mode, language, sort_by, sort_dir FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+          .prepare('SELECT name, email, avatar_url FROM users WHERE id = ? LIMIT 1')
+          .bind(userId)
+          .first()
+          .catch(() => null),
+        db
+          .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
           .bind(userId)
           .first()
           .catch(() => null),
@@ -1716,21 +1749,24 @@ export async function handleDriveProRoutes(
           .bind(userId)
           .all()
           .catch(() => ({ results: [] })),
-        db
-          .prepare(
-            `SELECT * FROM dp_activities WHERE owner_id = ? OR actor_id = ?
-             ORDER BY created_at DESC LIMIT 12`
-          )
-          .bind(userId, userId)
-          .all()
-          .catch(() => ({ results: [] })),
       ]);
 
-    const allActiveFilesRes: any = await db
-      .prepare('SELECT extension, mime_type, category_tag FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL')
-      .bind(userId)
-      .all()
-      .catch(() => ({ results: [] }));
+    const clearedBefore = Number(prefsRow?.activities_cleared_before || 0);
+    const [recentActsRes, allActiveFilesRes]: any[] = await Promise.all([
+      db
+        .prepare(
+          `SELECT * FROM dp_activities WHERE (owner_id = ? OR actor_id = ?) AND created_at > ?
+           ORDER BY created_at DESC LIMIT 12`
+        )
+        .bind(userId, userId, clearedBefore)
+        .all()
+        .catch(() => ({ results: [] })),
+      db
+        .prepare('SELECT extension, mime_type, category_tag FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL')
+        .bind(userId)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
 
     const categoryCounts = { files: 0, images: 0, documents: 0, projects: 0, design: 0, other: 0 };
     for (const f of allActiveFilesRes?.results || []) {
@@ -1752,9 +1788,9 @@ export async function handleDriveProRoutes(
         success: true,
         user: {
           id: userId,
-          name: String(authUser.name || authUser.email || 'Utilisateur'),
-          email: String(authUser.email || ''),
-          avatarUrl: authUser.avatar_url || null,
+          name: String(userRow?.name || authUser.name || userRow?.email || authUser.email || 'Utilisateur'),
+          email: String(userRow?.email || authUser.email || ''),
+          avatarUrl: userRow?.avatar_url ? String(userRow.avatar_url) : (authUser.avatar_url || null),
         },
         storage: {
           totalUsedBytes,
@@ -1769,6 +1805,7 @@ export async function handleDriveProRoutes(
           language: prefsRow?.language === 'en' ? 'en' : 'fr',
           sortBy: String(prefsRow?.sort_by || 'updated_at'),
           sortDir: prefsRow?.sort_dir === 'asc' ? 'asc' : 'desc',
+          notificationsEnabled: prefsRow?.notifications_enabled !== 0,
         },
         stats: {
           activeFiles: Number(countsRow?.activeFiles || 0),
@@ -3760,6 +3797,9 @@ export async function handleDriveProRoutes(
         .prepare('DELETE FROM dp_favorites WHERE user_id = ? AND resource_type = ? AND resource_id = ?')
         .bind(userId, resourceType, resourceId)
         .run();
+      if (deps.recalculateUserStorage) {
+        await deps.recalculateUserStorage(userId).catch(() => {});
+      }
       return jsonResponse({ success: true, isFavorite: false }, 200, origin);
     }
 
@@ -3767,6 +3807,9 @@ export async function handleDriveProRoutes(
       .prepare('INSERT INTO dp_favorites (user_id, resource_type, resource_id, created_at) VALUES (?, ?, ?, ?)')
       .bind(userId, resourceType, resourceId, Date.now())
       .run();
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
     return jsonResponse({ success: true, isFavorite: true }, 200, origin);
   }
 
@@ -3889,7 +3932,7 @@ export async function handleDriveProRoutes(
     );
   }
 
-  // 13b. Partager avec un compte StudyCloud par adresse e-mail (rate-limité D1)
+  // 13b. Partager avec un compte StudyCloud par double vérification e-mail + nom exact (anti-énumération + rate-limité D1)
   if (path === '/api/drive-pro/shares/user' && method === 'POST') {
     if (!(await checkDriveRateLimitD1(db, `share_user:${userId}`, 20, 60_000))) {
       return errorResponse('Trop de partages envoyés. Patientez une minute avant de réessayer.', 429, origin);
@@ -3898,6 +3941,7 @@ export async function handleDriveProRoutes(
     const resourceType = body?.resourceType === 'folder' ? 'folder' : 'file';
     const resourceId = String(body?.resourceId || '').trim();
     const targetEmail = String(body?.recipient || '').trim().toLowerCase();
+    const targetNameInput = String(body?.recipientName || '').trim();
     const permission = body?.permission === 'editor' ? 'editor' : 'viewer';
     const rawExpires = body?.expiresAt;
     let expiresAt: number | null = null;
@@ -3909,8 +3953,8 @@ export async function handleDriveProRoutes(
       expiresAt = Math.floor(parsedExp);
     }
 
-    if (!resourceId || !targetEmail || !targetEmail.includes('@')) {
-      return errorResponse('Ressource et adresse e-mail StudyCloud valide requises.', 400, origin);
+    if (!resourceId || !targetEmail || !targetEmail.includes('@') || !targetNameInput) {
+      return errorResponse('Veuillez renseigner l’adresse e-mail et le nom exact du compte StudyCloud.', 400, origin);
     }
 
     const access = await checkUserResourceAccess(db, userId, resourceType, resourceId);
@@ -3921,15 +3965,18 @@ export async function handleDriveProRoutes(
       return errorResponse('Impossible de partager un élément placé dans la corbeille.', 400, origin);
     }
 
-    // Recherche stricte par e-mail (interdit l'énumération d'e-mails via user_id brut)
+    // Recherche stricte par e-mail + vérification exacte du nom StudyCloud (message identique anti-énumération)
     const targetUser: any = await db
-      .prepare('SELECT id, name, email FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1')
+      .prepare('SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1')
       .bind(targetEmail)
       .first()
       .catch(() => null);
 
-    if (!targetUser) {
-      return errorResponse('Aucun compte StudyCloud trouvé avec cette adresse e-mail.', 404, origin);
+    const expectedNameNorm = normalizeIdentityName(targetUser?.name);
+    const providedNameNorm = normalizeIdentityName(targetNameInput);
+
+    if (!targetUser || !expectedNameNorm || expectedNameNorm !== providedNameNorm) {
+      return errorResponse('Aucun compte StudyCloud ne correspond à cette combinaison adresse e-mail et nom.', 404, origin);
     }
     if (String(targetUser.id) === userId) {
       return errorResponse('Vous êtes déjà propriétaire de cet élément.', 400, origin);
@@ -3961,6 +4008,9 @@ export async function handleDriveProRoutes(
         resourceName: resName,
         metadata: { recipientEmail: targetUser.email, permission },
       });
+      if (deps.recalculateUserStorage) {
+        await deps.recalculateUserStorage(userId).catch(() => {});
+      }
       return jsonResponse({ success: true, id: existing.id, updated: true }, 200, origin);
     }
 
@@ -3997,6 +4047,9 @@ export async function handleDriveProRoutes(
       resourceName: resName,
       metadata: { recipientEmail: targetUser.email, permission },
     });
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
 
     return jsonResponse(
       {
@@ -4038,6 +4091,9 @@ export async function handleDriveProRoutes(
         resourceId: row.resource_id,
         resourceName: String(row.recipient_email || row.resource_id),
       });
+      if (deps.recalculateUserStorage) {
+        await deps.recalculateUserStorage(userId).catch(() => {});
+      }
       return jsonResponse({ success: true, revoked: true }, 200, origin);
     }
 
@@ -4059,6 +4115,9 @@ export async function handleDriveProRoutes(
       resourceName: String(row.recipient_email || row.resource_id),
       metadata: { permission: nextPerm },
     });
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
     return jsonResponse({ success: true, permission: nextPerm }, 200, origin);
   }
 
@@ -4113,6 +4172,9 @@ export async function handleDriveProRoutes(
       resourceName: resName,
       metadata: { hasPassword: Boolean(passwordHash), expiresAt },
     });
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
 
     return jsonResponse(
       {
@@ -4154,22 +4216,60 @@ export async function handleDriveProRoutes(
       resourceId: row.resource_id,
       resourceName: String(row.share_code || shareId),
     });
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
     return jsonResponse({ success: true, revoked: true }, 200, origin);
   }
 
   // --------------------------------------------------------------------------
-  // 14. JOURNAL D'ACTIVITÉ (`GET /api/drive-pro/activities`)
+  // 14. JOURNAL D'ACTIVITÉ & NOTIFICATIONS (`GET / DELETE /api/drive-pro/activities`)
   // --------------------------------------------------------------------------
+  if (path === '/api/drive-pro/activities' && method === 'DELETE') {
+    const now = Date.now();
+    const delRes = await db
+      .prepare('DELETE FROM dp_activities WHERE owner_id = ?')
+      .bind(userId)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before, updated_at)
+         VALUES (?, 'grid', 'fr', 'updated_at', 'desc', 1, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           activities_cleared_before = excluded.activities_cleared_before,
+           updated_at = excluded.updated_at`
+      )
+      .bind(userId, now, now)
+      .run();
+
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+    return jsonResponse(
+      { success: true, cleared: Number(delRes?.meta?.changes || 0), clearedBefore: now },
+      200,
+      origin
+    );
+  }
+
   if (path === '/api/drive-pro/activities' && method === 'GET') {
     const actionFilter = (url.searchParams.get('action') || 'all').toLowerCase();
     const period = (url.searchParams.get('period') || 'all').toLowerCase();
     const limit = parseSafeInt(url.searchParams.get('limit'), 50, 10, 100);
+
+    const prefClearedRow: any = await db
+      .prepare('SELECT activities_cleared_before FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+      .bind(userId)
+      .first()
+      .catch(() => null);
+    const clearedBefore = Number(prefClearedRow?.activities_cleared_before || 0);
 
     let cutoff = 0;
     const now = Date.now();
     if (period === 'today') cutoff = now - 24 * 3600 * 1000;
     else if (period === '7d') cutoff = now - 7 * 24 * 3600 * 1000;
     else if (period === '30d') cutoff = now - 30 * 24 * 3600 * 1000;
+    const effectiveCutoff = Math.max(cutoff, clearedBefore);
 
     // Filtrage par catégorie d'action directement dans SQL AVANT LIMIT
     const actionGroupMap: Record<string, string[]> = {
@@ -4184,8 +4284,8 @@ export async function handleDriveProRoutes(
     let sql = `SELECT a.*, u.name as actor_name, u.email as actor_email
                FROM dp_activities a
                LEFT JOIN users u ON u.id = a.actor_id
-               WHERE (a.owner_id = ? OR a.actor_id = ?) AND a.created_at >= ?`;
-    const binds: any[] = [userId, userId, cutoff];
+               WHERE (a.owner_id = ? OR a.actor_id = ?) AND a.created_at > ?`;
+    const binds: any[] = [userId, userId, effectiveCutoff];
 
     if (allowedActions && allowedActions.length > 0) {
       sql += ` AND a.action IN (${allowedActions.map(() => '?').join(', ')})`;
@@ -4228,27 +4328,58 @@ export async function handleDriveProRoutes(
   // --------------------------------------------------------------------------
   if (path === '/api/drive-pro/preferences' && method === 'PUT') {
     const body: any = await request.json().catch(() => ({}));
-    const viewMode = body?.viewMode === 'list' ? 'list' : 'grid';
-    const language = body?.language === 'en' ? 'en' : 'fr';
-    const sortBy = ['name', 'updated_at', 'size', 'type'].includes(String(body?.sortBy)) ? String(body.sortBy) : 'updated_at';
-    const sortDir = body?.sortDir === 'asc' ? 'asc' : 'desc';
+    const existingPref: any = await db
+      .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+      .bind(userId)
+      .first()
+      .catch(() => null);
+
+    const viewMode =
+      body?.viewMode !== undefined
+        ? (body.viewMode === 'list' ? 'list' : 'grid')
+        : (existingPref?.view_mode === 'list' ? 'list' : 'grid');
+    const language =
+      body?.language !== undefined
+        ? (body.language === 'en' ? 'en' : 'fr')
+        : (existingPref?.language === 'en' ? 'en' : 'fr');
+    const sortBy =
+      body?.sortBy !== undefined
+        ? (['name', 'updated_at', 'size', 'type'].includes(String(body.sortBy)) ? String(body.sortBy) : 'updated_at')
+        : String(existingPref?.sort_by || 'updated_at');
+    const sortDir =
+      body?.sortDir !== undefined
+        ? (body.sortDir === 'asc' ? 'asc' : 'desc')
+        : (existingPref?.sort_dir === 'asc' ? 'asc' : 'desc');
+    const notificationsEnabled =
+      body?.notificationsEnabled !== undefined
+        ? Boolean(body.notificationsEnabled)
+        : existingPref?.notifications_enabled !== 0;
     const now = Date.now();
 
     await db
       .prepare(
-        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            view_mode = excluded.view_mode,
            language = excluded.language,
            sort_by = excluded.sort_by,
            sort_dir = excluded.sort_dir,
+           notifications_enabled = excluded.notifications_enabled,
            updated_at = excluded.updated_at`
       )
-      .bind(userId, viewMode, language, sortBy, sortDir, now)
+      .bind(userId, viewMode, language, sortBy, sortDir, notificationsEnabled ? 1 : 0, now)
       .run();
 
-    return jsonResponse({ success: true, preferences: { viewMode, language, sortBy, sortDir } }, 200, origin);
+    if (deps.recalculateUserStorage) {
+      await deps.recalculateUserStorage(userId).catch(() => {});
+    }
+
+    return jsonResponse(
+      { success: true, preferences: { viewMode, language, sortBy, sortDir, notificationsEnabled } },
+      200,
+      origin
+    );
   }
 
   return errorResponse('Route Espace Cloud Pro introuvable.', 404, origin);

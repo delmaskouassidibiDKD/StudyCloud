@@ -54,6 +54,7 @@ export interface DriveProPreferences {
   language: DriveProLang;
   sortBy: DriveProSortBy;
   sortDir: DriveProSortDir;
+  notificationsEnabled?: boolean;
 }
 
 export interface DriveProFolder {

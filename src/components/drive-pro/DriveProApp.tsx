@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Bell,
+  BellOff,
   ChevronDown,
   Clock,
   Folder,
@@ -25,7 +26,9 @@ import {
 import JSZip from 'jszip';
 import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import { resetViewerExpand, setViewerExpandLevel, useViewerExpandLevel } from '../../utils/viewerExpandManager';
+import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import { useAuth } from '../../context/AuthContext';
+import { getWorkerApiUrl } from '../../services/api';
 import { DriveProAPI, DriveProApiError } from '../../services/driveProApi';
 import { DriveProTopLogo } from './DriveProAppIcon';
 import { DriveProFileIcon, DriveProFolderIcon, DriveProMiniFolderIcon } from './DriveProFileIcons';
@@ -142,8 +145,11 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     try {
       if (localStorage.getItem(VIEW_MODE_STORAGE_KEY) === 'list') savedMode = 'list';
     } catch {}
-    return { viewMode: savedMode, language: 'fr', sortBy: 'updated_at', sortDir: 'desc' };
+    return { viewMode: savedMode, language: 'fr', sortBy: 'updated_at', sortDir: 'desc', notificationsEnabled: true };
   });
+  const [activitiesVersion, setActivitiesVersion] = useState(0);
+  const [avatarTick, setAvatarTick] = useState(0);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
   const [typeFilter, setTypeFilter] = useState<DriveProTypeFilter>('all');
   const [dateRange, setDateRange] = useState<DriveProDateRange>({ preset: 'all', from: '', to: '' });
   const [localSearch, setLocalSearch] = useState('');
@@ -867,6 +873,60 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     .map((p) => p[0]?.toUpperCase() || '')
     .join('') || 'SC';
 
+  // Écouter les mises à jour de photo de profil StudyCloud
+  useEffect(() => {
+    const onAvatarUpdate = () => setAvatarTick((n) => n + 1);
+    window.addEventListener('studycloud_avatar_updated', onAvatarUpdate);
+    return () => window.removeEventListener('studycloud_avatar_updated', onAvatarUpdate);
+  }, []);
+
+  // Résolution de la vraie photo de profil StudyCloud (BDD users -> AuthContext -> prop -> localStorage)
+  const resolvedAvatarUrl = useMemo(() => {
+    const lsRaw = typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_avatar') || '' : '';
+    const candidates = [
+      bootstrap?.user.avatarUrl,
+      auth.user?.avatar_url,
+      user?.avatar_url,
+      lsRaw,
+    ];
+    for (const raw of candidates) {
+      const val = String(raw || '').trim();
+      if (!val || isWallpaperAvatarPollution(val)) continue;
+      if (val.startsWith('/api/')) {
+        return `${getWorkerApiUrl().replace(/\/+$/, '')}${val}`;
+      }
+      return val;
+    }
+    return null;
+  }, [bootstrap?.user.avatarUrl, auth.user?.avatar_url, user?.avatar_url, avatarTick]);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [resolvedAvatarUrl]);
+
+  const notificationsEnabled = preferences.notificationsEnabled !== false;
+
+  const handleToggleNotifications = useCallback(async () => {
+    const next = !notificationsEnabled;
+    await updatePreferences({ notificationsEnabled: next });
+    showToast(next ? 'Notifications activées.' : 'Notifications désactivées.');
+  }, [notificationsEnabled, showToast, updatePreferences]);
+
+  const handleClearActivities = useCallback(() => {
+    setNotifPopoverOpen(false);
+    setConfirmState({
+      title: 'Vider toutes les notifications et activités ?',
+      description: 'L’historique d’activité enregistré sur votre compte Espace Cloud Pro sera supprimé et l’espace de stockage associé sera immédiatement libéré.',
+      confirmLabel: 'Tout vider',
+      onConfirm: async () => {
+        await DriveProAPI.clearActivities();
+        setActivitiesVersion((v) => v + 1);
+        await loadBootstrap();
+        showToast('Notifications et historique vidés — stockage mis à jour.');
+      },
+    });
+  }, [loadBootstrap, showToast]);
+
   const storagePercent = bootstrap?.storage.percentUsed ?? 0;
   const storageBarColor =
     storagePercent >= 95 ? '#E85E55' : storagePercent >= 80 ? '#F4B94F' : '#E37835';
@@ -1168,72 +1228,112 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             <button
               type="button"
               onClick={() => setNotifPopoverOpen((v) => !v)}
-              title="Notifications"
-              className="relative inline-flex items-center justify-center w-8 h-8 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] transition-colors cursor-pointer"
+              title={notificationsEnabled ? 'Notifications' : 'Notifications désactivées'}
+              className={`relative inline-flex items-center justify-center w-8 h-8 rounded-md transition-colors cursor-pointer ${
+                notificationsEnabled
+                  ? 'text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744]'
+                  : 'text-[#6C8090] hover:text-[#E7EDF2] hover:bg-[#263744]'
+              }`}
             >
-              <Bell className="w-4 h-4" />
-              {(bootstrap?.stats.sharedWithMeCount || 0) > 0 && (
+              {notificationsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+              {notificationsEnabled && (bootstrap?.stats.sharedWithMeCount || 0) > 0 && (
                 <span className="w-2 h-2 rounded-full bg-[#E85E55] absolute top-1.5 right-1.5" />
               )}
             </button>
             {notifPopoverOpen && (
-              <div className="absolute right-0 top-full mt-2 z-50 w-72 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-3 text-[12.5px]">
-                <div className="flex items-center justify-between pb-2 border-b border-[#293746]">
+              <div className="absolute right-0 top-full mt-2 z-50 w-80 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-3 text-[12.5px]">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#293746]">
                   <span className="font-semibold text-[#E7EDF2]">Notifications</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNotifPopoverOpen(false);
-                      selectSection('recent');
-                    }}
-                    className="text-[11px] text-[#29B8D7] hover:underline cursor-pointer"
-                  >
-                    Tout voir
-                  </button>
-                </div>
-                <div className="mt-2 space-y-2 max-h-60 overflow-y-auto">
-                  {(bootstrap?.stats.sharedWithMeCount || 0) > 0 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleNotifications()}
+                      title={notificationsEnabled ? 'Désactiver les notifications' : 'Activer les notifications'}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#9AAAB6] hover:text-[#E7EDF2] cursor-pointer"
+                    >
+                      {notificationsEnabled ? <BellOff className="w-3 h-3" /> : <Bell className="w-3 h-3 text-[#18C76A]" />}
+                      <span>{notificationsEnabled ? 'Désactiver' : 'Activer'}</span>
+                    </button>
+                    {(bootstrap?.recentActivities?.length || 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearActivities}
+                        title="Vider toutes les notifications et libérer l'espace"
+                        className="text-[11px] text-[#FCA5A5] hover:underline cursor-pointer"
+                      >
+                        Tout vider
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
                         setNotifPopoverOpen(false);
-                        selectSection('shared_with_me');
+                        selectSection('recent');
                       }}
-                      className="w-full p-2 rounded bg-[#D96B27]/15 border border-[#E37835]/35 text-left hover:bg-[#D96B27]/25 cursor-pointer"
+                      className="text-[11px] text-[#29B8D7] hover:underline cursor-pointer"
                     >
-                      <div className="font-medium text-[#E7EDF2]">
-                        {bootstrap!.stats.sharedWithMeCount} élément(s) partagé(s) avec vous
-                      </div>
-                      <div className="text-[11px] text-[#9AAAB6]">Cliquez pour consulter</div>
+                      Tout voir
                     </button>
-                  )}
-                  {(bootstrap?.recentActivities || []).slice(0, 4).map((a) => (
-                    <div key={a.id} className="p-2 rounded bg-[#18222D] text-[12px]">
-                      <div className="text-[#E7EDF2] truncate">{a.resourceName}</div>
-                      <div className="text-[11px] text-[#7E94A6]">{formatDriveActionLabel(a.action)}</div>
-                    </div>
-                  ))}
-                  {(!bootstrap?.recentActivities || bootstrap.recentActivities.length === 0) &&
-                    !(bootstrap?.stats.sharedWithMeCount) && (
-                      <p className="text-center text-[#7E94A6] py-4">Aucune notification récente.</p>
-                    )}
+                  </div>
                 </div>
+                {!notificationsEnabled ? (
+                  <div className="py-5 text-center space-y-2.5">
+                    <BellOff className="w-5 h-5 text-[#6C8090] mx-auto" />
+                    <p className="text-[12px] text-[#7E94A6]">Les notifications sont désactivées.</p>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleNotifications()}
+                      className="h-7 px-3 rounded bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[11.5px] text-[#E7EDF2] cursor-pointer"
+                    >
+                      Réactiver
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2 space-y-2 max-h-60 overflow-y-auto">
+                    {(bootstrap?.stats.sharedWithMeCount || 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifPopoverOpen(false);
+                          selectSection('shared_with_me');
+                        }}
+                        className="w-full p-2 rounded bg-[#D96B27]/15 border border-[#E37835]/35 text-left hover:bg-[#D96B27]/25 cursor-pointer"
+                      >
+                        <div className="font-medium text-[#E7EDF2]">
+                          {bootstrap!.stats.sharedWithMeCount} élément(s) partagé(s) avec vous
+                        </div>
+                        <div className="text-[11px] text-[#9AAAB6]">Cliquez pour consulter</div>
+                      </button>
+                    )}
+                    {(bootstrap?.recentActivities || []).slice(0, 4).map((a) => (
+                      <div key={a.id} className="p-2 rounded bg-[#18222D] text-[12px]">
+                        <div className="text-[#E7EDF2] truncate">{a.resourceName}</div>
+                        <div className="text-[11px] text-[#7E94A6]">{formatDriveActionLabel(a.action)}</div>
+                      </div>
+                    ))}
+                    {(!bootstrap?.recentActivities || bootstrap.recentActivities.length === 0) &&
+                      !(bootstrap?.stats.sharedWithMeCount) && (
+                        <p className="text-center text-[#7E94A6] py-4">Aucune notification récente.</p>
+                      )}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Profil utilisateur épuré */}
+          {/* Profil utilisateur épuré avec la photo de profil choisie dans StudyCloud */}
           <div ref={profileRef} className="relative pl-1 sm:pl-2 border-l border-[#293746]">
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
               className="flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-[#263744] transition-colors cursor-pointer"
             >
-              {bootstrap?.user.avatarUrl || user?.avatar_url ? (
+              {resolvedAvatarUrl && !avatarLoadError ? (
                 <img
-                  src={bootstrap?.user.avatarUrl || user?.avatar_url || ''}
+                  src={resolvedAvatarUrl}
                   alt={displayName}
-                  className="w-7 h-7 rounded-full object-cover border border-[#364B5A]"
+                  onError={() => setAvatarLoadError(true)}
+                  className="w-7 h-7 rounded-full object-cover border border-[#364B5A] bg-[#141E27]"
                 />
               ) : (
                 <div className="w-7 h-7 rounded-full bg-[#D96B27] text-white text-[11px] font-semibold flex items-center justify-center">
@@ -1248,9 +1348,23 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
             {profileMenuOpen && (
               <div className="absolute right-0 top-full mt-2 z-50 w-56 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl py-1.5 text-[12.5px]">
-                <div className="px-3.5 py-2 border-b border-[#293746]">
-                  <div className="font-semibold text-[#E7EDF2] truncate">{displayName}</div>
-                  <div className="text-[11px] text-[#7E94A6] truncate">{bootstrap?.user.email || user?.email || ''}</div>
+                <div className="px-3.5 py-2.5 border-b border-[#293746] flex items-center gap-2.5">
+                  {resolvedAvatarUrl && !avatarLoadError ? (
+                    <img
+                      src={resolvedAvatarUrl}
+                      alt={displayName}
+                      onError={() => setAvatarLoadError(true)}
+                      className="w-8 h-8 rounded-full object-cover border border-[#364B5A] bg-[#141E27] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-[#D96B27] text-white text-[11.5px] font-semibold flex items-center justify-center shrink-0">
+                      {initials}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#E7EDF2] truncate">{displayName}</div>
+                    <div className="text-[11px] text-[#7E94A6] truncate">{bootstrap?.user.email || user?.email || ''}</div>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1593,7 +1707,13 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 lang={lang}
               />
             ) : activeSection === 'recent' ? (
-              <DriveProRecentActivityView lang={lang} />
+              <DriveProRecentActivityView
+                lang={lang}
+                notificationsEnabled={notificationsEnabled}
+                onToggleNotifications={() => void handleToggleNotifications()}
+                onClearActivities={handleClearActivities}
+                refreshKey={activitiesVersion}
+              />
             ) : activeSection === 'shared_with_me' || activeSection === 'shared_by_me' ? (
               <DriveProSharesView
                 mode={activeSection}
