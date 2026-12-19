@@ -339,26 +339,6 @@ export async function convertToWallpaperDataUrl(
           ctx.drawImage(img, 0, 0, width, height);
 
           const compressed = canvas.toDataURL('image/jpeg', 0.78);
-
-          // Sauvegarde miroir dans Cache Storage si disponible
-          if (typeof caches !== 'undefined' && canvas.toBlob) {
-            canvas.toBlob((b) => {
-              if (b) {
-                caches.open('studycloud-wallpaper-cache')
-                  .then(cache => {
-                    const response = new Response(b, {
-                      headers: {
-                        'Content-Type': 'image/jpeg',
-                        'Cache-Control': 'public, max-age=31536000, immutable'
-                      }
-                    });
-                    cache.put('/studycloud-custom-wallpaper.jpg', response).catch(() => { });
-                  })
-                  .catch(() => { });
-              }
-            }, 'image/jpeg', 0.78);
-          }
-
           resolve(compressed);
         } catch {
           resolve(dataUrl);
@@ -372,9 +352,21 @@ export async function convertToWallpaperDataUrl(
   });
 }
 
+// Stockage mémoire léger du fond d'écran actif (source de vérité = Cloudflare D1/R2)
+// Zéro chaîne base64 (data:image) dans localStorage ou IndexedDB.
+let memoryActiveWallpaperUrl: string | null = null;
+let memoryActiveWallpaperId: string | null = null;
+
+function isLightweightWallpaperPointer(val: string | null | undefined): val is string {
+  if (!val || typeof val !== 'string') return false;
+  if (val.startsWith('data:') || val.startsWith('blob:')) return false;
+  if (val.length > 1024) return false;
+  return val.startsWith('/wallpapers/') || val.startsWith('http://') || val.startsWith('https://');
+}
+
 /**
- * Enregistre localement le fond d'écran (IndexedDB + localStorage)
- * et déclenche l'événement de synchronisation réactive instantanée (0ms).
+ * Enregistre le fond d'écran actif en mémoire RAM (et uniquement un pointeur léger si preset/URL courte)
+ * sans JAMAIS stocker de base64 dans localStorage ou IndexedDB.
  */
 export async function cacheWallpaperLocally(
   imageUrlOrDataUrl: string,
@@ -382,26 +374,26 @@ export async function cacheWallpaperLocally(
 ): Promise<void> {
   if (!imageUrlOrDataUrl) return;
 
+  memoryActiveWallpaperUrl = imageUrlOrDataUrl;
+  if (meta?.id) memoryActiveWallpaperId = String(meta.id);
+
   try {
-    if (imageUrlOrDataUrl.startsWith('data:image')) {
-      localStorage.setItem(LS_WALLPAPER_LOCAL_KEY, imageUrlOrDataUrl);
-    } else if (imageUrlOrDataUrl.startsWith('/wallpapers/')) {
-      localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY);
+    // Supprimer définitivement tout ancien cache base64 dans localStorage
+    localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY);
+    if (isLightweightWallpaperPointer(imageUrlOrDataUrl)) {
+      localStorage.setItem(LS_WALLPAPER_KEY, imageUrlOrDataUrl);
+    } else if (meta?.url && isLightweightWallpaperPointer(meta.url)) {
+      localStorage.setItem(LS_WALLPAPER_KEY, meta.url);
     }
-    localStorage.setItem(LS_WALLPAPER_KEY, imageUrlOrDataUrl);
     if (meta?.id) {
       localStorage.setItem(LS_WALLPAPER_ID_KEY, String(meta.id));
     }
-    if (meta) {
-      localStorage.setItem(LS_WALLPAPER_META, JSON.stringify(meta));
+    if (meta && !String(meta.url || '').startsWith('data:')) {
+      const safeMeta = { id: meta.id, name: meta.name, url: isLightweightWallpaperPointer(meta.url) ? meta.url : undefined, size: meta.size };
+      localStorage.setItem(LS_WALLPAPER_META, JSON.stringify(safeMeta));
     }
   } catch (err) {
-    console.warn('[WallpaperHelper] localStorage quota warning:', err);
-  }
-
-  // Sauvegarde dans IndexedDB (capacité illimitée pour offline et sécurité)
-  if (imageUrlOrDataUrl.startsWith('data:image')) {
-    await storeThumbnailData(IDB_WALLPAPER_KEY, imageUrlOrDataUrl).catch(() => { });
+    console.warn('[WallpaperHelper] localStorage warning:', err);
   }
 
   // Événement réactif pour rafraîchir le fond d'écran instantanément (sans modifier la photo de profil)
@@ -410,10 +402,9 @@ export async function cacheWallpaperLocally(
 
 /**
  * Définit et synchronise le fond d'écran :
- * 1. Application optimiste instantanée (0ms)
- * 2. Compression compacte optimisée (1280px ~120 Ko)
- * 3. Enregistrement local permanent (IndexedDB + localStorage + Cache API)
- * 4. Sauvegarde dans Cloudflare D1/R2 pour synchronisation universelle multi-appareils
+ * 1. Application optimiste en RAM (0ms)
+ * 2. Compression compacte avant envoi vers Cloudflare R2 / D1
+ * 3. Zéro duplication base64 dans localStorage ou IndexedDB
  */
 export async function applyDashboardWallpaper(
   source: string | Blob | File,
@@ -423,16 +414,13 @@ export async function applyDashboardWallpaper(
   // Cas d'un thème préconfiguré officiel (/wallpapers/...)
   if (typeof source === 'string' && source.startsWith('/wallpapers/')) {
     const presetId = `preset:${source.replace('/wallpapers/wallpaper-', '').replace(/\.[^.]+$/, '')}`;
-    try {
-      localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY);
-    } catch { }
     await cacheWallpaperLocally(source, { id: presetId, name: name || 'Thème officiel', url: source });
     CloudStorageAPI.saveWallpaper(source, name || 'Thème officiel')
       .then((res) => {
         if (res?.wallpaper?.id) {
+          memoryActiveWallpaperId = String(res.wallpaper.id);
           try {
             localStorage.setItem(LS_WALLPAPER_ID_KEY, String(res.wallpaper.id));
-            localStorage.setItem(LS_WALLPAPER_META, JSON.stringify(res.wallpaper));
           } catch { }
         }
         invalidateCloudQueries.wallpaper().catch(() => { });
@@ -441,58 +429,52 @@ export async function applyDashboardWallpaper(
     return source;
   }
 
-  // 1. CONVERSION LOCALE COMPACTE INSTANTANÉE (< 50ms)
-  let persistentData = '';
+  // 1. Conversion compacte pour envoi propre au serveur R2/D1
+  let uploadPayload = '';
   try {
-    persistentData = await convertToWallpaperDataUrl(source, fileId);
+    uploadPayload = await convertToWallpaperDataUrl(source, fileId);
   } catch (convErr) {
     console.warn('[WallpaperHelper] Erreur conversion dataURL, tentative fallback:', convErr);
     if (typeof source === 'string' && source && !source.startsWith('blob:')) {
-      persistentData = source;
+      uploadPayload = source;
     }
   }
 
-  // Fallback blob temporaire si la conversion asynchrone a échoué
-  let immediateSource = persistentData;
+  let immediateSource = uploadPayload;
   if (!immediateSource) {
     if (typeof source === 'string' && source) {
       immediateSource = source;
     } else if (source instanceof Blob) {
-      try {
-        immediateSource = URL.createObjectURL(source);
-      } catch { }
-    }
-    if (!immediateSource && fileId) {
-      try {
-        const b = await getFileBlob(fileId);
-        if (b) immediateSource = URL.createObjectURL(b);
-      } catch { }
+      try { immediateSource = URL.createObjectURL(source); } catch { }
     }
   }
 
-  const effectiveImage = persistentData || immediateSource;
+  const effectiveImage = uploadPayload || immediateSource;
   if (!effectiveImage) {
     throw new Error('Impossible de charger l\'image choisie');
   }
 
   const localWpId = fileId || `custom_${Date.now()}`;
 
-  // 2. Enregistrement local permanent (0ms)
+  // 2. Affichage immédiat en RAM uniquement (sans écrire de base64 dans localStorage)
   await cacheWallpaperLocally(effectiveImage, {
     id: localWpId,
     name: name || 'Fond d\'écran personnalisé',
-    url: effectiveImage
+    url: isLightweightWallpaperPointer(effectiveImage) ? effectiveImage : undefined,
   });
 
-  // 3. Sauvegarde Cloudflare R2 / D1 en tâche de fond pour synchronisation multi-appareils
-  CloudStorageAPI.saveWallpaper(persistentData || effectiveImage, name || 'Fond d\'écran personnalisé')
+  // 3. Sauvegarde Cloudflare R2 / D1 (source de vérité multi-appareils)
+  CloudStorageAPI.saveWallpaper(uploadPayload || effectiveImage, name || 'Fond d\'écran personnalisé')
     .then((res) => {
       if (res?.success && res.wallpaper?.id) {
-        try {
-          // Met à jour l'ID distant et les métadonnées SANS écraser la version locale rapide 0ms
-          localStorage.setItem(LS_WALLPAPER_ID_KEY, String(res.wallpaper.id));
-          localStorage.setItem(LS_WALLPAPER_META, JSON.stringify(res.wallpaper));
-        } catch { }
+        memoryActiveWallpaperId = String(res.wallpaper.id);
+        if (res.wallpaper.url && isLightweightWallpaperPointer(res.wallpaper.url)) {
+          memoryActiveWallpaperUrl = res.wallpaper.url;
+          try {
+            localStorage.setItem(LS_WALLPAPER_KEY, res.wallpaper.url);
+            localStorage.setItem(LS_WALLPAPER_ID_KEY, String(res.wallpaper.id));
+          } catch { }
+        }
         invalidateCloudQueries.wallpaper().catch(() => { });
       }
     })
@@ -504,24 +486,21 @@ export async function applyDashboardWallpaper(
 }
 
 /**
- * Synchronise et met en cache un fond d'écran reçu du Cloud (D1/R2) :
- * - Si le fond d'écran actif correspond DÉJÀ à ce qui est en local : 0ms, pas de re-téléchargement !
- * - Si c'est un NOUVEAU téléphone ou navigateur :
- *     1. Affiche immédiatement l'image distante
- *     2. Télécharge le binaire UNE FOIS en arrière-plan
- *     3. L'enregistre dans IndexedDB & localStorage pour les prochaines visites (0ms)
- * - Si l'utilisateur en a choisi un autre : remplace l'ancien localement.
+ * Synchronise le fond d'écran actif reçu depuis Cloudflare D1/R2 (100 % direct, sans base64 local).
  */
 export async function syncAndCacheCloudWallpaper(
   cloudWp: { id: string; url: string; name?: string; size?: number } | null
 ): Promise<string> {
-  // Cas où aucun fond d'écran personnalisé n'est configuré sur le compte
+  // Purger toute ancienne clé base64 locale
+  try { localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY); } catch { }
+
   if (!cloudWp || !cloudWp.url) {
-    const currentId = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_WALLPAPER_ID_KEY) : null;
+    const currentId = memoryActiveWallpaperId || (typeof localStorage !== 'undefined' ? localStorage.getItem(LS_WALLPAPER_ID_KEY) : null);
     if (currentId && !currentId.startsWith('preset:')) {
+      memoryActiveWallpaperUrl = DEFAULT_WALLPAPER_URL;
+      memoryActiveWallpaperId = null;
       try {
         localStorage.removeItem(LS_WALLPAPER_KEY);
-        localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY);
         localStorage.removeItem(LS_WALLPAPER_META);
         localStorage.removeItem(LS_WALLPAPER_ID_KEY);
       } catch { }
@@ -533,58 +512,18 @@ export async function syncAndCacheCloudWallpaper(
   const cloudId = String(cloudWp.id);
   const cloudUrl = String(cloudWp.url);
 
-  // Vérifier si le navigateur actuel a déjà cette image en mémoire locale
-  const localId = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_WALLPAPER_ID_KEY) : null;
-  const localData = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_WALLPAPER_LOCAL_KEY) : null;
-  const localUrl = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_WALLPAPER_KEY) : null;
-
-  // Si l'ID distant correspond exactement à l'ID local et qu'on a déjà l'image locale valide (dataUrl ou preset) :
-  // NE PAS RE-TÉLÉCHARGER ! L'image reste en local et se charge en 0ms.
-  if (localId === cloudId && ((localData && !localData.startsWith('blob:')) || (localUrl && !localUrl.startsWith('blob:')))) {
-    return localData || localUrl || cloudUrl;
-  }
-
-  // Cas des thèmes officiels intégrés (/wallpapers/...)
-  if (cloudUrl.startsWith('/wallpapers/')) {
-    try {
-      localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY);
-    } catch { }
-    await cacheWallpaperLocally(cloudUrl, cloudWp);
+  if (memoryActiveWallpaperId === cloudId && memoryActiveWallpaperUrl === cloudUrl) {
     return cloudUrl;
   }
 
-  // NOUVEL APPAREIL OU NOUVELLE IMAGE CHOISIE SUR UN AUTRE TÉLÉPHONE :
-  // 1. Affichage immédiat pour ne pas faire attendre l'utilisateur
-  try {
-    localStorage.setItem(LS_WALLPAPER_KEY, cloudUrl);
-    localStorage.setItem(LS_WALLPAPER_ID_KEY, cloudId);
-    localStorage.setItem(LS_WALLPAPER_META, JSON.stringify(cloudWp));
-  } catch { }
-  window.dispatchEvent(new CustomEvent('studycloud_wallpaper_updated', { detail: { wallpaper: cloudUrl } }));
-
-  // 2. Téléchargement UNIQUE en arrière-plan du binaire complet pour le figer en local
-  (async () => {
-    try {
-      const resp = await fetch(cloudUrl, { mode: 'cors' });
-      if (resp.ok) {
-        const blob = await resp.blob();
-        const localDataUrl = await convertToWallpaperDataUrl(blob);
-        if (localDataUrl && localDataUrl.startsWith('data:image')) {
-          await cacheWallpaperLocally(localDataUrl, cloudWp);
-        }
-      }
-    } catch (dlErr) {
-      console.warn('[WallpaperHelper] Erreur de mise en cache locale permanente:', dlErr);
-    }
-  })();
-
+  await cacheWallpaperLocally(cloudUrl, cloudWp);
   return cloudUrl;
 }
 
 /**
- * Interroge le serveur Cloudflare pour vérifier si le fond d'écran a changé sur un autre appareil
+ * Interroge le serveur Cloudflare pour charger le fond d'écran actif du compte (multi-appareils)
  */
-export async function syncActiveWallpaperFromCloud(forceCheck = false): Promise<string> {
+export async function syncActiveWallpaperFromCloud(_forceCheck = false): Promise<string> {
   try {
     const cloudWp = await CloudStorageAPI.getWallpaper();
     return await syncAndCacheCloudWallpaper(cloudWp);
@@ -595,67 +534,31 @@ export async function syncActiveWallpaperFromCloud(forceCheck = false): Promise<
 }
 
 /**
- * Récupère le fond d'écran actif le plus fiable et frais disponible (0ms prioritaire)
+ * Récupère le fond d'écran actif depuis la RAM ou le pointeur léger, puis synchronise depuis D1.
  */
 export async function getActiveWallpaperReliable(): Promise<string> {
-  // 1. Vérifier la version locale optimisée (0ms instantané)
-  try {
-    const local = localStorage.getItem(LS_WALLPAPER_LOCAL_KEY);
-    if (local && !local.startsWith('blob:') && (local.startsWith('data:image') || local.startsWith('/wallpapers/'))) {
-      if (local === '/wallpapers/wallpaper-dna.jpg' && !localStorage.getItem('studycloud_user_explicitly_chose_dna')) {
-        localStorage.setItem(LS_WALLPAPER_KEY, DEFAULT_WALLPAPER_URL);
-        localStorage.setItem(LS_WALLPAPER_LOCAL_KEY, DEFAULT_WALLPAPER_URL);
-        return DEFAULT_WALLPAPER_URL;
-      }
-      return local;
-    }
-  } catch { }
+  // Nettoyage de tout ancien stockage base64 local
+  try { localStorage.removeItem(LS_WALLPAPER_LOCAL_KEY); } catch { }
 
-  // 2. Vérifier si une URL permanente ou dataUrl est dans localStorage (ignorer les blob: expirés)
-  try {
-    const lsVal = localStorage.getItem(LS_WALLPAPER_KEY);
-    if (lsVal && !lsVal.startsWith('blob:')) {
-      if (lsVal === '/wallpapers/wallpaper-dna.jpg' && !localStorage.getItem('studycloud_user_explicitly_chose_dna')) {
-        localStorage.setItem(LS_WALLPAPER_KEY, DEFAULT_WALLPAPER_URL);
-        return DEFAULT_WALLPAPER_URL;
-      }
-      return lsVal;
-    }
-  } catch { }
-
-  // 3. Vérifier dans IndexedDB
-  try {
-    const idbData = await getThumbnailData(IDB_WALLPAPER_KEY);
-    if (idbData && idbData.startsWith('data:image')) {
-      try {
-        localStorage.setItem(LS_WALLPAPER_LOCAL_KEY, idbData);
-        localStorage.setItem(LS_WALLPAPER_KEY, idbData);
-      } catch { }
-      return idbData;
-    }
-  } catch { }
-
-  // 4. Vérifier Cache Storage API
-  if (typeof caches !== 'undefined') {
-    try {
-      const cache = await caches.open('studycloud-wallpaper-cache');
-      const match = await cache.match('/studycloud-custom-wallpaper.jpg');
-      if (match) {
-        const blob = await match.blob();
-        const dataUrl = await convertToWallpaperDataUrl(blob);
-        if (dataUrl) {
-          try {
-            localStorage.setItem(LS_WALLPAPER_LOCAL_KEY, dataUrl);
-            localStorage.setItem(LS_WALLPAPER_KEY, dataUrl);
-          } catch { }
-          return dataUrl;
-        }
-      }
-    } catch { }
+  if (memoryActiveWallpaperUrl && !memoryActiveWallpaperUrl.startsWith('blob:')) {
+    return memoryActiveWallpaperUrl;
   }
 
-  // 5. Déclencher la synchronisation arrière-plan sans bloquer
-  syncActiveWallpaperFromCloud().catch(() => { });
+  try {
+    const lsVal = localStorage.getItem(LS_WALLPAPER_KEY);
+    if (lsVal && isLightweightWallpaperPointer(lsVal)) {
+      if (lsVal === '/wallpapers/wallpaper-dna.jpg' && !localStorage.getItem('studycloud_user_explicitly_chose_dna')) {
+        localStorage.setItem(LS_WALLPAPER_KEY, DEFAULT_WALLPAPER_URL);
+        memoryActiveWallpaperUrl = DEFAULT_WALLPAPER_URL;
+        return DEFAULT_WALLPAPER_URL;
+      }
+      memoryActiveWallpaperUrl = lsVal;
+      return lsVal;
+    } else if (lsVal && (lsVal.startsWith('data:') || lsVal.startsWith('blob:'))) {
+      localStorage.removeItem(LS_WALLPAPER_KEY);
+    }
+  } catch { }
 
+  syncActiveWallpaperFromCloud().catch(() => { });
   return DEFAULT_WALLPAPER_URL;
 }

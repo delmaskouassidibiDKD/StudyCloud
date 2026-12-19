@@ -47,13 +47,10 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
 }) => {
   const { data: serverDownloads = [], isLoading: isDownloadsQueryLoading } = useDownloadsList();
   const [downloadedList, setDownloadedList] = useState<DownloadedItem[]>(() => {
-    try {
-      const local = getDownloadedFiles();
-      if (local && local.length > 0) return local;
-    } catch { }
-    return [];
+    const storeDls = CloudDataStore.getState().downloads;
+    return Array.isArray(storeDls) && storeDls.length > 0 ? storeDls : getDownloadedFiles();
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !CloudDataStore.getState().isLoaded);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
   const [selectedItem, setSelectedItem] = useState<DownloadedItem | null>(null);
@@ -68,19 +65,13 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
   };
 
   useEffect(() => {
-    if (serverDownloads && Array.isArray(serverDownloads) && serverDownloads.length > 0) {
-      setDownloadedList(serverDownloads);
-      setLoading(false);
-    } else {
-      try {
-        const items = getDownloadedFiles();
-        if (items && items.length > 0) {
-          setDownloadedList(items);
-        }
-      } catch { }
+    if (!isDownloadsQueryLoading) {
+      const list = Array.isArray(serverDownloads) ? serverDownloads : [];
+      setDownloadedList(list);
+      CloudDataStore.setDownloads(list);
       setLoading(false);
     }
-  }, [serverDownloads]);
+  }, [serverDownloads, isDownloadsQueryLoading]);
 
   // Résolution du blob URL
   useEffect(() => {

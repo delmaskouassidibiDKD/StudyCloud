@@ -445,22 +445,11 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
     }
   }, [serverImages]);
 
-  // Reconnexion automatique : rafraîchit immédiatement les images dès que le réseau revient
+  // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
     const handleReconnected = () => {
       invalidateCloudQueries.images().catch(() => {});
       invalidateCloudQueries.overview().catch(() => {});
-      CloudDataStore.syncFromCloud(true).then(() => {
-        const storedImages = CloudDataStore.getState().images || [];
-        if (storedImages.length > 0) {
-          const cleanImages = storedImages.filter(i => !isItemDeleted(i.id) && !isExcludedFromImages(i));
-          setImagesList(prev => {
-            const map = new Map(cleanImages.map(img => [img.id, img]));
-            const pending = prev.filter(img => Boolean(img.isUploading) && !map.has(img.id));
-            return [...pending, ...cleanImages];
-          });
-        }
-      }).catch(() => {});
     };
     window.addEventListener('studycloud_online_reconnected', handleReconnected);
     return () => window.removeEventListener('studycloud_online_reconnected', handleReconnected);
@@ -920,27 +909,13 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
         const currentlyPinned = isItemPinned(img);
         const nextPinned = !currentlyPinned;
 
-        // 1. Sauvegarde synchrone dans localStorage
-        try {
-          const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-          let pinnedIds: string[] = [];
-          if (rawLocal) pinnedIds = JSON.parse(rawLocal);
-          if (!Array.isArray(pinnedIds)) pinnedIds = [];
-          if (nextPinned) {
-            if (!pinnedIds.includes(img.id)) pinnedIds.push(img.id);
-          } else {
-            pinnedIds = pinnedIds.filter(id => id !== img.id);
-          }
-          localStorage.setItem('studycloud_pinned_ids', JSON.stringify(pinnedIds));
-        } catch { }
-
-        // 2. Mise à jour de l'état local
+        // 1. Mise à jour immédiate de l'état RAM
         setImagesList(prev => {
           const updated = prev.map(i => (i.id === img.id ? { ...i, isPinned: nextPinned } : i));
           return updated;
         });
 
-        // 3. Mise à jour du store et de l'API
+        // 2. Mise à jour du store mémoire et persistance 100 % D1
         CloudDataStore.togglePin(img.id, nextPinned);
         CloudDataStore.updateFile(img.id, { isPinned: nextPinned });
 

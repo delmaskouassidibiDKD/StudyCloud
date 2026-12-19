@@ -31528,8 +31528,28 @@ self.addEventListener('fetch', (event) => {
       // Injecte X-Admin-Key uniquement côté serveur (jamais exposé au navigateur)
       // et bloque tout appel cross-origin tiers.
       // ----------------------------------------------------------------------
-      // Garde globale Same-Origin / X-Admin-Key sur TOUTES les routes /api/admin/*
-      if (path.startsWith('/api/admin/') || path === '/api/payments/admin/reverify') {
+      // Garde globale Same-Origin / X-Admin-Key sur TOUTES les routes d'administration du Tableau de Bord
+      const isDashboardAdminRoute =
+        path.startsWith('/api/admin/') ||
+        path === '/api/payments/admin/reverify' ||
+        path === '/api/storage/update-welcome-and-apply-all' ||
+        path === '/api/storage/update-global-config' ||
+        path === '/api/storage/update-user-quota' ||
+        path === '/api/storage/recalculate-user' ||
+        path === '/api/storage/recalculate-all' ||
+        path === '/api/storage/users' ||
+        path.startsWith('/api/storage-requests/') ||
+        path.startsWith('/api/ai-requests/') ||
+        path === '/api/users/toggle-online' ||
+        path === '/api/users/toggle-block' ||
+        path === '/api/users/delete' ||
+        path === '/api/overview' ||
+        path === '/api/users' ||
+        path === '/api/company-profile/update' ||
+        path === '/api/company-profile/upload-payment-image' ||
+        path === '/api/subscription-plans/reset-tables';
+
+      if (isDashboardAdminRoute) {
         const adminBlocked = requireAdminRequestGuard(request, url, env);
         if (adminBlocked) return adminBlocked;
       }
@@ -31596,7 +31616,40 @@ self.addEventListener('fetch', (event) => {
       // ROUTE GET : /api/storage/file/* (Téléchargement / Affichage Fichiers & Reçus R2)
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path.startsWith('/api/storage/file/')) {
-        const key = decodeURIComponent(path.replace('/api/storage/file/', ''));
+        let key = path.replace('/api/storage/file/', '');
+        try {
+          while (key.includes('%')) {
+            const next = decodeURIComponent(key);
+            if (next === key) break;
+            key = next;
+          }
+        } catch {}
+        if (!key || key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/') || key.includes('/secure/')) {
+          return new Response(JSON.stringify({ success: false, error: 'Clé de stockage invalide' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+        const isPublicDashAsset =
+          key.startsWith('payment-methods/') ||
+          key.startsWith('dkd-store/') ||
+          key.startsWith('published/') ||
+          key.startsWith('avatars/') ||
+          key.startsWith('company/');
+        if (!isPublicDashAsset) {
+          const isAdminCtx = requireAdminRequestGuard(request, url, env) === null;
+          if (!isAdminCtx) {
+            const dashJwt = await verifyDashboardJwt(request, env);
+            const jwtUid = dashJwt && dashJwt.userId ? String(dashJwt.userId) : '';
+            const ownsReceiptOrFile = Boolean(jwtUid && (key.startsWith(`storage-receipts/${jwtUid}/`) || key.startsWith(`${jwtUid}/`)));
+            if (!ownsReceiptOrFile) {
+              return new Response(JSON.stringify({ success: false, error: 'Accès non autorisé à ce fichier privé' }), {
+                status: jwtUid ? 403 : 401,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
+          }
+        }
         if (bucket) {
           try {
             const object = await bucket.get(key);
@@ -31604,13 +31657,17 @@ self.addEventListener('fetch', (event) => {
               const headers = new Headers();
               object.writeHttpMetadata(headers);
               headers.set('etag', object.httpEtag);
-              headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-              headers.set('Access-Control-Allow-Origin', origin);
+              headers.set('Cache-Control', isPublicDashAsset ? 'public, max-age=31536000, immutable' : 'private, no-store');
               headers.set('X-Content-Type-Options', 'nosniff');
+              const cHeaders = corsHeaders(origin);
+              if (cHeaders['Access-Control-Allow-Origin']) {
+                headers.set('Access-Control-Allow-Origin', cHeaders['Access-Control-Allow-Origin']);
+              }
               const ext = (key.split('.').pop() || '').toLowerCase();
               const ct = (headers.get('Content-Type') || '').toLowerCase();
               if (['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('svg') || ct.includes('javascript') || ct.includes('xml')) {
-                headers.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
+                headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+                headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(key.split('/').pop() || 'file')}"`);
               }
               return new Response(object.body, { headers });
             }
@@ -31624,15 +31681,26 @@ self.addEventListener('fetch', (event) => {
         });
       }
 
+      // Helper strict : résoudre l'utilisateur authentifié par JWT (ou admin same-origin) sur /api/user/*
+      async function resolveAuthenticatedDashboardUserId(fallbackUserId) {
+        const jwtPayload = await verifyDashboardJwt(request, env);
+        if (jwtPayload && jwtPayload.userId && String(jwtPayload.userId) !== 'default-user') {
+          return String(jwtPayload.userId);
+        }
+        if (requireAdminRequestGuard(request, url, env) === null && fallbackUserId) {
+          return String(fallbackUserId);
+        }
+        return null;
+      }
+
       // ----------------------------------------------------------------------
       // ROUTE POST : /api/user/storage/upgrade-request
       // ----------------------------------------------------------------------
       if (request.method === 'POST' && path === '/api/user/storage/upgrade-request') {
-        let userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
         const body = await request.json().catch(() => ({}));
-        userId = userId || body.userId;
+        const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id') || body.userId);
         if (!userId) {
-          return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur requis' }), { status: 400, headers: corsHeaders(origin) });
+          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
 
         const requestId = 'REQ_' + Math.random().toString(36).substring(2, 10).toUpperCase();
@@ -31704,9 +31772,9 @@ self.addEventListener('fetch', (event) => {
       // ROUTE GET : /api/user/storage/upgrade-requests
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/user/storage/upgrade-requests') {
-        const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
+        const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id'));
         if (!userId) {
-          return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: corsHeaders(origin) });
+          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
         await ensureStorageTables(db);
         const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
@@ -31727,9 +31795,9 @@ self.addEventListener('fetch', (event) => {
       // ROUTE GET : /api/user/purchases-history (HISTORIQUE OFFICIEL DES ACHATS UTILISATEUR)
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/user/purchases-history') {
-        const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
+        const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id'));
         if (!userId) {
-          return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: corsHeaders(origin) });
+          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
 
         await ensureStorageTables(db);
@@ -31832,9 +31900,12 @@ self.addEventListener('fetch', (event) => {
       if (request.method === 'POST' && path === '/api/user/storage/delete-history-item') {
         const body = await request.json().catch(() => ({}));
         const requestId = body.requestId;
-        const userId = body.userId || url.searchParams.get('userId') || request.headers.get('x-user-id');
-        if (!requestId || !userId) {
-          return new Response(JSON.stringify({ success: false, error: 'requestId et userId requis' }), { status: 400, headers: corsHeaders(origin) });
+        const userId = await resolveAuthenticatedDashboardUserId(body.userId || url.searchParams.get('userId') || request.headers.get('x-user-id'));
+        if (!userId) {
+          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
+        }
+        if (!requestId) {
+          return new Response(JSON.stringify({ success: false, error: 'requestId requis' }), { status: 400, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
 
         const nowISO = new Date().toISOString();
@@ -31898,9 +31969,9 @@ self.addEventListener('fetch', (event) => {
       // ROUTE GET : /api/user/subscriptions
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/user/subscriptions') {
-        const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
+        const userId = await resolveAuthenticatedDashboardUserId(url.searchParams.get('userId') || request.headers.get('x-user-id'));
         if (!userId) {
-          return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: corsHeaders(origin) });
+          return new Response(JSON.stringify({ success: false, error: 'Authentification requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) } });
         }
         const subs = await safeQuery(db, `SELECT * FROM user_subscriptions WHERE user_id = ? ORDER BY created_at DESC`, [userId], { results: [] });
         const quota = await safeFirst(db, `SELECT * FROM user_storage_quotas WHERE user_id = ?`, [userId]);

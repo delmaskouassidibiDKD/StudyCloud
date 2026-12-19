@@ -145,16 +145,15 @@ export function useDashboardWallpaper() {
       }
       return wp;
     },
-    // Rendu instantané 0ms dès l'ouverture du composant sans latence ni écran noir
+    // Rendu instantané depuis un pointeur léger non-base64 en attendant Cloudflare D1/R2
     initialData: () => {
       if (typeof window === 'undefined') return undefined;
-      const local = localStorage.getItem('studycloud_dashboard_wallpaper_local');
-      const cachedUrl = local || localStorage.getItem('studycloud_dashboard_wallpaper');
-      if (!cachedUrl || cachedUrl.startsWith('blob:')) return undefined;
+      const cachedUrl = localStorage.getItem('studycloud_dashboard_wallpaper');
+      if (!cachedUrl || cachedUrl.startsWith('blob:') || cachedUrl.startsWith('data:')) return undefined;
       let meta: any = null;
       try {
         const raw = localStorage.getItem('studycloud_dashboard_wallpaper_meta');
-        if (raw) meta = JSON.parse(raw);
+        if (raw && !raw.includes('data:image')) meta = JSON.parse(raw);
       } catch {}
       return {
         id: meta?.id || localStorage.getItem('studycloud_dashboard_wallpaper_id') || 'cached_wallpaper',
@@ -450,9 +449,12 @@ export function useDeleteFolderMutation() {
 export function useSetDashboardWallpaper() {
   return useMutation({
     mutationFn: async ({ url, name }: { url: string; name?: string }) => {
-      // 1. Mise à jour optimiste locale immédiate (0ms)
+      // 1. Mise à jour optimiste en RAM (zéro base64 dans localStorage)
       try {
-        localStorage.setItem('studycloud_dashboard_wallpaper', url);
+        localStorage.removeItem('studycloud_dashboard_wallpaper_local');
+        if (url && !url.startsWith('data:') && !url.startsWith('blob:') && url.length <= 1024) {
+          localStorage.setItem('studycloud_dashboard_wallpaper', url);
+        }
         window.dispatchEvent(new CustomEvent('studycloud_wallpaper_updated', { detail: { wallpaper: url } }));
       } catch {}
 
@@ -464,11 +466,10 @@ export function useSetDashboardWallpaper() {
       if (data?.wallpaper) {
         queryClient.setQueryData(QUERY_KEYS.wallpaper, data.wallpaper);
         try {
-          if (data.wallpaper.url.startsWith('/wallpapers/')) {
+          localStorage.removeItem('studycloud_dashboard_wallpaper_local');
+          if (data.wallpaper.url && !data.wallpaper.url.startsWith('data:') && data.wallpaper.url.length <= 1024) {
             localStorage.setItem('studycloud_dashboard_wallpaper', data.wallpaper.url);
-            localStorage.removeItem('studycloud_dashboard_wallpaper_local');
           }
-          localStorage.setItem('studycloud_dashboard_wallpaper_meta', JSON.stringify(data.wallpaper));
           localStorage.setItem('studycloud_dashboard_wallpaper_id', String(data.wallpaper.id));
         } catch {}
       }

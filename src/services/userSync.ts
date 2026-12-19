@@ -107,6 +107,7 @@ export function clearUserDataOnLogout(): void {
   }
   try {
     sessionStorage.removeItem('dkd_studio_gh_session_token_v1');
+    sessionStorage.removeItem('sc_secure_unlock_token');
   } catch {}
   void clearCreationsLocalCache();
 

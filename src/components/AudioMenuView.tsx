@@ -1071,27 +1071,13 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
         const currentlyPinned = isItemPinned(track);
         const nextPinned = !currentlyPinned;
 
-        // 1. Sauvegarde synchrone dans localStorage
-        try {
-          const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-          let pinnedIds: string[] = [];
-          if (rawLocal) pinnedIds = JSON.parse(rawLocal);
-          if (!Array.isArray(pinnedIds)) pinnedIds = [];
-          if (nextPinned) {
-            if (!pinnedIds.includes(track.id)) pinnedIds.push(track.id);
-          } else {
-            pinnedIds = pinnedIds.filter(id => id !== track.id);
-          }
-          localStorage.setItem('studycloud_pinned_ids', JSON.stringify(pinnedIds));
-        } catch { }
-
-        // 2. Mise à jour de l'état local
+        // 1. Mise à jour immédiate de l'état RAM
         setAudioList(prev => {
           const updated = prev.map(t => (t.id === track.id ? { ...t, isPinned: nextPinned } : t));
           return updated;
         });
 
-        // 3. Mise à jour du store et de l'API
+        // 2. Mise à jour du store mémoire et persistance 100 % D1
         CloudDataStore.togglePin(track.id, nextPinned);
         CloudDataStore.updateFile(track.id, { isPinned: nextPinned });
 

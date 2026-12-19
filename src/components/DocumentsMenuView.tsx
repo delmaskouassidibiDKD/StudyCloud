@@ -472,22 +472,11 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
     }
   }, [serverDocuments]);
 
-  // Reconnexion automatique : rafraîchit immédiatement les documents dès que le réseau revient
+  // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
     const handleReconnected = () => {
       invalidateCloudQueries.documents().catch(() => {});
       invalidateCloudQueries.overview().catch(() => {});
-      CloudDataStore.syncFromCloud(true).then(() => {
-        const storedDocs = CloudDataStore.getState().documents || [];
-        if (storedDocs.length > 0) {
-          const cleanDocs = storedDocs.filter(d => !isItemDeleted(d.id) && !isExcludedFromDocuments(d));
-          setDocumentsList(prev => {
-            const map = new Map(cleanDocs.map(d => [d.id, d]));
-            const pending = prev.filter(d => Boolean(d.isUploading) && !map.has(d.id));
-            return [...pending, ...cleanDocs];
-          });
-        }
-      }).catch(() => {});
     };
     window.addEventListener('studycloud_online_reconnected', handleReconnected);
     return () => window.removeEventListener('studycloud_online_reconnected', handleReconnected);
@@ -956,27 +945,13 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
         const currentlyPinned = isItemPinned(doc);
         const nextPinned = !currentlyPinned;
 
-        // 1. Sauvegarde synchrone dans localStorage
-        try {
-          const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-          let pinnedIds: string[] = [];
-          if (rawLocal) pinnedIds = JSON.parse(rawLocal);
-          if (!Array.isArray(pinnedIds)) pinnedIds = [];
-          if (nextPinned) {
-            if (!pinnedIds.includes(doc.id)) pinnedIds.push(doc.id);
-          } else {
-            pinnedIds = pinnedIds.filter(id => id !== doc.id);
-          }
-          localStorage.setItem('studycloud_pinned_ids', JSON.stringify(pinnedIds));
-        } catch { }
-
-        // 2. Mise à jour de l'état local
+        // 1. Mise à jour immédiate de l'état RAM
         setDocumentsList(prev => {
           const updated = prev.map(d => (d.id === doc.id ? { ...d, isPinned: nextPinned } : d));
           return updated;
         });
 
-        // 3. Mise à jour du store et de l'API
+        // 2. Mise à jour du store mémoire et persistance 100 % D1
         CloudDataStore.togglePin(doc.id, nextPinned);
         CloudDataStore.updateFile(doc.id, { isPinned: nextPinned });
 

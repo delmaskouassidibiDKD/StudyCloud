@@ -99,7 +99,7 @@ import {
   getDynamicCurrentDate,
   lightenColor
 } from './Folder3DModels';
-import { CloudStorageAPI, hasLocalSecurePin, saveLocalSecurePin, verifyLocalSecurePin, type CloudOverviewData } from '../services/cloudStorageService';
+import { CloudStorageAPI, clearSecureUnlockToken, type CloudOverviewData } from '../services/cloudStorageService';
 import { DocumentCardPreview } from './DocumentCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
 import { AudioCardPreview } from './AudioCardPreview';
@@ -248,62 +248,32 @@ interface SubMenuView {
   color: string;
 }
 
+// Suivi mémoire léger des suppressions de session (100 % D1, zéro accumulation localStorage)
+const sessionDeletedFileIds = new Set<string>();
+const sessionDeletedRecentIds = new Set<string>();
+
 function getLocallyDeletedFileIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem('studycloud_deleted_file_ids');
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        return new Set(arr.filter((x: any) => typeof x === 'string' && !/\.[a-z0-9]{2,5}$/i.test(x)));
-      }
-    }
-  } catch { }
-  return new Set();
+  return sessionDeletedFileIds;
 }
 
 function markFileLocallyDeleted(id: string, _name?: string): void {
-  try {
-    const set = getLocallyDeletedFileIds();
-    if (id) set.add(id);
-    localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(Array.from(set).slice(-500)));
-  } catch { }
+  if (id) sessionDeletedFileIds.add(id);
 }
 
 function unmarkFileLocallyDeleted(id: string, _name?: string): void {
-  try {
-    const set = getLocallyDeletedFileIds();
-    if (id) set.delete(id);
-    localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(Array.from(set)));
-  } catch { }
+  if (id) sessionDeletedFileIds.delete(id);
 }
 
 function getDeletedRecentIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem('studycloud_deleted_recent_ids');
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        return new Set(arr.filter((x: any) => typeof x === 'string' && !/\.[a-z0-9]{2,5}$/i.test(x)));
-      }
-    }
-  } catch { }
-  return new Set();
+  return sessionDeletedRecentIds;
 }
 
 function markRecentLocallyDeleted(id: string, _name?: string): void {
-  try {
-    const set = getDeletedRecentIds();
-    if (id) set.add(id);
-    localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(set).slice(-500)));
-  } catch { }
+  if (id) sessionDeletedRecentIds.add(id);
 }
 
 function unmarkRecentLocallyDeleted(id: string, _name?: string): void {
-  try {
-    const set = getDeletedRecentIds();
-    if (id) set.delete(id);
-    localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(set)));
-  } catch { }
+  if (id) sessionDeletedRecentIds.delete(id);
 }
 
 const RecentImageCardPreview: React.FC<{ file: FileItem }> = ({ file }) => {
@@ -488,8 +458,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   const desiredAudioPlaybackStateRef = useRef<boolean>(false);
   const noteSaveTimeoutRef = useRef<any>(null);
 
-  // État de verrouillage du Dossier Sécurisé & code PIN (> 4 caractères)
+  // État de verrouillage du Dossier Sécurisé & code PIN (100 % vérifié sur Cloudflare D1)
   const [isSecureFolderUnlocked, setIsSecureFolderUnlocked] = useState(false);
+  const [hasServerSecurePin, setHasServerSecurePin] = useState<boolean | null>(null);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinTargetDestination, setPinTargetDestination] = useState<'collection' | 'cloud-tab' | null>(null);
   const [securePinInput, setSecurePinInput] = useState('');
@@ -1971,8 +1942,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       });
     });
 
-    // ── ÉTAPE 3 : Sync réseau immédiate depuis Cloudflare D1 (sans cooldown) ─────────
-    CloudDataStore.sync(true).catch(() => { }).finally(() => {
+    // ── ÉTAPE 3 : Sync réseau légère depuis Cloudflare D1 (respecte le cooldown 30s) ─────────
+    CloudDataStore.sync(false).catch(() => { }).finally(() => {
       if (isMounted) {
         setLoadingCategories({
           overview: false, classeur: false, documents: false, images: false,
@@ -3048,18 +3019,42 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     }
   };
 
-  // DOSSIER SÉCURISÉ (Fichiers protégés par coffre-fort en mémoire de session)
+  // DOSSIER SÉCURISÉ (Fichiers protégés par coffre-fort en mémoire de session, 100 % vérifié D1)
   const [secureFolderFiles, setSecureFolderFiles] = useState<FileItem[]>([]);
 
+  // Détection du code PIN côté serveur D1 au montage / ouverture du modal PIN
+  useEffect(() => {
+    CloudStorageAPI.checkSecurePinConfigured()
+      .then((configured) => setHasServerSecurePin(Boolean(configured)))
+      .catch(() => setHasServerSecurePin(false));
+  }, []);
 
-  // Déverrouillage ou définition initiale du code secret du Dossier Sécurisé
+  useEffect(() => {
+    if (isPinModalOpen || isChangePinModalOpen) {
+      CloudStorageAPI.checkSecurePinConfigured()
+        .then((configured) => setHasServerSecurePin(Boolean(configured)))
+        .catch(() => {});
+    }
+  }, [isPinModalOpen, isChangePinModalOpen]);
+
+  const lockSecureVaultCleanly = () => {
+    clearSecureUnlockToken();
+    setIsSecureFolderUnlocked(false);
+    setSecureFolderFiles([]);
+    CloudDataStore.setSecureFiles([]);
+  };
+
+  // Déverrouillage ou définition initiale du code secret du Dossier Sécurisé (100 % serveur D1)
   const handleUnlockSecureFolder = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const isConfigured = hasLocalSecurePin();
+    const isConfigured = hasServerSecurePin !== null
+      ? hasServerSecurePin
+      : await CloudStorageAPI.checkSecurePinConfigured().catch(() => false);
+    if (hasServerSecurePin === null) setHasServerSecurePin(isConfigured);
 
+    const trimmed = securePinInput.trim();
     if (!isConfigured) {
-      // Première configuration : le code doit être supérieur à 4 caractères
-      const trimmed = securePinInput.trim();
+      // Première configuration : le code doit comporter plus de 4 caractères
       if (trimmed.length <= 4) {
         setSecurePinError("Le code secret doit comporter plus de 4 caractères.");
         return;
@@ -3068,13 +3063,23 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         setSecurePinError("La confirmation ne correspond pas au code saisi.");
         return;
       }
-      saveLocalSecurePin(trimmed);
-      CloudStorageAPI.setSecurePin(trimmed).catch(console.error);
+      const res = await CloudStorageAPI.setSecurePin(trimmed);
+      if (!res.success) {
+        setSecurePinError(res.error || "Impossible d'enregistrer le code secret sur le serveur.");
+        return;
+      }
+      setHasServerSecurePin(true);
       setIsSecureFolderUnlocked(true);
       setIsPinModalOpen(false);
       setSecurePinInput('');
       setSecurePinConfirmInput('');
       setSecurePinError(null);
+
+      // Charger immédiatement les fichiers du coffre-fort avec le nouveau jeton de session
+      CloudDataStore.syncSecureFiles().then((sec) => {
+        setSecureFolderFiles(sec);
+      }).catch(() => {});
+      invalidateCloudQueries.secure().catch(() => {});
 
       // Redirection automatique à l'intérieur du menu
       if (pinTargetDestination === 'cloud-tab') {
@@ -3085,21 +3090,30 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       }
       setPinTargetDestination(null);
     } else {
-      // Code déjà existant : vérification locale (hachée) ou via worker Cloudflare D1
-      const isLocalOk = verifyLocalSecurePin(securePinInput.trim());
+      // Code déjà existant : vérification stricte 100 % côté serveur Cloudflare D1
+      if (!trimmed) {
+        setSecurePinError("Veuillez saisir votre code secret.");
+        return;
+      }
       let isWorkerOk = false;
       try {
-        isWorkerOk = await CloudStorageAPI.verifySecurePin(securePinInput.trim());
-      } catch (err) {
-        // repli silencieux sur la vérification locale
+        isWorkerOk = await CloudStorageAPI.verifySecurePin(trimmed);
+      } catch {
+        isWorkerOk = false;
       }
 
-      if (isLocalOk || isWorkerOk) {
-        saveLocalSecurePin(securePinInput.trim());
+      if (isWorkerOk) {
+        setHasServerSecurePin(true);
         setIsSecureFolderUnlocked(true);
         setIsPinModalOpen(false);
         setSecurePinInput('');
         setSecurePinError(null);
+
+        // Charger immédiatement les fichiers du coffre-fort avec le jeton de session validé
+        CloudDataStore.syncSecureFiles().then((sec) => {
+          setSecureFolderFiles(sec);
+        }).catch(() => {});
+        invalidateCloudQueries.secure().catch(() => {});
 
         // Redirection automatique à l'intérieur du menu
         if (pinTargetDestination === 'cloud-tab') {
@@ -3110,7 +3124,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         }
         setPinTargetDestination(null);
       } else {
-        setSecurePinError("Code incorrect. Veuillez réessayer.");
+        setSecurePinError("Code incorrect ou serveur injoignable. Veuillez réessayer.");
       }
     }
   };
@@ -3132,14 +3146,10 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     }
   };
 
-  // Modification du code secret depuis le menu 3 traits
+  // Modification du code secret depuis le menu 3 traits (100 % validé côté serveur D1)
   const handleChangePin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
-    if (hasLocalSecurePin() && !verifyLocalSecurePin(oldPinInput.trim())) {
-      setChangePinError("L'ancien code est incorrect.");
-      return;
-    }
     const newTrimmed = newPinInput.trim();
     if (newTrimmed.length <= 4) {
       setChangePinError("Le nouveau code doit comporter plus de 4 caractères.");
@@ -3150,8 +3160,12 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       return;
     }
 
-    saveLocalSecurePin(newTrimmed);
-    CloudStorageAPI.setSecurePin(newTrimmed, oldPinInput.trim()).catch(console.error);
+    const res = await CloudStorageAPI.setSecurePin(newTrimmed, oldPinInput.trim() || undefined);
+    if (!res.success) {
+      setChangePinError(res.error || "L'ancien code est incorrect.");
+      return;
+    }
+    setHasServerSecurePin(true);
     setChangePinSuccess("Code secret mis à jour avec succès !");
     setChangePinError(null);
     setTimeout(() => {
@@ -3808,20 +3822,6 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       case 'pin': {
         const currentlyPinned = isItemPinned(file);
         const newPin = !currentlyPinned;
-
-        // 1. Sauvegarde synchrone dans localStorage
-        try {
-          const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-          let pinnedIds: string[] = [];
-          if (rawLocal) pinnedIds = JSON.parse(rawLocal);
-          if (!Array.isArray(pinnedIds)) pinnedIds = [];
-          if (newPin) {
-            if (!pinnedIds.includes(file.id)) pinnedIds.push(file.id);
-          } else {
-            pinnedIds = pinnedIds.filter(id => id !== file.id);
-          }
-          localStorage.setItem('studycloud_pinned_ids', JSON.stringify(pinnedIds));
-        } catch { }
 
         const togglePin = (list: FileItem[]) =>
           list.map(f => f.id === file.id ? { ...f, isPinned: newPin } : f);
@@ -4578,7 +4578,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         setIsAudioPlaying(false);
       }
       if (id !== 'secure-folder') {
-        setIsSecureFolderUnlocked(false);
+        lockSecureVaultCleanly();
       }
       setSecurePinInput('');
       setSecurePinError(null);
@@ -4592,7 +4592,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       color
     });
 
-    // Rechargement immédiat depuis le Worker / Base de données D1 dès qu'on RENTRE dans un sous-menu (comme Mes fichiers)
+    // Rechargement ciblé à la demande depuis Cloudflare D1 (uniquement la catégorie ouverte, sans tempête globale)
     if (id === 'videos') {
       CloudStorageAPI.getVideosList().then(vids => {
         if (vids && Array.isArray(vids)) {
@@ -4649,17 +4649,12 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         }
       }).catch(() => { });
     } else if (id === 'secure-folder') {
-      CloudStorageAPI.getSecureFiles().then(sec => {
+      CloudDataStore.syncSecureFiles().then(sec => {
         if (sec && Array.isArray(sec)) {
-          const filtered = sec.filter(f => !isItemDeleted(f.id));
-          setSecureFolderFiles(filtered);
-          CloudDataStore.setSecureFiles(filtered as any);
+          setSecureFolderFiles(sec);
         }
       }).catch(() => { });
     }
-
-    // Déclencher également une synchronisation d'arrière-plan sans cooldown bloquant
-    CloudDataStore.sync(true).catch(() => { });
   };
 
   // Rechargement immédiat depuis Cloudflare D1 dès qu'on ouvre un dossier du Classeur 3D
@@ -8927,7 +8922,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isInsideSecureView = (currentSubView?.id === 'studycloud-collection-secure-folder' || (isCloudView && cloudActiveTab === 'secure-folder'));
     if (!isPinModalOpen && (!isInsideSecureView || isSecureFolderUnlocked)) return null;
 
-    const hasPin = hasLocalSecurePin();
+    const hasPin = Boolean(hasServerSecurePin);
 
     const content = (
       <div
@@ -9035,7 +9030,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   // =========================================================================
   const renderChangePinModal = () => {
     if (!isChangePinModalOpen) return null;
-    const hasPin = hasLocalSecurePin();
+    const hasPin = Boolean(hasServerSecurePin);
 
     return (
       <div
@@ -12005,7 +12000,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                       setIsViewerMaximized(false);
                       setSubSearchQuery('');
                       setSplitSelectedFile(null);
-                      setIsSecureFolderUnlocked(false);
+                      lockSecureVaultCleanly();
                       setSecurePinInput('');
                       setSecurePinError(null);
                     }}
@@ -12239,7 +12234,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                       setIsViewerMaximized(false);
                       setIsMobilePlayerOpen(false);
                       setOpened3DFolder(null);
-                      setIsSecureFolderUnlocked(false);
+                      lockSecureVaultCleanly();
                       setSecurePinInput('');
                       setSecurePinError(null);
                     }}
@@ -12291,7 +12286,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                             return;
                           }
                           setCloudActiveTab(item.id);
-                          setIsSecureFolderUnlocked(false);
+                          lockSecureVaultCleanly();
                           setSecurePinInput('');
                           setSecurePinError(null);
                         }}

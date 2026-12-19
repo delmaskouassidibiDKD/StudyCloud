@@ -427,22 +427,11 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
     }
   }, [serverVideos]);
 
-  // Reconnexion automatique : rafraîchit immédiatement les vidéos dès que le réseau revient
+  // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
     const handleReconnected = () => {
       invalidateCloudQueries.videos().catch(() => {});
       invalidateCloudQueries.overview().catch(() => {});
-      CloudDataStore.syncFromCloud(true).then(() => {
-        const storedVideos = CloudDataStore.getState().videos || [];
-        if (storedVideos.length > 0) {
-          const cleanVideos = storedVideos.filter(v => !isItemDeleted(v.id) && !isExcludedFromVideos(v));
-          setVideosList(prev => {
-            const map = new Map(cleanVideos.map(vid => [vid.id, vid]));
-            const pending = prev.filter(vid => Boolean(vid.isUploading) && !map.has(vid.id));
-            return [...pending, ...cleanVideos];
-          });
-        }
-      }).catch(() => {});
     };
     window.addEventListener('studycloud_online_reconnected', handleReconnected);
     return () => window.removeEventListener('studycloud_online_reconnected', handleReconnected);
@@ -937,27 +926,13 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         const currentlyPinned = isItemPinned(vid);
         const nextPinned = !currentlyPinned;
 
-        // 1. Sauvegarde synchrone dans localStorage
-        try {
-          const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-          let pinnedIds: string[] = [];
-          if (rawLocal) pinnedIds = JSON.parse(rawLocal);
-          if (!Array.isArray(pinnedIds)) pinnedIds = [];
-          if (nextPinned) {
-            if (!pinnedIds.includes(vid.id)) pinnedIds.push(vid.id);
-          } else {
-            pinnedIds = pinnedIds.filter(id => id !== vid.id);
-          }
-          localStorage.setItem('studycloud_pinned_ids', JSON.stringify(pinnedIds));
-        } catch {}
-
-        // 2. Mise à jour de l'état local
+        // 1. Mise à jour immédiate de l'état RAM
         setVideosList(prev => {
           const updated = prev.map(v => (v.id === vid.id ? { ...v, isPinned: nextPinned } : v));
           return updated;
         });
 
-        // 3. Mise à jour du store et de l'API
+        // 2. Mise à jour du store mémoire et persistance 100 % D1
         CloudDataStore.togglePin(vid.id, nextPinned);
         CloudDataStore.updateFile(vid.id, { isPinned: nextPinned });
 

@@ -444,7 +444,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     return DEFAULT_WALLPAPER_URL;
   });
 
-  // Récupération fiable au montage depuis IndexedDB si localStorage était vide ou révoqué
+  // Récupération du fond d'écran actif depuis Cloudflare D1/R2 (sans base64 local)
   useEffect(() => {
     getActiveWallpaperReliable().then((reliable) => {
       if (reliable && reliable !== dashboardWallpaper && !reliable.startsWith('blob:')) {
@@ -453,40 +453,15 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     });
   }, []);
 
-  // Synchronisation transparente en arrière-plan : mise à jour immédiate 0ms
+  // Synchronisation directe avec la réponse Cloudflare D1/R2
   useEffect(() => {
-    if (cloudWallpaperData?.url) {
-      const currentId = localStorage.getItem('studycloud_dashboard_wallpaper_id');
-      const localData = localStorage.getItem('studycloud_dashboard_wallpaper_local');
-      const isSameId = currentId && String(cloudWallpaperData.id) === String(currentId);
-      const hasLocalData = (localData && !localData.startsWith('blob:')) || dashboardWallpaper.startsWith('data:image');
-
-      // Si c'est déjà notre fond d'écran actif (même identifiant) avec version locale instantanée :
-      // NE PAS écraser la version locale instantanée (0ms) par l'URL cloud distante lente !
-      if (isSameId && hasLocalData) {
-        return;
+    if (cloudWallpaperData?.url && !cloudWallpaperData.url.startsWith('blob:')) {
+      if (cloudWallpaperData.url !== dashboardWallpaper) {
+        setDashboardWallpaper(cloudWallpaperData.url);
       }
-
-      // Si c'est un nouveau fond d'écran configuré depuis un AUTRE appareil (ID différent) :
-      if (cloudWallpaperData.url !== dashboardWallpaper && !cloudWallpaperData.url.startsWith('blob:')) {
-        if (cloudWallpaperData.url.startsWith('/wallpapers/')) {
-          setDashboardWallpaper(cloudWallpaperData.url);
-          try {
-            localStorage.setItem('studycloud_dashboard_wallpaper', cloudWallpaperData.url);
-            localStorage.removeItem('studycloud_dashboard_wallpaper_local');
-            localStorage.setItem('studycloud_dashboard_wallpaper_id', String(cloudWallpaperData.id));
-          } catch { }
-        } else {
-          // Fond d'écran personnalisé distant : synchroniser et mettre en cache local
-          import('../utils/wallpaperHelper').then(m => {
-            m.syncAndCacheCloudWallpaper(cloudWallpaperData).then(localUrl => {
-              if (localUrl && !localUrl.startsWith('blob:')) {
-                setDashboardWallpaper(localUrl);
-              }
-            }).catch(() => { });
-          }).catch(() => { });
-        }
-      }
+      import('../utils/wallpaperHelper').then(m => {
+        m.syncAndCacheCloudWallpaper(cloudWallpaperData).catch(() => { });
+      }).catch(() => { });
     }
   }, [cloudWallpaperData?.id, cloudWallpaperData?.url]);
 
@@ -494,8 +469,8 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     const handleWallpaperChange = (e: any) => {
       const wp = e?.detail?.wallpaper !== undefined
         ? e.detail.wallpaper
-        : (localStorage.getItem('studycloud_dashboard_wallpaper_local') || localStorage.getItem('studycloud_dashboard_wallpaper'));
-      setDashboardWallpaper(wp || DEFAULT_WALLPAPER_URL);
+        : localStorage.getItem('studycloud_dashboard_wallpaper');
+      setDashboardWallpaper((wp && !wp.startsWith('blob:') ? wp : null) || DEFAULT_WALLPAPER_URL);
     };
     window.addEventListener('studycloud_wallpaper_updated', handleWallpaperChange);
     return () => window.removeEventListener('studycloud_wallpaper_updated', handleWallpaperChange);

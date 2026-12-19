@@ -1,0 +1,210 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  createMediaSignedToken,
+  verifyMediaSignedToken,
+  stripMediaTokenFromUrl,
+  appendSignedMediaToken,
+  extractResourceFromMediaUrl,
+  isPublicStorageKey,
+  sanitizeCloudFileId,
+  validateStorageUploadKeyForUser,
+  detectForbiddenUploadStrict,
+  safeInlineJson,
+  applyHardenedMediaHeaders,
+  isSafeRasterImageMime,
+} from '../worker/src/cloudMediaSecurity';
+
+const TEST_SECRET = 'studycloud-test-hmac-secret-2026-very-strong-key';
+const ROOT = path.resolve(process.cwd());
+
+test('1. HMAC signed media tokens: create, verify, bind resource, expiration, tamper & secure vault flag', async () => {
+  const token = await createMediaSignedToken(TEST_SECRET, {
+    uid: 'user_alice',
+    res: 'user_alice/documents/cours-1.pdf',
+    ttlSec: 300,
+  });
+  assert.ok(token.includes('.'), 'Token must have payload.sig format');
+
+  // Valid resource match
+  const verified = await verifyMediaSignedToken(TEST_SECRET, token, ['user_alice/documents/cours-1.pdf']);
+  assert.ok(verified);
+  assert.equal(verified?.u, 'user_alice');
+
+  // Wrong resource rejected (anti-IDOR)
+  const wrongRes = await verifyMediaSignedToken(TEST_SECRET, token, ['user_bob/documents/secret.pdf']);
+  assert.equal(wrongRes, null);
+
+  // Tampered signature rejected
+  const tampered = token.slice(0, -3) + 'AAA';
+  const tamperedRes = await verifyMediaSignedToken(TEST_SECRET, tampered, ['user_alice/documents/cours-1.pdf']);
+  assert.equal(tamperedRes, null);
+
+  // Expired token rejected
+  const expiredRes = await verifyMediaSignedToken(
+    TEST_SECRET,
+    token,
+    ['user_alice/documents/cours-1.pdf'],
+    { nowSec: Math.floor(Date.now() / 1000) + 9999 }
+  );
+  assert.equal(expiredRes, null);
+
+  // Non-secure token rejected when requireSecure is true
+  const nonSecForVault = await verifyMediaSignedToken(
+    TEST_SECRET,
+    token,
+    ['user_alice/documents/cours-1.pdf'],
+    { requireSecure: true }
+  );
+  assert.equal(nonSecForVault, null);
+
+  // Secure token accepted when requireSecure is true
+  const secToken = await createMediaSignedToken(TEST_SECRET, {
+    uid: 'user_alice',
+    res: 'user_alice/secure/vault-1.pdf',
+    sec: true,
+    ttlSec: 300,
+  });
+  const secVerified = await verifyMediaSignedToken(
+    TEST_SECRET,
+    secToken,
+    ['user_alice/secure/vault-1.pdf'],
+    { requireSecure: true }
+  );
+  assert.ok(secVerified);
+  assert.equal(secVerified?.s, 1);
+});
+
+test('2. URL media token append/strip/extract helpers preserve canonical D1 URLs', () => {
+  const raw = 'https://api.studycloud.test/api/cloud/file/documents/user_1%2Ffile.pdf';
+  const signed = appendSignedMediaToken(raw, 'abc.def');
+  assert.ok(signed.includes('st=abc.def'));
+  assert.equal(stripMediaTokenFromUrl(signed), raw);
+  assert.equal(extractResourceFromMediaUrl(signed), 'user_1/file.pdf');
+  assert.equal(appendSignedMediaToken('https://example.com/unrelated', 'abc.def'), 'https://example.com/unrelated');
+  assert.equal(isPublicStorageKey('avatars/user_1/a.jpg'), true);
+  assert.equal(isPublicStorageKey('user_1/documents/private.pdf'), false);
+});
+
+test('3. Path traversal & R2 tenant isolation guards', () => {
+  assert.equal(sanitizeCloudFileId('doc-123_ok.pdf'), 'doc-123_ok.pdf');
+  assert.equal(sanitizeCloudFileId('../etc/passwd'), '');
+  assert.equal(sanitizeCloudFileId('foo/bar'), '');
+  assert.equal(sanitizeCloudFileId('foo\\bar'), '');
+  assert.equal(sanitizeCloudFileId('abc\0def'), '');
+
+  assert.equal(validateStorageUploadKeyForUser('user_alice/docs/a.pdf', 'user_alice').ok, true);
+  assert.equal(validateStorageUploadKeyForUser('avatars/user_alice/p.jpg', 'user_alice').ok, true);
+  assert.equal(validateStorageUploadKeyForUser('user_bob/docs/a.pdf', 'user_alice').ok, false);
+  assert.equal(validateStorageUploadKeyForUser('payment-methods/hack.png', 'user_alice').ok, false);
+  assert.equal(validateStorageUploadKeyForUser('user_alice/../user_bob/a.pdf', 'user_alice').ok, false);
+});
+
+test('4. Strict upload validation: blocks macros, XML, disguised HTML/SVG, deep SVG XSS; allows authentic Office ZIP & clean SVG', () => {
+  const enc = (s: string) => new TextEncoder().encode(s).buffer;
+
+  // Macro Office documents blocked
+  assert.equal(detectForbiddenUploadStrict('budget.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12', enc('PK\x03\x04')).blocked, true);
+  assert.equal(detectForbiddenUploadStrict('contrat.docm', 'application/octet-stream', enc('PK\x03\x04')).blocked, true);
+  assert.equal(detectForbiddenUploadStrict('slides.pptm', 'application/octet-stream', enc('PK\x03\x04')).blocked, true);
+
+  // XML / HTML / JS / EXE blocked
+  assert.equal(detectForbiddenUploadStrict('feed.xml', 'application/xml', enc('<root/>')).blocked, true);
+  assert.equal(detectForbiddenUploadStrict('page.html', 'text/html', enc('<html><body>x</body></html>')).blocked, true);
+  assert.equal(detectForbiddenUploadStrict('app.exe', 'application/octet-stream', new Uint8Array([0x4d, 0x5a, 0x90, 0x00]).buffer).blocked, true);
+
+  // Disguised HTML renamed to .docx (no ZIP magic) blocked
+  assert.equal(detectForbiddenUploadStrict('fake.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', enc('<html><script>alert(1)</script></html>')).blocked, true);
+
+  // Authentic .docx with ZIP magic (PK\x03\x04) allowed
+  const validDocxBuf = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]).buffer;
+  assert.equal(detectForbiddenUploadStrict('rapport.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', validDocxBuf).blocked, false);
+
+  // Disguised HTML renamed to .png blocked
+  assert.equal(detectForbiddenUploadStrict('photo.png', 'image/png', enc('<!DOCTYPE html><script>alert(1)</script>')).blocked, true);
+
+  // Deep SVG XSS past 32 KB (previously missed!) is now blocked
+  const padding = ' '.repeat(40 * 1024);
+  const deepMaliciousSvg = `<svg xmlns="http://www.w3.org/2000/svg">${padding}<animate attributeName="href" to="javascript:alert(1)"/></svg>`;
+  assert.equal(detectForbiddenUploadStrict('icon.svg', 'image/svg+xml', enc(deepMaliciousSvg)).blocked, true);
+
+  // SVG with xlink:href blocked
+  const xlinkSvg = `<svg xmlns="http://www.w3.org/2000/svg"><use xlink:href="https://evil.test/x.svg#p"/></svg>`;
+  assert.equal(detectForbiddenUploadStrict('icon2.svg', 'image/svg+xml', enc(xlinkSvg)).blocked, true);
+
+  // Clean static SVG allowed
+  const cleanSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ea580c"/></svg>`;
+  assert.equal(detectForbiddenUploadStrict('clean.svg', 'image/svg+xml', enc(cleanSvg)).blocked, false);
+
+  // Raster image MIME guard for thumbnails & wallpapers
+  assert.equal(isSafeRasterImageMime('image/jpeg'), true);
+  assert.equal(isSafeRasterImageMime('image/png'), true);
+  assert.equal(isSafeRasterImageMime('image/svg+xml'), false);
+  assert.equal(isSafeRasterImageMime('text/html'), false);
+});
+
+test('5. safeInlineJson & applyHardenedMediaHeaders prevent script breakout and active content execution', () => {
+  const escaped = safeInlineJson({ title: '</script><img src=x onerror=alert(1)>' });
+  assert.equal(escaped.includes('</script>'), false);
+  assert.ok(escaped.includes('\\u003c/script\\u003e'));
+
+  const headers = new Headers();
+  applyHardenedMediaHeaders(headers, {
+    origin: 'https://evil.example',
+    isTrustedOrigin: (o) => o === 'https://studycloud.app',
+    ext: 'svg',
+    mime: 'image/svg+xml',
+    fileName: 'diagram.svg',
+    isPrivate: true,
+  });
+  assert.equal(headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+  assert.ok((headers.get('Content-Disposition') || '').startsWith('attachment;'));
+  assert.equal(headers.get('Access-Control-Allow-Origin'), null, 'Untrusted origin must not receive ACAO on private media');
+  assert.equal(headers.get('Cache-Control'), 'private, no-store');
+});
+
+test('6. Regression audit Lot 1: Worker & Dashboard Admin security invariants in source', () => {
+  const workerSrc = fs.readFileSync(path.join(ROOT, 'worker/src/index.ts'), 'utf8');
+  const dashboardSrc = fs.readFileSync(path.join(ROOT, 'worker/WORKER_TABLEAU_DE_BORD.js'), 'utf8');
+
+  // Secure folder GET/DELETE require x-secure-token & D1 persistent rate limiting on verify-pin/set-pin/share-pin
+  assert.ok(workerSrc.includes('isRateLimitedD1(env.DB, setPinRateKey'), 'D1 rate limiting must protect Secure set-pin');
+  assert.ok(workerSrc.includes('isRateLimitedD1(env.DB, pinRateKey'), 'D1 rate limiting must protect Secure verify-pin');
+  assert.ok(workerSrc.includes('isRateLimitedD1(env.DB, sharePinRateKey'), 'D1 rate limiting must protect Share verify-pin');
+  assert.ok(workerSrc.includes("request.headers.get('x-secure-token')"), 'Secure folder routes must require x-secure-token');
+  assert.ok(workerSrc.includes('verifyMediaSignedToken'), 'Private media routes must verify HMAC ?st= token');
+  assert.ok(workerSrc.includes('detectForbiddenUploadStrict'), 'Worker must use strict upload validator');
+  assert.ok(workerSrc.includes('WHERE files.user_id = excluded.user_id'), 'UPSERT must guard against cross-tenant overwrite');
+  assert.ok(dashboardSrc.includes('requireAdminRequestGuard'), 'Admin dashboard worker must enforce admin guard');
+  assert.ok(dashboardSrc.includes('resolveAuthenticatedDashboardUserId'), 'Dashboard user endpoints must enforce JWT/user isolation');
+});
+
+test('7. Regression audit Lot 2: 100% D1, zero IndexedDB writes, zero local PIN bypass, zero base64 wallpapers in localStorage', () => {
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'src/services/cloudDataStore.ts'), 'utf8');
+  const storageSvcSrc = fs.readFileSync(path.join(ROOT, 'src/services/cloudStorageService.ts'), 'utf8');
+  const localStorageSvcSrc = fs.readFileSync(path.join(ROOT, 'src/services/localFileStorage.ts'), 'utf8');
+  const wallpaperSrc = fs.readFileSync(path.join(ROOT, 'src/utils/wallpaperHelper.ts'), 'utf8');
+  const page1Src = fs.readFileSync(path.join(ROOT, 'src/components/Page1FilesMenuView.tsx'), 'utf8');
+  const secureViewSrc = fs.readFileSync(path.join(ROOT, 'src/components/SecureFolderMenuView.tsx'), 'utf8');
+  const cloudSpaceSrc = fs.readFileSync(path.join(ROOT, 'src/components/CloudSpaceMenuView.tsx'), 'utf8');
+
+  // Zero indexedDB.open() in CloudDataStore & localFileStorage
+  assert.equal(storeSrc.includes('indexedDB.open('), false, 'cloudDataStore.ts must not open IndexedDB');
+  assert.equal(localStorageSvcSrc.includes('indexedDB.open('), false, 'localFileStorage.ts must not open IndexedDB');
+  assert.equal(storeSrc.includes("localStorage.setItem('studycloud_pinned_ids'"), false, 'cloudDataStore.ts must not dump pinned IDs to localStorage');
+  assert.equal(storeSrc.includes("localStorage.setItem('studycloud_deleted_file_ids'"), false, 'cloudDataStore.ts must not dump deleted IDs to localStorage');
+  assert.equal(storeSrc.includes("localStorage.setItem('sc_fallback_"), false, 'cloudDataStore.ts must not write fallback cache to localStorage');
+  assert.ok(storeSrc.includes('if (hasSecureUnlockToken())'), 'cloudDataStore.sync must guard getSecureFiles behind hasSecureUnlockToken');
+
+  // Zero local PIN bypass
+  assert.equal(storageSvcSrc.includes('computeSaltedPinDigestSync'), false, 'cloudStorageService.ts must not store/verify PIN locally');
+  assert.equal(page1Src.includes('verifyLocalSecurePin'), false, 'Page1FilesMenuView.tsx must not use local PIN bypass');
+  assert.equal(secureViewSrc.includes('verifyLocalSecurePin'), false, 'SecureFolderMenuView.tsx must not use local PIN bypass');
+  assert.equal(cloudSpaceSrc.includes('verifyLocalSecurePin'), false, 'CloudSpaceMenuView.tsx must not use local PIN bypass');
+
+  // Zero base64 wallpaper dumps into localStorage
+  assert.equal(wallpaperSrc.includes('localStorage.setItem(LS_WALLPAPER_LOCAL_KEY'), false, 'wallpaperHelper.ts must never write base64 wallpaper to localStorage');
+});

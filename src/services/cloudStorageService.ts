@@ -37,69 +37,53 @@ function getUserIdParam(): string {
   return encodeURIComponent(uid && uid !== 'default-user' ? uid : '');
 }
 
-// ─── Hachage local irréversible du code PIN (C-6 : Zéro PIN en clair dans localStorage) ───
+// ─── Dossier Sécurisé : 100 % vérifié côté serveur Cloudflare D1 (Zéro PIN ou bypass dans localStorage) ───
 const PIN_HASH_STORAGE_KEY = 'studycloud_secure_folder_pin_hash';
 const LEGACY_PLAINTEXT_PIN_KEY = 'studycloud_secure_folder_pin';
+export const SECURE_UNLOCK_TOKEN_KEY = 'sc_secure_unlock_token';
 
-function computeSaltedPinDigestSync(pin: string): string {
-  const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : '') || 'sc';
-  const input = `sc_pin_v2:${uid}:${pin.trim()}`;
-  let h1 = 0xdeadbeef ^ input.length;
-  let h2 = 0x41c6ce57 ^ input.length;
-  let h3 = 0x9e3779b9 ^ input.length;
-  let h4 = 0x85ebca6b ^ input.length;
-  for (let round = 0; round < 1024; round++) {
-    for (let i = 0; i < input.length; i++) {
-      const ch = input.charCodeAt(i) ^ round;
-      h1 = Math.imul(h1 ^ ch, 2654435761);
-      h2 = Math.imul(h2 ^ ch, 1597334677);
-      h3 = Math.imul(h3 ^ (ch + round), 2246822507);
-      h4 = Math.imul(h4 ^ (ch ^ (round << 3)), 3266489909);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
-    h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
-  }
-  const toHex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
-  return `scv2$${toHex(h1)}${toHex(h2)}${toHex(h3)}${toHex(h4)}`;
-}
-
-function migrateLegacyPinIfPresent(): void {
+export function purgeLegacyLocalSecurePin(): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const legacy = localStorage.getItem(LEGACY_PLAINTEXT_PIN_KEY);
-    if (legacy) {
-      if (legacy.trim()) {
-        localStorage.setItem(PIN_HASH_STORAGE_KEY, computeSaltedPinDigestSync(legacy.trim()));
-      }
-      localStorage.removeItem(LEGACY_PLAINTEXT_PIN_KEY);
-    }
-  } catch {}
-}
-
-export function hasLocalSecurePin(): boolean {
-  if (typeof localStorage === 'undefined') return false;
-  migrateLegacyPinIfPresent();
-  return Boolean(localStorage.getItem(PIN_HASH_STORAGE_KEY));
-}
-
-export function saveLocalSecurePin(pin: string): void {
-  if (typeof localStorage === 'undefined') return;
-  const clean = String(pin || '').trim();
-  if (!clean) return;
-  try {
-    localStorage.setItem(PIN_HASH_STORAGE_KEY, computeSaltedPinDigestSync(clean));
     localStorage.removeItem(LEGACY_PLAINTEXT_PIN_KEY);
+    localStorage.removeItem(PIN_HASH_STORAGE_KEY);
   } catch {}
 }
 
-export function verifyLocalSecurePin(pin: string): boolean {
-  if (typeof localStorage === 'undefined') return false;
-  migrateLegacyPinIfPresent();
-  const storedHash = localStorage.getItem(PIN_HASH_STORAGE_KEY);
-  if (!storedHash) return false;
-  return storedHash === computeSaltedPinDigestSync(String(pin || '').trim());
+export function hasSecureUnlockToken(): boolean {
+  if (typeof sessionStorage === 'undefined') return false;
+  try {
+    return Boolean(sessionStorage.getItem(SECURE_UNLOCK_TOKEN_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function clearSecureUnlockToken(): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.removeItem(SECURE_UNLOCK_TOKEN_KEY);
+  } catch {}
+}
+
+// Purge immédiate de toute ancienne clé PIN locale sur les appareils existants
+purgeLegacyLocalSecurePin();
+
+/** @deprecated Le PIN est vérifié 100 % côté serveur D1. Conservé uniquement pour compatibilité d'import. */
+export function hasLocalSecurePin(): boolean {
+  purgeLegacyLocalSecurePin();
+  return false;
+}
+
+/** @deprecated Aucun stockage local du PIN (100 % serveur D1). */
+export function saveLocalSecurePin(_pin: string): void {
+  purgeLegacyLocalSecurePin();
+}
+
+/** @deprecated Aucun bypass local du PIN (100 % serveur D1). */
+export function verifyLocalSecurePin(_pin: string): boolean {
+  purgeLegacyLocalSecurePin();
+  return false;
 }
 
 export interface CloudOverviewData {
@@ -752,21 +736,21 @@ export const CloudStorageAPI = {
   },
 
   // --------------------------------------------------------------------------
-  // 8. DOSSIER SÉCURISÉ (/api/cloud/secure/*)
+  // 8. DOSSIER SÉCURISÉ (/api/cloud/secure/*) — 100 % SERVEUR D1 + JETON SESSION
   // --------------------------------------------------------------------------
   async checkSecurePinConfigured(): Promise<boolean> {
-    migrateLegacyPinIfPresent();
+    purgeLegacyLocalSecurePin();
     try {
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
       const res = await fetchWithTimeout(`${baseUrl}/api/cloud/secure/config?userId=${getUserIdParam()}`, {
         method: 'GET',
         headers: getAuthHeaders(),
       });
-      if (!res.ok) return hasLocalSecurePin();
+      if (!res.ok) return false;
       const json = await res.json();
-      return Boolean(json.isConfigured) || hasLocalSecurePin();
-    } catch (e) {
-      return hasLocalSecurePin();
+      return Boolean(json.isConfigured);
+    } catch {
+      return false;
     }
   },
 
@@ -774,7 +758,8 @@ export const CloudStorageAPI = {
     return this.checkSecurePinConfigured();
   },
 
-  async setSecurePin(pin: string, oldPin?: string): Promise<{ success: boolean; error?: string }> {
+  async setSecurePin(pin: string, oldPin?: string): Promise<{ success: boolean; error?: string; secureUnlockToken?: string }> {
+    purgeLegacyLocalSecurePin();
     try {
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
       const res = await fetchWithTimeout(`${baseUrl}/api/cloud/secure/set-pin?userId=${getUserIdParam()}`, {
@@ -782,20 +767,21 @@ export const CloudStorageAPI = {
         headers: getAuthHeaders(),
         body: JSON.stringify({ pin, oldPin }),
       });
-      const json = await res.json();
-      if (json.success) {
-        saveLocalSecurePin(pin);
+      const json = await res.json().catch(() => ({ success: false, error: `Erreur serveur (${res.status})` }));
+      if (res.ok && json.success) {
         if (json.secureUnlockToken && typeof sessionStorage !== 'undefined') {
-          try { sessionStorage.setItem('sc_secure_unlock_token', json.secureUnlockToken); } catch {}
+          try { sessionStorage.setItem(SECURE_UNLOCK_TOKEN_KEY, json.secureUnlockToken); } catch {}
         }
+        return json;
       }
-      return json;
+      return { success: false, error: json.error || json.message || `Erreur serveur (${res.status})` };
     } catch (e: any) {
-      return { success: false, error: e.message || 'Erreur réseau' };
+      return { success: false, error: e?.message || 'Erreur réseau : impossible de contacter le serveur' };
     }
   },
 
   async verifySecurePin(pin: string): Promise<boolean> {
+    purgeLegacyLocalSecurePin();
     try {
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
       const res = await fetchWithTimeout(`${baseUrl}/api/cloud/secure/verify-pin?userId=${getUserIdParam()}`, {
@@ -803,33 +789,37 @@ export const CloudStorageAPI = {
         headers: getAuthHeaders(),
         body: JSON.stringify({ pin }),
       });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.verified) {
-          saveLocalSecurePin(pin);
-          if (json.secureUnlockToken && typeof sessionStorage !== 'undefined') {
-            try { sessionStorage.setItem('sc_secure_unlock_token', json.secureUnlockToken); } catch {}
-          }
-        }
-        return Boolean(json.verified);
-      }
-      if (res.status === 401 || res.status === 429) {
+      if (!res.ok) {
         return false;
       }
-      // Fallback local uniquement si erreur serveur/offline
-      return verifyLocalSecurePin(pin);
-    } catch (e) {
-      return verifyLocalSecurePin(pin);
+      const json = await res.json();
+      if (json.verified) {
+        if (json.secureUnlockToken && typeof sessionStorage !== 'undefined') {
+          try { sessionStorage.setItem(SECURE_UNLOCK_TOKEN_KEY, json.secureUnlockToken); } catch {}
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
     }
   },
 
   async getSecureFiles(): Promise<FileItem[]> {
+    // Sécurité Lot 1/2 : ne jamais interroger le coffre-fort sans jeton de déverrouillage valide en session
+    if (!hasSecureUnlockToken()) {
+      return [];
+    }
     try {
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
       const res = await fetchWithTimeout(`${baseUrl}/api/cloud/secure/files?userId=${getUserIdParam()}`, {
         method: 'GET',
         headers: getAuthHeaders(),
       });
+      if (res.status === 401 || res.status === 403) {
+        clearSecureUnlockToken();
+        return [];
+      }
       if (!res.ok) return [];
       const json = await res.json();
       return json.success && Array.isArray(json.data) ? json.data.filter((img: any) => !isMesFichiersItem(img)) : [];

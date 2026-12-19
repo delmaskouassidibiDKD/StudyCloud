@@ -24,41 +24,8 @@ export function formatFileSize(bytes: number | string | undefined | null): strin
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
-const DB_NAME = 'StudyCloudFilesDB';
-const DB_VERSION = 1;
-const STORE_NAME = 'fileBlobs';
-
-let dbPromise: Promise<IDBDatabase> | null = null;
-
-function getDB(): Promise<IDBDatabase> {
-  if (dbPromise) return dbPromise;
-
-  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      reject(new Error('IndexedDB non supporté par ce navigateur'));
-      return;
-    }
-
-    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = (e: IDBVersionChangeEvent) => {
-      const db = (e.target as IDBOpenDBRequest).result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-      }
-    };
-
-    request.onsuccess = () => {
-      resolve(request.result);
-    };
-
-    request.onerror = () => {
-      reject(request.error);
-    };
-  });
-
-  return dbPromise;
-}
+// Stockage IndexedDB local désactivé : 100 % Cloudflare D1/R2 (zéro duplication sur disque).
+// Les helpers d'export ci-dessous sont conservés pour compatibilité des imports existants.
 
 /**
  * Décompresse automatiquement un ArrayBuffer s'il est au format GZIP (magic bytes 0x1f 0x8b)
@@ -149,8 +116,13 @@ export async function resolveCleanDocumentBlob(options: {
         localStorage.getItem('auth_token') ||
         localStorage.getItem('studycloud_token')
       : null;
+  const secureUnlockToken =
+    typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem('sc_secure_unlock_token') || ''
+      : '';
   const headers: Record<string, string> = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (secureUnlockToken) headers['x-secure-token'] = secureUnlockToken;
 
   const isValidDocBlob = async (b: Blob | null): Promise<Blob | null> => {
     if (!b || b.size === 0) return null;
@@ -275,41 +247,17 @@ export async function resolveCleanPdfBlobUrl(options: {
 }
 
 /**
- * Supprime un Blob d'un fichier dans IndexedDB
+ * Suppression binaire locale - DÉSACTIVÉ (100 % Cloudflare R2, aucune base IndexedDB créée).
  */
-export async function deleteFileBlob(id: string): Promise<void> {
-  try {
-    const db = await getDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(id);
-
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch (err) {
-    console.warn('[LocalFileStorage] Erreur suppression binaire IndexedDB:', err);
-  }
+export async function deleteFileBlob(_id: string): Promise<void> {
+  return Promise.resolve();
 }
 
 /**
- * Supprime tous les Blobs enregistrés
+ * Vidage binaire local - DÉSACTIVÉ (100 % Cloudflare R2, aucune base IndexedDB créée).
  */
 export async function clearAllFileBlobs(): Promise<void> {
-  try {
-    const db = await getDB();
-    return new Promise((resolve) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.clear();
-
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
-    });
-  } catch (err) {
-    console.warn('[LocalFileStorage] Erreur vidage binaire IndexedDB:', err);
-  }
+  return Promise.resolve();
 }
 
 /**
@@ -327,7 +275,7 @@ export async function getThumbnailData(_id: string): Promise<string | null> {
 }
 
 /**
- * Nettoyage complet des bases locales (appelé au démarrage pour purger la RAM et le stockage du téléphone)
+ * Nettoyage complet des anciennes bases locales (appelé au démarrage pour libérer RAM et navigateur)
  */
 export async function clearAllLocalCaches(): Promise<void> {
   try {
@@ -336,6 +284,9 @@ export async function clearAllLocalCaches(): Promise<void> {
       try { window.indexedDB.deleteDatabase('StudyCloudCacheDB'); } catch {}
       try { window.indexedDB.deleteDatabase('StudyCloudDataStoreDB'); } catch {}
     }
+    if (typeof caches !== 'undefined') {
+      try { caches.delete('studycloud-wallpaper-cache').catch(() => {}); } catch {}
+    }
     if (typeof localStorage !== 'undefined') {
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -343,10 +294,18 @@ export async function clearAllLocalCaches(): Promise<void> {
         if (
           k && (
             k.startsWith('sc_fallback_') ||
+            k === 'sc_idb_has_data' ||
             k.startsWith('studycloud_sync_') ||
             k.startsWith('cached_media_') ||
             k.startsWith('thumb_') ||
             k === 'studycloud_deleted_file_ids' ||
+            k === 'studycloud_permanently_deleted_trash_ids' ||
+            k === 'studycloud_deleted_recent_ids' ||
+            k === 'studycloud_pinned_ids' ||
+            k === 'studycloud_downloaded_files' ||
+            k === 'studycloud_secure_folder_pin' ||
+            k === 'studycloud_secure_folder_pin_hash' ||
+            k === 'studycloud_dashboard_wallpaper_local' ||
             k === 'unifolder_shares' ||
             k.startsWith('unifolder_uploaded_items') ||
             k === 'unifolder_files_menu_items' ||
@@ -359,6 +318,17 @@ export async function clearAllLocalCaches(): Promise<void> {
         }
       }
       keysToRemove.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+      // Purger toute ancienne image base64 (data:image) coincée dans la clé wallpaper
+      try {
+        const wpVal = localStorage.getItem('studycloud_dashboard_wallpaper');
+        if (wpVal && (wpVal.startsWith('data:') || wpVal.startsWith('blob:') || wpVal.length > 1024)) {
+          localStorage.removeItem('studycloud_dashboard_wallpaper');
+        }
+        const wpMeta = localStorage.getItem('studycloud_dashboard_wallpaper_meta');
+        if (wpMeta && (wpMeta.includes('data:image') || wpMeta.length > 2048)) {
+          localStorage.removeItem('studycloud_dashboard_wallpaper_meta');
+        }
+      } catch {}
     }
   } catch {}
 }

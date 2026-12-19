@@ -35,7 +35,7 @@ import {
   Minimize2,
   FileEdit
 } from 'lucide-react';
-import { CloudStorageAPI, hasLocalSecurePin, saveLocalSecurePin, verifyLocalSecurePin } from '../services/cloudStorageService';
+import { CloudStorageAPI, clearSecureUnlockToken } from '../services/cloudStorageService';
 import { CloudDataStore } from '../services/cloudDataStore';
 import { useSecureList } from '../hooks/useCloudQueries';
 import { invalidateCloudQueries } from '../services/queryClient';
@@ -204,27 +204,23 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     setTimeout(() => setToastMessage(null), 3500);
   }, []);
 
-  // 1. Détection du code PIN : vérification locale (hachée) ET distante auprès du Worker Cloudflare
+  // 1. Détection du code PIN : 100 % côté serveur Cloudflare D1 (zéro bypass localStorage)
   useEffect(() => {
-    if (hasLocalSecurePin()) {
-      setHasServerPin(true);
-    }
-    // Vérifier en ligne pour les nouveaux appareils ou après vidage du cache
     CloudStorageAPI.isSecureFolderConfigured()
       .then((configured) => {
-        setHasServerPin(configured || hasLocalSecurePin());
+        setHasServerPin(Boolean(configured));
       })
       .catch(() => {
-        setHasServerPin(hasLocalSecurePin());
+        setHasServerPin(false);
       });
   }, []);
 
-  // 2. Déverrouillage ou configuration initiale du code secret
+  // 2. Déverrouillage ou configuration initiale du code secret (100 % serveur D1)
   const handleUnlock = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSubmittingPin) return;
 
-    const isConfigured = hasServerPin ?? hasLocalSecurePin();
+    const isConfigured = Boolean(hasServerPin);
 
     if (!isConfigured) {
       // Configuration initiale d'un nouveau code
@@ -240,21 +236,26 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
 
       setIsSubmittingPin(true);
       try {
-        saveLocalSecurePin(trimmed);
-        await CloudStorageAPI.setSecurePin(trimmed).catch(() => { });
+        const res = await CloudStorageAPI.setSecurePin(trimmed);
+        if (!res.success) {
+          setPinError(res.error || 'Impossible de configurer le code secret sur le serveur.');
+          return;
+        }
         setHasServerPin(true);
         setIsUnlocked(true);
         setPinError(null);
         setSecurePinInput('');
         setSecurePinConfirmInput('');
+        await CloudDataStore.syncSecureFiles().catch(() => {});
+        invalidateCloudQueries.secure().catch(() => {});
         showToast('Code secret configuré avec succès ! Coffre-fort déverrouillé.');
       } catch (err: any) {
-        setPinError(err.message || 'Erreur lors de la configuration.');
+        setPinError(err?.message || 'Erreur lors de la configuration.');
       } finally {
         setIsSubmittingPin(false);
       }
     } else {
-      // Déverrouillage avec code existant
+      // Déverrouillage avec code existant — vérification stricte côté serveur D1
       const trimmed = securePinInput.trim();
       if (!trimmed) {
         setPinError('Veuillez saisir votre code secret.');
@@ -262,7 +263,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
       }
 
       setIsSubmittingPin(true);
-      const isLocalOk = verifyLocalSecurePin(trimmed);
       let isWorkerOk = false;
       try {
         isWorkerOk = await CloudStorageAPI.verifySecurePin(trimmed);
@@ -270,39 +270,51 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
 
       setIsSubmittingPin(false);
 
-      if (isLocalOk || isWorkerOk) {
-        // Enregistrer l'empreinte hachée en local si validé en ligne (ex: nouvel appareil)
-        saveLocalSecurePin(trimmed);
+      if (isWorkerOk) {
         setHasServerPin(true);
         setIsUnlocked(true);
         setPinError(null);
         setSecurePinInput('');
+        await CloudDataStore.syncSecureFiles().catch(() => {});
+        invalidateCloudQueries.secure().catch(() => {});
         showToast('Dossier sécurisé déverrouillé ✅');
       } else {
-        setPinError('Code incorrect. Veuillez réessayer.');
+        setPinError('Code incorrect ou serveur injoignable. Veuillez réessayer.');
       }
     }
   };
 
-  // 3. Verrouillage automatique en cas d'inactivité (3 minutes) ou de changement d'onglet
+  // 3. Verrouillage automatique en cas d'inactivité (3 minutes), changement d'onglet ou sortie
+  const lockVaultCleanly = useCallback((toastMsg?: string) => {
+    clearSecureUnlockToken();
+    setIsUnlocked(false);
+    setSelectedIds(new Set());
+    setSelectedFile(null);
+    setSecureFiles([]);
+    CloudDataStore.setSecureFiles([]);
+    if (toastMsg) showToast(toastMsg);
+  }, [showToast]);
+
+  useEffect(() => {
+    return () => {
+      clearSecureUnlockToken();
+      CloudDataStore.setSecureFiles([]);
+    };
+  }, []);
+
   useEffect(() => {
     if (!isUnlocked) return;
 
     const resetTimer = () => {
       if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
       inactivityTimerRef.current = setTimeout(() => {
-        setIsUnlocked(false);
-        setSelectedIds(new Set());
-        setSelectedFile(null);
-        showToast('Dossier sécurisé reverrouillé par inactivité 🔒');
+        lockVaultCleanly('Dossier sécurisé reverrouillé par inactivité 🔒');
       }, 3 * 60 * 1000); // 3 minutes
     };
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        setIsUnlocked(false);
-        setSelectedIds(new Set());
-        setSelectedFile(null);
+        lockVaultCleanly();
       }
     };
 
@@ -321,7 +333,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
       window.removeEventListener('scroll', resetTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isUnlocked, showToast]);
+  }, [isUnlocked, lockVaultCleanly]);
 
   // 4. Synchronisation continue ultra-légère avec TanStack Query
   useEffect(() => {
@@ -348,7 +360,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     try {
       const res = await CloudStorageAPI.setSecurePin(newPinInput.trim(), oldPinInput.trim() || undefined);
       if (res.success) {
-        saveLocalSecurePin(newPinInput.trim());
         setShowChangePinModal(false);
         setOldPinInput('');
         setNewPinInput('');

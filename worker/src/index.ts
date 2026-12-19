@@ -16,6 +16,21 @@ import {
   computeDriveProStorageUsage,
 } from './drivePro';
 import {
+  SERVER_MAX_UPLOAD_BYTES,
+  createMediaSignedToken,
+  verifyMediaSignedToken,
+  stripMediaTokenFromUrl,
+  appendSignedMediaToken,
+  extractResourceFromMediaUrl,
+  isPublicStorageKey,
+  sanitizeCloudFileId,
+  validateStorageUploadKeyForUser,
+  detectForbiddenUploadStrict,
+  safeInlineJson,
+  applyHardenedMediaHeaders,
+  isSafeRasterImageMime,
+} from './cloudMediaSecurity';
+import {
   handlePaystackBillingRoutes,
   ensurePaystackBillingTables,
   normalizeBillingMode,
@@ -845,14 +860,24 @@ function renderReferralLandingHtml(code: string, referrerName: string, originUrl
 </html>`;
 }
 
-function renderShareLandingHtml(folder: any, files: any[], originUrl: string): string {
+function renderShareLandingHtml(
+  folder: any,
+  files: any[],
+  originUrl: string,
+  options: { locked?: boolean } = {}
+): string {
+  const isLocked = Boolean(options.locked);
+  const allowDownload = folder.allow_download === undefined || folder.allow_download === null || Number(folder.allow_download) !== 0;
   const shareCode = escapeHtml(folder.share_code || 'DKD-SHARE');
   const title = escapeHtml(folder.title || 'Document Partagé');
   const description = escapeHtml(folder.description || '');
   const authorName = escapeHtml(folder.author_name || 'DKD');
   const category = escapeHtml(folder.category || 'Cours');
-  const totalFiles = files ? files.length : 0;
-  const totalSize = files ? files.reduce((acc, f) => acc + (f.size || 0), 0) : (folder.total_size || 0);
+  const visibleFiles = isLocked ? [] : (files || []);
+  const totalFiles = isLocked ? (files ? files.length : 0) : visibleFiles.length;
+  const totalSize = isLocked
+    ? Number(folder.total_size || 0)
+    : (visibleFiles.length > 0 ? visibleFiles.reduce((acc, f) => acc + (f.size || 0), 0) : (folder.total_size || 0));
   const formattedSize = formatBytes(totalSize);
   const siteUrl = 'https://studycloud.dkd-technologies.com';
   const logoUrl = 'https://studycloud.dkd-technologies.com/assets/studycloud-brand-logo.png';
@@ -861,16 +886,27 @@ function renderShareLandingHtml(folder: any, files: any[], originUrl: string): s
   const ogTitle = escapeHtml(`${title} • StudyCloud`);
   const appDesc = escapeHtml('Téléchargez votre fichier en cliquant sur ce lien. StudyCloud : Plateforme cloud de stockage sécurisé pour élèves, étudiants, entreprises et professionnels.');
 
-  const filesJson = JSON.stringify((files || []).map((f: any) => ({
-    id: f.id,
-    name: f.name,
-    size: f.size || 0,
-    type: f.type || 'application/octet-stream',
-    url: f.file_url || f.url || ''
+  const filesJson = safeInlineJson(visibleFiles.map((f: any) => ({
+    id: String(f.id || ''),
+    name: String(f.name || ''),
+    size: Number(f.size || 0),
+    type: String(f.type || 'application/octet-stream'),
+    url: allowDownload ? String(f.file_url || f.url || '') : ''
   })));
 
-  const filesGridHtml = (files && files.length > 0)
-    ? files.map((f: any) => {
+  const filesGridHtml = isLocked
+    ? `<div style="padding: 32px 20px; text-align: center; grid-column: 1 / -1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px;">
+        <div style="font-size: 16px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">Partage protégé par code d'accès</div>
+        <p style="font-size: 13px; color: #64748b; margin-bottom: 16px;">Saisissez le code PIN / mot de passe communiqué par l'auteur pour déverrouiller les fichiers.</p>
+        <form id="sharePinForm" onsubmit="return handleVerifySharePin(event)" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;max-width:360px;margin:0 auto;">
+          <input id="sharePinInput" type="password" required autocomplete="off" placeholder="Code d'accès..." style="flex:1;min-width:180px;padding:10px 14px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;outline:none;" />
+          <button type="submit" id="btnUnlockShare" style="padding:10px 18px;border:none;border-radius:10px;background:#ea580c;color:#fff;font-weight:700;font-size:14px;cursor:pointer;">Déverrouiller</button>
+        </form>
+        <div id="sharePinError" style="margin-top:10px;font-size:13px;color:#dc2626;display:none;"></div>
+      </div>`
+    : (visibleFiles.length > 0)
+    ? visibleFiles.map((f: any) => {
+        const safeId = escapeHtml(String(f.id || ''));
         const meta = getFileIconMeta(f.name);
         const iconSvg = renderFileDocIconSvg(meta.color, meta.label);
         const rawUrl = String(f.file_url || f.url || '');
@@ -879,7 +915,7 @@ function renderShareLandingHtml(folder: any, files: any[], originUrl: string): s
           ? `<img src="${escapeHtml(rawUrl)}" alt="${escapeHtml(f.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;border-radius:8px;display:block;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">${iconSvg}</div>`
           : iconSvg;
         return `
-        <div class="file-grid-item selected" data-id="${f.id}" onclick="toggleFileSelection('${f.id}')">
+        <div class="file-grid-item selected" data-id="${safeId}" onclick="toggleFileSelection(this.getAttribute('data-id'))">
           <div class="file-select-badge">
             <svg class="check-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"></polyline>
@@ -1420,7 +1456,7 @@ function renderShareLandingHtml(folder: any, files: any[], originUrl: string): s
   </main>
 
   <!-- BARRE EN BAS : PARFAITEMENT VISIBLE SUR TOUS LES APPAREILS SANS AUCUNE COUPURE -->
-  <div class="bottom-bar">
+  ${isLocked ? '' : allowDownload ? `<div class="bottom-bar">
     <div class="bottom-bar-inner">
       <button type="button" id="btnDownloadZip" onclick="handleDownloadZip()" class="btn-bottom btn-bottom-zip" title="Tout télécharger en fichier zip">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -1433,7 +1469,7 @@ function renderShareLandingHtml(folder: any, files: any[], originUrl: string): s
         <span id="btnDownloadActionText">Tout télécharger</span>
       </button>
     </div>
-  </div>
+  </div>` : `<div class="bottom-bar"><div class="bottom-bar-inner" style="justify-content:center;color:#64748b;font-size:13px;font-weight:600;">Téléchargement désactivé par l'auteur de ce partage.</div></div>`}
 
   <!-- TOAST -->
   <div id="toast" class="toast">
@@ -1443,11 +1479,47 @@ function renderShareLandingHtml(folder: any, files: any[], originUrl: string): s
   <script>
     // URL réelle de téléchargement direct préservée dans la barre d'adresse
 
-    window.__SHARE_ID__ = ${JSON.stringify(folder.id)};
-    window.__SHARE_TITLE__ = ${JSON.stringify(folder.title || 'StudyCloud_Partage')};
+    window.__SHARE_ID__ = ${safeInlineJson(String(folder.id || ''))};
+    window.__SHARE_TITLE__ = ${safeInlineJson(String(folder.title || 'StudyCloud_Partage'))};
     window.__FILES__ = ${filesJson};
     // TOUT EST COCHÉ PAR DÉFAUT
     window.__SELECTED_FILES__ = new Set(window.__FILES__.map(f => String(f.id)));
+
+    async function handleVerifySharePin(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      const input = document.getElementById('sharePinInput');
+      const errEl = document.getElementById('sharePinError');
+      const btn = document.getElementById('btnUnlockShare');
+      const pin = input ? String(input.value || '').trim() : '';
+      if (!pin) return false;
+      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Vérification...'; }
+      try {
+        const res = await fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/verify-pin', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          window.location.reload();
+          return false;
+        }
+        if (errEl) {
+          errEl.textContent = data.error || 'Code incorrect. Veuillez réessayer.';
+          errEl.style.display = 'block';
+        }
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = 'Erreur réseau. Veuillez réessayer.';
+          errEl.style.display = 'block';
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Déverrouiller'; }
+      }
+      return false;
+    }
 
     function showToast(msg, duration) {
       const dur = duration || 3000;
@@ -2705,154 +2777,12 @@ async function createNotification(
 // ----------------------------------------------------------------------------
 let isCloudMediaTablesInitialized = false;
 
-const SERVER_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 Mo max absolu
-
-const SERVER_FORBIDDEN_UPLOAD_EXTS = new Set([
-  'apk', 'xapk', 'aab', 'apks', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm',
-  'appimage', 'bat', 'cmd', 'sh', 'com', 'vbs', 'ps1', 'jar', 'ipa', 'bin', 'run',
-  'iso', 'img', 'dll', 'sys', 'scr', 'gadget', 'msp', 'vbe', 'jse', 'wsf', 'wsh',
-  'inf', 'cpl', 'msc', 'reg', 'action', 'appx', 'msix', 'xap', 'snap', 'flatpak',
-  'hta', 'pif', 'lnk', 'ocx', 'drv', 'vxd', 'class', 'so', 'dylib', 'ko', 'swf', 'chm',
-  'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab',
-  'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi',
-  'vhd', 'vhdx', 'qcow2',
-  // Scripts web / serveur dangereux (anti-XSS stocké et exécution de code)
-  'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'php', 'phtml',
-  'asp', 'aspx', 'jsp', 'py', 'rb', 'pl', 'cgi', 'svgz'
-]);
-
-const SERVER_SAFE_ZIP_DOC_EXTS = new Set([
-  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'epub', 'pages', 'numbers', 'key', 'xlsm', 'docm', 'pptm'
-]);
-
 function detectForbiddenUploadServer(
   fileName: string,
   contentType: string,
   fileBuffer: ArrayBuffer
 ): { blocked: boolean; label: string; reason: string } {
-  const lowerName = String(fileName || '').toLowerCase().trim();
-  const normMime = String(contentType || '').toLowerCase().trim();
-  const ext = lowerName.includes('.') ? (lowerName.split('.').pop() || '').trim() : '';
-
-  if (fileBuffer && fileBuffer.byteLength > SERVER_MAX_UPLOAD_BYTES) {
-    return {
-      blocked: true,
-      label: 'Fichier trop volumineux',
-      reason: 'La taille maximale autorisée par fichier est de 100 Mo.',
-    };
-  }
-
-  if (SERVER_SAFE_ZIP_DOC_EXTS.has(ext)) {
-    return { blocked: false, label: '', reason: '' };
-  }
-
-  if (SERVER_FORBIDDEN_UPLOAD_EXTS.has(ext)) {
-    const isArchive = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab', 'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi', 'vhd', 'vhdx', 'qcow2'].includes(ext);
-    const isWebScript = ['html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'php', 'phtml', 'asp', 'aspx', 'jsp', 'py', 'rb', 'pl', 'cgi', 'svgz'].includes(ext);
-    return {
-      blocked: true,
-      label: isArchive
-        ? 'Archive / Dossier compressé bloqué'
-        : isWebScript
-          ? 'Fichier script ou page web bloqué'
-          : 'Application (APK / Logiciel)',
-      reason: isArchive
-        ? "Les archives, dossiers compressés et fichiers lourds (.zip, .rar, .7z, .tar...) ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont acceptés."
-        : isWebScript
-          ? "Les fichiers HTML, scripts et code exécutable (.html, .js, .php...) sont bloqués par sécurité."
-          : "Les logiciels (.exe), applications (.apk) et fichiers exécutables ou dangereux ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents sont acceptés."
-    };
-  }
-
-  if (
-    normMime.includes('text/html') ||
-    normMime.includes('application/xhtml') ||
-    normMime.includes('text/javascript') ||
-    normMime.includes('application/javascript') ||
-    normMime.includes('application/x-javascript') ||
-    normMime.includes('application/x-httpd-php') ||
-    normMime.includes('android.package-archive') ||
-    normMime.includes('application/x-msdownload') ||
-    normMime.includes('application/x-msdos-program') ||
-    normMime.includes('application/x-executable') ||
-    normMime.includes('application/x-elf') ||
-    normMime.includes('application/x-apple-diskimage') ||
-    normMime.includes('application/x-debian-package') ||
-    normMime.includes('application/java-archive') ||
-    normMime.includes('application/x-dosexec') ||
-    normMime.includes('application/zip') ||
-    normMime.includes('application/x-zip') ||
-    normMime.includes('application/x-rar') ||
-    normMime.includes('application/vnd.rar') ||
-    normMime.includes('application/x-7z-compressed') ||
-    normMime.includes('application/x-tar') ||
-    normMime.includes('application/gzip') ||
-    normMime.includes('application/x-iso9660-image') ||
-    normMime.includes('application/x-bittorrent')
-  ) {
-    return {
-      blocked: true,
-      label: 'Format logiciel / script / archive non autorisé',
-      reason: "Ce format de fichier (logiciel, script, APK, archive ou fichier système) n'est pas autorisé sur StudyCloud."
-    };
-  }
-
-  // Inspection anti-XSS sur les fichiers SVG (scripts ou gestionnaires d'événements embarqués)
-  if (ext === 'svg' || normMime.includes('image/svg')) {
-    try {
-      const sample = new TextDecoder('utf-8', { fatal: false }).decode(fileBuffer.slice(0, 32768)).toLowerCase();
-      if (
-        /<script[\s>]/.test(sample) ||
-        /\bon[a-z]+\s*=/.test(sample) ||
-        /javascript\s*:/.test(sample) ||
-        /<foreignobject[\s>]/.test(sample) ||
-        /data:text\/html/.test(sample)
-      ) {
-        return {
-          blocked: true,
-          label: 'Fichier SVG contenant du code dangereux',
-          reason: 'Les fichiers SVG contenant des scripts ou événements actifs sont bloqués par sécurité.',
-        };
-      }
-    } catch {}
-  }
-
-  try {
-    const bytes = new Uint8Array(fileBuffer.slice(0, 16));
-    const len = bytes.length;
-    // Windows PE "MZ"
-    if (len >= 2 && bytes[0] === 0x4D && bytes[1] === 0x5A) {
-      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier exécutable Windows détecté et bloqué par sécurité." };
-    }
-    // Linux ELF
-    if (len >= 4 && bytes[0] === 0x7F && bytes[1] === 0x45 && bytes[2] === 0x4C && bytes[3] === 0x46) {
-      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier binaire exécutable détecté et bloqué par sécurité." };
-    }
-    // macOS Mach-O
-    if (len >= 4 && (
-      (bytes[0] === 0xFE && bytes[1] === 0xED && bytes[2] === 0xFA && (bytes[3] === 0xCE || bytes[3] === 0xCF)) ||
-      ((bytes[0] === 0xCE || bytes[0] === 0xCF) && bytes[1] === 0xFA && bytes[2] === 0xED && bytes[3] === 0xFE) ||
-      (bytes[0] === 0xCA && bytes[1] === 0xFE && bytes[2] === 0xBA && bytes[3] === 0xBE)
-    )) {
-      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier exécutable macOS détecté et bloqué par sécurité." };
-    }
-    // ZIP non bureautique (PK\x03\x04)
-    if (len >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)) {
-      return { blocked: true, label: 'Archive / Dossier compressé bloqué', reason: "Archive ou paquet ZIP/APK détecté et bloqué. Seuls les images, vidéos, audio et documents (PDF, Word, Excel, PowerPoint...) sont autorisés." };
-    }
-    // RAR / 7z / GZIP / BZIP2 / XZ
-    if (
-      (len >= 6 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1A && bytes[5] === 0x07) ||
-      (len >= 6 && bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC && bytes[3] === 0xAF && bytes[4] === 0x27 && bytes[5] === 0x1C) ||
-      (len >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) ||
-      (len >= 3 && bytes[0] === 0x42 && bytes[1] === 0x5A && bytes[2] === 0x68) ||
-      (len >= 6 && bytes[0] === 0xFD && bytes[1] === 0x37 && bytes[2] === 0x7A && bytes[3] === 0x58 && bytes[4] === 0x5A && bytes[5] === 0x00)
-    ) {
-      return { blocked: true, label: 'Archive / Dossier compressé bloqué', reason: "Archive compressée détectée et bloquée par sécurité." };
-    }
-  } catch {}
-
-  return { blocked: false, label: '', reason: '' };
+  return detectForbiddenUploadStrict(fileName, contentType, fileBuffer);
 }
 
 function getBucketForCategory(rawEnv: any, category?: string): any {
@@ -2896,6 +2826,8 @@ function getBucketForCategory(rawEnv: any, category?: string): any {
 
 async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string, rangeOptions?: any): Promise<{ object: any; bucket: any } | null> {
   if (!rawEnv || !key) return null;
+  const normCat = String(category || '').toLowerCase().trim();
+  const isSecureCategory = normCat === 'secure' || normCat === 'secure-folder';
   const bucketsToTry: any[] = [];
   const categoryBucket = getBucketForCategory(rawEnv, category);
   if (categoryBucket) bucketsToTry.push(categoryBucket);
@@ -2912,7 +2844,9 @@ async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string
     rawEnv.BUCKET_VIDEOS, rawEnv.MON_R2_VIDEOS, rawEnv['MON_R2-VIDEOS'],
     rawEnv.BUCKET_AUDIO, rawEnv.MON_R2_AUDIO, rawEnv['MON_R2-AUDIO'],
     rawEnv.BUCKET_WALLPAPERS, rawEnv.MON_R2_WALLPAPERS, rawEnv['MON_R2-WALLPAPERS'],
-    rawEnv.BUCKET_DOWNLOADS, rawEnv.BUCKET_SECURE
+    rawEnv.BUCKET_DOWNLOADS,
+    // Sécurité Coffre-fort : ne JAMAIS inspecter BUCKET_SECURE depuis une catégorie publique/standard
+    ...(isSecureCategory ? [rawEnv.BUCKET_SECURE, rawEnv.MON_R2_SECURE, rawEnv['MON_R2-SECURE']] : []),
   ];
   for (const b of candidates) {
     if (b && !bucketsToTry.includes(b)) bucketsToTry.push(b);
@@ -2927,6 +2861,11 @@ async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string
     }
   } catch {}
 
+  // Bloquer toute lecture indirecte d'une clé "/secure/" hors catégorie 'secure'
+  if (!isSecureCategory && decodedKey.includes('/secure/')) {
+    return null;
+  }
+
   const primaryKeys = Array.from(new Set([
     key,
     decodedKey,
@@ -2934,8 +2873,7 @@ async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string
     decodedKey.replace(/%20/g, '_'),
   ].filter(Boolean)));
 
-  // 1a. Recherche stricte par clé exacte dans tous les buckets configurés (bucket catégorie -> principal -> autres)
-  // Sécurité intégrité : on ne renvoie JAMAIS un autre fichier par correspondance partielle d'UUID ou de préfixe.
+  // 1a. Recherche stricte par clé exacte dans les buckets autorisés
   for (const b of bucketsToTry) {
     if (!b || typeof b.get !== 'function') continue;
     for (const k of primaryKeys) {
@@ -2952,7 +2890,7 @@ async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string
     }
   }
 
-  // 1b. Recherche exacte par échange de catégorie UNIQUEMENT pour les clés média standards (jamais thumbnails ni shared-links)
+  // 1b. Recherche exacte par échange de catégorie UNIQUEMENT pour les clés média standards (jamais thumbnails, shared-links ni swap vers /secure/)
   const isSharedOrThumbKey = decodedKey.startsWith('shared-links/') || decodedKey.includes('/thumbnails/');
   if (!isSharedOrThumbKey) {
     const catBucketPairs: Array<{ cat: string; bucket: any }> = [
@@ -2962,11 +2900,13 @@ async function getObjectFromAnyBucket(rawEnv: any, category: string, key: string
       { cat: 'documents', bucket: rawEnv.BUCKET_DOCUMENTS || rawEnv.MON_R2_DOCUMENTS || mainBucket },
       { cat: 'mes-fichiers', bucket: rawEnv.BUCKET_MES_FICHIERS || rawEnv.MON_R2_MES_FICHIERS || mainBucket },
       { cat: 'classeur', bucket: rawEnv.BUCKET_CLASSEUR || rawEnv.MON_R2_CLASSEUR || mainBucket },
-      { cat: 'secure', bucket: rawEnv.BUCKET_SECURE || mainBucket },
       { cat: 'study', bucket: rawEnv.BUCKET_STUDY || rawEnv.BUCKET_DOCUMENTS || mainBucket },
+      ...(isSecureCategory ? [{ cat: 'secure', bucket: rawEnv.BUCKET_SECURE || rawEnv.MON_R2_SECURE || mainBucket }] : []),
     ];
 
-    const knownCats = ['study', 'documents', 'mes-fichiers', 'classeur', 'images', 'videos', 'audio', 'secure'];
+    const knownCats = isSecureCategory
+      ? ['study', 'documents', 'mes-fichiers', 'classeur', 'images', 'videos', 'audio', 'secure']
+      : ['study', 'documents', 'mes-fichiers', 'classeur', 'images', 'videos', 'audio'];
     const matchedCatInKey = knownCats.find(c => decodedKey.includes(`/${c}/`));
 
     if (matchedCatInKey) {
@@ -3448,14 +3388,25 @@ async function isR2KeyStillReferencedAnywhere(
   try {
     decodedKey = decodeURIComponent(rawKey);
   } catch {}
+
+  // Protéger définitivement les avatars, logos et méthodes de paiement contre toute suppression collatérale
+  if (
+    decodedKey.startsWith('avatars/') ||
+    decodedKey.startsWith('payment-methods/') ||
+    decodedKey.startsWith('dkd-store/') ||
+    decodedKey.startsWith('company/')
+  ) {
+    return true;
+  }
+
   const encodedLike = `%${encodeURIComponent(decodedKey)}%`;
   const rawLike = `%${decodedKey}%`;
 
   try {
     // 1. Ressources publiées (NE JAMAIS supprimer une clé encore liée à published_documents)
-    const pubRef = await db.prepare(
+    const pubRef: any = await db.prepare(
       'SELECT COUNT(*) as c FROM published_documents WHERE r2_key = ? OR r2_key = ? OR file_url LIKE ? OR file_url LIKE ?'
-    ).bind(rawKey, decodedKey, encodedLike, rawLike).first<any>();
+    ).bind(rawKey, decodedKey, encodedLike, rawLike).first();
     if ((pubRef?.c || 0) > 0) return true;
 
     // 2. Liens partagés (hors dossier exclu)
@@ -3468,10 +3419,10 @@ async function isR2KeyStillReferencedAnywhere(
     if (options?.ignoreStagingRows) {
       shareSql += " AND shared_folder_id NOT LIKE 'staging_%'";
     }
-    const shareRef = await db.prepare(shareSql).bind(...shareParams).first<any>();
+    const shareRef: any = await db.prepare(shareSql).bind(...shareParams).first();
     if ((shareRef?.c || 0) > 0) return true;
 
-    // 3. Toutes les tables cloud utilisateur
+    // 3. Toutes les tables cloud utilisateur (y compris corbeille, fonds d'écran, miniatures et Drive Pro)
     const userTableChecks: Array<{ table: string; urlCol?: string }> = [
       { table: 'files', urlCol: 'file_url' },
       { table: 'document_files', urlCol: 'file_url' },
@@ -3481,15 +3432,20 @@ async function isR2KeyStillReferencedAnywhere(
       { table: 'audio_files', urlCol: 'audio_url' },
       { table: 'download_files', urlCol: 'file_url' },
       { table: 'secure_files', urlCol: 'file_url' },
+      { table: 'trash_files', urlCol: 'file_url' },
       { table: 'study_imported_files', urlCol: 'file_url' },
+      { table: 'user_wallpapers', urlCol: 'url' },
+      { table: 'media_thumbnails', urlCol: 'thumbnail_url' },
+      { table: 'dp_files' },
+      { table: 'dp_file_versions' },
     ];
     for (const chk of userTableChecks) {
       try {
         const sql = chk.urlCol
-          ? `SELECT COUNT(*) as c FROM ${chk.table} WHERE r2_key = ? OR r2_key = ? OR ${chk.urlCol} LIKE ?`
+          ? `SELECT COUNT(*) as c FROM ${chk.table} WHERE r2_key = ? OR r2_key = ? OR ${chk.urlCol} LIKE ? OR ${chk.urlCol} LIKE ?`
           : `SELECT COUNT(*) as c FROM ${chk.table} WHERE r2_key = ? OR r2_key = ?`;
-        const binds = chk.urlCol ? [rawKey, decodedKey, encodedLike] : [rawKey, decodedKey];
-        const row = await db.prepare(sql).bind(...binds).first<any>();
+        const binds = chk.urlCol ? [rawKey, decodedKey, encodedLike, rawLike] : [rawKey, decodedKey];
+        const row: any = await db.prepare(sql).bind(...binds).first();
         if ((row?.c || 0) > 0) return true;
       } catch {}
     }
@@ -3505,7 +3461,7 @@ function extractR2Keys(primaryKey?: string, urlStr?: string): string[] {
   const keys = new Set<string>();
   const add = (k?: string) => {
     if (!k || typeof k !== 'string') return;
-    const clean = k.trim();
+    const clean = k.trim().split('?')[0].split('#')[0];
     if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return;
     let dec = clean;
     try {
@@ -3522,13 +3478,12 @@ function extractR2Keys(primaryKey?: string, urlStr?: string): string[] {
   add(primaryKey);
 
   if (urlStr && typeof urlStr === 'string') {
-    const cleanUrl = urlStr.trim();
+    const cleanUrl = urlStr.trim().split('?')[0].split('#')[0];
     if (cleanUrl.includes('/api/cloud/file/')) {
       const after = cleanUrl.split('/api/cloud/file/')[1] || '';
       const parts = after.split('/');
       const keyPart = parts.slice(1).join('/');
       if (keyPart) add(keyPart);
-      if (after) add(after);
     } else if (cleanUrl.includes('/api/storage/file/')) {
       const after = cleanUrl.split('/api/storage/file/')[1] || '';
       if (after) add(after);
@@ -3555,83 +3510,77 @@ async function deleteR2ObjectAndThumbnails(
   fileUrl?: string,
   category?: string
 ): Promise<void> {
-  const allBuckets = getAllBuckets(rawEnv);
-  if (allBuckets.length === 0) return;
+  if (!rawEnv) return;
+  const normCategory = (category || '').toLowerCase().trim();
+  const mainBucket = rawEnv.BUCKET || rawEnv.MON_R2_STUDYCLOUD || rawEnv['MON_R2-STUDYCLOUD'];
+  const categoryBucket = getBucketForCategory(rawEnv, normCategory);
+  const secureBucket = rawEnv.BUCKET_SECURE || rawEnv.MON_R2_SECURE || rawEnv['MON_R2-SECURE'];
 
-  const candidateKeys = new Set<string>();
+  // Cibler uniquement les buckets pertinents (catégorie + principal + coffre-fort si pertinent)
+  // Évite d'exploser la limite de 1 000 sous-requêtes Cloudflare lors d'un vidage de corbeille !
+  const targetBuckets = Array.from(new Set([
+    categoryBucket,
+    mainBucket,
+    (normCategory === 'secure' || normCategory === 'trash' || String(itemR2Key || '').includes('/secure/')) ? secureBucket : null,
+  ].filter((b: any) => b && typeof b.delete === 'function')));
 
-  // 1. Clés directes et résolues depuis l'URL
-  for (const k of extractR2Keys(itemR2Key, fileUrl)) {
-    candidateKeys.add(k);
-    if (k.includes('/')) {
-      const fileNameOnly = k.split('/').pop();
-      if (fileNameOnly) candidateKeys.add(fileNameOnly);
-    }
-  }
+  if (targetBuckets.length === 0) return;
 
-  // 2. Déclinaisons de miniatures connues pour cet élément
+  const directKeys = extractR2Keys(itemR2Key, fileUrl);
+  const candidateKeys = new Set<string>(directKeys);
+
+  // Déclinaisons exactes de miniatures connues pour cet élément (uniquement dans le périmètre reqUserId)
   if (reqUserId && itemId) {
-    candidateKeys.add(`${reqUserId}/thumbnails/${itemId}_thumb.jpg`);
-    candidateKeys.add(`${reqUserId}/thumbnails/${itemId}_thumb.png`);
-    candidateKeys.add(`${reqUserId}/thumbnails/${itemId}_thumb.jpeg`);
-    candidateKeys.add(`${reqUserId}/thumbnails/${itemId}_thumb.webp`);
-    candidateKeys.add(`thumbnails/${itemId}_thumb.jpg`);
-    candidateKeys.add(`thumbnails/${itemId}_thumb.png`);
-  }
-
-  // 3. Suppression directe de toutes les clés candidates sur TOUS les buckets R2
-  // SÉCURITÉ ANTI-PERTE : deleteR2ObjectAndThumbnails (corbeille/fichier perso) ne doit JAMAIS
-  // supprimer une ressource publiée (published/) ni un lien partagé actif (shared-links/).
-  for (const bucket of allBuckets) {
-    for (const k of candidateKeys) {
-      if (!k || k.startsWith('published/') || k.startsWith('shared-links/')) continue;
-      await bucket.delete(k).catch(() => {});
+    const safeId = sanitizeCloudFileId(itemId) || itemId;
+    candidateKeys.add(`${reqUserId}/thumbnails/${safeId}_thumb.jpg`);
+    candidateKeys.add(`${reqUserId}/thumbnails/${safeId}_thumb.png`);
+    candidateKeys.add(`${reqUserId}/thumbnails/${safeId}_thumb.webp`);
+    if (normCategory === 'mes-fichiers' || normCategory === 'mes_fichiers') {
+      candidateKeys.add(`${reqUserId}/mes-fichiers/thumbnails/${safeId}_thumb.jpg`);
+      candidateKeys.add(`${reqUserId}/mes-fichiers/thumbnails/${safeId}_thumb.png`);
     }
   }
 
-  // 4. Recherche et purge par préfixe pour éradiquer tout fichier restant contenant l'ID (ex: aud_xxx)
-  if (reqUserId && itemId) {
-    const normCategory = (category || '').toLowerCase().trim();
-    const categoriesToScan = new Set<string>([
-      normCategory,
-      'mes-fichiers',
-      'audio',
-      'images',
-      'videos',
-      'documents',
-      'classeur',
-      'downloads',
-      'secure',
-      'trash'
-    ]);
-    if (normCategory === 'musique') categoriesToScan.add('audio');
-    if (normCategory === 'photos') categoriesToScan.add('images');
-
-    const prefixes = new Set<string>();
-    prefixes.add(`${reqUserId}/thumbnails/${itemId}`);
-    prefixes.add(`thumbnails/${itemId}`);
-    prefixes.add(`${reqUserId}/mes-fichiers/thumbnails/${itemId}`);
-    prefixes.add(`mes-fichiers/thumbnails/${itemId}`);
-    prefixes.add(`${reqUserId}/${itemId}`);
-
-    for (const cat of categoriesToScan) {
-      if (!cat) continue;
-      prefixes.add(`${reqUserId}/${cat}/${itemId}`);
-      prefixes.add(`${cat}/${itemId}`);
+  // SÉCURITÉ ANTI-PERTE : ne JAMAIS supprimer une ressource publiée, un lien partagé, un avatar ou une méthode de paiement
+  const safeKeys = Array.from(candidateKeys).filter((k) => {
+    if (!k) return false;
+    if (
+      k.startsWith('published/') ||
+      k.startsWith('shared-links/') ||
+      k.startsWith('avatars/') ||
+      k.startsWith('payment-methods/') ||
+      k.startsWith('dkd-store/') ||
+      k.startsWith('company/')
+    ) {
+      return false;
     }
+    return true;
+  });
 
-    for (const bucket of allBuckets) {
-      if (typeof bucket.list === 'function') {
-        for (const prefix of prefixes) {
-          try {
-            const listed = await bucket.list({ prefix, limit: 50 });
-            if (listed?.objects && listed.objects.length > 0) {
-              for (const obj of listed.objects) {
-                await bucket.delete(obj.key).catch(() => {});
-              }
-            }
-          } catch (e) {}
-        }
+  if (safeKeys.length > 0) {
+    await Promise.allSettled(
+      targetBuckets.flatMap((bucket: any) =>
+        safeKeys.map((k) => bucket.delete(k).catch(() => {}))
+      )
+    );
+  }
+
+  // Secours ciblé par préfixe UNIQUEMENT si aucune clé directe n'était connue (max 1-2 list() au lieu de 315)
+  if (directKeys.length === 0 && reqUserId && itemId && itemId.length >= 6) {
+    const safeId = sanitizeCloudFileId(itemId);
+    if (safeId) {
+      const fallbackCat = normCategory && normCategory !== 'trash' ? normCategory : 'documents';
+      const prefix = `${reqUserId}/${fallbackCat}/${safeId}`;
+      const listBucket = categoryBucket || mainBucket;
+      if (listBucket && typeof listBucket.list === 'function') {
+        try {
+          const listed = await listBucket.list({ prefix, limit: 20 });
+          if (listed?.objects && listed.objects.length > 0) {
+            await Promise.allSettled(
+              listed.objects.map((obj: any) => listBucket.delete(obj.key).catch(() => {}))
+            );
+          }
+        } catch {}
       }
     }
   }
@@ -4415,6 +4364,7 @@ async function recordSyncItem(db: any, userId: string, id: string, category: str
         content = excluded.content,
         updated_at = excluded.updated_at,
         is_deleted = excluded.is_deleted
+      WHERE sync_items.user_id = excluded.user_id
     `).bind(id, userId, category, contentStr, now, isDeleted ? 1 : 0).run();
   } catch (e) {
     console.warn('[recordSyncItem Error]', e);
@@ -4654,17 +4604,18 @@ async function checkUserStorageQuota(db: any, userId: string, incomingBytes: num
       bonusMb,
     };
   } catch (err: any) {
-    console.warn('[checkUserStorageQuota] Erreur vérification quota:', err);
+    console.warn('[checkUserStorageQuota] Erreur vérification quota (fail-closed):', err);
     return {
-      allowed: true,
-      totalAllowedBytes: 100 * 1024 * 1024,
+      allowed: false,
+      totalAllowedBytes: 0,
       totalUsedBytes: 0,
-      remainingBytes: 100 * 1024 * 1024,
-      totalAllowedMb: 100,
+      remainingBytes: 0,
+      totalAllowedMb: 0,
       totalUsedMb: 0,
-      welcomeMb: 100,
+      welcomeMb: 0,
       paidMb: 0,
       bonusMb: 0,
+      error: 'Impossible de vérifier votre quota de stockage pour le moment. Veuillez réessayer dans quelques secondes.',
     };
   }
 }
@@ -4757,17 +4708,17 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(item_id) + LENGTH(category)), 0) as textBytes FROM user_favorites WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(item_id) + LENGTH(category)), 0) as textBytes FROM pinned_items WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(name) + LENGTH(COALESCE(share_code, ''))), 0) as textBytes FROM shared_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(file_id) + LENGTH(COALESCE(file_name, ''))), 0) as textBytes FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(share_code, ''))), 0) as textBytes FROM shared_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(file_id, '')) + LENGTH(COALESCE(name, ''))), 0) as textBytes FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(pin_hash, '')) + LENGTH(COALESCE(hint, ''))), 0) as textBytes FROM secure_folder_config WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(pin_hash, ''))), 0) as textBytes FROM secure_folder_config WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(name) + LENGTH(email) + LENGTH(COALESCE(avatar_url, '')) + LENGTH(COALESCE(school, '')) + LENGTH(COALESCE(filiere, '')) + LENGTH(COALESCE(country, '')) + LENGTH(COALESCE(phone, '')) + LENGTH(COALESCE(bio, ''))), 0) as textBytes FROM users WHERE id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(theme, '')) + LENGTH(COALESCE(language, '')) + LENGTH(COALESCE(preferences_json, ''))), 0) as textBytes FROM user_preferences WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(message) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM notifications WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM notifications WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(referred_user_id) + LENGTH(COALESCE(referred_user_name, ''))), 0) as textBytes FROM referrals WHERE referrer_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       // 1. Miniatures & Vignettes de médias (media_thumbnails) dans R2 et D1
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as r2Bytes, COALESCE(SUM(LENGTH(COALESCE(thumbnail_base64, '')) + LENGTH(COALESCE(thumbnail_url, '')) + LENGTH(COALESCE(thumbnail_r2_key, ''))), 0) as textBytes FROM media_thumbnails WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(file_size), 0) as r2Bytes, COALESCE(SUM(LENGTH(COALESCE(thumbnail_data, '')) + LENGTH(COALESCE(thumbnail_url, '')) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM media_thumbnails WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
 
       // 2. Fonds d'écran personnalisés (user_wallpapers) dans R2 et D1
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size), 0) as r2Bytes, COALESCE(SUM(LENGTH(name) + LENGTH(url) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM user_wallpapers WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
@@ -5472,6 +5423,155 @@ a:hover{transform:translateY(-2px)}
         return Response.redirect(targetUrl, 302);
       }
 
+      const JWT_SECRET = String(rawEnv.JWT_SECRET || '').trim();
+
+      // Helper unifié : signe une URL média StudyCloud avec un jeton HMAC ?st=... lié au propriétaire & ressource
+      async function signUserMediaUrl(
+        rawUrl: string | null | undefined,
+        uid: string,
+        fallbackResource = '',
+        opts?: { secure?: boolean; ttlSec?: number }
+      ): Promise<string> {
+        const s = String(rawUrl || '').trim();
+        if (!s || !uid || !JWT_SECRET || s.startsWith('data:') || s.startsWith('blob:')) return s;
+        const clean = stripMediaTokenFromUrl(s);
+        const resKey = extractResourceFromMediaUrl(clean, fallbackResource);
+        if (!resKey) return clean;
+        const tok = await createMediaSignedToken(JWT_SECRET, {
+          uid,
+          res: resKey,
+          sec: Boolean(opts?.secure),
+          ttlSec: opts?.ttlSec,
+        });
+        return tok ? appendSignedMediaToken(clean, tok) : clean;
+      }
+
+      async function signShareFilesList(shareId: string, filesList: any[]): Promise<any[]> {
+        if (!Array.isArray(filesList) || filesList.length === 0) return [];
+        const shareUid = `share:${shareId}`;
+        return Promise.all(
+          filesList.map(async (f: any) => {
+            const rawUrl = String(f.file_url || f.url || '').trim();
+            if (!rawUrl || !JWT_SECRET) return f;
+            const signed = await signUserMediaUrl(rawUrl, shareUid, String(f.r2_key || f.id || ''));
+            return {
+              ...f,
+              file_url: signed,
+              ...(f.url ? { url: signed } : {}),
+            };
+          })
+        );
+      }
+
+      async function hasValidShareUnlockCookie(req: Request, shareId: string): Promise<boolean> {
+        if (!JWT_SECRET || !shareId) return false;
+        const cookieHeader = req.headers.get('Cookie') || '';
+        const match = cookieHeader.match(/(?:^|;\s*)sc_share_unlock=([^;]+)/);
+        if (!match || !match[1]) return false;
+        let rawVal = '';
+        try { rawVal = decodeURIComponent(match[1]).trim(); } catch { return false; }
+        const verified = await verifyMediaSignedToken(JWT_SECRET, rawVal, [shareId]);
+        return Boolean(verified && verified.u === `share_unlock:${shareId}`);
+      }
+
+      const SHARE_LANDING_CSP =
+        "default-src 'self' https://studycloud.dkd-technologies.com https://cdnjs.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; " +
+        "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; " +
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+        "img-src 'self' data: blob: https://studycloud.dkd-technologies.com https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "connect-src 'self' https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+      async function renderHardenedShareResponse(
+        folder: any,
+        cleanCode: string,
+        opts: { setLastCookie?: boolean } = {}
+      ): Promise<Response> {
+        // Bloquer strictement les dossiers de staging internes et les liens modérés/expirés
+        if (!folder || String(folder.id || '').startsWith('staging_') || String(folder.share_code || '').startsWith('staging_')) {
+          return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'DENY',
+              'Content-Security-Policy': SHARE_LANDING_CSP,
+              ...corsHeaders(origin),
+            },
+          });
+        }
+
+        if (
+          Number(folder.public_blocked || 0) === 1 ||
+          (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')
+        ) {
+          return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+            status: 403,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'DENY',
+              'Content-Security-Policy': SHARE_LANDING_CSP,
+              ...corsHeaders(origin),
+            },
+          });
+        }
+
+        if (folder.expires_at) {
+          const expMs = new Date(folder.expires_at).getTime();
+          if (!Number.isNaN(expMs) && expMs < Date.now()) {
+            return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+              status: 410,
+              headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'X-Content-Type-Options': 'nosniff',
+                'X-Frame-Options': 'DENY',
+                'Content-Security-Policy': SHARE_LANDING_CSP,
+                ...corsHeaders(origin),
+              },
+            });
+          }
+        }
+
+        const { results: rawFiles } = await env.DB.prepare(
+          'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
+        ).bind(folder.id).all();
+        const reconciled = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
+        if (!reconciled) {
+          return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'DENY',
+              'Content-Security-Policy': SHARE_LANDING_CSP,
+              ...corsHeaders(origin),
+            },
+          });
+        }
+
+        const isPasswordProtected = Number(folder.is_password_protected || 0) === 1;
+        let isUnlocked = !isPasswordProtected;
+        if (isPasswordProtected) {
+          isUnlocked = await hasValidShareUnlockCookie(request, String(folder.id));
+        }
+
+        const signedFiles = isUnlocked ? await signShareFilesList(String(folder.id), reconciled.files) : [];
+        const html = renderShareLandingHtml(reconciled.folder, signedFiles, url.origin, { locked: !isUnlocked });
+        const headers: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': SHARE_LANDING_CSP,
+          ...corsHeaders(origin),
+        };
+        if (opts.setLastCookie) {
+          headers['Set-Cookie'] = `sc_share_last=${encodeURIComponent(cleanCode)}; Path=/; SameSite=Lax; HttpOnly; Secure; Max-Age=86400`;
+        }
+        return new Response(html, { status: 200, headers });
+      }
+
       // ----------------------------------------------------------------------
       // Page autonome de téléchargement et consultation de partage
       // (Servie directement en HTML par le Worker - Pas de redirection SPA)
@@ -5481,43 +5581,33 @@ a:hover{transform:translateY(-2px)}
         if (code && env.DB) {
           if (!isSchemaInitialized) await ensureDatabaseSchema(env.DB);
           const cleanCode = decodeURIComponent(code).trim();
-          const folder: any = await env.DB.prepare(
-            'SELECT * FROM shared_folders WHERE share_code = ? OR id = ? LIMIT 1'
-          ).bind(cleanCode, cleanCode).first();
-
-          if (folder) {
-            const { results: rawFiles } = await env.DB.prepare(
-              'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
-            ).bind(folder.id).all();
-            const reconciled = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
-            if (!reconciled) {
-              const notFoundHtml = renderShareNotFoundHtml(cleanCode, url.origin);
-              return new Response(notFoundHtml, {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/html; charset=utf-8',
-                  ...corsHeaders(origin),
-                },
-              });
-            }
-            await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
-
-            const html = renderShareLandingHtml(reconciled.folder, reconciled.files, url.origin);
-            return new Response(html, {
-              status: 200,
-              headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-cache',
-                'Set-Cookie': `sc_share_last=${encodeURIComponent(cleanCode)}; Path=/; SameSite=Lax; HttpOnly; Max-Age=86400`,
-                ...corsHeaders(origin),
-              },
-            });
-          } else {
-            const notFoundHtml = renderShareNotFoundHtml(cleanCode, url.origin);
-            return new Response(notFoundHtml, {
+          if (cleanCode.startsWith('staging_')) {
+            return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
               status: 404,
               headers: {
                 'Content-Type': 'text/html; charset=utf-8',
+                'X-Content-Type-Options': 'nosniff',
+                'X-Frame-Options': 'DENY',
+                'Content-Security-Policy': SHARE_LANDING_CSP,
+                ...corsHeaders(origin),
+              },
+            });
+          }
+          const folder: any = await env.DB.prepare(
+            "SELECT * FROM shared_folders WHERE (share_code = ? OR id = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
+          ).bind(cleanCode, cleanCode).first();
+
+          if (folder) {
+            await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run().catch(() => {});
+            return await renderHardenedShareResponse(folder, cleanCode, { setLastCookie: true });
+          } else {
+            return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
+              status: 404,
+              headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'X-Content-Type-Options': 'nosniff',
+                'X-Frame-Options': 'DENY',
+                'Content-Security-Policy': SHARE_LANDING_CSP,
                 ...corsHeaders(origin),
               },
             });
@@ -5536,25 +5626,13 @@ a:hover{transform:translateY(-2px)}
         if (cookieMatch && cookieMatch[1] && env.DB) {
           if (!isSchemaInitialized) await ensureDatabaseSchema(env.DB);
           const savedCode = decodeURIComponent(cookieMatch[1]).trim();
-          const folder: any = await env.DB.prepare(
-            'SELECT * FROM shared_folders WHERE share_code = ? OR id = ? LIMIT 1'
-          ).bind(savedCode, savedCode).first();
+          if (!savedCode.startsWith('staging_')) {
+            const folder: any = await env.DB.prepare(
+              "SELECT * FROM shared_folders WHERE (share_code = ? OR id = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
+            ).bind(savedCode, savedCode).first();
 
-          if (folder) {
-            const { results: rawFiles } = await env.DB.prepare(
-              'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
-            ).bind(folder.id).all();
-            const reconciled = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
-            if (reconciled) {
-              const html = renderShareLandingHtml(reconciled.folder, reconciled.files, url.origin);
-              return new Response(html, {
-                status: 200,
-                headers: {
-                  'Content-Type': 'text/html; charset=utf-8',
-                  'Cache-Control': 'no-cache',
-                  ...corsHeaders(origin),
-                },
-              });
+            if (folder) {
+              return await renderHardenedShareResponse(folder, savedCode, { setLastCookie: false });
             }
           }
         }
@@ -5584,7 +5662,6 @@ a:hover{transform:translateY(-2px)}
       // AUTH HELPERS — JWT & Crypto (Web Crypto API, native Workers)
       // ----------------------------------------------------------------------
 
-      const JWT_SECRET = String(rawEnv.JWT_SECRET || '').trim();
       const GOOGLE_CLIENT_ID = rawEnv.GOOGLE_CLIENT_ID || '';
       const GOOGLE_CLIENT_SECRET = rawEnv.GOOGLE_CLIENT_SECRET || '';
       const RESEND_API_KEY = rawEnv.RESEND_API_KEY || '';
@@ -7040,8 +7117,9 @@ a:hover{transform:translateY(-2px)}
       ) {
         const authHeader = request.headers.get('Authorization') || '';
         const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-        if (bearerToken) {
-          const verifiedGlobal = await verifyJWTSignature(bearerToken, { allowExpired: true });
+        const globalAuthToken = bearerToken || parseSessionCookie(request);
+        if (globalAuthToken) {
+          const verifiedGlobal = await verifyJWTSignature(globalAuthToken, { allowExpired: true });
           const jwtPayload = verifiedGlobal?.payload || null;
           if (jwtPayload?.userId) {
             await ensureRegistrationColumns(env.DB);
@@ -9271,9 +9349,24 @@ a:hover{transform:translateY(-2px)}
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
         const matRow: any = await env.DB.prepare('SELECT name, user_id FROM matieres WHERE (id = ? OR name = ?) AND user_id = ?').bind(id, id, reqUserId).first().catch(() => null);
-        await env.DB.prepare('DELETE FROM matieres WHERE (id = ? OR name = ?) AND user_id = ?').bind(id, id, reqUserId).run();
+        const { results: matFiles } = await env.DB.prepare(
+          'SELECT id, r2_key, file_url FROM files WHERE user_id = ? AND (matiere_id = ? OR matiere_id = ?)'
+        ).bind(reqUserId, id, matRow?.name || id).all<any>().catch(() => ({ results: [] }));
 
+        await env.DB.prepare('DELETE FROM matieres WHERE (id = ? OR name = ?) AND user_id = ?').bind(id, id, reqUserId).run();
         await env.DB.prepare('DELETE FROM files WHERE user_id = ? AND (matiere_id = ? OR matiere_id = ?)').bind(reqUserId, id, matRow?.name || id).run().catch(() => {});
+
+        for (const mf of matFiles || []) {
+          await env.DB.prepare('DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?').bind(mf.id, reqUserId).run().catch(() => {});
+          await cleanUserFavoriteOnDelete(env.DB, reqUserId, mf.id);
+          const candidateKey = mf.r2_key || (extractR2Keys('', mf.file_url || '')[0] || '');
+          const stillUsed = candidateKey ? await isR2KeyStillReferencedAnywhere(env.DB, candidateKey) : false;
+          if (!stillUsed) {
+            await deleteR2ObjectAndThumbnails(rawEnv, reqUserId, mf.id, mf.r2_key, mf.file_url, 'mes-fichiers');
+          }
+        }
+        const matRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(matRecalc);
 
         return jsonResponse({ success: true, message: 'Matière et ses fichiers supprimés' }, 200, origin);
       }
@@ -9325,7 +9418,7 @@ a:hover{transform:translateY(-2px)}
             category: 'mes-fichiers',
             userId,
           });
-          const formatted = (results || []).map((row: any) => {
+          const formatted = await Promise.all((results || []).map(async (row: any) => {
             const isImgRow = Boolean(
               (row.type && String(row.type).toLowerCase().startsWith('image/')) ||
               /\.(jpe?g|png|webp|gif|svg|avif|bmp)$/i.test(String(row.name || ''))
@@ -9341,6 +9434,7 @@ a:hover{transform:translateY(-2px)}
             if (finalUrl && (finalUrl.includes('/api/cloud/file/') || finalUrl.includes('/api/storage/file/')) && !finalUrl.includes('v=2')) {
               finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'v=2';
             }
+            finalUrl = await signUserMediaUrl(finalUrl, userId, String(row.r2_key || row.id || ''));
 
             let thumbUrl = String(row.thumbnail_url || '').trim();
             if (thumbUrl.startsWith('blob:')) {
@@ -9353,13 +9447,16 @@ a:hover{transform:translateY(-2px)}
             } else if (thumbUrl && thumbUrl.includes('/api/cloud/thumbnail/') && !thumbUrl.includes('v=2')) {
               thumbUrl += (thumbUrl.includes('?') ? '&' : '?') + 'v=2';
             }
+            if (thumbUrl && thumbUrl !== finalUrl) {
+              thumbUrl = await signUserMediaUrl(thumbUrl, userId, String(row.id || ''));
+            }
             return {
               ...row,
               file_url: finalUrl,
               thumbnail_url: thumbUrl,
               preview_url: isImgRow ? finalUrl : (thumbUrl || finalUrl)
             };
-          });
+          }));
           return jsonResponse({ success: true, data: formatted }, 200, origin);
         }
 
@@ -9444,16 +9541,22 @@ a:hover{transform:translateY(-2px)}
         const targetUrl = fileRow?.file_url;
         const targetCategory = 'mes-fichiers';
 
-        if (fileRow) {
-          await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
-        }
-
         await env.DB.prepare('DELETE FROM files WHERE id = ? AND user_id = ?').bind(id, reqUserId).run();
         await env.DB.prepare('DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?').bind(id, reqUserId).run().catch(() => {});
 
+        // Protection anti-perte : supprimer l'objet R2 uniquement s'il n'est plus référencé ailleurs (partage, publication, autre menu)
+        if (fileRow) {
+          const checkKey = targetR2Key || (extractR2Keys('', targetUrl || '')[0] || '');
+          const stillUsed = checkKey ? await isR2KeyStillReferencedAnywhere(env.DB, checkKey) : false;
+          if (!stillUsed) {
+            await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
+          }
+        }
+
         await cleanUserFavoriteOnDelete(env.DB, targetUser, id);
         await recordSyncItem(env.DB, targetUser, id, 'files', { id }, 1);
-        recalculateAndSaveUserStorage(env.DB, targetUser).catch(() => {});
+        const delRecalc = recalculateAndSaveUserStorage(env.DB, targetUser, rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delRecalc);
         return jsonResponse({ success: true, message: 'Fichier supprimé définitivement de Cloudflare R2 et D1' }, 200, origin);
       }
 
@@ -9517,11 +9620,12 @@ a:hover{transform:translateY(-2px)}
               ).validRows
             : rawStudyRows;
 
-          const formatted = (results || []).map((row: any) => {
+          const formatted = await Promise.all((results || []).map(async (row: any) => {
             let finalUrl = row.file_url || '';
             if (!finalUrl || finalUrl.startsWith('blob:')) {
               finalUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(row.id)}`;
             }
+            finalUrl = await signUserMediaUrl(finalUrl, reqUserId, String(row.r2_key || row.id || ''));
             const downloadUrl = `${url.origin}/api/study-files/${encodeURIComponent(row.id)}/download`;
             return {
               id: row.id,
@@ -9550,7 +9654,7 @@ a:hover{transform:translateY(-2px)}
               created_at: row.created_at,
               folderName: 'Fichiers Importés'
             };
-          });
+          }));
 
           return jsonResponse({ success: true, data: formatted }, 200, origin);
         }
@@ -9790,21 +9894,36 @@ a:hover{transform:translateY(-2px)}
         if (!key || key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/')) {
           return errorResponse('Clé de stockage invalide ou manquante', 400, origin);
         }
-        if (key.startsWith('payment-methods/')) {
-          return errorResponse('Emplacement de stockage réservé à l\'administration.', 403, origin);
-        }
         const reqUserId = await extractRequestUserId();
         if (!reqUserId || reqUserId === 'default-user') {
           return errorResponse('Authentification requise pour téléverser un fichier', 401, origin);
         }
+
+        // Vérification stricte de propriété du préfixe R2 (anti-écrasement cross-tenant)
+        const keyCheck = validateStorageUploadKeyForUser(key, reqUserId);
+        if (!keyCheck.ok) {
+          return errorResponse(keyCheck.reason || 'Emplacement de stockage non autorisé.', 403, origin);
+        }
+
+        // Pré-contrôle Content-Length AVANT de charger le binaire en RAM (anti-DoS OOM)
+        const preContentLength = Number(request.headers.get('content-length') || 0);
+        if (preContentLength > SERVER_MAX_UPLOAD_BYTES) {
+          return errorResponse('Fichier trop volumineux (maximum 100 Mo).', 413, origin);
+        }
+
         const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
+
+        // Bloquer SVG/non-raster pour avatars et fonds d'écran (anti-XSS stocké)
+        if ((keyCheck.kind === 'avatar' || keyCheck.kind === 'wallpaper') && !isSafeRasterImageMime(contentType)) {
+          return errorResponse('Format image non autorisé pour un avatar ou fond d\'écran (JPG, PNG, WebP, GIF, AVIF uniquement).', 400, origin);
+        }
 
         const fileBuffer = await request.arrayBuffer();
         const rawSize = fileBuffer.byteLength;
         const headerSize = Number(request.headers.get('x-original-size-bytes') || request.headers.get('content-length') || 0);
-        const effectiveSize = headerSize > 0 ? Math.max(headerSize, rawSize) : rawSize;
+        const effectiveSize = Math.max(rawSize, Number.isFinite(headerSize) && headerSize > 0 ? headerSize : 0);
 
-        // Contrôle universel anti-logiciels, scripts, HTML, SVG malveillants et limite de taille (aucun contournement)
+        // Contrôle universel anti-logiciels, scripts, HTML, XML, macros, SVG malveillants et limite de taille
         const baseFileName = key.split('/').pop() || key;
         const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
         if (forbiddenCheck.blocked) {
@@ -9819,21 +9938,17 @@ a:hover{transform:translateY(-2px)}
           });
         }
 
-        // Plafond spécifique 15 Mo sur les avatars et fonds d'écran + isolement propriétaire
-        if (key.startsWith('avatars/') || key.startsWith('wallpapers/')) {
+        // Plafond spécifique 15 Mo sur les avatars et fonds d'écran
+        if (keyCheck.kind === 'avatar' || keyCheck.kind === 'wallpaper') {
           if (rawSize > 15 * 1024 * 1024) {
             return errorResponse('Image trop volumineuse (maximum 15 Mo).', 413, origin);
-          }
-          const parts = key.split('/');
-          if (parts.length >= 3 && parts[1] && parts[1] !== reqUserId) {
-            return errorResponse('Non autorisé : vous ne pouvez pas écraser le média d\'un autre utilisateur.', 403, origin);
           }
         }
 
         // Si un collaborateur téléverse un média dans marketplace/seller/<ownerId>/..., vérifier son appartenance réelle à l'équipe
         let storageOwnerId = reqUserId;
-        if (key.startsWith('marketplace/seller/') && env.DB) {
-          const seg = key.split('/')[2] || '';
+        if (keyCheck.kind === 'marketplace' && env.DB) {
+          const seg = keyCheck.shopOwnerId || '';
           if (seg && seg !== reqUserId) {
             const memberRow: any = await env.DB.prepare(
               `SELECT id FROM seller_team_members
@@ -9874,13 +9989,110 @@ a:hover{transform:translateY(-2px)}
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(recalcP);
         }
 
-        const fileUrl = `${url.origin}/api/storage/file/${encodeURIComponent(key)}`;
-        return jsonResponse({ success: true, key, url: fileUrl }, 200, origin);
+        const rawFileUrl = `${url.origin}/api/storage/file/${encodeURIComponent(key)}`;
+        const signedFileUrl = isPublicStorageKey(key)
+          ? rawFileUrl
+          : await signUserMediaUrl(rawFileUrl, storageOwnerId, key);
+        return jsonResponse({ success: true, key, url: signedFileUrl }, 200, origin);
       }
 
       if (path.startsWith('/api/storage/file/') && (method === 'GET' || method === 'HEAD')) {
-        const key = decodeURIComponent(path.replace('/api/storage/file/', ''));
-        if (!key || key.includes('..') || key.includes('\\')) return errorResponse('Clé invalide', 400, origin);
+        const rawEncodedKey = path.replace('/api/storage/file/', '');
+        let key = rawEncodedKey;
+        try {
+          while (key.includes('%')) {
+            const next = decodeURIComponent(key);
+            if (next === key) break;
+            key = next;
+          }
+        } catch {}
+        if (!key || key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/')) {
+          return errorResponse('Clé invalide', 400, origin);
+        }
+        // Jamais servir un fichier coffre-fort via /api/storage/file/
+        if (key.includes('/secure/')) {
+          return errorResponse('Accès interdit au dossier sécurisé via cette route', 403, origin);
+        }
+
+        const isPublicKey = isPublicStorageKey(key);
+        let isPrivateStorageRead = !isPublicKey;
+
+        if (!isPublicKey) {
+          const reqStorageUserId = await extractRequestUserId();
+          const stParam = url.searchParams.get('st');
+          const stPayload = await verifyMediaSignedToken(JWT_SECRET, stParam, [key, rawEncodedKey]);
+
+          if (key.startsWith('shared-links/')) {
+            // Vérifier le statut réel du partage en base D1 (staging / mot de passe / modération)
+            let shareAllowed = false;
+            if (env.DB) {
+              const shareRow: any = await env.DB.prepare(
+                `SELECT sf.id, sf.user_id, sf.is_password_protected, sf.public_blocked, sf.moderation_status, sf.expires_at, sff.shared_folder_id
+                 FROM shared_folder_files sff
+                 LEFT JOIN shared_folders sf ON sf.id = sff.shared_folder_id
+                 WHERE sff.r2_key = ? OR sff.r2_key = ?
+                 ORDER BY CASE WHEN sff.shared_folder_id LIKE 'staging_%' THEN 1 ELSE 0 END ASC
+                 LIMIT 1`
+              ).bind(key, rawEncodedKey).first().catch(() => null);
+
+              if (shareRow) {
+                const sfId = String(shareRow.shared_folder_id || shareRow.id || '');
+                const isStaging = sfId.startsWith('staging_');
+                const isOwner = Boolean(reqStorageUserId && shareRow.user_id && String(shareRow.user_id) === reqStorageUserId);
+                if (isStaging) {
+                  shareAllowed =
+                    isOwner ||
+                    Boolean(reqStorageUserId && sfId === `staging_${reqStorageUserId}`) ||
+                    Boolean(stPayload && (stPayload.u === String(shareRow.user_id || '') || sfId === `staging_${stPayload.u}`));
+                } else {
+                  const isBlocked =
+                    Number(shareRow.public_blocked || 0) === 1 ||
+                    (shareRow.moderation_status && String(shareRow.moderation_status).toLowerCase() !== 'active');
+                  const isExpired = Boolean(shareRow.expires_at && !Number.isNaN(new Date(shareRow.expires_at).getTime()) && new Date(shareRow.expires_at).getTime() < Date.now());
+                  if (isOwner) {
+                    shareAllowed = true;
+                  } else if (!isBlocked && !isExpired) {
+                    if (Number(shareRow.is_password_protected || 0) === 1) {
+                      const unlockedByToken = Boolean(stPayload && stPayload.u === `share:${sfId}`);
+                      const unlockedByCookie = await hasValidShareUnlockCookie(request, sfId);
+                      shareAllowed = unlockedByToken || unlockedByCookie;
+                    } else {
+                      shareAllowed = true;
+                      isPrivateStorageRead = false;
+                    }
+                  }
+                }
+              } else {
+                // Fichier en cours d'upload dans shared-links/files/<userId>/... avant insertion DB
+                shareAllowed = Boolean(
+                  (reqStorageUserId && key.startsWith(`shared-links/files/${reqStorageUserId}/`)) ||
+                  (stPayload && key.startsWith(`shared-links/files/${stPayload.u}/`))
+                );
+              }
+            }
+            if (!shareAllowed) {
+              return errorResponse('Accès non autorisé à ce fichier partagé', reqStorageUserId ? 403 : 401, origin);
+            }
+          } else {
+            // Fichier privé utilisateur : propriété stricte par session JWT OU jeton signé ?st=
+            let allowedPrivate = false;
+            if (reqStorageUserId && (key.startsWith(`${reqStorageUserId}/`) || key.startsWith(`storage-receipts/${reqStorageUserId}/`))) {
+              allowedPrivate = true;
+            } else if (stPayload && (key.startsWith(`${stPayload.u}/`) || key.startsWith(`storage-receipts/${stPayload.u}/`))) {
+              allowedPrivate = true;
+            } else if (stPayload && stPayload.u.startsWith('share:') && env.DB) {
+              const shareIdFromTok = stPayload.u.slice('share:'.length);
+              const refRow: any = await env.DB.prepare(
+                'SELECT id FROM shared_folder_files WHERE shared_folder_id = ? AND (r2_key = ? OR r2_key = ?) LIMIT 1'
+              ).bind(shareIdFromTok, key, rawEncodedKey).first().catch(() => null);
+              if (refRow) allowedPrivate = true;
+            }
+            if (!allowedPrivate) {
+              return errorResponse('Accès refusé : fichier privé protégé', reqStorageUserId ? 403 : 401, origin);
+            }
+          }
+        }
+
         let found = await getObjectFromAnyBucket(rawEnv, 'documents', key);
         let object = found?.object || (env.BUCKET ? await env.BUCKET.get(key) : null);
         let recoveredFromFallback = false;
@@ -9985,12 +10197,9 @@ a:hover{transform:translateY(-2px)}
         const headers = new Headers();
         object.writeHttpMetadata(headers);
         headers.set('etag', object.httpEtag);
-        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-        headers.set('X-Content-Type-Options', 'nosniff');
-        headers.set('Access-Control-Allow-Origin', origin || '*');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-        headers.set('Access-Control-Allow-Headers', '*');
-        headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+        headers.set('Access-Control-Allow-Headers', 'Authorization, Range, Content-Type');
+        headers.set('Cross-Origin-Resource-Policy', isPrivateStorageRead ? 'same-site' : 'cross-origin');
 
         const ext = (key.split('.').pop() || '').toLowerCase();
         let ct = (headers.get('Content-Type') || '').toLowerCase();
@@ -10005,14 +10214,16 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        // Protection anti-XSS stocké (M-3) : isoler tout fichier HTML/SVG/JS/XML par CSP sandbox
-        if (['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('svg') || ct.includes('javascript') || ct.includes('xml')) {
-          headers.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
-          if (['html', 'htm', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('javascript')) {
-            const safeName = key.split('/').pop() || 'file';
-            headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(safeName)}"`);
-          }
-        }
+        // Protection anti-XSS stocké + CORS validé + Cache-Control privé/public
+        applyHardenedMediaHeaders(headers, {
+          origin,
+          isTrustedOrigin,
+          ext,
+          mime: ct,
+          fileName: key.split('/').pop() || 'file',
+          isPrivate: isPrivateStorageRead,
+          isDownload: url.searchParams.get('download') === '1' || url.searchParams.get('download') === 'true',
+        });
 
         // Auto-réparation R2 : si le fichier a été récupéré depuis un autre bucket, le recopier définitivement
         // sous sa clé publiée/partagée d'origine dans env.BUCKET afin que tous les futurs accès soient instantanés.
@@ -10078,11 +10289,11 @@ a:hover{transform:translateY(-2px)}
 
       // ----------------------------------------------------------------------
       // Distribution et Streaming des Fichiers R2 Dédiés (Audio, Vidéos, Images, Documents)
-      // Route publique pour permettre l'affichage <img src>, lecture audio/vidéo avec support Range
+      // Sécurisé par session JWT (Bearer / cookie) OU jeton HMAC signé ?st=...
       // ----------------------------------------------------------------------
-      if (path.startsWith('/api/cloud/file/') && method === 'GET') {
+      if (path.startsWith('/api/cloud/file/') && (method === 'GET' || method === 'HEAD')) {
         const pathParts = path.replace('/api/cloud/file/', '').split('/');
-        const category = pathParts[0];
+        const category = (pathParts[0] || '').toLowerCase().trim();
         const rawKey = pathParts.slice(1).join('/');
         let key = rawKey;
         try {
@@ -10093,20 +10304,77 @@ a:hover{transform:translateY(-2px)}
           }
         } catch {}
 
+        if (!key || key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/')) {
+          return errorResponse('Clé de fichier invalide', 400, origin);
+        }
+
         const categoryBucket = getBucketForCategory(rawEnv, category);
         if (!categoryBucket) {
           return errorResponse('Stockage R2 indisponible pour cette catégorie', 503, origin);
         }
 
         // Sécurité Multi-Tenant Stricte :
-        // Pour les fichiers sécurisés ou privés (coffre-fort), la clé R2 est isolée et réservée à son propriétaire
+        // Aucun accès anonyme aux fichiers privés — requiert session JWT propriétaire OU jeton signé ?st=...
         const reqUserId = await extractRequestUserId();
-        if (category === 'secure') {
-          if (!reqUserId || reqUserId === 'default-user') {
-            return errorResponse('Accès refusé au dossier sécurisé : authentification requise', 401, origin);
+        const isSecureCat = category === 'secure' || category === 'secure-folder' || key.includes('/secure/');
+        const stPayload = await verifyMediaSignedToken(JWT_SECRET, url.searchParams.get('st'), [key, rawKey], {
+          requireSecure: isSecureCat,
+        });
+
+        if (isSecureCat) {
+          let secureAuthorized = false;
+          if (stPayload && stPayload.s === 1 && key.startsWith(`${stPayload.u}/`)) {
+            secureAuthorized = true;
+          } else if (reqUserId && reqUserId !== 'default-user' && key.startsWith(`${reqUserId}/`)) {
+            const secTok = request.headers.get('x-secure-token') || '';
+            if (secTok && secTok !== 'null' && secTok !== 'undefined') {
+              const secPayload = await verifyJWT(secTok);
+              if (secPayload && secPayload.scope === 'secure_folder' && String(secPayload.userId) === reqUserId) {
+                secureAuthorized = true;
+              }
+            }
           }
-          if (!key.startsWith(reqUserId + '/')) {
-            return errorResponse('Accès interdit aux données d\'un autre utilisateur', 403, origin);
+          if (!secureAuthorized) {
+            return errorResponse('Accès refusé au dossier sécurisé : déverrouillage PIN requis', reqUserId ? 403 : 401, origin);
+          }
+        } else if (!isPublicStorageKey(key)) {
+          let authorized = false;
+          if (reqUserId && reqUserId !== 'default-user' && key.startsWith(`${reqUserId}/`)) {
+            authorized = true;
+          } else if (stPayload && key.startsWith(`${stPayload.u}/`)) {
+            authorized = true;
+          } else if (stPayload && stPayload.u.startsWith('share:') && env.DB) {
+            const shId = stPayload.u.slice('share:'.length);
+            const shRef: any = await env.DB.prepare(
+              'SELECT id FROM shared_folder_files WHERE shared_folder_id = ? AND (r2_key = ? OR r2_key = ?) LIMIT 1'
+            ).bind(shId, key, rawKey).first().catch(() => null);
+            if (shRef) authorized = true;
+          } else if (reqUserId && reqUserId !== 'default-user' && env.DB) {
+            // Compatibilité clés historiques sans préfixe userId/ : vérifier appartenance réelle en D1
+            const legacyOwned: any = await env.DB.prepare(`
+              SELECT id FROM files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM document_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM image_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM video_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM audio_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM classeur_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM download_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              UNION ALL SELECT id FROM trash_files WHERE user_id = ? AND (r2_key = ? OR r2_key = ?)
+              LIMIT 1
+            `).bind(
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey,
+              reqUserId, key, rawKey
+            ).first().catch(() => null);
+            if (legacyOwned) authorized = true;
+          }
+          if (!authorized) {
+            return errorResponse('Accès refusé : authentification requise pour consulter ce fichier', reqUserId ? 403 : 401, origin);
           }
         }
 
@@ -10127,22 +10395,16 @@ a:hover{transform:translateY(-2px)}
         const headers = new Headers();
         object.writeHttpMetadata(headers);
         headers.set('etag', object.httpEtag);
-        headers.set('Cache-Control', category === 'secure' ? 'private, no-store' : 'public, max-age=31536000, immutable');
-        headers.set('X-Content-Type-Options', 'nosniff');
         headers.set('Accept-Ranges', 'bytes');
-        headers.set('Access-Control-Allow-Origin', origin);
 
         const isDownloadReq = url.searchParams.get('download') === '1' || url.searchParams.get('download') === 'true';
-        if (isDownloadReq) {
-          const downloadName = url.searchParams.get('filename') || key.split('/').pop() || 'download';
-          headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadName)}"`);
-        }
+        const downloadName = url.searchParams.get('filename') || key.split('/').pop() || 'download';
 
         // Correction automatique du type MIME pour garantir la lecture par le lecteur vidéo HTML5 et PDF
         let mime = headers.get('Content-Type');
         if (!mime || mime.includes('octet-stream')) {
           const ext = key.split('.').pop()?.toLowerCase();
-          const mimeMap = {
+          const mimeMap: Record<string, string> = {
             mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
             mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac',
             pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
@@ -10151,14 +10413,22 @@ a:hover{transform:translateY(-2px)}
           if (ext && mimeMap[ext]) headers.set('Content-Type', mimeMap[ext]);
         }
 
-        // Protection anti-XSS stocké (M-3) : isoler tout fichier HTML/SVG/JS/XML par CSP sandbox
+        // Protection anti-XSS stocké + CORS validé + Cache-Control privé
         const finalMime = (headers.get('Content-Type') || '').toLowerCase();
-        if (['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs'].includes(docExt) || finalMime.includes('html') || finalMime.includes('svg') || finalMime.includes('javascript') || finalMime.includes('xml')) {
-          headers.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
-          if (['html', 'htm', 'js', 'mjs'].includes(docExt) || finalMime.includes('html') || finalMime.includes('javascript')) {
-            const safeName = key.split('/').pop() || 'file';
-            headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(safeName)}"`);
-          }
+        applyHardenedMediaHeaders(headers, {
+          origin,
+          isTrustedOrigin,
+          ext: docExt,
+          mime: finalMime,
+          fileName: downloadName,
+          isPrivate: true,
+          isDownload: isDownloadReq,
+          cacheControlOverride: isSecureCat ? 'private, no-store' : 'private, max-age=3600',
+        });
+
+        if (method === 'HEAD') {
+          if (typeof object.size === 'number') headers.set('Content-Length', String(object.size));
+          return new Response(null, { status: 200, headers });
         }
 
         if (isDocCategory) {
@@ -10200,7 +10470,7 @@ a:hover{transform:translateY(-2px)}
       // Streaming Universel Permanent par ID de Fichier (/api/cloud/stream/:fileId)
       // Permet au lecteur vidéo/audio de lire n'importe quel fichier de la BDD D1 / R2
       // ----------------------------------------------------------------------
-      if (path.startsWith('/api/cloud/stream/') && method === 'GET') {
+      if (path.startsWith('/api/cloud/stream/') && (method === 'GET' || method === 'HEAD')) {
         const rawFileId = path.replace('/api/cloud/stream/', '').trim();
         let fileId = rawFileId;
         try { fileId = decodeURIComponent(rawFileId); } catch {}
@@ -10226,19 +10496,60 @@ a:hover{transform:translateY(-2px)}
           foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, "mes-fichiers" as category FROM files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
         }
         if (!foundRecord) {
-          foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, file_type as extension, title as name, file_url, "documents" as category FROM published_documents WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
+          foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, file_type as extension, title as name, file_url, "documents" as category, 1 as is_published_public FROM published_documents WHERE id = ? AND COALESCE(public_blocked, 0) = 0 LIMIT 1').bind(fileId).first().catch(() => null);
         }
         if (!foundRecord) {
           foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, COALESCE(source_category, category, "audio") as category, 1 as is_private_record FROM trash_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
         }
         if (!foundRecord) {
-          foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, COALESCE(original_category, category, "audio") as category, 1 as is_private_record FROM secure_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
+          foundRecord = await env.DB.prepare('SELECT id, user_id, r2_key, extension, name, file_url, "secure" as category, 1 as is_private_record, 1 as is_secure_record FROM secure_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
         }
 
-        // Sécurité H-6 : Vérifier que les fichiers privés (dossier sécurisé / corbeille) appartiennent bien à l'utilisateur
+        // Sécurité Multi-Tenant Stricte : contrôle propriétaire obligatoire (JWT OU ?st=... signé)
         const reqStreamUserId = await extractRequestUserId();
-        if (foundRecord && foundRecord.is_private_record && foundRecord.user_id && reqStreamUserId && foundRecord.user_id !== reqStreamUserId) {
-          return errorResponse('Accès interdit aux fichiers privés d\'un autre utilisateur', 403, origin);
+        const isPublishedPublic = Boolean(foundRecord?.is_published_public);
+        const isSecureRecord = Boolean(foundRecord?.is_secure_record);
+        const stCandidates = [fileId, foundRecord?.r2_key || ''].filter(Boolean);
+        const stStreamPayload = await verifyMediaSignedToken(
+          JWT_SECRET,
+          url.searchParams.get('st'),
+          stCandidates,
+          { requireSecure: isSecureRecord }
+        );
+
+        if (!isPublishedPublic) {
+          if (!foundRecord) {
+            if (!reqStreamUserId && !stStreamPayload) {
+              return errorResponse('Authentification requise pour accéder à ce flux', 401, origin);
+            }
+          } else if (isSecureRecord) {
+            let secOk = false;
+            if (stStreamPayload && stStreamPayload.s === 1 && String(stStreamPayload.u) === String(foundRecord.user_id)) {
+              secOk = true;
+            } else if (reqStreamUserId && String(foundRecord.user_id) === reqStreamUserId) {
+              const secTok = request.headers.get('x-secure-token') || '';
+              if (secTok && secTok !== 'null' && secTok !== 'undefined') {
+                const secPayload = await verifyJWT(secTok);
+                if (secPayload && secPayload.scope === 'secure_folder' && String(secPayload.userId) === reqStreamUserId) {
+                  secOk = true;
+                }
+              }
+            }
+            if (!secOk) {
+              return errorResponse('Accès refusé au dossier sécurisé : déverrouillage PIN requis', reqStreamUserId ? 403 : 401, origin);
+            }
+          } else {
+            const ownerOk =
+              Boolean(reqStreamUserId && foundRecord.user_id && String(foundRecord.user_id) === reqStreamUserId) ||
+              Boolean(stStreamPayload && foundRecord.user_id && String(stStreamPayload.u) === String(foundRecord.user_id));
+            if (!ownerOk) {
+              return errorResponse(
+                reqStreamUserId ? 'Accès interdit aux fichiers d\'un autre utilisateur' : 'Authentification requise pour accéder à ce fichier',
+                reqStreamUserId ? 403 : 401,
+                origin
+              );
+            }
+          }
         }
 
         if (!foundRecord || !foundRecord.r2_key) {
@@ -10407,9 +10718,7 @@ a:hover{transform:translateY(-2px)}
         const headers = new Headers();
         object.writeHttpMetadata(headers);
         headers.set('etag', object.httpEtag);
-        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
         headers.set('Accept-Ranges', 'bytes');
-        headers.set('Access-Control-Allow-Origin', origin);
 
         let mime = headers.get('Content-Type');
         const isAudio = foundRecord.category === 'audio' || (foundRecord.name && foundRecord.name.toLowerCase().startsWith('whatsapp audio'));
@@ -10423,6 +10732,22 @@ a:hover{transform:translateY(-2px)}
         };
         if (!mime || mime.includes('octet-stream') || (isAudio && mime.startsWith('video/'))) {
           if (ext && mimeMap[ext]) headers.set('Content-Type', mimeMap[ext]);
+        }
+
+        applyHardenedMediaHeaders(headers, {
+          origin,
+          isTrustedOrigin,
+          ext,
+          mime: headers.get('Content-Type') || '',
+          fileName: foundRecord.name || fileId,
+          isPrivate: !isPublishedPublic,
+          isDownload: url.searchParams.get('download') === '1' || url.searchParams.get('download') === 'true',
+          cacheControlOverride: isSecureRecord ? 'private, no-store' : (!isPublishedPublic ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'),
+        });
+
+        if (method === 'HEAD') {
+          if (typeof object.size === 'number') headers.set('Content-Length', String(object.size));
+          return new Response(null, { status: 200, headers });
         }
 
         if (isDocStream) {
@@ -10489,9 +10814,17 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/cloud/thumbnail/') && method === 'GET') {
-        const fileId = decodeURIComponent(path.replace('/api/cloud/thumbnail/', '').trim());
-        const reqUserId = await extractRequestUserId();
+        const rawThumbId = path.replace('/api/cloud/thumbnail/', '').trim();
+        let fileId = rawThumbId;
+        try { fileId = decodeURIComponent(rawThumbId); } catch {}
         if (!fileId) return errorResponse('ID de fichier manquant', 400, origin);
+
+        const reqUserId = await extractRequestUserId();
+        const stThumbPayload = await verifyMediaSignedToken(JWT_SECRET, url.searchParams.get('st'), [fileId, rawThumbId]);
+        const effectiveUserId = (reqUserId && reqUserId !== 'default-user') ? reqUserId : (stThumbPayload?.u || '');
+        if (!effectiveUserId) {
+          return errorResponse('Authentification requise pour accéder à cet aperçu', 401, origin);
+        }
 
         // Les notes texte n'ont pas de miniatures images : éviter tout vol d'aperçu d'autres fichiers
         if (fileId.startsWith('note-') || fileId.endsWith('.txt') || fileId.includes('-note-')) {
@@ -10502,34 +10835,23 @@ a:hover{transform:translateY(-2px)}
         let targetCategory = 'videos';
         let fallbackDataUrl = '';
         let dRow: any = null;
+        let isFromSecureVault = false;
 
         if (env.DB) {
           try {
-            let thumbRow: any = null;
-            if (reqUserId && reqUserId !== 'default-user') {
-              thumbRow = await env.DB.prepare(
-                'SELECT * FROM media_thumbnails WHERE file_id = ? AND user_id = ? LIMIT 1'
-              ).bind(fileId, reqUserId).first();
-            }
-            if (!thumbRow) {
-              thumbRow = await env.DB.prepare(
-                'SELECT * FROM media_thumbnails WHERE file_id = ? LIMIT 1'
-              ).bind(fileId).first();
-            }
+            // SÉCURITÉ MULTI-TENANT STRICTE : TOUTES les requêtes filtrent par user_id = effectiveUserId (aucun fallback global)
+            const thumbRow: any = await env.DB.prepare(
+              'SELECT * FROM media_thumbnails WHERE file_id = ? AND user_id = ? LIMIT 1'
+            ).bind(fileId, effectiveUserId).first().catch(() => null);
 
             if (thumbRow) {
               targetR2Key = thumbRow.r2_key;
               targetCategory = thumbRow.category || 'videos';
               fallbackDataUrl = thumbRow.thumbnail_data || '';
             } else {
-              // Vérification croisée dans les tables spécifiques
-              let iRow: any = null;
-              if (reqUserId && reqUserId !== 'default-user') {
-                iRow = await env.DB.prepare('SELECT thumbnail_url, image_url, r2_key, user_id FROM image_files WHERE id = ? AND user_id = ? LIMIT 1').bind(fileId, reqUserId).first();
-              }
-              if (!iRow) {
-                iRow = await env.DB.prepare('SELECT thumbnail_url, image_url, r2_key, user_id FROM image_files WHERE id = ? LIMIT 1').bind(fileId).first();
-              }
+              const iRow: any = await env.DB.prepare(
+                'SELECT thumbnail_url, image_url, r2_key, user_id FROM image_files WHERE id = ? AND user_id = ? LIMIT 1'
+              ).bind(fileId, effectiveUserId).first().catch(() => null);
               if (iRow) {
                 targetCategory = 'images';
                 if (iRow.r2_key) targetR2Key = iRow.r2_key;
@@ -10541,18 +10863,22 @@ a:hover{transform:translateY(-2px)}
                 }
               }
 
-              let vRow: any = null;
-              if (reqUserId && reqUserId !== 'default-user') {
-                vRow = await env.DB.prepare('SELECT thumbnail_url, r2_key, user_id FROM video_files WHERE id = ? AND user_id = ? LIMIT 1').bind(fileId, reqUserId).first();
+              let vRow: any = await env.DB.prepare(
+                'SELECT thumbnail_url, r2_key, user_id FROM video_files WHERE id = ? AND user_id = ? LIMIT 1'
+              ).bind(fileId, effectiveUserId).first().catch(() => null);
+              if (!vRow) {
+                vRow = await env.DB.prepare(
+                  'SELECT r2_key, user_id, metadata_json FROM trash_files WHERE id = ? AND user_id = ? LIMIT 1'
+                ).bind(fileId, effectiveUserId).first().catch(() => null);
               }
               if (!vRow) {
-                vRow = await env.DB.prepare('SELECT thumbnail_url, r2_key, user_id FROM video_files WHERE id = ? LIMIT 1').bind(fileId).first();
-              }
-              if (!vRow) {
-                vRow = await env.DB.prepare('SELECT r2_key, user_id, metadata_json FROM secure_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
-              }
-              if (!vRow) {
-                vRow = await env.DB.prepare('SELECT r2_key, user_id, metadata_json FROM trash_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
+                const secRow: any = await env.DB.prepare(
+                  'SELECT r2_key, user_id, metadata_json FROM secure_files WHERE id = ? AND user_id = ? LIMIT 1'
+                ).bind(fileId, effectiveUserId).first().catch(() => null);
+                if (secRow) {
+                  vRow = secRow;
+                  isFromSecureVault = true;
+                }
               }
               if (vRow) {
                 if (vRow.thumbnail_url && !vRow.thumbnail_url.includes('/api/cloud/thumbnail/')) {
@@ -10564,82 +10890,53 @@ a:hover{transform:translateY(-2px)}
                   } catch {}
                 }
                 if (!targetR2Key) {
-                  const owner = vRow.user_id || (reqUserId !== 'default-user' ? reqUserId : '');
-                  if (owner) targetR2Key = `${owner}/thumbnails/${fileId}_thumb.jpg`;
+                  targetR2Key = `${effectiveUserId}/thumbnails/${fileId}_thumb.jpg`;
                 }
               }
 
-              dRow = null;
-              if (reqUserId && reqUserId !== 'default-user') {
-                dRow = await env.DB.prepare('SELECT preview_url, r2_key, user_id, name, extension FROM document_files WHERE id = ? AND user_id = ? LIMIT 1').bind(fileId, reqUserId).first();
-              }
-              if (!dRow) {
-                dRow = await env.DB.prepare('SELECT preview_url, r2_key, user_id, name, extension FROM document_files WHERE id = ? LIMIT 1').bind(fileId).first();
-              }
+              dRow = await env.DB.prepare(
+                'SELECT preview_url, r2_key, user_id, name, extension FROM document_files WHERE id = ? AND user_id = ? LIMIT 1'
+              ).bind(fileId, effectiveUserId).first().catch(() => null);
               if (dRow) {
                 targetCategory = 'documents';
-                const owner = dRow.user_id || (reqUserId !== 'default-user' ? reqUserId : '');
-                if (owner && !targetR2Key) {
-                  targetR2Key = `${owner}/thumbnails/${fileId}_thumb.jpg`;
+                if (!targetR2Key) {
+                  targetR2Key = `${effectiveUserId}/thumbnails/${fileId}_thumb.jpg`;
                 }
                 if (dRow.preview_url && !dRow.preview_url.includes('/api/cloud/thumbnail/')) {
-                  const isImg = dRow.preview_url.startsWith('data:image') || /\.(jpe?g|png|webp|gif|svg|avif)(\?|$)/i.test(dRow.preview_url);
+                  const isImg = dRow.preview_url.startsWith('data:image') || /\.(jpe?g|png|webp|gif|avif)(\?|$)/i.test(dRow.preview_url);
                   if (isImg) fallbackDataUrl = dRow.preview_url;
                 }
               }
 
-              let aRow: any = null;
-              if (reqUserId && reqUserId !== 'default-user') {
-                aRow = await env.DB.prepare('SELECT cover_url, r2_key, user_id FROM audio_files WHERE id = ? AND user_id = ? LIMIT 1').bind(fileId, reqUserId).first();
-              }
-              if (!aRow) {
-                aRow = await env.DB.prepare('SELECT cover_url, r2_key, user_id FROM audio_files WHERE id = ? LIMIT 1').bind(fileId).first();
-              }
-              if (!aRow) {
-                aRow = await env.DB.prepare('SELECT r2_key, user_id, metadata_json FROM secure_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
-              }
-              if (!aRow) {
-                aRow = await env.DB.prepare('SELECT r2_key, user_id, metadata_json FROM trash_files WHERE id = ? LIMIT 1').bind(fileId).first().catch(() => null);
-              }
+              const aRow: any = await env.DB.prepare(
+                'SELECT cover_url, r2_key, user_id FROM audio_files WHERE id = ? AND user_id = ? LIMIT 1'
+              ).bind(fileId, effectiveUserId).first().catch(() => null);
               if (aRow) {
                 if (aRow.cover_url && !aRow.cover_url.includes('/api/cloud/thumbnail/')) {
                   fallbackDataUrl = aRow.cover_url;
-                } else if (aRow.metadata_json) {
-                  try {
-                    const m = JSON.parse(aRow.metadata_json);
-                    const cov = m.coverUrl || m.thumbnailUrl || m.previewUrl;
-                    if (cov && !cov.includes('/api/cloud/thumbnail/')) fallbackDataUrl = cov;
-                  } catch {}
                 }
                 if (!targetR2Key) {
-                  const owner = aRow.user_id || (reqUserId !== 'default-user' ? reqUserId : '');
-                  if (owner) targetR2Key = `${owner}/thumbnails/${fileId}_thumb.jpg`;
+                  targetR2Key = `${effectiveUserId}/thumbnails/${fileId}_thumb.jpg`;
                 }
               }
 
-              let fRow: any = null;
-              if (reqUserId && reqUserId !== 'default-user') {
-                fRow = await env.DB.prepare('SELECT thumbnail_url, r2_key, user_id, type, name, extension FROM files WHERE id = ? AND user_id = ? LIMIT 1').bind(fileId, reqUserId).first();
-              }
-              if (!fRow) {
-                fRow = await env.DB.prepare('SELECT thumbnail_url, r2_key, user_id, type, name, extension FROM files WHERE id = ? LIMIT 1').bind(fileId).first();
-              }
+              const fRow: any = await env.DB.prepare(
+                'SELECT thumbnail_url, r2_key, user_id, type, name, extension FROM files WHERE id = ? AND user_id = ? LIMIT 1'
+              ).bind(fileId, effectiveUserId).first().catch(() => null);
               if (fRow) {
                 targetCategory = 'mes-fichiers';
                 const fIsImage = Boolean(
                   (fRow.type && String(fRow.type).toLowerCase().startsWith('image/')) ||
-                  /\.(jpe?g|png|webp|gif|svg|avif|bmp)$/i.test(String(fRow.name || fRow.r2_key || ''))
+                  /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(String(fRow.name || fRow.r2_key || ''))
                 );
                 if (fRow.thumbnail_url && !fRow.thumbnail_url.startsWith('blob:') && !fRow.thumbnail_url.includes('/api/cloud/thumbnail/')) {
                   fallbackDataUrl = fRow.thumbnail_url;
                 }
                 if (!targetR2Key && fRow.r2_key) {
                   if (fIsImage) {
-                    // Pour une image dans "Mes fichiers", servir directement le fichier image R2
                     targetR2Key = fRow.r2_key;
                   } else {
-                    const owner = fRow.user_id || (reqUserId !== 'default-user' ? reqUserId : '');
-                    if (owner) targetR2Key = `${owner}/mes-fichiers/thumbnails/${fileId}_thumb.jpg`;
+                    targetR2Key = `${effectiveUserId}/mes-fichiers/thumbnails/${fileId}_thumb.jpg`;
                   }
                 }
               }
@@ -10647,23 +10944,40 @@ a:hover{transform:translateY(-2px)}
           } catch (e) {}
         }
 
-        if (!targetR2Key && reqUserId && reqUserId !== 'default-user') {
+        // Si l'aperçu provient exclusivement du coffre-fort sécurisé, exiger le déverrouillage PIN
+        if (isFromSecureVault) {
+          let vaultOk = Boolean(stThumbPayload && stThumbPayload.s === 1);
+          if (!vaultOk && reqUserId) {
+            const secTok = request.headers.get('x-secure-token') || '';
+            if (secTok && secTok !== 'null' && secTok !== 'undefined') {
+              const secP = await verifyJWT(secTok);
+              if (secP && secP.scope === 'secure_folder' && String(secP.userId) === reqUserId) vaultOk = true;
+            }
+          }
+          if (!vaultOk) {
+            return errorResponse('Aperçu verrouillé : déverrouillage du dossier sécurisé requis', 403, origin);
+          }
+        }
+
+        if (!targetR2Key && effectiveUserId) {
+          const safeFid = sanitizeCloudFileId(fileId) || fileId;
           targetR2Key = (targetCategory === 'mes-fichiers')
-            ? `${reqUserId}/mes-fichiers/thumbnails/${fileId}_thumb.jpg`
-            : `${reqUserId}/thumbnails/${fileId}_thumb.jpg`;
+            ? `${effectiveUserId}/mes-fichiers/thumbnails/${safeFid}_thumb.jpg`
+            : `${effectiveUserId}/thumbnails/${safeFid}_thumb.jpg`;
         }
 
         let object: any = null;
         if (targetR2Key) {
           try {
-            let found = await getObjectFromAnyBucket(rawEnv, targetCategory || 'audio', targetR2Key);
+            let found = await getObjectFromAnyBucket(rawEnv, isFromSecureVault ? 'secure' : (targetCategory || 'audio'), targetR2Key);
             if (!found?.object && targetR2Key.endsWith('.jpg')) {
-              found = await getObjectFromAnyBucket(rawEnv, targetCategory || 'audio', targetR2Key.replace(/\.jpg$/, '.png'));
+              found = await getObjectFromAnyBucket(rawEnv, isFromSecureVault ? 'secure' : (targetCategory || 'audio'), targetR2Key.replace(/\.jpg$/, '.png'));
             }
-            if (!found?.object && reqUserId) {
+            if (!found?.object && effectiveUserId) {
+              const safeFid = sanitizeCloudFileId(fileId) || fileId;
               const fallbackKey = targetCategory === 'mes-fichiers'
-                ? `${reqUserId}/mes-fichiers/thumbnails/${fileId}.jpg`
-                : `${reqUserId}/thumbnails/${fileId}.jpg`;
+                ? `${effectiveUserId}/mes-fichiers/thumbnails/${safeFid}.jpg`
+                : `${effectiveUserId}/thumbnails/${safeFid}.jpg`;
               if (targetR2Key !== fallbackKey) {
                 found = await getObjectFromAnyBucket(rawEnv, targetCategory || 'audio', fallbackKey);
               }
@@ -10671,8 +10985,8 @@ a:hover{transform:translateY(-2px)}
             if (found?.object) {
               const objCt = String(found.object.httpMetadata?.contentType || '').toLowerCase();
               const objIsImage =
-                objCt.startsWith('image/') ||
-                (!objCt && /\.(jpe?g|png|webp|gif|svg|avif|bmp)$/i.test(targetR2Key));
+                (objCt.startsWith('image/') && !objCt.includes('svg')) ||
+                (!objCt && /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(targetR2Key));
               if (objIsImage) {
                 object = found.object;
               }
@@ -10682,33 +10996,50 @@ a:hover{transform:translateY(-2px)}
 
         if (object) {
           const headers = new Headers();
-          headers.set('Access-Control-Allow-Origin', origin || '*');
-          headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-          headers.set('Cache-Control', 'public, max-age=86400');
-          headers.set('Content-Type', object.httpMetadata?.contentType || 'image/jpeg');
+          const ct = object.httpMetadata?.contentType || 'image/jpeg';
+          headers.set('Content-Type', ct);
           headers.set('Content-Length', String(object.size));
+          applyHardenedMediaHeaders(headers, {
+            origin,
+            isTrustedOrigin,
+            ext: (targetR2Key.split('.').pop() || 'jpg').toLowerCase(),
+            mime: ct,
+            fileName: `${fileId}_thumb.jpg`,
+            isPrivate: true,
+            cacheControlOverride: isFromSecureVault ? 'private, no-store' : 'private, max-age=86400',
+          });
           return new Response(object.body, { status: 200, headers });
         }
 
         if (fallbackDataUrl && fallbackDataUrl.startsWith('data:image')) {
           try {
             const parts = fallbackDataUrl.split(',');
-            const mime = parts[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
-            const bin = atob(parts[1]);
-            const u8 = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-            const headers = new Headers();
-            headers.set('Access-Control-Allow-Origin', origin || '*');
-            headers.set('Cache-Control', 'public, max-age=86400');
-            headers.set('Content-Type', mime);
-            return new Response(u8.buffer, { status: 200, headers });
+            const mime = (parts[0].match(/:(.*?);/)?.[1] || 'image/jpeg').toLowerCase();
+            if (isSafeRasterImageMime(mime)) {
+              const bin = atob(parts[1]);
+              const u8 = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+              const headers = new Headers();
+              headers.set('Content-Type', mime);
+              applyHardenedMediaHeaders(headers, {
+                origin,
+                isTrustedOrigin,
+                ext: mime.split('/')[1] || 'jpg',
+                mime,
+                fileName: `${fileId}_thumb.jpg`,
+                isPrivate: true,
+                cacheControlOverride: isFromSecureVault ? 'private, no-store' : 'private, max-age=86400',
+              });
+              return new Response(u8.buffer, { status: 200, headers });
+            }
           } catch (e) {}
         }
 
-        // Si c'est un document et qu'aucune image n'est trouvée dans R2, générer un poster SVG dynamique à la volée !
+        // Si c'est un document appartenant à l'utilisateur et qu'aucune image n'est trouvée dans R2, générer un poster SVG sûr
         if (dRow || targetCategory === 'documents') {
-          const docName = (dRow?.name || 'Document').replace(/[<>&"]/g, '');
-          const docExt = (dRow?.extension || (docName.includes('.') ? docName.split('.').pop() : 'PDF') || 'PDF').toUpperCase();
+          const docName = escapeHtml(String(dRow?.name || 'Document').replace(/[\r\n]/g, ' ')).substring(0, 32);
+          const rawExt = String(dRow?.extension || (String(dRow?.name || '').includes('.') ? String(dRow?.name).split('.').pop() : 'PDF') || 'PDF');
+          const docExt = rawExt.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'DOC';
           const pCol = (docExt === 'PDF') ? '#dc2626' : (['XLS', 'XLSX', 'CSV'].includes(docExt)) ? '#16a34a' : (['PPT', 'PPTX'].includes(docExt)) ? '#ea580c' : '#2563eb';
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 480" width="100%" height="100%">
             <rect width="360" height="480" fill="#f8fafc" />
@@ -10717,7 +11048,7 @@ a:hover{transform:translateY(-2px)}
             <rect x="285" y="14" width="58" height="24" rx="6" fill="rgba(255,255,255,0.25)" />
             <text x="314" y="31" fill="#ffffff" font-family="monospace" font-weight="bold" font-size="12" text-anchor="middle">${docExt}</text>
             <rect x="20" y="68" width="320" height="392" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
-            <text x="38" y="104" fill="#0f172a" font-family="sans-serif" font-weight="bold" font-size="15">${docName.substring(0, 32)}</text>
+            <text x="38" y="104" fill="#0f172a" font-family="sans-serif" font-weight="bold" font-size="15">${docName}</text>
             <line x1="38" y1="120" x2="110" y2="120" stroke="${pCol}" stroke-width="2.5" />
             <rect x="38" y="144" width="284" height="7" rx="3" fill="#cbd5e1" />
             <rect x="38" y="162" width="256" height="7" rx="3" fill="#cbd5e1" />
@@ -10729,9 +11060,15 @@ a:hover{transform:translateY(-2px)}
             <text x="322" y="446" fill="#94a3b8" font-family="sans-serif" font-size="10" text-anchor="end">StudyCloud Cloud Storage</text>
           </svg>`;
           const headers = new Headers();
-          headers.set('Access-Control-Allow-Origin', origin || '*');
-          headers.set('Cache-Control', 'public, max-age=86400');
           headers.set('Content-Type', 'image/svg+xml; charset=utf-8');
+          headers.set('X-Content-Type-Options', 'nosniff');
+          headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+          headers.set('Cache-Control', 'private, max-age=86400');
+          headers.set('Vary', 'Origin');
+          if (origin && isTrustedOrigin(origin)) {
+            headers.set('Access-Control-Allow-Origin', origin);
+            headers.set('Access-Control-Allow-Credentials', 'true');
+          }
           return new Response(svg, { status: 200, headers });
         }
 
@@ -10744,34 +11081,59 @@ a:hover{transform:translateY(-2px)}
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
         const body: any = await request.json().catch(() => ({}));
-        const fileId = body.fileId || url.searchParams.get('fileId') || '';
+        const rawFileId = String(body.fileId || url.searchParams.get('fileId') || '').trim();
+        const fileId = sanitizeCloudFileId(rawFileId);
         const category = (body.category || url.searchParams.get('category') || 'videos').toLowerCase().trim();
-        const fileName = body.fileName || url.searchParams.get('fileName') || `${fileId}_preview`;
+        const fileName = String(body.fileName || url.searchParams.get('fileName') || `${fileId}_preview`).slice(0, 200);
         const dataUrl = body.dataUrl || body.thumbnailDataUrl || '';
         const width = Number(body.width || 640);
         const height = Number(body.height || 360);
 
-        if (!fileId) return errorResponse('fileId obligatoire', 400, origin);
-        if (!dataUrl) return errorResponse('dataUrl obligatoire', 400, origin);
+        if (!fileId) return errorResponse('fileId obligatoire ou invalide', 400, origin);
+        if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image')) {
+          return errorResponse('dataUrl image obligatoire', 400, origin);
+        }
 
         let mimeType = 'image/jpeg';
         let thumbExt = 'jpg';
         let imageBuffer: ArrayBuffer | null = null;
         let imageSize = 0;
 
-        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image')) {
-          try {
-            const parts = dataUrl.split(',');
-            const match = parts[0].match(/:(.*?);/);
-            if (match) mimeType = match[1];
-            if (mimeType.includes('png')) thumbExt = 'png';
-            const binary = atob(parts[1]);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            imageBuffer = bytes.buffer;
-            imageSize = bytes.length;
-          } catch (e) {
-            return errorResponse('Format de données image invalide', 400, origin);
+        try {
+          const parts = dataUrl.split(',');
+          const match = parts[0].match(/:(.*?);/);
+          if (match) mimeType = match[1].toLowerCase().trim();
+          // Bloquer image/svg+xml et tout format non-raster (anti-XSS stocké)
+          if (!isSafeRasterImageMime(mimeType)) {
+            return errorResponse('Format de miniature non autorisé (JPG, PNG, WebP, GIF uniquement).', 400, origin);
+          }
+          if (mimeType.includes('png')) thumbExt = 'png';
+          else if (mimeType.includes('webp')) thumbExt = 'webp';
+          const binary = atob(parts[1] || '');
+          if (binary.length > 5 * 1024 * 1024) {
+            return errorResponse('Miniature trop volumineuse (maximum 5 Mo).', 413, origin);
+          }
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          imageBuffer = bytes.buffer;
+          imageSize = bytes.length;
+        } catch (e) {
+          return errorResponse('Format de données image invalide', 400, origin);
+        }
+
+        // Vérification stricte du quota utilisateur avant stockage R2
+        if (env.DB && imageSize > 0) {
+          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, imageSize, rawEnv);
+          if (!quotaCheck.allowed) {
+            return new Response(JSON.stringify({
+              success: false,
+              error: 'STORAGE_LIMIT_EXCEEDED',
+              isStorageLimitExceeded: true,
+              message: quotaCheck.error || 'Espace de stockage insuffisant pour enregistrer la miniature.',
+            }), {
+              status: 413,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
           }
         }
 
@@ -10783,7 +11145,7 @@ a:hover{transform:translateY(-2px)}
 
         if (targetBucket && imageBuffer) {
           await targetBucket.put(r2Key, imageBuffer, {
-            httpMetadata: { contentType: mimeType, cacheControl: 'public, max-age=31536000, immutable' },
+            httpMetadata: { contentType: mimeType, cacheControl: 'private, max-age=86400' },
             customMetadata: {
               userId: reqUserId,
               fileId,
@@ -10793,7 +11155,8 @@ a:hover{transform:translateY(-2px)}
           });
         }
 
-        const thumbnailUrl = `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(fileId)}?userId=${encodeURIComponent(reqUserId)}`;
+        const cleanThumbnailUrl = `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(fileId)}?userId=${encodeURIComponent(reqUserId)}`;
+        const signedThumbnailUrl = await signUserMediaUrl(cleanThumbnailUrl, reqUserId, fileId);
 
         // Enregistrement dans la table universelle D1 media_thumbnails
         if (env.DB) {
@@ -10812,6 +11175,7 @@ a:hover{transform:translateY(-2px)}
                 width = excluded.width,
                 height = excluded.height,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE media_thumbnails.user_id = excluded.user_id
             `).bind(
               thumbId,
               reqUserId,
@@ -10819,7 +11183,7 @@ a:hover{transform:translateY(-2px)}
               fileName,
               category,
               r2Key,
-              thumbnailUrl,
+              cleanThumbnailUrl,
               dataUrl.length > 5000 ? '' : dataUrl,
               imageSize,
               width,
@@ -10828,17 +11192,17 @@ a:hover{transform:translateY(-2px)}
 
             // Synchronisation de la table spécifique au menu
             if (category === 'videos') {
-              await env.DB.prepare('UPDATE video_files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE video_files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             } else if (category === 'audio' || category === 'musique') {
-              await env.DB.prepare('UPDATE audio_files SET cover_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE audio_files SET cover_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             } else if (category === 'documents') {
-              await env.DB.prepare('UPDATE document_files SET preview_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE document_files SET preview_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             } else if (category === 'images' || category === 'photos') {
-              await env.DB.prepare('UPDATE image_files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE image_files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             } else if (category === 'classeur') {
-              await env.DB.prepare('UPDATE classeur_files SET preview_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE classeur_files SET preview_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             } else if (category === 'mes-fichiers' || category === 'mes_fichiers') {
-              await env.DB.prepare('UPDATE files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(thumbnailUrl, fileId, reqUserId).run().catch(() => {});
+              await env.DB.prepare('UPDATE files SET thumbnail_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(cleanThumbnailUrl, fileId, reqUserId).run().catch(() => {});
             }
           } catch (dbErr) {
             console.warn('[saveMediaThumbnail DB Error]', dbErr);
@@ -10850,7 +11214,7 @@ a:hover{transform:translateY(-2px)}
           fileId,
           category,
           r2Key,
-          thumbnailUrl,
+          thumbnailUrl: signedThumbnailUrl,
           message: 'Aperçu enregistré avec succès dans le dossier utilisateur'
         }, 200, origin);
       }
@@ -10872,7 +11236,11 @@ a:hover{transform:translateY(-2px)}
         query += ' ORDER BY updated_at DESC';
 
         const { results } = await env.DB.prepare(query).bind(...params).all();
-        return jsonResponse({ success: true, thumbnails: results || [] }, 200, origin);
+        const signedThumbs = await Promise.all((results || []).map(async (t: any) => ({
+          ...t,
+          thumbnail_url: await signUserMediaUrl(t.thumbnail_url, reqUserId, String(t.file_id || '')),
+        })));
+        return jsonResponse({ success: true, thumbnails: signedThumbs }, 200, origin);
       }
 
       // ----------------------------------------------------------------------
@@ -10884,24 +11252,39 @@ a:hover{transform:translateY(-2px)}
       // 1. Distribution streaming de l'image de fond d'écran (/api/cloud/wallpaper/file/:wallpaperId)
       if (path.startsWith('/api/cloud/wallpaper/file/') && method === 'GET') {
         const rawWpId = path.replace('/api/cloud/wallpaper/file/', '').trim();
-        const wallpaperId = decodeURIComponent(rawWpId);
-        let targetR2Key = '';
-        let fallbackUrl = '';
+        let wallpaperId = rawWpId;
+        try { wallpaperId = decodeURIComponent(rawWpId); } catch {}
+        const reqWpUserId = await extractRequestUserId();
 
+        let wpRow: any = null;
         if (env.DB) {
           try {
-            const wpRow: any = await env.DB.prepare(
+            wpRow = await env.DB.prepare(
               'SELECT * FROM user_wallpapers WHERE id = ? LIMIT 1'
             ).bind(wallpaperId).first().catch(() => null);
-
-            if (wpRow) {
-              targetR2Key = wpRow.r2_key || '';
-              fallbackUrl = wpRow.url || '';
-            }
           } catch (e) {
             console.warn('[streamWallpaper DB Error]', e);
           }
         }
+
+        if (!wpRow) {
+          return errorResponse('Fond d\'écran introuvable', 404, origin);
+        }
+
+        const stWpPayload = await verifyMediaSignedToken(
+          JWT_SECRET,
+          url.searchParams.get('st'),
+          [wallpaperId, rawWpId, String(wpRow.r2_key || '')].filter(Boolean)
+        );
+        const wpOwnerOk =
+          Boolean(reqWpUserId && wpRow.user_id && String(wpRow.user_id) === reqWpUserId) ||
+          Boolean(stWpPayload && wpRow.user_id && String(stWpPayload.u) === String(wpRow.user_id));
+        if (!wpOwnerOk) {
+          return errorResponse('Accès refusé à ce fond d\'écran privé', reqWpUserId ? 403 : 401, origin);
+        }
+
+        const targetR2Key = String(wpRow.r2_key || '');
+        const fallbackUrl = String(wpRow.url || '').trim();
 
         // Essai de streaming direct depuis R2 si r2_key disponible
         if (targetR2Key) {
@@ -10910,24 +11293,33 @@ a:hover{transform:translateY(-2px)}
             const headers = new Headers();
             found.object.writeHttpMetadata(headers);
             headers.set('etag', found.object.httpEtag);
-            headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-            headers.set('Access-Control-Allow-Origin', origin);
-            let mime = headers.get('Content-Type');
-            if (!mime || mime.includes('octet-stream')) {
+            let mime = (headers.get('Content-Type') || '').toLowerCase();
+            if (!mime || mime.includes('octet-stream') || !isSafeRasterImageMime(mime)) {
               const ext = targetR2Key.split('.').pop()?.toLowerCase();
               if (ext === 'png') mime = 'image/png';
               else if (ext === 'webp') mime = 'image/webp';
               else if (ext === 'gif') mime = 'image/gif';
+              else if (ext === 'avif') mime = 'image/avif';
               else mime = 'image/jpeg';
               headers.set('Content-Type', mime);
             }
+            applyHardenedMediaHeaders(headers, {
+              origin,
+              isTrustedOrigin,
+              ext: (targetR2Key.split('.').pop() || 'jpg').toLowerCase(),
+              mime,
+              fileName: wpRow.name || `${wallpaperId}.jpg`,
+              isPrivate: true,
+              cacheControlOverride: 'private, max-age=86400',
+            });
             return new Response(found.object.body, { status: 200, headers });
           }
         }
 
-        // Redirection vers URL distante si existante
-        if (fallbackUrl && (fallbackUrl.startsWith('http://') || fallbackUrl.startsWith('https://'))) {
-          return Response.redirect(fallbackUrl, 302);
+        // Anti-Open-Redirect : uniquement redirection vers une route interne /api/ du même Worker
+        if (fallbackUrl && (fallbackUrl.startsWith(`${url.origin}/api/`) || fallbackUrl.startsWith('/api/'))) {
+          const targetInternal = fallbackUrl.startsWith('/api/') ? `${url.origin}${fallbackUrl}` : fallbackUrl;
+          return Response.redirect(targetInternal, 302);
         }
 
         return errorResponse('Fond d\'écran introuvable', 404, origin);
@@ -10960,6 +11352,7 @@ a:hover{transform:translateY(-2px)}
             if (!wpUrl) {
               return jsonResponse({ success: true, wallpaper: null }, 200, origin);
             }
+            wpUrl = await signUserMediaUrl(wpUrl, reqUserId, String(row.id || row.r2_key || ''));
 
             return jsonResponse({
               success: true,
@@ -10993,15 +11386,48 @@ a:hover{transform:translateY(-2px)}
 
         const body: any = await request.json().catch(() => ({}));
         const inputUrl = String(body.url || body.dataUrl || '').trim();
-        const inputName = String(body.name || 'Fond d\'écran personnalisé').trim();
+        const inputName = String(body.name || 'Fond d\'écran personnalisé').trim().slice(0, 160);
         let inputSize = Number(body.size || 0);
 
         if (!inputUrl) {
           return errorResponse('Données du fond d\'écran manquantes', 400, origin);
         }
 
+        const wallpaperId = `wp_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        let finalCleanUrl = '';
+        let r2Key = '';
+        let decodedMime = 'image/jpeg';
+        let decodedBuffer: ArrayBuffer | null = null;
+
+        // 1. Valider & décoder AVANT la vérification de quota (empêche le contournement size: 0)
+        if (inputUrl.startsWith('data:image')) {
+          try {
+            const parts = inputUrl.split(',');
+            const match = parts[0].match(/:(.*?);/);
+            decodedMime = (match ? match[1] : 'image/jpeg').toLowerCase().trim();
+            if (!isSafeRasterImageMime(decodedMime)) {
+              return errorResponse('Format de fond d\'écran non autorisé (JPG, PNG, WebP, GIF, AVIF uniquement).', 400, origin);
+            }
+            const binary = atob(parts[1] || '');
+            if (binary.length > 15 * 1024 * 1024) {
+              return errorResponse('Fond d\'écran trop volumineux (maximum 15 Mo).', 413, origin);
+            }
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            decodedBuffer = bytes.buffer;
+            inputSize = Math.max(bytes.length, Number.isFinite(inputSize) && inputSize > 0 ? inputSize : 0);
+          } catch (e) {
+            return errorResponse('Image de fond d\'écran base64 invalide', 400, origin);
+          }
+        } else if (inputUrl.startsWith(`${url.origin}/api/`) || inputUrl.startsWith('/api/')) {
+          finalCleanUrl = stripMediaTokenFromUrl(inputUrl);
+        } else {
+          return errorResponse('URL de fond d\'écran non autorisée (utilisez un fichier image valide).', 400, origin);
+        }
+
+        // 2. Vérification stricte du quota avec la taille binaire réelle
         if (env.DB && inputSize > 0) {
-          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, inputSize);
+          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, inputSize, rawEnv);
           if (!quotaCheck.allowed) {
             return new Response(JSON.stringify({
               success: false,
@@ -11015,46 +11441,30 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        const wallpaperId = `wp_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-        let finalUrl = inputUrl;
-        let r2Key = '';
+        // 3. Stockage R2 dédié
+        if (decodedBuffer) {
+          let ext = 'jpg';
+          if (decodedMime.includes('png')) ext = 'png';
+          else if (decodedMime.includes('webp')) ext = 'webp';
+          else if (decodedMime.includes('gif')) ext = 'gif';
+          else if (decodedMime.includes('avif')) ext = 'avif';
 
-        // Si l'image est fournie en base64 ou blob dataUrl, enregistrement dans le dossier R2 dédié
-        if (inputUrl.startsWith('data:image')) {
-          try {
-            const parts = inputUrl.split(',');
-            const match = parts[0].match(/:(.*?);/);
-            let mimeType = match ? match[1] : 'image/jpeg';
-            let ext = 'jpg';
-            if (mimeType.includes('png')) ext = 'png';
-            else if (mimeType.includes('webp')) ext = 'webp';
-            else if (mimeType.includes('gif')) ext = 'gif';
-
-            const binary = atob(parts[1]);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const imageBuffer = bytes.buffer;
-            inputSize = bytes.length;
-
-            // Dossier R2 dédié par utilisateur : {userId}/wallpapers/{wallpaperId}.{ext}
-            r2Key = `${reqUserId}/wallpapers/${wallpaperId}.${ext}`;
-            const targetBucket = getBucketForCategory(rawEnv, 'wallpapers') || rawEnv.BUCKET || env.BUCKET;
-
-            if (targetBucket && imageBuffer) {
-              await targetBucket.put(r2Key, imageBuffer, {
-                httpMetadata: { contentType: mimeType, cacheControl: 'public, max-age=31536000, immutable' },
-                customMetadata: {
-                  userId: reqUserId,
-                  wallpaperId,
-                  originalName: inputName
-                }
-              });
-              finalUrl = `${url.origin}/api/cloud/wallpaper/file/${encodeURIComponent(wallpaperId)}?userId=${encodeURIComponent(reqUserId)}`;
-            }
-          } catch (e) {
-            console.warn('[saveWallpaper R2 Upload Error]', e);
+          r2Key = `${reqUserId}/wallpapers/${wallpaperId}.${ext}`;
+          const targetBucket = getBucketForCategory(rawEnv, 'wallpapers') || rawEnv.BUCKET || env.BUCKET;
+          if (targetBucket) {
+            await targetBucket.put(r2Key, decodedBuffer, {
+              httpMetadata: { contentType: decodedMime, cacheControl: 'private, max-age=86400' },
+              customMetadata: {
+                userId: reqUserId,
+                wallpaperId,
+                originalName: inputName
+              }
+            });
+            finalCleanUrl = `${url.origin}/api/cloud/wallpaper/file/${encodeURIComponent(wallpaperId)}?userId=${encodeURIComponent(reqUserId)}`;
           }
         }
+
+        const signedWpUrl = await signUserMediaUrl(finalCleanUrl, reqUserId, wallpaperId);
 
         // Enregistrement dans la table D1 dédiée user_wallpapers
         if (env.DB) {
@@ -11068,16 +11478,19 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare(`
               INSERT INTO user_wallpapers (id, user_id, name, url, r2_key, size, is_active, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            `).bind(wallpaperId, reqUserId, inputName, finalUrl, r2Key, inputSize).run();
+            `).bind(wallpaperId, reqUserId, inputName, finalCleanUrl, r2Key, inputSize).run();
 
             // Synchronisation inter-appareils
             await recordSyncItem(env.DB, reqUserId, wallpaperId, 'wallpapers', {
               id: wallpaperId,
               name: inputName,
-              url: finalUrl,
+              url: finalCleanUrl,
               isActive: true,
               updatedAt: Date.now()
             }, 0);
+
+            const wpRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(wpRecalc);
           } catch (dbErr) {
             console.error('[saveWallpaper DB Error]', dbErr);
           }
@@ -11089,7 +11502,7 @@ a:hover{transform:translateY(-2px)}
             id: wallpaperId,
             userId: reqUserId,
             name: inputName,
-            url: finalUrl,
+            url: signedWpUrl,
             r2Key,
             size: inputSize,
             isActive: true
@@ -11101,17 +11514,38 @@ a:hover{transform:translateY(-2px)}
       // 4. Réinitialisation du fond d'écran par défaut (/api/cloud/wallpaper)
       if (path === '/api/cloud/wallpaper' && method === 'DELETE') {
         const reqUserId = await extractRequestUserId();
-        if (reqUserId && reqUserId !== 'default-user' && env.DB) {
+        if (!reqUserId || reqUserId === 'default-user') {
+          return errorResponse('Authentification requise', 401, origin);
+        }
+        if (env.DB) {
           try {
+            const { results: oldWps } = await env.DB.prepare(
+              'SELECT id, r2_key, url FROM user_wallpapers WHERE user_id = ?'
+            ).bind(reqUserId).all<any>().catch(() => ({ results: [] }));
+
             await env.DB.prepare(
-              'UPDATE user_wallpapers SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?'
+              'DELETE FROM user_wallpapers WHERE user_id = ?'
             ).bind(reqUserId).run().catch(() => {});
+
+            // Purge R2 des fonds d'écran qui ne sont plus référencés ailleurs + recalcul quota
+            for (const owp of oldWps || []) {
+              const wpKey = String(owp.r2_key || '').trim();
+              if (wpKey && wpKey.startsWith(`${reqUserId}/`)) {
+                const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, wpKey);
+                if (!stillUsed) {
+                  await deleteR2ObjectAndThumbnails(rawEnv, reqUserId, owp.id, wpKey, owp.url, 'wallpapers');
+                }
+              }
+            }
 
             await recordSyncItem(env.DB, reqUserId, 'wallpaper_reset', 'wallpapers', {
               isActive: false,
               reset: true,
               updatedAt: Date.now()
             }, 1);
+
+            const wpDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(wpDelRecalc);
           } catch (e) {
             console.warn('[deleteWallpaper DB Error]', e);
           }
@@ -11206,7 +11640,7 @@ a:hover{transform:translateY(-2px)}
             } catch {}
           }
           try {
-            await env.DB.prepare(`DELETE FROM favorites WHERE item_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM user_favorites WHERE item_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
           } catch {}
           try {
             await env.DB.prepare(`DELETE FROM pinned_items WHERE item_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
@@ -11247,19 +11681,33 @@ a:hover{transform:translateY(-2px)}
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise pour téléverser un fichier', 401, origin);
 
+        // Pré-contrôle Content-Length AVANT request.arrayBuffer() (anti-DoS RAM)
+        const preUploadLen = Number(request.headers.get('content-length') || 0);
+        if (preUploadLen > SERVER_MAX_UPLOAD_BYTES) {
+          return errorResponse('Fichier trop volumineux : la taille maximale autorisée est de 100 Mo.', 413, origin);
+        }
+
         const requestedCategory = (url.searchParams.get('category') || 'auto').toLowerCase().trim();
         const fileName = url.searchParams.get('name') || 'fichier_' + Date.now();
         const folderId = url.searchParams.get('folderId') || '';
         const uploadSource = (url.searchParams.get('source') || request.headers.get('x-upload-source') || '').toLowerCase().trim();
         const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
+
+        // Valider l'identifiant fichier transmis (anti-path traversal sur la clé R2)
+        const rawProvidedId = String(url.searchParams.get('id') || request.headers.get('x-file-id') || '').trim();
+        if (rawProvidedId && !sanitizeCloudFileId(rawProvidedId)) {
+          return errorResponse('Identifiant de fichier invalide', 400, origin);
+        }
+
         const fileBuffer = await request.arrayBuffer();
         const rawSizeBytes = fileBuffer.byteLength;
         const headerOrigSizeBytes = Number(request.headers.get('x-original-size-bytes') || url.searchParams.get('originalSizeBytes') || 0);
         const headerOrigSizeFormatted = request.headers.get('x-original-size') || '';
-        const sizeBytes = headerOrigSizeBytes > 0 ? headerOrigSizeBytes : rawSizeBytes;
+        // Sécurité quota : ne JAMAIS autoriser un en-tête client à minorer la taille réelle du binaire reçu
+        const sizeBytes = Math.max(rawSizeBytes, Number.isFinite(headerOrigSizeBytes) && headerOrigSizeBytes > 0 ? headerOrigSizeBytes : 0);
         const sizeFormatted = headerOrigSizeFormatted || formatBytes(sizeBytes);
 
-        // -1. FILTRE DE SÉCURITÉ SERVEUR : bloquer tout logiciel, APK, archive lourde ou exécutable
+        // -1. FILTRE DE SÉCURITÉ SERVEUR : bloquer tout logiciel, APK, archive lourde, macro, HTML/XML/SVG dangereux ou exécutable
         const forbiddenUpload = detectForbiddenUploadServer(fileName, contentType, fileBuffer);
         if (forbiddenUpload.blocked) {
           return new Response(JSON.stringify({
@@ -11276,7 +11724,7 @@ a:hover{transform:translateY(-2px)}
         // 0. VÉRIFICATION STRICTE DU QUOTA DE STOCKAGE D1 / R2
         // Si le fichier dépasse l'espace restant, rejet immédiat SANS rien stocker dans R2 ni D1 (used <= allowed)
         if (env.DB) {
-          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, sizeBytes);
+          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, sizeBytes, rawEnv);
           if (!quotaCheck.allowed) {
             return new Response(JSON.stringify({
               success: false,
@@ -11437,7 +11885,7 @@ a:hover{transform:translateY(-2px)}
         }
 
         const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const fileId = url.searchParams.get('id') || request.headers.get('x-file-id') || 'f_' + crypto.randomUUID().substring(0, 12);
+        const fileId = rawProvidedId ? sanitizeCloudFileId(rawProvidedId) : 'f_' + crypto.randomUUID().substring(0, 12);
         const storageKey = `${reqUserId}/${finalCategory}/${fileId}_${sanitizedName}`;
         const headerThumbnail = request.headers.get('x-thumbnail-data') || url.searchParams.get('thumbnailUrl') || '';
         const thumbnailToSave = headerThumbnail && headerThumbnail.trim() ? headerThumbnail.trim() : '';
@@ -11469,35 +11917,37 @@ a:hover{transform:translateY(-2px)}
           try {
             const parts = thumbnailToSave.split(',');
             const mimeMatch = parts[0].match(/:(.*?);/);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const thumbExt = mimeType.includes('png') ? 'png' : 'jpg';
-            const b64Data = parts[1];
-            const binaryStr = atob(b64Data);
-            const bytes = new Uint8Array(binaryStr.length);
-            for (let i = 0; i < binaryStr.length; i++) {
-              bytes[i] = binaryStr.charCodeAt(i);
-            }
-            thumbR2Key = `${reqUserId}/${finalCategory === 'mes-fichiers' ? 'mes-fichiers/' : ''}thumbnails/${fileId}_thumb.${thumbExt}`;
-            const targetBucket = categoryBucket || env.BUCKET;
-            if (targetBucket) {
-              await targetBucket.put(thumbR2Key, bytes.buffer, {
-                httpMetadata: { contentType: mimeType, cacheControl: 'public, max-age=31536000, immutable' },
-                customMetadata: { userId: reqUserId, fileId, category: finalCategory, originalName: fileName }
-              });
-              finalThumbnailUrl = `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(fileId)}?userId=${encodeURIComponent(reqUserId)}`;
+            const mimeType = (mimeMatch ? mimeMatch[1] : 'image/jpeg').toLowerCase().trim();
+            if (isSafeRasterImageMime(mimeType)) {
+              const thumbExt = mimeType.includes('png') ? 'png' : (mimeType.includes('webp') ? 'webp' : 'jpg');
+              const b64Data = parts[1];
+              const binaryStr = atob(b64Data);
+              const bytes = new Uint8Array(binaryStr.length);
+              for (let i = 0; i < binaryStr.length; i++) {
+                bytes[i] = binaryStr.charCodeAt(i);
+              }
+              thumbR2Key = `${reqUserId}/${finalCategory === 'mes-fichiers' ? 'mes-fichiers/' : ''}thumbnails/${fileId}_thumb.${thumbExt}`;
+              const targetBucket = categoryBucket || env.BUCKET;
+              if (targetBucket) {
+                await targetBucket.put(thumbR2Key, bytes.buffer, {
+                  httpMetadata: { contentType: mimeType, cacheControl: 'private, max-age=86400' },
+                  customMetadata: { userId: reqUserId, fileId, category: finalCategory, originalName: fileName }
+                });
+                finalThumbnailUrl = `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(fileId)}?userId=${encodeURIComponent(reqUserId)}`;
+              }
             }
           } catch (err) {
             console.warn('[Upload Thumbnail Storage Error]', err);
-            finalThumbnailUrl = thumbnailToSave;
+            finalThumbnailUrl = '';
           }
-        } else if (thumbnailToSave) {
-          finalThumbnailUrl = thumbnailToSave;
+        } else if (thumbnailToSave && !thumbnailToSave.startsWith('data:')) {
+          finalThumbnailUrl = stripMediaTokenFromUrl(thumbnailToSave);
         } else {
           finalThumbnailUrl = '';
         }
 
         // Enregistrement dans media_thumbnails pour générer des miniatures fluides
-        if (env.DB && finalCategory !== 'images' && (thumbnailToSave || thumbR2Key)) {
+        if (env.DB && finalCategory !== 'images' && (thumbR2Key || (finalThumbnailUrl && !finalThumbnailUrl.startsWith('data:image/svg')))) {
           try {
             const thumbId = `${reqUserId}_${fileId}`;
             await env.DB.prepare(`
@@ -11510,6 +11960,7 @@ a:hover{transform:translateY(-2px)}
                 thumbnail_url = excluded.thumbnail_url,
                 thumbnail_data = excluded.thumbnail_data,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE media_thumbnails.user_id = excluded.user_id
             `).bind(
               thumbId,
               reqUserId,
@@ -11518,13 +11969,13 @@ a:hover{transform:translateY(-2px)}
               finalCategory,
               thumbR2Key,
               finalThumbnailUrl,
-              thumbnailToSave.length > 500000 ? '' : thumbnailToSave,
+              thumbnailToSave.length > 500000 || thumbnailToSave.toLowerCase().startsWith('data:image/svg') ? '' : thumbnailToSave,
               sizeBytes
             ).run();
           } catch (e) {}
         }
 
-        // 4. Enregistrement direct dans la table D1 correspondante avec ON CONFLICT (ISOLATION ABSOLUE DES MENUS)
+        // 4. Enregistrement direct dans la table D1 correspondante avec ON CONFLICT multi-tenant strict
         if (env.DB) {
           try {
             if (finalCategory === 'images') {
@@ -11539,6 +11990,7 @@ a:hover{transform:translateY(-2px)}
                   image_url = excluded.image_url,
                   thumbnail_url = excluded.thumbnail_url,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE image_files.user_id = excluded.user_id
               `).bind(fileId, reqUserId, fileName, sizeFormatted, sizeBytes, extUpper, dateFormatted, storageKey, fileUrl, finalThumbnailUrl).run();
             } else if (finalCategory === 'videos') {
               await env.DB.prepare(`
@@ -11556,6 +12008,7 @@ a:hover{transform:translateY(-2px)}
                     ELSE COALESCE(NULLIF(video_files.thumbnail_url, ''), excluded.thumbnail_url)
                   END,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE video_files.user_id = excluded.user_id
               `).bind(fileId, reqUserId, fileName, sizeFormatted, sizeBytes, extUpper, dateFormatted, storageKey, fileUrl, finalThumbnailUrl).run();
             } else if (finalCategory === 'audio') {
               const uploadDurRaw = Number(url.searchParams.get('durationSec') || request.headers.get('x-duration-sec') || 0);
@@ -11582,6 +12035,7 @@ a:hover{transform:translateY(-2px)}
                     ELSE audio_files.cover_url
                   END,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE audio_files.user_id = excluded.user_id
               `).bind(fileId, reqUserId, fileName, fileName, sizeFormatted, sizeBytes, dateFormatted, storageKey, fileUrl, finalThumbnailUrl, uploadDurationSec).run();
             } else if (finalCategory === 'documents') {
               const docThumbToPersist = finalThumbnailUrl || `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(fileId)}?userId=${encodeURIComponent(reqUserId)}`;
@@ -11600,6 +12054,7 @@ a:hover{transform:translateY(-2px)}
                     ELSE document_files.preview_url
                   END,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE document_files.user_id = excluded.user_id
               `).bind(fileId, reqUserId, fileName, sizeFormatted, sizeBytes, extUpper, dateFormatted, storageKey, fileUrl, docThumbToPersist).run();
             } else if (finalCategory === 'classeur') {
               try {
@@ -11620,6 +12075,7 @@ a:hover{transform:translateY(-2px)}
                   file_url = excluded.file_url,
                   preview_url = excluded.preview_url,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE classeur_files.user_id = excluded.user_id
               `).bind(fileId, reqUserId, folderId || 'default-folder', fileName, sizeFormatted, sizeBytes, detectedNature, extUpper, dateFormatted, storageKey, fileUrl, fileUrl).run();
             } else if (finalCategory === 'mes-fichiers') {
               // Stockage exclusif dans la table files (Mes fichiers et matières)
@@ -11650,6 +12106,7 @@ a:hover{transform:translateY(-2px)}
                   END,
                   last_imported = excluded.last_imported,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE files.user_id = excluded.user_id
               `).bind(
                 fileId,
                 reqUserId,
@@ -11682,6 +12139,7 @@ a:hover{transform:translateY(-2px)}
                   END,
                   imported_at = excluded.imported_at,
                   updated_at = CURRENT_TIMESTAMP
+                WHERE study_imported_files.user_id = excluded.user_id
               `).bind(
                 fileId,
                 reqUserId,
@@ -11720,8 +12178,14 @@ a:hover{transform:translateY(-2px)}
             ).run();
           } catch (compRecErr) {}
 
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const upRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(upRecalc);
         }
+
+        const signedUploadUrl = await signUserMediaUrl(fileUrl, reqUserId, storageKey);
+        const signedThumbUrl = finalThumbnailUrl
+          ? (finalThumbnailUrl === fileUrl ? signedUploadUrl : await signUserMediaUrl(finalThumbnailUrl, reqUserId, fileId))
+          : undefined;
 
         const uploadedFileObj = {
           id: fileId,
@@ -11732,17 +12196,17 @@ a:hover{transform:translateY(-2px)}
           category: finalCategory === 'classeur' ? detectedNature : finalCategory,
           r2Key: storageKey,
           key: storageKey,
-          url: fileUrl,
-          fileUrl: fileUrl,
-          previewUrl: (finalCategory === 'images' || detectedNature === 'images') ? fileUrl : (finalCategory === 'videos' ? (thumbnailToSave || fileUrl) : undefined),
-          videoUrl: (finalCategory === 'videos' || detectedNature === 'videos') ? fileUrl : undefined,
-          audioUrl: (finalCategory === 'audio' || detectedNature === 'audio') ? fileUrl : undefined,
-          thumbnailUrl: finalCategory === 'videos' ? (thumbnailToSave || fileUrl) : undefined,
+          url: signedUploadUrl,
+          fileUrl: signedUploadUrl,
+          previewUrl: (finalCategory === 'images' || detectedNature === 'images') ? signedUploadUrl : (finalCategory === 'videos' ? (signedThumbUrl || signedUploadUrl) : signedThumbUrl),
+          videoUrl: (finalCategory === 'videos' || detectedNature === 'videos') ? signedUploadUrl : undefined,
+          audioUrl: (finalCategory === 'audio' || detectedNature === 'audio') ? signedUploadUrl : undefined,
+          thumbnailUrl: finalCategory === 'videos' ? (signedThumbUrl || signedUploadUrl) : signedThumbUrl,
           date: dateFormatted,
           folderId: folderId || undefined,
           source: finalCategory === 'classeur' ? 'Classeur' : 'StudyCloud'
         };
-        await recordSyncItem(env.DB, reqUserId, fileId, finalCategory, uploadedFileObj, 0);
+        await recordSyncItem(env.DB, reqUserId, fileId, finalCategory, { ...uploadedFileObj, url: fileUrl, fileUrl: fileUrl }, 0);
 
         return jsonResponse({
           success: true,
@@ -11784,6 +12248,7 @@ a:hover{transform:translateY(-2px)}
                 content = excluded.content,
                 updated_at = excluded.updated_at,
                 is_deleted = excluded.is_deleted
+              WHERE sync_items.user_id = excluded.user_id
             `).bind(docId, reqUserId, docCategory, docContent, docUpdatedAt, isDel).run();
 
             if (isDel) {
@@ -11982,7 +12447,7 @@ a:hover{transform:translateY(-2px)}
 
         const dismissedFileIdSet = new Set(((dismissedRows as any)?.results || []).map((r: any) => String(r.file_id)));
 
-        const recentFiles = [
+        const rawRecentFiles = [
           ...(recentDocs?.results || []),
           ...(recentImages?.results || []),
           ...(recentAudio?.results || []),
@@ -11993,6 +12458,16 @@ a:hover{transform:translateY(-2px)}
           .filter(f => !dismissedFileIdSet.has(String(f.id)))
           .sort((a, b) => parseDateMs(b.created_at) - parseDateMs(a.created_at))
           .slice(0, 6);
+
+        const recentFiles = await Promise.all(rawRecentFiles.map(async (rf: any) => {
+          const out = { ...rf };
+          if (out.previewUrl) out.previewUrl = await signUserMediaUrl(out.previewUrl, reqUserId, String(out.id || ''));
+          if (out.thumbnailUrl) out.thumbnailUrl = await signUserMediaUrl(out.thumbnailUrl, reqUserId, String(out.id || ''));
+          if (out.coverUrl) out.coverUrl = await signUserMediaUrl(out.coverUrl, reqUserId, String(out.id || ''));
+          if (out.audioUrl) out.audioUrl = await signUserMediaUrl(out.audioUrl, reqUserId, String(out.id || ''));
+          if (out.videoUrl) out.videoUrl = await signUserMediaUrl(out.videoUrl, reqUserId, String(out.id || ''));
+          return out;
+        }));
 
         return jsonResponse({
           success: true,
@@ -12135,6 +12610,7 @@ a:hover{transform:translateY(-2px)}
               display_order = excluded.display_order,
               zoom_level = excluded.zoom_level,
               updated_at = CURRENT_TIMESTAMP
+            WHERE classeur_folders.user_id = excluded.user_id
           `).bind(
             id, reqUserId, parentId, name, modelId, primaryColor, accentColor,
             iconName, textDark, positionX, positionY, displayOrder, zoomLevel
@@ -12236,6 +12712,9 @@ a:hover{transform:translateY(-2px)}
                 source_category, original_folder_id, metadata_json, date_formatted,
                 r2_key, file_url, deleted_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'classeur', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(id) DO UPDATE SET
+                deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               f.id, reqUserId, f.name, f.size, f.size_bytes, f.category, f.extension,
               folderId, JSON.stringify({ isNotepad: f.is_notepad, notepadTitle: f.notepad_title, content: f.notepad_content || '' }),
@@ -12256,6 +12735,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key, file_url, deleted_at
               ) VALUES (?, ?, ?, '1 dossier', 0, 'folder', 'folder', 'classeur_folder', ?, ?, ?, '', '', CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               folderId, reqUserId, targetFolder.name, targetFolder.parent_id || '',
               JSON.stringify(targetFolder), new Date().toLocaleDateString('fr-FR')
@@ -12265,10 +12745,15 @@ a:hover{transform:translateY(-2px)}
           await recordSyncItem(env.DB, reqUserId, folderId, 'classeur_folder', { id: folderId }, 1);
           await cleanUserFavoriteOnDelete(env.DB, reqUserId, folderId);
 
-          // Supprimer le dossier (la contrainte ON DELETE CASCADE nettoie les fichiers associés)
+          // Supprimer explicitement les fichiers enfants du classeur (pas de ON DELETE CASCADE dans D1) puis le dossier
+          await env.DB.prepare(`
+            DELETE FROM classeur_files WHERE folder_id = ? AND user_id = ?
+          `).bind(folderId, reqUserId).run().catch(() => {});
           await env.DB.prepare(`
             DELETE FROM classeur_folders WHERE id = ? AND user_id = ?
           `).bind(folderId, reqUserId).run();
+          const cfDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(cfDelRecalc);
 
           return jsonResponse({ success: true, message: 'Dossier et son contenu déplacés dans la corbeille' }, 200, origin);
         }
@@ -12334,28 +12819,34 @@ a:hover{transform:translateY(-2px)}
             userId: reqUserId,
           });
 
-          const formatted = uniqueList.map((f: any) => ({
-            id: f.id,
-            userId: f.user_id,
-            folderId: f.folder_id,
-            name: f.name,
-            size: f.size || '0 o',
-            sizeBytes: Number(f.size_bytes || 0),
-            category: f.category || 'documents',
-            extension: f.extension || 'txt',
-            source: f.source || '',
-            date: f.date_formatted || '',
-            positionX: Number(f.position_x || 0),
-            positionY: Number(f.position_y || 0),
-            displayOrder: Number(f.display_order || 0),
-            isNotepad: Boolean(f.is_notepad),
-            noteTitle: f.notepad_title || '',
-            content: f.notepad_content || '',
-            previewUrl: f.preview_url || '',
-            r2Key: f.r2_key || '',
-            url: f.file_url || '',
-            isPinned: Boolean(f.is_pinned),
-            isFavorite: Boolean(f.is_favorite)
+          const formatted = await Promise.all(uniqueList.map(async (f: any) => {
+            const signedUrl = await signUserMediaUrl(f.file_url || '', reqUserId, String(f.r2_key || f.id || ''));
+            const signedPrev = (f.preview_url && f.preview_url === f.file_url)
+              ? signedUrl
+              : await signUserMediaUrl(f.preview_url || '', reqUserId, String(f.r2_key || f.id || ''));
+            return {
+              id: f.id,
+              userId: f.user_id,
+              folderId: f.folder_id,
+              name: f.name,
+              size: f.size || '0 o',
+              sizeBytes: Number(f.size_bytes || 0),
+              category: f.category || 'documents',
+              extension: f.extension || 'txt',
+              source: f.source || '',
+              date: f.date_formatted || '',
+              positionX: Number(f.position_x || 0),
+              positionY: Number(f.position_y || 0),
+              displayOrder: Number(f.display_order || 0),
+              isNotepad: Boolean(f.is_notepad),
+              noteTitle: f.notepad_title || '',
+              content: f.notepad_content || '',
+              previewUrl: signedPrev,
+              r2Key: f.r2_key || '',
+              url: signedUrl,
+              isPinned: Boolean(f.is_pinned),
+              isFavorite: Boolean(f.is_favorite)
+            };
           }));
 
           return jsonResponse({ success: true, data: formatted }, 200, origin);
@@ -12380,8 +12871,8 @@ a:hover{transform:translateY(-2px)}
           const isNotepad = body.isNotepad ? 1 : 0;
           const notepadTitle = body.notepadTitle || body.noteTitle || '';
           const notepadContent = body.notepadContent || body.content || '';
-          const previewUrl = body.previewUrl || '';
-          let fileUrl = body.fileUrl || body.url || '';
+          const previewUrl = stripMediaTokenFromUrl(body.previewUrl || '');
+          let fileUrl = stripMediaTokenFromUrl(body.fileUrl || body.url || '');
           const r2Key = body.r2Key || (fileUrl ? (extractR2Keys('', fileUrl)[0] || '') : '');
 
           try {
@@ -12416,6 +12907,7 @@ a:hover{transform:translateY(-2px)}
                 ELSE excluded.file_url
               END,
               updated_at = CURRENT_TIMESTAMP
+            WHERE classeur_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, folderId, name, size, sizeBytes, category, extension,
             source, dateFormatted, positionX, positionY, displayOrder,
@@ -12439,6 +12931,7 @@ a:hover{transform:translateY(-2px)}
                 END,
                 last_imported = excluded.last_imported,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(id, reqUserId, folderId, name, sizeBytes, extension, r2Key, fileUrl, Date.now()).run();
           } catch(e) {}
 
@@ -12778,7 +13271,20 @@ a:hover{transform:translateY(-2px)}
           (auds || []).forEach(a => addAud(a));
           extraAuds.forEach(a => addAud(a));
 
-          return jsonResponse({ success: true, data: allList }, 200, origin);
+          const signedAudioList = await Promise.all(allList.map(async (item: any) => {
+            const signedAudioUrl = await signUserMediaUrl(item.audioUrl, reqUserId, String(item.r2Key || item.id || ''));
+            const signedCover = item.coverUrl ? await signUserMediaUrl(item.coverUrl, reqUserId, String(item.id || '')) : undefined;
+            return {
+              ...item,
+              audioUrl: signedAudioUrl,
+              url: signedAudioUrl,
+              coverUrl: signedCover,
+              thumbnailUrl: signedCover,
+              previewUrl: signedCover,
+            };
+          }));
+
+          return jsonResponse({ success: true, data: signedAudioList }, 200, origin);
         }
 
         if (method === 'POST') {
@@ -12794,9 +13300,9 @@ a:hover{transform:translateY(-2px)}
           const dateFormatted = body.date || body.dateFormatted || '';
           const lyricsSnippet = body.lyricsSnippet || '';
           const fullLyricsJson = JSON.stringify(body.fullLyrics || []);
-          const audioUrl = body.audioUrl || body.url || '';
+          const audioUrl = stripMediaTokenFromUrl(body.audioUrl || body.url || '');
           const r2Key = body.r2Key || (extractR2Keys('', audioUrl)[0] || '');
-          let coverUrl = String(body.coverUrl || body.thumbnailUrl || body.previewUrl || body.cover || '').trim();
+          let coverUrl = stripMediaTokenFromUrl(String(body.coverUrl || body.thumbnailUrl || body.previewUrl || body.cover || '').trim());
           if (coverUrl.startsWith('blob:')) coverUrl = '';
 
           await env.DB.prepare(`
@@ -12826,6 +13332,7 @@ a:hover{transform:translateY(-2px)}
                 ELSE audio_files.cover_url
               END,
               updated_at = CURRENT_TIMESTAMP
+            WHERE audio_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, title, artist, album, durationSec, size, sizeBytes,
             dateFormatted, lyricsSnippet, fullLyricsJson, coverUrl, r2Key, audioUrl
@@ -12849,6 +13356,7 @@ a:hover{transform:translateY(-2px)}
                 END,
                 last_imported = excluded.last_imported,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(id, reqUserId, name, sizeBytes, r2Key, audioUrl, Date.now()).run();
           } catch(e) {}
 
@@ -12933,6 +13441,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key = COALESCE(NULLIF(excluded.r2_key, ''), trash_files.r2_key),
                 file_url = excluded.file_url,
                 deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               file.id, reqUserId, file.name, file.size, file.size_bytes,
               JSON.stringify({ artist: file.artist || 'Artiste inconnu', durationSec: file.duration_sec || 0, coverUrl: file.cover_url || '' }),
@@ -12948,7 +13457,8 @@ a:hover{transform:translateY(-2px)}
             await recordSyncItem(env.DB, reqUserId, targetId, 'audio', { id: targetId }, 1);
             await cleanUserFavoriteOnDelete(env.DB, reqUserId, targetId);
           }
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const audDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(audDelRecalc);
 
           return jsonResponse({ success: true, message: 'Audio déplacé dans la corbeille' }, 200, origin);
         }
@@ -13064,7 +13574,17 @@ a:hover{transform:translateY(-2px)}
           (imgs || []).forEach(img => addImg(img));
           extraImgs.forEach(img => addImg(img));
 
-          return jsonResponse({ success: true, data: allList }, 200, origin);
+          const signedImgList = await Promise.all(allList.map(async (item: any) => {
+            const signedUrl = await signUserMediaUrl(item.url, reqUserId, String(item.r2Key || item.id || ''));
+            return {
+              ...item,
+              previewUrl: signedUrl,
+              url: signedUrl,
+              thumbnailUrl: signedUrl,
+            };
+          }));
+
+          return jsonResponse({ success: true, data: signedImgList }, 200, origin);
         }
 
         if (method === 'POST') {
@@ -13077,7 +13597,7 @@ a:hover{transform:translateY(-2px)}
           const height = Number(body.height || 0);
           const extension = body.extension || 'jpg';
           const dateFormatted = body.date || body.dateFormatted || '';
-          let imageUrl = body.imageUrl || body.url || body.previewUrl || '';
+          let imageUrl = stripMediaTokenFromUrl(body.imageUrl || body.url || body.previewUrl || '');
           const r2Key = body.r2Key || (extractR2Keys('', imageUrl)[0] || '');
           if (imageUrl.startsWith('blob:') || imageUrl.includes('localhost') || !imageUrl) {
             if (r2Key) {
@@ -13106,6 +13626,7 @@ a:hover{transform:translateY(-2px)}
               END,
               thumbnail_url = excluded.image_url,
               updated_at = CURRENT_TIMESTAMP
+            WHERE image_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, size, sizeBytes, width, height, extension,
             dateFormatted, r2Key, imageUrl, thumbnailUrl
@@ -13128,6 +13649,7 @@ a:hover{transform:translateY(-2px)}
                 END,
                 last_imported = excluded.last_imported,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(id, reqUserId, name, sizeBytes, extension, r2Key, imageUrl, Date.now()).run();
           } catch(e) {}
 
@@ -13208,6 +13730,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key = COALESCE(NULLIF(excluded.r2_key, ''), trash_files.r2_key),
                 file_url = excluded.file_url,
                 deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               file.id, reqUserId, file.name, file.size, file.size_bytes, file.extension,
               JSON.stringify({ width: file.width || 0, height: file.height || 0 }),
@@ -13223,7 +13746,8 @@ a:hover{transform:translateY(-2px)}
             await recordSyncItem(env.DB, reqUserId, targetId, 'images', { id: targetId }, 1);
             await cleanUserFavoriteOnDelete(env.DB, reqUserId, targetId);
           }
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const imgDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(imgDelRecalc);
 
           return jsonResponse({ success: true, message: 'Image déplacée dans la corbeille' }, 200, origin);
         }
@@ -13337,7 +13861,19 @@ a:hover{transform:translateY(-2px)}
           (vids || []).forEach(v => addVid(v));
           extraVids.forEach(v => addVid(v));
 
-          return jsonResponse({ success: true, data: allList }, 200, origin);
+          const signedVidList = await Promise.all(allList.map(async (item: any) => {
+            const signedVideoUrl = await signUserMediaUrl(item.videoUrl, reqUserId, String(item.r2Key || item.id || ''));
+            const signedThumb = await signUserMediaUrl(item.thumbnailUrl, reqUserId, String(item.id || ''));
+            return {
+              ...item,
+              videoUrl: signedVideoUrl,
+              url: signedVideoUrl,
+              previewUrl: signedThumb,
+              thumbnailUrl: signedThumb,
+            };
+          }));
+
+          return jsonResponse({ success: true, data: signedVidList }, 200, origin);
         }
 
         if (method === 'POST') {
@@ -13350,7 +13886,7 @@ a:hover{transform:translateY(-2px)}
           const resolution = body.resolution || '1080p';
           const extension = body.extension || 'mp4';
           const dateFormatted = body.date || body.dateFormatted || '';
-          let videoUrl = body.videoUrl || body.url || '';
+          let videoUrl = stripMediaTokenFromUrl(body.videoUrl || body.url || '');
           const r2Key = body.r2Key || (extractR2Keys('', videoUrl)[0] || '');
           if (videoUrl.startsWith('blob:') || videoUrl.includes('localhost') || !videoUrl) {
             if (r2Key) {
@@ -13359,7 +13895,7 @@ a:hover{transform:translateY(-2px)}
               videoUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(id)}`;
             }
           }
-          const rawBodyThumb = String(body.thumbnailUrl || body.previewUrl || '').trim();
+          const rawBodyThumb = stripMediaTokenFromUrl(String(body.thumbnailUrl || body.previewUrl || '').trim());
           const isValidBodyThumb = rawBodyThumb && !rawBodyThumb.startsWith('blob:') && !rawBodyThumb.includes('localhost') && (rawBodyThumb.startsWith('data:image') || rawBodyThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawBodyThumb));
           const thumbnailUrl = isValidBodyThumb ? rawBodyThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(id)}?userId=${encodeURIComponent(reqUserId)}`;
 
@@ -13385,6 +13921,7 @@ a:hover{transform:translateY(-2px)}
                 ELSE COALESCE(excluded.thumbnail_url, video_files.thumbnail_url)
               END,
               updated_at = CURRENT_TIMESTAMP
+            WHERE video_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, size, sizeBytes, durationSec, resolution, extension,
             dateFormatted, r2Key, videoUrl, thumbnailUrl
@@ -13407,6 +13944,7 @@ a:hover{transform:translateY(-2px)}
                 END,
                 last_imported = excluded.last_imported,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(id, reqUserId, name, sizeBytes, extension, r2Key, videoUrl, Date.now()).run();
           } catch(e) {}
 
@@ -13492,6 +14030,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key = COALESCE(NULLIF(excluded.r2_key, ''), trash_files.r2_key),
                 file_url = excluded.file_url,
                 deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               file.id, reqUserId, file.name, file.size, file.size_bytes, file.extension,
               JSON.stringify({ durationSec: file.duration_sec || 0, resolution: file.resolution || '1080p', thumbnailUrl: thumbToSave }),
@@ -13507,7 +14046,8 @@ a:hover{transform:translateY(-2px)}
             await recordSyncItem(env.DB, reqUserId, targetId, 'videos', { id: targetId }, 1);
             await cleanUserFavoriteOnDelete(env.DB, reqUserId, targetId);
           }
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const vidDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(vidDelRecalc);
 
           return jsonResponse({ success: true, message: 'Vidéo déplacée dans la corbeille' }, 200, origin);
         }
@@ -13623,7 +14163,18 @@ a:hover{transform:translateY(-2px)}
           (docs || []).forEach(d => addDoc(d));
           extraDocs.forEach(d => addDoc(d));
 
-          return jsonResponse({ success: true, data: allList }, 200, origin);
+          const signedDocList = await Promise.all(allList.map(async (item: any) => {
+            const signedUrl = await signUserMediaUrl(item.url, reqUserId, String(item.r2Key || item.id || ''));
+            const signedThumb = await signUserMediaUrl(item.thumbnailUrl, reqUserId, String(item.id || ''));
+            return {
+              ...item,
+              url: signedUrl,
+              thumbnailUrl: signedThumb,
+              previewUrl: signedThumb,
+            };
+          }));
+
+          return jsonResponse({ success: true, data: signedDocList }, 200, origin);
         }
 
         if (method === 'POST') {
@@ -13640,7 +14191,7 @@ a:hover{transform:translateY(-2px)}
           const pageCount = Number(body.pageCount || 1);
           const dateFormatted = body.date || body.dateFormatted || '';
           const source = body.source || 'StudyCloud';
-          let fileUrl = body.fileUrl || body.url || '';
+          let fileUrl = stripMediaTokenFromUrl(body.fileUrl || body.url || '');
           const r2Key = body.r2Key || (extractR2Keys('', fileUrl)[0] || '');
           if (fileUrl.startsWith('blob:') || fileUrl.includes('localhost') || !fileUrl) {
             if (r2Key) {
@@ -13649,7 +14200,7 @@ a:hover{transform:translateY(-2px)}
               fileUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(id)}`;
             }
           }
-          const isDocThumbImg = body.thumbnailUrl || (body.previewUrl && !body.previewUrl.startsWith('blob:') && !body.previewUrl.endsWith('.pdf') && !body.previewUrl.endsWith('.doc') ? body.previewUrl : '');
+          const isDocThumbImg = stripMediaTokenFromUrl(body.thumbnailUrl || (body.previewUrl && !body.previewUrl.startsWith('blob:') && !body.previewUrl.endsWith('.pdf') && !body.previewUrl.endsWith('.doc') ? body.previewUrl : ''));
           const previewUrl = isDocThumbImg || `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(id)}?userId=${encodeURIComponent(reqUserId)}`;
 
           await env.DB.prepare(`
@@ -13672,6 +14223,7 @@ a:hover{transform:translateY(-2px)}
               END,
               preview_url = COALESCE(excluded.preview_url, document_files.preview_url),
               updated_at = CURRENT_TIMESTAMP
+            WHERE document_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, size, sizeBytes, extension, documentCategory,
             pageCount, dateFormatted, source, r2Key, fileUrl, previewUrl
@@ -13738,6 +14290,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key = COALESCE(NULLIF(excluded.r2_key, ''), trash_files.r2_key),
                 file_url = excluded.file_url,
                 deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               file.id, reqUserId, file.name, file.size, file.size_bytes, file.extension,
               JSON.stringify({
@@ -13757,7 +14310,8 @@ a:hover{transform:translateY(-2px)}
             await recordSyncItem(env.DB, reqUserId, targetId, 'documents', { id: targetId }, 1);
             await cleanUserFavoriteOnDelete(env.DB, reqUserId, targetId);
           }
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const docDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(docDelRecalc);
 
           return jsonResponse({ success: true, message: 'Document déplacé dans la corbeille' }, 200, origin);
         }
@@ -13793,27 +14347,30 @@ a:hover{transform:translateY(-2px)}
             userId: reqUserId,
           });
 
-          const formatted = (results || [])
+          const formatted = await Promise.all((results || [])
             .filter((dl: any) => !trashedDlIdSet.has(dl.id))
-            .map((dl: any) => ({
-              id: dl.id,
-              userId: dl.user_id,
-              name: dl.name,
-              size: dl.size || '0 o',
-              sizeBytes: Number(dl.size_bytes || 0),
-              type: dl.type || 'document',
-              extension: dl.extension || '',
-              sourceUrl: dl.source_url || '',
-              source: dl.source || 'Web',
-              r2Key: dl.r2_key || '',
-              url: dl.file_url || '',
-              previewUrl: dl.file_url || '',
-              videoUrl: dl.file_url || '',
-              audioUrl: dl.file_url || '',
-              downloadedAt: dl.downloaded_at,
-              date: dl.downloaded_at,
-              isFavorite: Boolean(dl.is_favorite || favDlSet.has(dl.id)),
-              category: 'downloads'
+            .map(async (dl: any) => {
+              const signedDlUrl = await signUserMediaUrl(dl.file_url || '', reqUserId, String(dl.r2_key || dl.id || ''));
+              return {
+                id: dl.id,
+                userId: dl.user_id,
+                name: dl.name,
+                size: dl.size || '0 o',
+                sizeBytes: Number(dl.size_bytes || 0),
+                type: dl.type || 'document',
+                extension: dl.extension || '',
+                sourceUrl: dl.source_url || '',
+                source: dl.source || 'Web',
+                r2Key: dl.r2_key || '',
+                url: signedDlUrl,
+                previewUrl: signedDlUrl,
+                videoUrl: signedDlUrl,
+                audioUrl: signedDlUrl,
+                downloadedAt: dl.downloaded_at,
+                date: dl.downloaded_at,
+                isFavorite: Boolean(dl.is_favorite || favDlSet.has(dl.id)),
+                category: 'downloads'
+              };
             }));
 
           return jsonResponse({ success: true, data: formatted }, 200, origin);
@@ -13829,7 +14386,7 @@ a:hover{transform:translateY(-2px)}
           const extension = body.extension || '';
           const sourceUrl = body.sourceUrl || '';
           const source = body.source || 'Web';
-          let fileUrl = body.fileUrl || body.url || '';
+          let fileUrl = stripMediaTokenFromUrl(body.fileUrl || body.url || '');
           const r2Key = body.r2Key || (fileUrl ? (extractR2Keys('', fileUrl)[0] || '') : '');
 
           await env.DB.prepare(`
@@ -13848,6 +14405,7 @@ a:hover{transform:translateY(-2px)}
                 THEN download_files.file_url
                 ELSE excluded.file_url
               END
+            WHERE download_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, size, sizeBytes, type, extension,
             sourceUrl, source, r2Key, fileUrl
@@ -13895,6 +14453,7 @@ a:hover{transform:translateY(-2px)}
                 r2_key, file_url, deleted_at
               ) VALUES (?, ?, ?, ?, ?, 'downloads', ?, 'downloads', '', ?, ?, ?, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET deleted_at = CURRENT_TIMESTAMP
+              WHERE trash_files.user_id = excluded.user_id
             `).bind(
               dlFile.id, reqUserId, dlFile.name, dlFile.size, dlFile.size_bytes, dlFile.extension || '',
               JSON.stringify({ sourceUrl: dlFile.source_url, source: dlFile.source }),
@@ -13908,7 +14467,8 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare(`DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
           await recordSyncItem(env.DB, reqUserId, fileId, 'downloads', { id: fileId }, 1);
           await cleanUserFavoriteOnDelete(env.DB, reqUserId, fileId);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const dlDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dlDelRecalc);
 
           return jsonResponse({ success: true, message: 'Téléchargement déplacé dans la corbeille' }, 200, origin);
         }
@@ -13936,6 +14496,11 @@ a:hover{transform:translateY(-2px)}
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
+        const setPinRateKey = `secure_setpin_${reqUserId}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, setPinRateKey, 5))) {
+          return errorResponse('Trop de tentatives de modification de PIN. Veuillez patienter 5 minutes.', 429, origin);
+        }
+
         const body: any = await request.json().catch(() => ({}));
         const pin = String(body.pin || '').trim();
         const oldPin = body.oldPin ? String(body.oldPin).trim() : null;
@@ -13954,10 +14519,12 @@ a:hover{transform:translateY(-2px)}
           }
           const isOldValid = await verifyPassword(oldPin, existing.pin_hash);
           if (!isOldValid) {
+            if (env.DB) await recordRateLimitHitD1(env.DB, setPinRateKey, 5 * 60 * 1000);
             return errorResponse('Ancien code PIN incorrect', 403, origin);
           }
         }
 
+        if (env.DB) await clearRateLimitD1(env.DB, setPinRateKey);
         const pinHash = await hashPassword(pin);
 
         await env.DB.prepare(`
@@ -13981,14 +14548,12 @@ a:hover{transform:translateY(-2px)}
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
-        // Protection anti-brute-force (C-6) : max 5 échecs par tranche de 5 minutes par utilisateur
-        const gPinRate: Record<string, { count: number; until: number }> = ((globalThis as any).__scPinRateLimit = (globalThis as any).__scPinRateLimit || {});
-        const nowMs = Date.now();
-        const rateEntry = gPinRate[reqUserId];
-        if (rateEntry && rateEntry.until > nowMs && rateEntry.count >= 5) {
+        // Protection anti-brute-force persistante D1 (résistante au multi-isolate Cloudflare) : max 5 échecs / 5 min
+        const pinRateKey = `secure_pin_${reqUserId}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, pinRateKey, 5))) {
           return jsonResponse({
             success: false,
-            error: 'Trop de tentatives incorrectes. Veuillez patienter quelques minutes avant de réessayer.',
+            error: 'Trop de tentatives incorrectes. Veuillez patienter 5 minutes avant de réessayer.',
             verified: false
           }, 429, origin);
         }
@@ -14006,12 +14571,11 @@ a:hover{transform:translateY(-2px)}
 
         const isValid = await verifyPassword(pin, existing.pin_hash);
         if (!isValid) {
-          const prevCount = (rateEntry && rateEntry.until > nowMs) ? rateEntry.count : 0;
-          gPinRate[reqUserId] = { count: prevCount + 1, until: nowMs + 5 * 60 * 1000 };
+          if (env.DB) await recordRateLimitHitD1(env.DB, pinRateKey, 5 * 60 * 1000);
           return jsonResponse({ success: false, error: 'Code PIN incorrect', verified: false }, 401, origin);
         }
 
-        delete gPinRate[reqUserId];
+        if (env.DB) await clearRateLimitD1(env.DB, pinRateKey);
         const secureUnlockToken = await createJWT({ userId: reqUserId, scope: 'secure_folder' }, 2);
         return jsonResponse({ success: true, verified: true, secureUnlockToken, message: 'Dossier sécurisé déverrouillé' }, 200, origin);
       }
@@ -14020,10 +14584,20 @@ a:hover{transform:translateY(-2px)}
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
-        // Si un jeton de déverrouillage de dossier sécurisé (x-secure-token) est transmis, vérifier sa signature et sa correspondance (C-6)
+        // SÉCURITÉ COFFRE-FORT : x-secure-token est OBLIGATOIRE sur GET (lecture) et DELETE (sortie/corbeille)
+        // Sur POST (verrouiller un fichier depuis un autre menu), s'il est transmis il doit être valide.
         const secTokenHeader = request.headers.get('x-secure-token');
-        if (secTokenHeader && secTokenHeader !== 'null' && secTokenHeader !== 'undefined') {
-          const secPayload = await verifyJWT(secTokenHeader);
+        const hasSecToken = Boolean(secTokenHeader && secTokenHeader !== 'null' && secTokenHeader !== 'undefined');
+        if (method === 'GET' || method === 'DELETE') {
+          if (!hasSecToken) {
+            return errorResponse('Dossier sécurisé verrouillé : déverrouillage par code PIN requis', 403, origin);
+          }
+          const secPayload = await verifyJWT(secTokenHeader!);
+          if (!secPayload || secPayload.scope !== 'secure_folder' || String(secPayload.userId) !== reqUserId) {
+            return errorResponse('Jeton de déverrouillage du dossier sécurisé invalide ou expiré', 403, origin);
+          }
+        } else if (hasSecToken) {
+          const secPayload = await verifyJWT(secTokenHeader!);
           if (!secPayload || secPayload.scope !== 'secure_folder' || String(secPayload.userId) !== reqUserId) {
             return errorResponse('Jeton de déverrouillage du dossier sécurisé invalide ou expiré', 403, origin);
           }
@@ -14040,19 +14614,34 @@ a:hover{transform:translateY(-2px)}
             userId: reqUserId,
           });
 
-          const formatted = (results || []).map((s: any) => {
+          const formatted = await Promise.all((results || []).map(async (s: any) => {
             const meta = s.metadata_json ? JSON.parse(s.metadata_json) : {};
             const isAud = s.original_category === 'audio' || s.category === 'audio';
             const isVid = s.original_category === 'videos' || s.category === 'videos';
             const isDoc = s.original_category === 'documents' || s.category === 'documents' || /\.(pdf|docx?|xlsx?|pptx?|txt)$/i.test(s.name || '');
-            const audioCover = meta.coverUrl || meta.thumbnailUrl || (meta.previewUrl && !meta.previewUrl.startsWith('blob:') && !meta.previewUrl.includes('.mp3') ? meta.previewUrl : '') || '';
+
+            let baseSecUrl = stripMediaTokenFromUrl(s.file_url || '');
+            if (!baseSecUrl || baseSecUrl.startsWith('blob:') || baseSecUrl.includes('localhost')) {
+              baseSecUrl = s.r2_key
+                ? `${url.origin}/api/cloud/file/secure/${encodeURIComponent(s.r2_key)}`
+                : `${url.origin}/api/cloud/stream/${encodeURIComponent(s.id)}`;
+            } else if (s.r2_key && String(s.r2_key).includes('/secure/')) {
+              baseSecUrl = `${url.origin}/api/cloud/file/secure/${encodeURIComponent(s.r2_key)}`;
+            }
+            const signedSecUrl = await signUserMediaUrl(baseSecUrl, reqUserId, String(s.r2_key || s.id || ''), { secure: true });
+
+            const rawAudioCover = meta.coverUrl || meta.thumbnailUrl || (meta.previewUrl && !meta.previewUrl.startsWith('blob:') && !meta.previewUrl.includes('.mp3') ? meta.previewUrl : '') || '';
+            const audioCover = rawAudioCover ? await signUserMediaUrl(rawAudioCover, reqUserId, String(s.id || ''), { secure: true }) : '';
+
             const rawVidThumb = String(meta.thumbnailUrl || meta.previewUrl || '').trim();
             const isValidVidThumb = rawVidThumb && !rawVidThumb.startsWith('blob:') && !rawVidThumb.includes('localhost') && (rawVidThumb.startsWith('data:image') || rawVidThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawVidThumb));
-            const vidThumb = isVid ? (isValidVidThumb ? rawVidThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(s.id)}?userId=${encodeURIComponent(s.user_id || reqUserId)}`) : '';
+            const baseVidThumb = isVid ? (isValidVidThumb ? rawVidThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(s.id)}?userId=${encodeURIComponent(s.user_id || reqUserId)}`) : '';
+            const vidThumb = baseVidThumb ? await signUserMediaUrl(baseVidThumb, reqUserId, String(s.id || ''), { secure: true }) : '';
 
             const rawDocThumb = String(meta.thumbnailUrl || (meta.previewUrl && !meta.previewUrl.endsWith('.pdf') ? meta.previewUrl : '') || '').trim();
             const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || rawDocThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
-            const docThumb = isDoc ? (isValidDocThumb ? rawDocThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(s.id)}?userId=${encodeURIComponent(s.user_id || reqUserId)}`) : '';
+            const baseDocThumb = isDoc ? (isValidDocThumb ? rawDocThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(s.id)}?userId=${encodeURIComponent(s.user_id || reqUserId)}`) : '';
+            const docThumb = baseDocThumb ? await signUserMediaUrl(baseDocThumb, reqUserId, String(s.id || ''), { secure: true }) : '';
 
             return {
               id: s.id,
@@ -14067,11 +14656,11 @@ a:hover{transform:translateY(-2px)}
               date: s.date_formatted || '',
               metadata: meta,
               r2Key: s.r2_key || '',
-              url: s.file_url || '',
-              videoUrl: isVid ? (s.file_url || '') : undefined,
-              previewUrl: isAud ? (audioCover || s.file_url || '') : isVid ? (vidThumb || s.file_url || '') : isDoc ? (docThumb || s.file_url || '') : (s.file_url || ''),
+              url: signedSecUrl,
+              videoUrl: isVid ? signedSecUrl : undefined,
+              previewUrl: isAud ? (audioCover || signedSecUrl) : isVid ? (vidThumb || signedSecUrl) : isDoc ? (docThumb || signedSecUrl) : signedSecUrl,
               coverUrl: isAud ? (audioCover || undefined) : undefined,
-              thumbnailUrl: isAud ? (audioCover || undefined) : isVid ? (vidThumb || undefined) : isDoc ? (docThumb || undefined) : (s.file_url || undefined),
+              thumbnailUrl: isAud ? (audioCover || undefined) : isVid ? (vidThumb || undefined) : isDoc ? (docThumb || undefined) : (signedSecUrl || undefined),
               artist: meta.artist || undefined,
               title: meta.title || s.name,
               album: meta.album || undefined,
@@ -14080,7 +14669,7 @@ a:hover{transform:translateY(-2px)}
               fullLyrics: meta.fullLyrics || [],
               isSecure: true
             };
-          });
+          }));
 
           return jsonResponse({ success: true, data: formatted }, 200, origin);
         }
@@ -14189,25 +14778,63 @@ a:hover{transform:translateY(-2px)}
             } catch (e) {}
           }
 
-          const resolvedR2Key = file.r2Key || existingRow?.r2_key || (fileUrl ? (extractR2Keys('', fileUrl)[0] || '') : '');
+          const oldResolvedR2Key = file.r2Key || existingRow?.r2_key || (fileUrl ? (extractR2Keys('', fileUrl)[0] || '') : '');
           const resolvedExtension = file.extension || existingRow?.extension || extLower;
-          if ((!fileUrl || fileUrl.startsWith('blob:') || fileUrl.includes('localhost')) && existingRow) {
-            fileUrl = existingRow.file_url || existingRow.image_url || existingRow.video_url || existingRow.audio_url || fileUrl;
-          }
-          if (!fileUrl || fileUrl.startsWith('blob:') || fileUrl.includes('localhost')) {
-            if (resolvedR2Key) {
-              fileUrl = `${url.origin}/api/cloud/file/${encodeURIComponent(category)}/${encodeURIComponent(resolvedR2Key)}`;
-            } else {
-              fileUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(id)}`;
+          let resolvedR2Key = oldResolvedR2Key;
+          let movedIntoVault = false;
+
+          // Déplacement physique vers BUCKET_SECURE ({userId}/secure/{id}_{name}) pour isoler le binaire hors des buckets standards
+          if (oldResolvedR2Key && !oldResolvedR2Key.includes('/secure/')) {
+            const secureBucket = getBucketForCategory(rawEnv, 'secure');
+            if (secureBucket && typeof secureBucket.put === 'function') {
+              try {
+                const srcFound = await getObjectFromAnyBucket(rawEnv, originalCategory || category || 'documents', oldResolvedR2Key);
+                if (srcFound?.object) {
+                  const buf = await srcFound.object.arrayBuffer();
+                  const safeSecId = sanitizeCloudFileId(String(id)) || `sec_${Date.now()}`;
+                  const safeSecName = String(name || 'fichier').replace(/[^a-zA-Z0-9._-]/g, '_');
+                  const secureKey = `${reqUserId}/secure/${safeSecId}_${safeSecName}`;
+                  await secureBucket.put(secureKey, buf, {
+                    httpMetadata: srcFound.object.httpMetadata || undefined,
+                    customMetadata: {
+                      userId: reqUserId,
+                      originalName: name,
+                      category: 'secure',
+                      originalCategory,
+                    },
+                  });
+                  resolvedR2Key = secureKey;
+                  fileUrl = `${url.origin}/api/cloud/file/secure/${encodeURIComponent(secureKey)}`;
+                  movedIntoVault = true;
+                }
+              } catch (vaultMoveErr) {
+                console.warn('[SecureVault Move R2 Warning]', vaultMoveErr);
+              }
             }
           }
 
-          const resolvedCover = (file.coverUrl && !file.coverUrl.startsWith('blob:') ? file.coverUrl : '')
+          if (!movedIntoVault) {
+            if ((!fileUrl || fileUrl.startsWith('blob:') || fileUrl.includes('localhost')) && existingRow) {
+              fileUrl = existingRow.file_url || existingRow.image_url || existingRow.video_url || existingRow.audio_url || fileUrl;
+            }
+            fileUrl = stripMediaTokenFromUrl(fileUrl);
+            if (!fileUrl || fileUrl.startsWith('blob:') || fileUrl.includes('localhost')) {
+              if (resolvedR2Key) {
+                fileUrl = `${url.origin}/api/cloud/file/secure/${encodeURIComponent(resolvedR2Key)}`;
+              } else {
+                fileUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(id)}`;
+              }
+            }
+          }
+
+          const resolvedCover = stripMediaTokenFromUrl(
+            (file.coverUrl && !file.coverUrl.startsWith('blob:') ? file.coverUrl : '')
             || (file.thumbnailUrl && !file.thumbnailUrl.startsWith('blob:') ? file.thumbnailUrl : '')
             || (file.previewUrl && !file.previewUrl.startsWith('blob:') && !file.previewUrl.includes('.mp3') ? file.previewUrl : '')
             || existingRow?.cover_url
             || existingRow?.thumbnail_url
-            || '';
+            || ''
+          );
 
           const fileToPersist = {
             ...file,
@@ -14239,6 +14866,7 @@ a:hover{transform:translateY(-2px)}
                 ELSE excluded.file_url
               END,
               metadata_json = excluded.metadata_json
+            WHERE secure_files.user_id = excluded.user_id
           `).bind(
             id, reqUserId, name, size, sizeBytes, category, resolvedExtension,
             originalCategory, originalFolderId, dateFormatted, metaJson, resolvedR2Key, fileUrl
@@ -14274,6 +14902,20 @@ a:hover{transform:translateY(-2px)}
               OR (name = ? AND (matiere_id IS NULL OR matiere_id IN ('menu-images', 'menu-videos', 'menu-audio', 'menu-documents')))
             )
           `).bind(reqUserId, id, name).run().catch(() => {});
+
+          // Supprimer l'ancienne copie R2 hors coffre-fort uniquement si aucun autre lien/menu ne la référence
+          if (movedIntoVault && oldResolvedR2Key && oldResolvedR2Key !== resolvedR2Key) {
+            const oldStillUsed = await isR2KeyStillReferencedAnywhere(env.DB, oldResolvedR2Key);
+            if (!oldStillUsed) {
+              const oldBucket = getBucketForCategory(rawEnv, originalCategory || category || 'documents');
+              if (oldBucket && typeof oldBucket.delete === 'function') {
+                await oldBucket.delete(oldResolvedR2Key).catch(() => {});
+              }
+              if (env.BUCKET && env.BUCKET !== oldBucket) {
+                await env.BUCKET.delete(oldResolvedR2Key).catch(() => {});
+              }
+            }
+          }
 
           // Notifier immédiatement tous les autres appareils connectés que le fichier a quitté son menu d'origine
           const syncCat = (originalCategory === 'classeur_folder' || category === 'folder') ? 'classeur_folder' : originalCategory;
@@ -14365,19 +15007,19 @@ a:hover{transform:translateY(-2px)}
               } catch {}
               if (!resolvedR2Key) {
                 const rec: any = await env.DB.prepare(`
-                  SELECT r2_key FROM files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM image_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM image_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM video_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM video_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM audio_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM audio_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   LIMIT 1
-                `).bind(secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name).first<any>().catch(() => null);
+                `).bind(reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id).first<any>().catch(() => null);
                 if (rec?.r2_key) resolvedR2Key = rec.r2_key;
               }
               const resolvedExt = secFile.extension || (secFile.name.includes('.') ? secFile.name.split('.').pop() : '') || fileExt || '';
-              let trashFileUrl = secFile.file_url || '';
+              let trashFileUrl = stripMediaTokenFromUrl(secFile.file_url || '');
               if (!trashFileUrl || trashFileUrl.startsWith('blob:') || trashFileUrl.includes('localhost') || trashFileUrl.includes('127.0.0.1')) {
                 if (resolvedR2Key) trashFileUrl = `${url.origin}/api/cloud/file/${encodeURIComponent(realCategory)}/${encodeURIComponent(resolvedR2Key)}`;
                 else trashFileUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(secFile.id)}`;
@@ -14404,6 +15046,7 @@ a:hover{transform:translateY(-2px)}
                   r2_key = COALESCE(NULLIF(excluded.r2_key, ''), trash_files.r2_key),
                   file_url = excluded.file_url,
                   deleted_at = CURRENT_TIMESTAMP
+                WHERE trash_files.user_id = excluded.user_id
               `).bind(
                 secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes, realCategory,
                 resolvedExt, realCategory, origFolder, JSON.stringify(trashMeta), secFile.date_formatted || '',
@@ -14424,6 +15067,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key, file_url, deleted_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'classeur', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(id) DO UPDATE SET deleted_at = CURRENT_TIMESTAMP
+                    WHERE trash_files.user_id = excluded.user_id
                   `).bind(
                     cSec.id,
                     reqUserId,
@@ -14500,19 +15144,19 @@ a:hover{transform:translateY(-2px)}
                 : (meta.r2Key || (extractR2Keys('', secFile.file_url || '')[0] || ''));
               if (!resolvedR2Key) {
                 const rec: any = await env.DB.prepare(`
-                  SELECT r2_key FROM files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM image_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM image_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM video_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM video_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM audio_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM audio_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM document_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM document_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM classeur_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM classeur_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   LIMIT 1
-                `).bind(secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name, secFile.id, secFile.name).first<any>().catch(() => null);
+                `).bind(reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id, reqUserId, secFile.id).first<any>().catch(() => null);
                 if (rec?.r2_key) resolvedR2Key = rec.r2_key;
               }
               const resolvedExt = secFile.extension || (secFile.name.includes('.') ? secFile.name.split('.').pop() : '') || fileExt || '';
@@ -14524,11 +15168,41 @@ a:hover{transform:translateY(-2px)}
                 }
               } catch {}
 
+              // Sortie du coffre-fort : recopier le binaire hors de BUCKET_SECURE vers son bucket de catégorie
+              const oldSecureKey = resolvedR2Key;
+              let movedOutOfVault = false;
+              if (oldSecureKey && oldSecureKey.includes('/secure/')) {
+                const targetBucket = getBucketForCategory(rawEnv, realCat || 'documents');
+                if (targetBucket && typeof targetBucket.put === 'function') {
+                  try {
+                    const secFound = await getObjectFromAnyBucket(rawEnv, 'secure', oldSecureKey);
+                    if (secFound?.object) {
+                      const buf = await secFound.object.arrayBuffer();
+                      const safeRestId = sanitizeCloudFileId(String(secFile.id)) || `rest_${Date.now()}`;
+                      const safeRestName = String(secFile.name || 'fichier').replace(/[^a-zA-Z0-9._-]/g, '_');
+                      const restoredKey = `${reqUserId}/${realCat || 'documents'}/${safeRestId}_${safeRestName}`;
+                      await targetBucket.put(restoredKey, buf, {
+                        httpMetadata: secFound.object.httpMetadata || undefined,
+                        customMetadata: {
+                          userId: reqUserId,
+                          originalName: secFile.name || 'fichier',
+                          category: realCat || 'documents',
+                        },
+                      });
+                      resolvedR2Key = restoredKey;
+                      movedOutOfVault = true;
+                    }
+                  } catch (vaultRestErr) {
+                    console.warn('[SecureVault Restore R2 Warning]', vaultRestErr);
+                  }
+                }
+              }
+
               let finalRestoredUrl = '';
               if (resolvedR2Key) {
                 finalRestoredUrl = `${url.origin}/api/cloud/file/${encodeURIComponent(realCat)}/${encodeURIComponent(resolvedR2Key)}`;
               } else if (secFile.file_url && !secFile.file_url.startsWith('blob:') && !secFile.file_url.includes('localhost') && !secFile.file_url.includes('127.0.0.1') && !secFile.file_url.includes('/api/cloud/file/secure/')) {
-                finalRestoredUrl = secFile.file_url;
+                finalRestoredUrl = stripMediaTokenFromUrl(secFile.file_url);
               } else {
                 finalRestoredUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(secFile.id)}`;
               }
@@ -14555,6 +15229,7 @@ a:hover{transform:translateY(-2px)}
                     is_pinned = excluded.is_pinned,
                     is_favorite = 0,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE classeur_folders.user_id = excluded.user_id
                 `).bind(
                   secFile.id, reqUserId, meta.parentId || meta.parent_id || null, secFile.name,
                   meta.modelId || meta.model_id || '1', meta.primaryColor || meta.primary_color || '#EA580C',
@@ -14580,6 +15255,7 @@ a:hover{transform:translateY(-2px)}
                       date_formatted = excluded.date_formatted,
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE classeur_files.user_id = excluded.user_id
                   `).bind(
                     cFile.id,
                     reqUserId,
@@ -14621,10 +15297,11 @@ a:hover{transform:translateY(-2px)}
                     r2_key = COALESCE(NULLIF(excluded.r2_key, ''), classeur_files.r2_key),
                     file_url = excluded.file_url,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE classeur_files.user_id = excluded.user_id
                 `).bind(
                   secFile.id, reqUserId, origFolder, secFile.name, secFile.size,
                   secFile.size_bytes, secFile.category, resolvedExt,
-                  secFile.date_formatted, resolvedR2Key, secFile.file_url
+                  secFile.date_formatted, resolvedR2Key, finalRestoredUrl
                 ).run();
               } else if (realCat === 'downloads') {
                 await env.DB.prepare(`
@@ -14637,7 +15314,8 @@ a:hover{transform:translateY(-2px)}
                     file_url = excluded.file_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
-                `).bind(secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes, realCat, resolvedExt, secFile.file_url, secFile.date_formatted).run();
+                  WHERE download_files.user_id = excluded.user_id
+                `).bind(secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes, realCat, resolvedExt, finalRestoredUrl, secFile.date_formatted).run();
               } else if (realCat === 'audio') {
                 const coverToRestore = meta.coverUrl || meta.thumbnailUrl || (meta.previewUrl && !meta.previewUrl.startsWith('blob:') && !meta.previewUrl.includes('.mp3') ? meta.previewUrl : '') || '';
                 const artistToRestore = meta.artist || 'Artiste inconnu';
@@ -14672,6 +15350,7 @@ a:hover{transform:translateY(-2px)}
                     audio_url = excluded.audio_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE audio_files.user_id = excluded.user_id
                 `).bind(
                   secFile.id, reqUserId, secFile.name, titleToRestore, artistToRestore,
                   albumToRestore, durationSecToRestore, secFile.size, secFile.size_bytes,
@@ -14690,6 +15369,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(secFile.id, reqUserId, secFile.name, secFile.size_bytes || 0, r2KeyToRestore, finalRestoredUrl, Date.now()).run();
                 } catch (e) {}
                 await env.DB.prepare('DELETE FROM video_files WHERE (id = ? OR name = ?) AND user_id = ?').bind(secFile.id, secFile.name, reqUserId).run().catch(() => {});
@@ -14708,6 +15388,7 @@ a:hover{transform:translateY(-2px)}
                     thumbnail_url = excluded.thumbnail_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE image_files.user_id = excluded.user_id
                 `).bind(secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes, resolvedExt, resolvedR2Key, finalRestoredUrl, finalRestoredUrl, secFile.date_formatted).run();
                 try {
                   await env.DB.prepare(`
@@ -14719,6 +15400,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(secFile.id, reqUserId, secFile.name, secFile.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalRestoredUrl, Date.now()).run();
                 } catch (e) {}
               } else if (realCat === 'videos') {
@@ -14738,6 +15420,7 @@ a:hover{transform:translateY(-2px)}
                     thumbnail_url = excluded.thumbnail_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE video_files.user_id = excluded.user_id
                 `).bind(secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes, Number(meta.durationSec || 0), meta.resolution || '1080p', resolvedExt, resolvedR2Key, finalRestoredUrl, restoredVidThumb, secFile.date_formatted).run();
                 try {
                   await env.DB.prepare(`
@@ -14749,6 +15432,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(secFile.id, reqUserId, secFile.name, secFile.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalRestoredUrl, Date.now()).run();
                 } catch (e) {}
               } else {
@@ -14765,6 +15449,7 @@ a:hover{transform:translateY(-2px)}
                     preview_url = excluded.preview_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE document_files.user_id = excluded.user_id
                 `).bind(
                   secFile.id, reqUserId, secFile.name, secFile.size, secFile.size_bytes,
                   resolvedExt, meta.documentCategory || 'COURS', Number(meta.pageCount || 1),
@@ -14781,11 +15466,21 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(secFile.id, reqUserId, secFile.name, secFile.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalRestoredUrl, Date.now()).run();
                 } catch (e) {}
               }
 
               await env.DB.prepare(`DELETE FROM secure_files WHERE id = ? AND user_id = ?`).bind(id, reqUserId).run();
+              if (movedOutOfVault && oldSecureKey && oldSecureKey !== resolvedR2Key) {
+                const secStillUsed = await isR2KeyStillReferencedAnywhere(env.DB, oldSecureKey);
+                if (!secStillUsed) {
+                  const secBucket = getBucketForCategory(rawEnv, 'secure');
+                  if (secBucket && typeof secBucket.delete === 'function') {
+                    await secBucket.delete(oldSecureKey).catch(() => {});
+                  }
+                }
+              }
               if (realCat === 'images' || realCat === 'videos' || realCat === 'audio') {
                 await env.DB.prepare(`DELETE FROM document_files WHERE id = ? AND user_id = ?`).bind(secFile.id, reqUserId).run().catch(() => {});
               }
@@ -14838,7 +15533,8 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const secDelRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(secDelRecalc);
 
           return jsonResponse({
             success: true,
@@ -14866,19 +15562,23 @@ a:hover{transform:translateY(-2px)}
             userId: reqUserId,
           });
 
-          const formatted = (results || []).map((t: any) => {
+          const formatted = await Promise.all((results || []).map(async (t: any) => {
             const meta = t.metadata_json ? JSON.parse(t.metadata_json) : {};
-            let finalUrl = t.file_url || '';
-            if (!finalUrl || finalUrl.startsWith('blob:') || finalUrl.includes('localhost') || finalUrl.includes('127.0.0.1')) {
-              finalUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(t.id)}`;
+            let baseUrl = stripMediaTokenFromUrl(t.file_url || '');
+            if (!baseUrl || baseUrl.startsWith('blob:') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1')) {
+              baseUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(t.id)}`;
             }
+            const finalUrl = await signUserMediaUrl(baseUrl, reqUserId, String(t.r2_key || t.id || ''));
             const isVidTrash = t.category === 'videos' || t.source_category === 'videos' || /\.(mp4|mkv|avi|mov|webm|3gp)$/i.test(t.name || '');
             const isDocTrash = t.category === 'documents' || t.source_category === 'documents' || /\.(pdf|docx?|xlsx?|pptx?|txt)$/i.test(t.name || '');
             const rawTrashThumb = String(meta.thumbnailUrl || meta.previewUrl || '').trim();
             const isValidTrashThumb = rawTrashThumb && !rawTrashThumb.startsWith('blob:') && !rawTrashThumb.includes('localhost') && (rawTrashThumb.startsWith('data:image') || rawTrashThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawTrashThumb));
-            const vidTrashThumb = isVidTrash ? (isValidTrashThumb ? rawTrashThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(t.id)}?userId=${encodeURIComponent(t.user_id || reqUserId)}`) : '';
-            const docTrashThumb = isDocTrash ? (isValidTrashThumb ? rawTrashThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(t.id)}?userId=${encodeURIComponent(t.user_id || reqUserId)}`) : '';
-            const trashThumbUrl = isVidTrash ? vidTrashThumb : isDocTrash ? docTrashThumb : (meta.coverUrl || finalUrl);
+            const baseVidThumb = isVidTrash ? (isValidTrashThumb ? rawTrashThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(t.id)}?userId=${encodeURIComponent(t.user_id || reqUserId)}`) : '';
+            const baseDocThumb = isDocTrash ? (isValidTrashThumb ? rawTrashThumb : `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(t.id)}?userId=${encodeURIComponent(t.user_id || reqUserId)}`) : '';
+            const vidTrashThumb = baseVidThumb ? await signUserMediaUrl(baseVidThumb, reqUserId, String(t.id || '')) : '';
+            const docTrashThumb = baseDocThumb ? await signUserMediaUrl(baseDocThumb, reqUserId, String(t.id || '')) : '';
+            const signedCover = meta.coverUrl ? await signUserMediaUrl(meta.coverUrl, reqUserId, String(t.id || '')) : '';
+            const trashThumbUrl = isVidTrash ? vidTrashThumb : isDocTrash ? docTrashThumb : (signedCover || finalUrl);
             return {
               id: t.id,
               userId: t.user_id,
@@ -14899,9 +15599,9 @@ a:hover{transform:translateY(-2px)}
               audioUrl: finalUrl,
               videoUrl: finalUrl,
               artist: meta.artist || 'StudyCloud Audio',
-              coverUrl: meta.coverUrl || ''
+              coverUrl: signedCover || ''
             };
-          });
+          }));
 
           return jsonResponse({ success: true, data: formatted }, 200, origin);
         }
@@ -14969,19 +15669,19 @@ a:hover{transform:translateY(-2px)}
                 : (meta.r2Key || (extractR2Keys('', item.file_url || '')[0] || ''));
               if (!resolvedR2Key) {
                 const rec: any = await env.DB.prepare(`
-                  SELECT r2_key FROM files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM image_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM image_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM video_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM video_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM audio_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM audio_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM document_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM document_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   UNION ALL
-                  SELECT r2_key FROM classeur_files WHERE (id = ? OR name = ?) AND r2_key IS NOT NULL AND r2_key != ''
+                  SELECT r2_key FROM classeur_files WHERE user_id = ? AND id = ? AND r2_key IS NOT NULL AND r2_key != ''
                   LIMIT 1
-                `).bind(item.id, item.name, item.id, item.name, item.id, item.name, item.id, item.name, item.id, item.name, item.id, item.name).first<any>().catch(() => null);
+                `).bind(reqUserId, item.id, reqUserId, item.id, reqUserId, item.id, reqUserId, item.id, reqUserId, item.id, reqUserId, item.id).first<any>().catch(() => null);
                 if (rec?.r2_key) resolvedR2Key = rec.r2_key;
               }
               const resolvedExt = item.extension || (item.name.includes('.') ? item.name.split('.').pop() : '') || itemExt || '';
@@ -14998,7 +15698,7 @@ a:hover{transform:translateY(-2px)}
               if (resolvedR2Key) {
                 finalTrashRestoredUrl = `${url.origin}/api/cloud/file/${encodeURIComponent(srcCat)}/${encodeURIComponent(resolvedR2Key)}`;
               } else if (item.file_url && !item.file_url.startsWith('blob:') && !item.file_url.includes('localhost') && !item.file_url.includes('127.0.0.1') && !item.file_url.includes('/api/cloud/file/trash/') && !item.file_url.includes('/api/cloud/file/secure/')) {
-                finalTrashRestoredUrl = item.file_url;
+                finalTrashRestoredUrl = stripMediaTokenFromUrl(item.file_url);
               } else {
                 finalTrashRestoredUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(item.id)}`;
               }
@@ -15025,6 +15725,7 @@ a:hover{transform:translateY(-2px)}
                     is_pinned = excluded.is_pinned,
                     is_favorite = excluded.is_favorite,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE classeur_folders.user_id = excluded.user_id
                 `).bind(
                   item.id, reqUserId, fMeta.parentId || fMeta.parent_id || null, item.name,
                   fMeta.modelId || fMeta.model_id || '1', fMeta.primaryColor || fMeta.primary_color || '#EA580C',
@@ -15057,6 +15758,7 @@ a:hover{transform:translateY(-2px)}
                         notepad_content = excluded.notepad_content,
                         file_url = excluded.file_url,
                         updated_at = CURRENT_TIMESTAMP
+                      WHERE classeur_files.user_id = excluded.user_id
                     `).bind(
                       cFile.id, reqUserId, tid, cFile.name, cFile.size,
                       cFile.size_bytes, cFile.category || 'documents', cFile.extension || '', cFile.date_formatted,
@@ -15110,6 +15812,7 @@ a:hover{transform:translateY(-2px)}
                     notepad_content = excluded.notepad_content,
                     file_url = excluded.file_url,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE classeur_files.user_id = excluded.user_id
                 `).bind(
                   item.id, reqUserId, origFolder || 'default', item.name, item.size,
                   item.size_bytes, item.category, item.extension, item.date_formatted,
@@ -15127,6 +15830,7 @@ a:hover{transform:translateY(-2px)}
                     file_url = excluded.file_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE download_files.user_id = excluded.user_id
                 `).bind(item.id, reqUserId, item.name, item.size, item.size_bytes, item.category || 'documents', item.extension || '', item.file_url, item.date_formatted).run();
               } else if (srcCat === 'audio') {
                 const coverToRestore = meta.coverUrl || meta.thumbnailUrl || (meta.previewUrl && !meta.previewUrl.startsWith('blob:') && !meta.previewUrl.includes('.mp3') ? meta.previewUrl : '') || '';
@@ -15162,6 +15866,7 @@ a:hover{transform:translateY(-2px)}
                     audio_url = excluded.audio_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE audio_files.user_id = excluded.user_id
                 `).bind(
                   item.id, reqUserId, item.name, titleToRestore, artistToRestore,
                   albumToRestore, durationSecToRestore, item.size, item.size_bytes,
@@ -15178,6 +15883,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(item.id, reqUserId, item.name, item.size_bytes || 0, r2KeyToRestore, finalTrashRestoredUrl, Date.now()).run();
                 } catch (e) {}
                 await env.DB.prepare('DELETE FROM video_files WHERE (id = ? OR name = ?) AND user_id = ?').bind(item.id, item.name, reqUserId).run().catch(() => {});
@@ -15196,6 +15902,7 @@ a:hover{transform:translateY(-2px)}
                     thumbnail_url = excluded.thumbnail_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE image_files.user_id = excluded.user_id
                 `).bind(item.id, reqUserId, item.name, item.size, item.size_bytes, resolvedExt, resolvedR2Key, finalTrashRestoredUrl, finalTrashRestoredUrl, item.date_formatted).run();
                 try {
                   await env.DB.prepare(`
@@ -15207,6 +15914,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(item.id, reqUserId, item.name, item.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalTrashRestoredUrl, Date.now()).run();
                 } catch (e) {}
               } else if (srcCat === 'videos') {
@@ -15226,6 +15934,7 @@ a:hover{transform:translateY(-2px)}
                     thumbnail_url = excluded.thumbnail_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE video_files.user_id = excluded.user_id
                 `).bind(item.id, reqUserId, item.name, item.size, item.size_bytes, Number(meta.durationSec || 0), meta.resolution || '1080p', resolvedExt, resolvedR2Key, finalTrashRestoredUrl, restoredTrashVidThumb, item.date_formatted).run();
                 try {
                   await env.DB.prepare(`
@@ -15237,6 +15946,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(item.id, reqUserId, item.name, item.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalTrashRestoredUrl, Date.now()).run();
                 } catch (e) {}
               } else {
@@ -15253,6 +15963,7 @@ a:hover{transform:translateY(-2px)}
                     preview_url = excluded.preview_url,
                     date_formatted = excluded.date_formatted,
                     updated_at = CURRENT_TIMESTAMP
+                  WHERE document_files.user_id = excluded.user_id
                 `).bind(
                   item.id, reqUserId, item.name, item.size, item.size_bytes,
                   resolvedExt, meta.documentCategory || 'COURS', Number(meta.pageCount || 1),
@@ -15269,6 +15980,7 @@ a:hover{transform:translateY(-2px)}
                       r2_key = COALESCE(NULLIF(excluded.r2_key, ''), files.r2_key),
                       file_url = excluded.file_url,
                       updated_at = CURRENT_TIMESTAMP
+                    WHERE files.user_id = excluded.user_id
                   `).bind(item.id, reqUserId, item.name, item.size_bytes || 0, resolvedExt, resolvedExt.toUpperCase(), resolvedR2Key, finalTrashRestoredUrl, Date.now()).run();
                 } catch (e) {}
               }
@@ -15367,7 +16079,7 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          // Nettoyage physique complet dans TOUS les buckets R2 et cascade des tables locales
+          // Nettoyage physique protégé : supprimer D1 d'abord, puis R2 UNIQUEMENT si la clé n'est plus référencée ailleurs
           for (const item of itemsToDelete) {
             await env.DB.prepare(`DELETE FROM files WHERE id = ? AND user_id = ?`).bind(item.id, reqUserId).run().catch(() => {});
             await env.DB.prepare(`DELETE FROM classeur_files WHERE id = ? AND user_id = ?`).bind(item.id, reqUserId).run().catch(() => {});
@@ -15375,8 +16087,13 @@ a:hover{transform:translateY(-2px)}
             await cleanUserFavoriteOnDelete(env.DB, reqUserId, item.id);
             await recordSyncItem(env.DB, reqUserId, item.id, item.category || 'trash', { id: item.id }, 1);
             
-            // Suppression physique dans tous les buckets R2 et de toutes les vignettes associées
-            await deleteR2ObjectAndThumbnails(rawEnv, reqUserId, item.id, item.r2_key, item.file_url, item.category || item.source_category || 'trash');
+            const candidateKey = String(item.r2_key || '').trim() || (extractR2Keys('', item.file_url || '')[0] || '');
+            const stillReferenced = candidateKey
+              ? await isR2KeyStillReferencedAnywhere(env.DB, candidateKey)
+              : false;
+            if (!stillReferenced) {
+              await deleteR2ObjectAndThumbnails(rawEnv, reqUserId, item.id, item.r2_key, item.file_url, item.category || item.source_category || 'trash');
+            }
           }
 
           // Balayer et purger les fichiers orphelins uniquement lors d'un vidage complet de la corbeille
@@ -15388,7 +16105,8 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const trashRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(trashRecalc);
 
           return jsonResponse({ success: true, message: 'Éléments définitivement supprimés et purgés de R2' }, 200, origin);
         }
@@ -15399,7 +16117,8 @@ a:hover{transform:translateY(-2px)}
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
         const purgeRes = await purgeUserOrphanedR2Files(env, rawEnv, reqUserId);
-        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+        const orphRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(orphRecalc);
         return jsonResponse({
           success: true,
           message: 'Purge des fichiers orphelins R2 effectuée avec succès',
@@ -15520,11 +16239,24 @@ a:hover{transform:translateY(-2px)}
           const validFavItemIds = favItemIds.filter(id => foundIdSet.has(id));
           const validFavList = favList.filter((f: any) => foundIdSet.has(String(f.item_id)));
 
+          const signedFavItems = await Promise.all(items.map(async (it: any) => {
+            if (it.isFolder) return it;
+            const out = { ...it };
+            if (out.url) out.url = await signUserMediaUrl(out.url, reqUserId, String(out.id || ''));
+            if (out.previewUrl) out.previewUrl = await signUserMediaUrl(out.previewUrl, reqUserId, String(out.id || ''));
+            if (out.thumbnailUrl) out.thumbnailUrl = await signUserMediaUrl(out.thumbnailUrl, reqUserId, String(out.id || ''));
+            if (out.coverUrl) out.coverUrl = await signUserMediaUrl(out.coverUrl, reqUserId, String(out.id || ''));
+            if (out.audioUrl) out.audioUrl = await signUserMediaUrl(out.audioUrl, reqUserId, String(out.id || ''));
+            if (out.videoUrl) out.videoUrl = await signUserMediaUrl(out.videoUrl, reqUserId, String(out.id || ''));
+            if (out.metadata?.coverUrl) out.metadata = { ...out.metadata, coverUrl: out.coverUrl || out.metadata.coverUrl };
+            return out;
+          }));
+
           return jsonResponse({
             success: true,
             data: validFavList,
             favIds: validFavItemIds,
-            items: items
+            items: signedFavItems
           }, 200, origin);
         }
 
@@ -15542,6 +16274,7 @@ a:hover{transform:translateY(-2px)}
             INSERT INTO user_favorites (id, user_id, item_id, category)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET category = excluded.category
+            WHERE user_favorites.user_id = excluded.user_id
           `).bind(favId, reqUserId, itemId, category).run();
 
           // Mettre également à jour is_favorite = 1 uniquement dans les tables de l'Espace Cloud (jamais dans files)
@@ -15615,6 +16348,7 @@ a:hover{transform:translateY(-2px)}
             INSERT INTO pinned_items (id, user_id, item_id, category)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET category = excluded.category
+            WHERE pinned_items.user_id = excluded.user_id
           `).bind(pinId, reqUserId, itemId, category).run();
 
           // Mettre également à jour is_pinned = 1 dans toutes les tables D1
@@ -15720,12 +16454,13 @@ a:hover{transform:translateY(-2px)}
 
         if (!sourceId) return errorResponse('ID source requis', 400, origin);
 
-        const newId = (body.newId && typeof body.newId === 'string' && body.newId.trim())
-          ? body.newId.trim()
+        const newId = (body.newId && typeof body.newId === 'string' && sanitizeCloudFileId(body.newId.trim()))
+          ? sanitizeCloudFileId(body.newId.trim())
           : `dup_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
-        if (env.DB) {
-          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, 0);
+        const checkDupQuota = async (neededBytes: number): Promise<Response | null> => {
+          if (!env.DB) return null;
+          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Math.max(0, neededBytes), rawEnv);
           if (!quotaCheck.allowed) {
             return new Response(JSON.stringify({
               success: false,
@@ -15737,34 +16472,43 @@ a:hover{transform:translateY(-2px)}
               headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
             });
           }
-        }
+          return null;
+        };
 
         if (category === 'classeur_folder' || category === 'folder') {
+          const qErr = await checkDupQuota(0);
+          if (qErr) return qErr;
           const orig: any = await env.DB.prepare('SELECT * FROM classeur_folders WHERE id = ? AND user_id = ?').bind(sourceId, reqUserId).first();
           if (!orig) return errorResponse('Dossier introuvable', 404, origin);
 
           const finalName = requestedName || `${orig.name} (Copie)`;
           await env.DB.prepare(`
-            INSERT INTO classeur_folders (id, user_id, name, model, primary_color, secondary_color, text_dark, display_order, position_x, position_y, zoom_level, date_text, is_favorite, is_pinned, parent_id, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, CURRENT_TIMESTAMP)
+            INSERT INTO classeur_folders (
+              id, user_id, parent_id, name, model_id, primary_color, accent_color,
+              icon_name, text_dark, position_x, position_y, display_order, zoom_level,
+              is_pinned, is_favorite, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP)
           `).bind(
-            newId, reqUserId, finalName, orig.model, orig.primary_color, orig.secondary_color,
-            orig.text_dark, (orig.display_order || 0) + 1, (orig.position_x || 0) + 20, (orig.position_y || 0) + 20,
-            orig.zoom_level || 10, orig.date_text, orig.parent_id || null
+            newId, reqUserId, orig.parent_id || null, finalName,
+            orig.model_id || '1', orig.primary_color || '#EA580C', orig.accent_color || '#F97316',
+            orig.icon_name || 'Folder', orig.text_dark ? 1 : 0,
+            (orig.position_x || 0) + 20, (orig.position_y || 0) + 20,
+            (orig.display_order || 0) + 1, orig.zoom_level || 10
           ).run();
 
           const duplicatedFolder = {
             id: newId,
             name: finalName,
-            model: orig.model,
-            primaryColor: orig.primary_color,
-            secondaryColor: orig.secondary_color,
+            modelId: orig.model_id || '1',
+            model: orig.model_id || '1',
+            primaryColor: orig.primary_color || '#EA580C',
+            accentColor: orig.accent_color || '#F97316',
+            iconName: orig.icon_name || 'Folder',
             textDark: !!orig.text_dark,
             displayOrder: (orig.display_order || 0) + 1,
             positionX: (orig.position_x || 0) + 20,
             positionY: (orig.position_y || 0) + 20,
             zoomLevel: orig.zoom_level || 10,
-            dateText: orig.date_text,
             isFavorite: false,
             isPinned: false,
             parentId: orig.parent_id || null,
@@ -15772,7 +16516,8 @@ a:hover{transform:translateY(-2px)}
           };
 
           await recordSyncItem(env.DB, reqUserId, newId, 'classeur_folder', duplicatedFolder, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedFolder }, 200, origin);
         }
 
@@ -15787,19 +16532,28 @@ a:hover{transform:translateY(-2px)}
           const fId = folderId || orig.folder_id || 'default-folder';
           const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
           const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+          const qErr = await checkDupQuota(sizeBytesVal);
+          if (qErr) return qErr;
 
           await env.DB.prepare(`
-            INSERT INTO classeur_files (id, user_id, folder_id, name, size, size_bytes, extension, is_notepad, content_text, r2_key, file_url, position_x, position_y, display_order, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO classeur_files (
+              id, user_id, folder_id, name, size, size_bytes, category, extension,
+              source, date_formatted, position_x, position_y, display_order,
+              is_notepad, notepad_title, notepad_content, preview_url, r2_key, file_url, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             newId, reqUserId, fId, finalName, sizeVal, sizeBytesVal,
-            orig.extension || 'PDF', orig.is_notepad || 0, orig.content_text || null, orig.r2_key, orig.file_url,
-            (orig.position_x || 0) + 20, (orig.position_y || 0) + 20, (orig.display_order || 0) + 1
+            orig.category || 'documents', orig.extension || 'PDF',
+            orig.source || 'Classeur', orig.date_formatted || new Date().toLocaleDateString('fr-FR'),
+            (orig.position_x || 0) + 20, (orig.position_y || 0) + 20, (orig.display_order || 0) + 1,
+            orig.is_notepad || 0, orig.notepad_title || '', orig.notepad_content || '',
+            orig.preview_url || orig.file_url || '', orig.r2_key || '', orig.file_url || ''
           ).run();
 
           const duplicatedItem = { ...orig, id: newId, folder_id: fId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal };
           await recordSyncItem(env.DB, reqUserId, newId, 'classeur', duplicatedItem, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedItem }, 200, origin);
         }
 
@@ -15812,6 +16566,8 @@ a:hover{transform:translateY(-2px)}
           const finalName = requestedName || `${orig.name} (Copie)`;
           const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
           const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+          const qErr = await checkDupQuota(sizeBytesVal);
+          if (qErr) return qErr;
           const imgUrl = orig.image_url || orig.file_url;
           const dateStr = orig.date_formatted || new Date().toLocaleDateString('fr-FR');
 
@@ -15825,12 +16581,15 @@ a:hover{transform:translateY(-2px)}
               INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
               VALUES (?, ?, 'menu-images', ?, ?, 'image/jpeg', ?, ?, ?, 0, 1, 0, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(newId, reqUserId, finalName, sizeBytesVal, orig.extension || 'JPG', orig.r2_key, imgUrl, Date.now()).run();
           } catch (e) {}
 
-          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: imgUrl, imageUrl: imgUrl };
-          await recordSyncItem(env.DB, reqUserId, newId, 'images', duplicatedItem, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const signedDupImg = await signUserMediaUrl(imgUrl, reqUserId, String(orig.r2_key || newId));
+          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: signedDupImg, imageUrl: signedDupImg };
+          await recordSyncItem(env.DB, reqUserId, newId, 'images', { ...duplicatedItem, url: imgUrl, imageUrl: imgUrl }, 0);
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedItem }, 200, origin);
         }
 
@@ -15843,6 +16602,8 @@ a:hover{transform:translateY(-2px)}
           const finalName = requestedName || `${orig.name} (Copie)`;
           const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
           const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+          const qErr = await checkDupQuota(sizeBytesVal);
+          if (qErr) return qErr;
           const vidUrl = orig.video_url || orig.file_url;
           const dateStr = orig.date_formatted || new Date().toLocaleDateString('fr-FR');
 
@@ -15856,12 +16617,15 @@ a:hover{transform:translateY(-2px)}
               INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
               VALUES (?, ?, 'menu-videos', ?, ?, 'video/mp4', ?, ?, ?, 0, 1, 0, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(newId, reqUserId, finalName, sizeBytesVal, orig.extension || 'MP4', orig.r2_key, vidUrl, Date.now()).run();
           } catch (e) {}
 
-          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: vidUrl, videoUrl: vidUrl };
-          await recordSyncItem(env.DB, reqUserId, newId, 'videos', duplicatedItem, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const signedDupVid = await signUserMediaUrl(vidUrl, reqUserId, String(orig.r2_key || newId));
+          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: signedDupVid, videoUrl: signedDupVid };
+          await recordSyncItem(env.DB, reqUserId, newId, 'videos', { ...duplicatedItem, url: vidUrl, videoUrl: vidUrl }, 0);
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedItem }, 200, origin);
         }
 
@@ -15874,6 +16638,8 @@ a:hover{transform:translateY(-2px)}
           const finalName = requestedName || `${orig.name} (Copie)`;
           const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
           const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+          const qErr = await checkDupQuota(sizeBytesVal);
+          if (qErr) return qErr;
           const audUrl = orig.audio_url || orig.file_url;
           const dateStr = orig.date_formatted || new Date().toLocaleDateString('fr-FR');
 
@@ -15887,12 +16653,15 @@ a:hover{transform:translateY(-2px)}
               INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
               VALUES (?, ?, 'menu-audio', ?, ?, 'audio/mpeg', ?, ?, ?, 0, 1, 0, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = CURRENT_TIMESTAMP
+              WHERE files.user_id = excluded.user_id
             `).bind(newId, reqUserId, finalName, sizeBytesVal, orig.extension || 'MP3', orig.r2_key, audUrl, Date.now()).run();
           } catch (e) {}
 
-          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: audUrl, audioUrl: audUrl };
-          await recordSyncItem(env.DB, reqUserId, newId, 'audio', duplicatedItem, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const signedDupAud = await signUserMediaUrl(audUrl, reqUserId, String(orig.r2_key || newId));
+          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: signedDupAud, audioUrl: signedDupAud };
+          await recordSyncItem(env.DB, reqUserId, newId, 'audio', { ...duplicatedItem, url: audUrl, audioUrl: audUrl }, 0);
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedItem }, 200, origin);
         }
 
@@ -15905,6 +16674,8 @@ a:hover{transform:translateY(-2px)}
           const finalName = requestedName || `${orig.name} (Copie)`;
           const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
           const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+          const qErr = await checkDupQuota(sizeBytesVal);
+          if (qErr) return qErr;
           const dlUrl = orig.file_url || orig.url;
           const dateStr = orig.date_formatted || new Date().toLocaleDateString('fr-FR');
 
@@ -15913,9 +16684,11 @@ a:hover{transform:translateY(-2px)}
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(newId, reqUserId, finalName, sizeVal, sizeBytesVal, orig.category || 'downloads', orig.extension || 'FILE', orig.r2_key, dlUrl, dateStr).run();
 
-          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: dlUrl };
-          await recordSyncItem(env.DB, reqUserId, newId, 'downloads', duplicatedItem, 0);
-          recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+          const signedDupDl = await signUserMediaUrl(dlUrl, reqUserId, String(orig.r2_key || newId));
+          const duplicatedItem = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: signedDupDl };
+          await recordSyncItem(env.DB, reqUserId, newId, 'downloads', { ...duplicatedItem, url: dlUrl }, 0);
+          const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
           return jsonResponse({ success: true, data: duplicatedItem }, 200, origin);
         }
 
@@ -15931,6 +16704,8 @@ a:hover{transform:translateY(-2px)}
         const finalName = requestedName || `${orig.name} (Copie)`;
         const sizeVal = orig.size || formatBytes(orig.size_bytes || 0);
         const sizeBytesVal = Number(orig.size_bytes || orig.size || 0);
+        const qErrDoc = await checkDupQuota(sizeBytesVal);
+        if (qErrDoc) return qErrDoc;
         const docUrl = orig.file_url || orig.url;
         const dateStr = orig.date_formatted || new Date().toLocaleDateString('fr-FR');
 
@@ -15944,12 +16719,15 @@ a:hover{transform:translateY(-2px)}
             INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
             VALUES (?, ?, 'menu-documents', ?, ?, 'application/pdf', ?, ?, ?, 0, 1, 0, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = CURRENT_TIMESTAMP
+            WHERE files.user_id = excluded.user_id
           `).bind(newId, reqUserId, finalName, sizeBytesVal, orig.extension || 'PDF', orig.r2_key, docUrl, Date.now()).run();
         } catch (e) {}
 
-        const duplicatedDoc = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: docUrl, fileUrl: docUrl };
-        await recordSyncItem(env.DB, reqUserId, newId, 'documents', duplicatedDoc, 0);
-        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+        const signedDupDoc = await signUserMediaUrl(docUrl, reqUserId, String(orig.r2_key || newId));
+        const duplicatedDoc = { ...orig, id: newId, name: finalName, size: sizeVal, sizeBytes: sizeBytesVal, url: signedDupDoc, fileUrl: signedDupDoc };
+        await recordSyncItem(env.DB, reqUserId, newId, 'documents', { ...duplicatedDoc, url: docUrl, fileUrl: docUrl }, 0);
+        const dupRecalc = recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(dupRecalc);
         return jsonResponse({ success: true, data: duplicatedDoc }, 200, origin);
       }
 
@@ -15970,6 +16748,36 @@ a:hover{transform:translateY(-2px)}
         if (rawItems.length === 0) return errorResponse('Aucun élément spécifié', 400, origin);
         if (targetFolderIds.length === 0) return errorResponse('Aucun dossier récepteur sélectionné', 400, origin);
 
+        // Vérifier que les dossiers cibles appartiennent bien à reqUserId (sauf default-folder)
+        if (env.DB) {
+          for (const fId of targetFolderIds) {
+            if (fId === 'default-folder' || fId === 'root') continue;
+            const folderRow: any = await env.DB.prepare(
+              'SELECT id FROM classeur_folders WHERE id = ? AND user_id = ? LIMIT 1'
+            ).bind(fId, reqUserId).first().catch(() => null);
+            if (!folderRow) {
+              return errorResponse('Dossier cible introuvable ou non autorisé', 403, origin);
+            }
+          }
+        }
+
+        // Vérifier le quota de stockage en mode copie
+        if (mode === 'copy' && env.DB) {
+          const totalCopyBytes = rawItems.reduce((sum: number, it: any) => sum + Math.max(0, Number(it?.sizeBytes || it?.size_bytes || 0)), 0) * targetFolderIds.length;
+          const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, totalCopyBytes, rawEnv);
+          if (!quotaCheck.allowed) {
+            return new Response(JSON.stringify({
+              success: false,
+              error: 'STORAGE_LIMIT_EXCEEDED',
+              isStorageLimitExceeded: true,
+              message: quotaCheck.error || "Votre espace de stockage est insuffisant pour copier ces éléments.",
+            }), {
+              status: 413,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
         const createdResults: any[] = [];
 
         for (const item of rawItems) {
@@ -15982,8 +16790,8 @@ a:hover{transform:translateY(-2px)}
           const isNotepad = item.isNotepad ? 1 : 0;
           const contentText = item.content || item.content_text || '';
           const r2Key = item.r2Key || item.r2_key || '';
-          const fileUrl = item.url || item.file_url || item.previewUrl || '';
-          const previewUrl = item.previewUrl || item.preview_url || fileUrl;
+          const fileUrl = stripMediaTokenFromUrl(item.url || item.file_url || item.previewUrl || '');
+          const previewUrl = stripMediaTokenFromUrl(item.previewUrl || item.preview_url || fileUrl);
           const dateText = item.date || "Aujourd'hui";
 
           // Écrire dans chaque dossier récepteur sélectionné
@@ -16070,19 +16878,20 @@ a:hover{transform:translateY(-2px)}
           });
 
           const originUrl = url.origin;
-          const mappedFiles = (files || []).map((f: any) => {
-            let fileUrl = f.file_url;
+          const mappedFiles = await Promise.all((files || []).map(async (f: any) => {
+            let fileUrl = stripMediaTokenFromUrl(f.file_url || '');
             if ((!fileUrl || fileUrl.includes('localhost') || fileUrl.startsWith('blob:')) && f.r2_key) {
               fileUrl = `${originUrl}/api/storage/file/${encodeURIComponent(f.r2_key)}`;
             }
             if (fileUrl && fileUrl.includes('/api/storage/file/') && !fileUrl.includes('v=2')) {
               fileUrl += (fileUrl.includes('?') ? '&' : '?') + 'v=2';
             }
+            fileUrl = await signUserMediaUrl(fileUrl, userId, String(f.r2_key || f.id || ''));
             return {
               ...f,
               file_url: fileUrl,
             };
-          });
+          }));
           return jsonResponse({ success: true, files: mappedFiles }, 200, origin);
         }
 
@@ -16091,7 +16900,17 @@ a:hover{transform:translateY(-2px)}
           const { id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
           if (!name || !env.DB) return errorResponse('name requis', 400, origin);
           const finalKey = r2Key || r2_key || null;
-          const finalUrl = fileUrl || file_url || (finalKey ? `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}` : '');
+          if (finalKey) {
+            const keyStr = String(finalKey).trim();
+            const isOwnedStagingKey =
+              keyStr.startsWith(`${userId}/`) ||
+              keyStr.startsWith(`shared-links/files/${userId}/`) ||
+              keyStr.startsWith(`published/files/${userId}/`);
+            if (!isOwnedStagingKey) {
+              return errorResponse('Clé de fichier non autorisée pour ce compte', 403, origin);
+            }
+          }
+          const finalUrl = stripMediaTokenFromUrl(fileUrl || file_url || (finalKey ? `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}` : ''));
 
           await env.DB.prepare(`
             INSERT OR IGNORE INTO shared_folders (id, user_id, share_code, share_url, title, author_name)
@@ -16187,9 +17006,15 @@ a:hover{transform:translateY(-2px)}
 
             const allKeysToCheck = new Set<string>();
             if (stagedFiles && stagedFiles.length > 0) {
-              stagedFiles.forEach((f: any) => { if (f.r2_key) allKeysToCheck.add(f.r2_key); });
+              stagedFiles.forEach((f: any) => { if (f.r2_key) allKeysToCheck.add(String(f.r2_key)); });
             }
-            targetR2Keys.forEach((k: string) => { if (k) allKeysToCheck.add(k); });
+            // Sécurité anti-IDOR : n'accepter targetR2Keys que si la clé appartient strictement au préfixe de userId
+            targetR2Keys.forEach((k: string) => {
+              const s = String(k || '').trim();
+              if (s && (s.startsWith(`shared-links/files/${userId}/`) || s.startsWith(`${userId}/`))) {
+                allKeysToCheck.add(s);
+              }
+            });
 
             for (const r2Key of allKeysToCheck) {
               if (r2Key && env.BUCKET) {
@@ -16259,7 +17084,8 @@ a:hover{transform:translateY(-2px)}
               if (folder.is_password_protected && !isOwner) {
                 return { ...safeFolder, files: [], requiresPassword: true };
               }
-              return { ...safeFolder, files: checked.files };
+              const signedShareFiles = await signShareFilesList(String(folder.id), checked.files);
+              return { ...safeFolder, files: signedShareFiles };
             })
           );
           const foldersWithFiles = reconciledFolders.filter(Boolean);
@@ -16289,8 +17115,19 @@ a:hover{transform:translateY(-2px)}
             files
           } = body;
           if (!id || !title) return errorResponse('id et title requis', 400, origin);
+          if (String(id).startsWith('staging_')) {
+            return errorResponse('Identifiant de partage réservé', 400, origin);
+          }
 
-          // RÈGLE : un lien de partage DOIT contenir au moins 1 fichier réellement présent dans R2
+          // Sécurité anti-IDOR : vérifier que l'ID de partage n'appartient pas déjà à un autre utilisateur AVANT toute modification
+          const existingShareOwner: any = await env.DB.prepare(
+            'SELECT user_id, password_hash FROM shared_folders WHERE id = ? LIMIT 1'
+          ).bind(id).first().catch(() => null);
+          if (existingShareOwner && existingShareOwner.user_id && String(existingShareOwner.user_id) !== userId) {
+            return errorResponse('Non autorisé : cet identifiant de partage appartient à un autre utilisateur', 403, origin);
+          }
+
+          // RÈGLE : un lien de partage DOIT contenir au moins 1 fichier réellement présent dans R2 et appartenant à l'utilisateur
           const candidateShareFiles = Array.isArray(files)
             ? files.filter((f: any) => f && (f.r2Key || f.r2_key || (typeof (f.url || f.file_url) === 'string' && String(f.url || f.file_url).startsWith('http'))))
             : [];
@@ -16302,31 +17139,59 @@ a:hover{transform:translateY(-2px)}
             }, 400, origin);
           }
 
-          // Vérification d'intégrité R2 : vérifier que chaque fichier stocké sur notre Worker existe bien dans R2
+          // Vérification d'intégrité R2 ET de propriété stricte : aucun fichier d'un autre utilisateur ne peut être attaché
           const downloadableFiles: any[] = [];
           for (const f of candidateShareFiles) {
             const rawKey = f.r2Key || f.r2_key || '';
-            const rawUrl = String(f.url || f.file_url || f.fileUrl || '');
+            const rawUrl = stripMediaTokenFromUrl(String(f.url || f.file_url || f.fileUrl || ''));
             let keyToCheck = rawKey;
             if (!keyToCheck && rawUrl.includes('/api/storage/file/')) {
               try {
                 keyToCheck = decodeURIComponent(rawUrl.split('/api/storage/file/')[1].split('?')[0]);
               } catch {}
+            } else if (!keyToCheck && rawUrl.includes('/api/cloud/file/')) {
+              keyToCheck = extractR2Keys('', rawUrl)[0] || '';
             }
             if (keyToCheck) {
+              // Interdire absolument le partage direct d'un fichier du coffre-fort
+              if (keyToCheck.includes('/secure/')) continue;
+              const isDirectOwnerPrefix =
+                keyToCheck.startsWith(`${userId}/`) ||
+                keyToCheck.startsWith(`shared-links/files/${userId}/`) ||
+                keyToCheck.startsWith(`published/files/${userId}/`);
+              if (!isDirectOwnerPrefix && !isPublicStorageKey(keyToCheck)) {
+                // Vérifier si l'utilisateur possède bien cette clé en base D1
+                const ownsKey: any = await env.DB.prepare(`
+                  SELECT id FROM files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM document_files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM image_files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM video_files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM audio_files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM classeur_files WHERE user_id = ? AND r2_key = ?
+                  UNION ALL SELECT id FROM download_files WHERE user_id = ? AND r2_key = ?
+                  LIMIT 1
+                `).bind(
+                  userId, keyToCheck, userId, keyToCheck, userId, keyToCheck, userId, keyToCheck,
+                  userId, keyToCheck, userId, keyToCheck, userId, keyToCheck
+                ).first().catch(() => null);
+                if (!ownsKey) {
+                  console.warn('[Shares] Fichier refusé car n\'appartient pas à l\'utilisateur:', keyToCheck);
+                  continue;
+                }
+              }
               const existsInR2 = await hasObjectInAnyBucket(rawEnv, keyToCheck);
               if (!existsInR2) {
                 console.warn('[Shares] Fichier refusé car absent de R2:', keyToCheck);
                 continue;
               }
             }
-            downloadableFiles.push(f);
+            downloadableFiles.push({ ...f, __resolvedR2Key: keyToCheck, __cleanUrl: rawUrl });
           }
           if (downloadableFiles.length === 0) {
             return jsonResponse({
               success: false,
               error: 'SHARE_FILES_MISSING_R2',
-              message: "Les fichiers sélectionnés n'ont pas fini leur transfert vers le cloud R2. Veuillez réimporter puis réessayer.",
+              message: "Les fichiers sélectionnés n'ont pas fini leur transfert vers le cloud R2 ou ne vous appartiennent pas. Veuillez réimporter puis réessayer.",
             }, 400, origin);
           }
 
@@ -16337,6 +17202,22 @@ a:hover{transform:translateY(-2px)}
           // Prise en charge stricte et robuste de isPublic (booléen, nombre ou chaîne)
           const finalIsPublic = (isPublic === true || isPublic === 1 || isPublic === '1' || isPublic === 'true') ? 1 : 0;
           const finalAllowDownload = allowDownload !== undefined ? (allowDownload ? 1 : 0) : 1;
+
+          // Hacher le mot de passe/PIN côté serveur (PBKDF2) s'il est fourni en clair
+          let finalPasswordHash: string | null = null;
+          if (isPasswordProtected) {
+            const rawPwd = String(passwordHash || '').trim();
+            if (rawPwd) {
+              let alreadyPbkdf2 = false;
+              try {
+                const parsed = JSON.parse(atob(rawPwd));
+                if (parsed && Array.isArray(parsed.salt) && Array.isArray(parsed.hash)) alreadyPbkdf2 = true;
+              } catch {}
+              finalPasswordHash = alreadyPbkdf2 ? rawPwd : await hashPassword(rawPwd);
+            } else if (existingShareOwner?.password_hash) {
+              finalPasswordHash = String(existingShareOwner.password_hash);
+            }
+          }
 
           await env.DB.prepare(`
             INSERT INTO shared_folders (
@@ -16376,17 +17257,16 @@ a:hover{transform:translateY(-2px)}
             finalCountry,
             finalIsPublic,
             isPasswordProtected ? 1 : 0,
-            passwordHash || null,
+            finalPasswordHash,
             finalAllowDownload,
             Number(totalSize) || 0
           ).run();
 
           {
-            // 1. Nettoyer les fichiers préexistants pour ce dossier partagé
+            // 1. Nettoyer les fichiers préexistants pour ce dossier partagé (propriété déjà vérifiée)
             await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(id).run().catch(() => {});
 
-            // 2. Insérer chaque fichier avec un identifiant primaire UNIQUE (UUID) :
-            //    plus aucun conflit avec les lignes de staging qui portent l'id d'origine du fichier
+            // 2. Insérer chaque fichier avec un identifiant primaire UNIQUE (UUID)
             let insertedCount = 0;
             for (const f of downloadableFiles) {
               try {
@@ -16394,8 +17274,8 @@ a:hover{transform:translateY(-2px)}
                 const fileName = f.name || f.fileName || f.title || 'Fichier';
                 const fileSize = Number(f.size) || Number(f.sizeBytes) || 0;
                 const fileType = f.type || 'application/octet-stream';
-                const fileR2Key = f.r2Key || f.r2_key || null;
-                let fileUrl = f.url || f.file_url || f.fileUrl || '';
+                const fileR2Key = f.__resolvedR2Key || f.r2Key || f.r2_key || null;
+                let fileUrl = stripMediaTokenFromUrl(f.__cleanUrl || f.url || f.file_url || f.fileUrl || '');
                 if ((!fileUrl || !String(fileUrl).startsWith('http')) && fileR2Key) {
                   fileUrl = `${url.origin}/api/storage/file/${encodeURIComponent(fileR2Key)}`;
                 }
@@ -16429,20 +17309,15 @@ a:hover{transform:translateY(-2px)}
               }
             }
 
-            // 3. Vérification finale dans D1 : jamais de lien vide
+            // 3. Vérification finale dans D1 : jamais de lien vide (rollback scopé user_id)
             if (insertedCount === 0) {
-              // Annuler la création du dossier : aucun lien à 0 fichier ne doit exister
-              await env.DB.prepare('DELETE FROM shared_folders WHERE id = ?').bind(id).run().catch(() => {});
+              await env.DB.prepare('DELETE FROM shared_folders WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
               return jsonResponse({
                 success: false,
                 error: 'SHARE_FILES_NOT_SAVED',
                 message: "Les fichiers n'ont pas pu être enregistrés. Le lien n'a pas été créé, veuillez réessayer.",
               }, 500, origin);
             }
-
-            // 4. Les fichiers importés restent dans le menu d'importation (staging) pour que
-            // l'utilisateur puisse recréer un lien avec les mêmes fichiers ou en ajouter/retirer.
-            // Ils ne seront retirés de la vue que si l'utilisateur clique sur « Nouveau partage ».
           }
 
           return jsonResponse({
@@ -16460,9 +17335,16 @@ a:hover{transform:translateY(-2px)}
 
       // Recherche de partage par Code Unique (pour scan QR code ou lien direct)
       if (path.startsWith('/api/shares/code/') && method === 'GET') {
-        const code = decodeURIComponent(path.split('/')[4]);
-        const folder = await env.DB.prepare('SELECT * FROM shared_folders WHERE share_code = ?').bind(code).first<any>();
+        const code = decodeURIComponent(path.split('/')[4] || '').trim();
+        if (!code || code.startsWith('staging_')) return errorResponse('Code de partage introuvable', 404, origin);
+        const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE share_code = ? AND id NOT LIKE 'staging_%'").bind(code).first<any>();
         if (!folder) return errorResponse('Code de partage introuvable', 404, origin);
+
+        const reqCodeUserId = await extractRequestUserId();
+        const isOwner = Boolean(reqCodeUserId && folder.user_id && String(folder.user_id) === reqCodeUserId);
+        if (!isOwner && (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active'))) {
+          return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
+        }
 
         const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).all();
         const checked = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
@@ -16470,13 +17352,15 @@ a:hover{transform:translateY(-2px)}
 
         await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
         const { password_hash: _ph, ...safeFolder } = folder;
+        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id)));
+        const signedFiles = isUnlocked ? await signShareFilesList(String(folder.id), checked.files) : [];
 
         return jsonResponse({
           success: true,
           data: {
             ...safeFolder,
-            files: folder.is_password_protected ? [] : checked.files,
-            requiresPassword: !!folder.is_password_protected,
+            files: signedFiles,
+            requiresPassword: Boolean(folder.is_password_protected && !isUnlocked),
           },
         }, 200, origin);
       }
@@ -16591,9 +17475,16 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/shares/') && method === 'GET') {
-        const shareId = path.split('/')[3];
-        const folder = await env.DB.prepare('SELECT * FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
+        const shareId = decodeURIComponent(path.split('/')[3] || '').trim();
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
+        const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first<any>();
         if (!folder) return errorResponse('Partage introuvable', 404, origin);
+
+        const reqShareUserId = await extractRequestUserId();
+        const isOwner = Boolean(reqShareUserId && folder.user_id && String(folder.user_id) === reqShareUserId);
+        if (!isOwner && (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active'))) {
+          return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
+        }
 
         // Récupérer et réconcilier les fichiers liés contre R2
         const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
@@ -16603,33 +17494,81 @@ a:hover{transform:translateY(-2px)}
         // Incrémenter le compteur de vues
         await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(shareId).run();
         const { password_hash: _ph, ...safeFolder } = folder;
+        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id)));
+        const signedFiles = isUnlocked ? await signShareFilesList(String(folder.id), checked.files) : [];
 
         return jsonResponse({
           success: true,
           data: {
             ...safeFolder,
-            files: folder.is_password_protected ? [] : checked.files, // Masquer les fichiers si mot de passe requis
-            requiresPassword: !!folder.is_password_protected,
+            files: signedFiles, // Masquer les fichiers si mot de passe requis
+            requiresPassword: Boolean(folder.is_password_protected && !isUnlocked),
           },
         }, 200, origin);
       }
 
       if (path.includes('/verify-pin') && method === 'POST') {
-        const shareId = path.split('/')[3];
-        const { pin } = (await request.json()) as any;
-        const folder = await env.DB.prepare('SELECT * FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
+        const shareId = decodeURIComponent(path.split('/')[3] || '').trim();
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Dossier partagé introuvable', 404, origin);
+
+        // Anti-brute-force persistant D1 (5 échecs max / 10 min par partage et IP)
+        const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const sharePinRateKey = `share_pin_${shareId}_${clientIp}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, sharePinRateKey, 5))) {
+          return errorResponse('Trop de tentatives incorrectes. Veuillez patienter 10 minutes.', 429, origin);
+        }
+
+        const { pin } = (await request.json().catch(() => ({}))) as any;
+        const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first<any>();
         if (!folder) return errorResponse('Dossier partagé introuvable', 404, origin);
 
+        if (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')) {
+          return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
+        }
+
         const storedPin = String(folder.password_hash || '');
-        const cleanPin = String(pin || '');
-        const isMatch = storedPin === cleanPin || (storedPin.includes(':') ? await verifyPassword(cleanPin, storedPin) : false);
+        const cleanPin = String(pin || '').trim();
+        let isMatch = false;
+        if (storedPin && cleanPin) {
+          // 1. Vérification PBKDF2 (format hashPassword)
+          isMatch = await verifyPassword(cleanPin, storedPin);
+          // 2. Compatibilité descendante pour anciens partages stockés en texte brut (comparaison temps constant)
+          if (!isMatch) {
+            let looksLikePbkdf2 = false;
+            try {
+              const p = JSON.parse(atob(storedPin));
+              if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
+            } catch {}
+            if (!looksLikePbkdf2 && storedPin.length === cleanPin.length) {
+              let diff = 0;
+              for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ cleanPin.charCodeAt(i);
+              isMatch = diff === 0;
+            }
+          }
+        }
         if (!isMatch) {
+          if (env.DB) await recordRateLimitHitD1(env.DB, sharePinRateKey, 10 * 60 * 1000);
           return errorResponse('Code PIN incorrect', 401, origin);
         }
 
-        const { results: files } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
+        if (env.DB) await clearRateLimitD1(env.DB, sharePinRateKey);
+        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
+        const signedFiles = await signShareFilesList(shareId, rawFiles || []);
         const { password_hash: _ph, ...safeFolder } = folder;
-        return jsonResponse({ success: true, data: { ...safeFolder, files } }, 200, origin);
+
+        // Cookie HttpOnly signé de déverrouillage (2 heures) pour /s/:code et téléchargements directs
+        let unlockCookie: string | undefined;
+        if (JWT_SECRET) {
+          const unlockTok = await createMediaSignedToken(JWT_SECRET, {
+            uid: `share_unlock:${shareId}`,
+            res: shareId,
+            ttlSec: 7200,
+          });
+          if (unlockTok) {
+            unlockCookie = `sc_share_unlock=${encodeURIComponent(unlockTok)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=7200`;
+          }
+        }
+        return jsonResponse({ success: true, data: { ...safeFolder, files: signedFiles } }, 200, origin, unlockCookie);
       }
 
       // Vérifier si l'utilisateur authentifié possède un compte actif (anti-énumération d'utilisateurs)
@@ -16731,16 +17670,67 @@ a:hover{transform:translateY(-2px)}
 
       // Enregistrer directement les fichiers d'un partage dans l'espace StudyCloud de l'utilisateur
       if (path.startsWith('/api/shares/') && path.endsWith('/save-to-cloud') && method === 'POST') {
-        const shareId = path.split('/')[3];
+        const shareId = decodeURIComponent(path.split('/')[3] || '').trim();
         const userId = await extractRequestUserId();
         if (!userId || userId === 'default-user') return errorResponse('Authentification requise', 401, origin);
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Dossier partagé introuvable', 404, origin);
 
-        const folder: any = await env.DB.prepare('SELECT * FROM shared_folders WHERE id = ?').bind(shareId).first();
+        const folder: any = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first();
         if (!folder) return errorResponse('Dossier partagé introuvable', 404, origin);
+
+        const isOwner = Boolean(folder.user_id && String(folder.user_id) === userId);
+        if (!isOwner) {
+          if (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')) {
+            return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
+          }
+          if (folder.allow_download !== undefined && folder.allow_download !== null && Number(folder.allow_download) === 0) {
+            return errorResponse("L'auteur de ce partage n'autorise pas l'enregistrement ni le téléchargement.", 403, origin);
+          }
+          if (Number(folder.is_password_protected || 0) === 1) {
+            let unlocked = await hasValidShareUnlockCookie(request, shareId);
+            if (!unlocked) {
+              const saveBody: any = await request.json().catch(() => ({}));
+              const providedPin = String(saveBody?.pin || '').trim();
+              const storedPin = String(folder.password_hash || '');
+              if (providedPin && storedPin) {
+                unlocked = await verifyPassword(providedPin, storedPin);
+                if (!unlocked) {
+                  let looksLikePbkdf2 = false;
+                  try {
+                    const p = JSON.parse(atob(storedPin));
+                    if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
+                  } catch {}
+                  if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
+                    let diff = 0;
+                    for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
+                    unlocked = diff === 0;
+                  }
+                }
+              }
+            }
+            if (!unlocked) {
+              return errorResponse('Mot de passe requis pour enregistrer ce partage protégé', 403, origin);
+            }
+          }
+        }
 
         const { results: sharedFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all<any>();
         if (!sharedFiles || sharedFiles.length === 0) {
           return errorResponse('Aucun fichier associé à ce partage', 400, origin);
+        }
+
+        const totalImportBytes = sharedFiles.reduce((acc: number, sf: any) => acc + Math.max(0, Number(sf.size || 0)), 0);
+        const saveQuota = await checkUserStorageQuota(env.DB, userId, totalImportBytes, rawEnv);
+        if (!saveQuota.allowed) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'STORAGE_LIMIT_EXCEEDED',
+            isStorageLimitExceeded: true,
+            message: saveQuota.error || "Votre espace de stockage est insuffisant pour enregistrer ce partage.",
+          }), {
+            status: 413,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
         }
 
         const folderTitle = folder.title || 'Partages reçus';
@@ -16762,6 +17752,7 @@ a:hover{transform:translateY(-2px)}
             INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP
+            WHERE files.user_id = excluded.user_id
           `).bind(
             newFileId,
             userId,
@@ -16771,13 +17762,15 @@ a:hover{transform:translateY(-2px)}
             sf.type || 'application/octet-stream',
             ext,
             sf.r2_key || null,
-            sf.file_url || '',
+            stripMediaTokenFromUrl(sf.file_url || ''),
             Date.now()
           ).run();
           copiedCount++;
         }
 
         await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?').bind(shareId).run();
+        const saveRecalc = recalculateAndSaveUserStorage(env.DB, userId, rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveRecalc);
 
         return jsonResponse({
           success: true,

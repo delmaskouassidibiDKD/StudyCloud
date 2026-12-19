@@ -182,14 +182,6 @@ export function isItemPinned(item: any): boolean {
     if (pinSet && pinSet.has(item.id)) return true;
   } catch {}
 
-  try {
-    const rawLocal = localStorage.getItem('studycloud_pinned_ids');
-    if (rawLocal) {
-      const arr = JSON.parse(rawLocal);
-      if (Array.isArray(arr) && arr.includes(item.id)) return true;
-    }
-  } catch {}
-
   return false;
 }
 
@@ -222,16 +214,6 @@ export function getAllDatabaseFiles(): any[] {
         addItems(folderList);
       }
     }
-  } catch {}
-
-  try {
-    const userFiles = JSON.parse(localStorage.getItem('unifolder_user_files') || '[]');
-    addItems(userFiles);
-  } catch {}
-
-  try {
-    const menuItems = JSON.parse(localStorage.getItem('unifolder_files_menu_items') || '[]');
-    addItems(menuItems);
   } catch {}
 
   return allFiles;

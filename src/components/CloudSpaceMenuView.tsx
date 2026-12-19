@@ -46,7 +46,7 @@ import {
 } from 'lucide-react';
 import { CloudDataStore, FileItem, isItemDeleted, markItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { handleNativeShare } from '../utils/nativeShare';
-import { CloudStorageAPI, hasLocalSecurePin, saveLocalSecurePin, verifyLocalSecurePin } from '../services/cloudStorageService';
+import { CloudStorageAPI, clearSecureUnlockToken } from '../services/cloudStorageService';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
 import { invalidateCloudQueries } from '../services/queryClient';
 import { getFileBlobUrl, deleteFileBlob } from '../services/localFileStorage';
@@ -167,17 +167,14 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   const [securePinError, setSecurePinError] = useState<string | null>(null);
   const [secureCategoryFilter, setSecureCategoryFilter] = useState<'all' | 'documents' | 'images' | 'videos' | 'audio' | 'classeur'>('all');
 
-  // Détection du code PIN : vérification locale (hachée) ET distante auprès du Worker Cloudflare
+  // Détection du code PIN : 100 % côté serveur Cloudflare D1 (zéro bypass localStorage)
   useEffect(() => {
-    if (hasLocalSecurePin()) {
-      setHasServerPin(true);
-    }
     CloudStorageAPI.isSecureFolderConfigured()
       .then((configured) => {
-        setHasServerPin(configured || hasLocalSecurePin());
+        setHasServerPin(Boolean(configured));
       })
       .catch(() => {
-        setHasServerPin(hasLocalSecurePin());
+        setHasServerPin(false);
       });
   }, []);
 
@@ -331,14 +328,17 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   const dragStartXRef = useRef(0);
   const dragScrollLeftRef = useRef(0);
 
-  // Synchronisation instantanée multi-menus et chargement frais du cloud
+  // Synchronisation légère multi-menus (respecte le cooldown 30s, sans rafales)
   useEffect(() => {
     const unsub = CloudDataStore.subscribe((state) => {
       setStoreData(state);
     });
-    // Forcer la synchronisation avec le cloud pour refléter en direct l'état le plus frais
-    CloudDataStore.sync(true).catch(() => {});
-    return () => unsub();
+    CloudDataStore.sync(false).catch(() => {});
+    return () => {
+      unsub();
+      clearSecureUnlockToken();
+      CloudDataStore.setSecureFiles([]);
+    };
   }, []);
 
   // Dès qu'un dossier du classeur change (ouverture, fermeture ou changement de dossier), fermer le lecteur et rafraîchir
@@ -346,21 +346,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
     setViewerFile(null);
     setIsViewerMaximized(false);
     if (openedClasseurFolderId) {
-      CloudStorageAPI.getClasseurFiles(openedClasseurFolderId).then((files) => {
-        if (files) {
-          CloudDataStore.setFolderFilesMap({
-            ...CloudDataStore.getState().folderFilesMap,
-            [openedClasseurFolderId]: files
-          });
-        }
-      }).catch(() => {});
+      CloudDataStore.syncFolder(openedClasseurFolderId).catch(() => {});
     }
   }, [openedClasseurFolderId]);
 
-  // Fermer le lecteur dès qu'on change d'onglet dans l'espace cloud
+  // Fermer le lecteur et reverrouiller le coffre-fort dès qu'on quitte l'onglet Dossier Sécurisé
   useEffect(() => {
     setViewerFile(null);
     setIsViewerMaximized(false);
+    if (activeTab !== 'secure-folder' && isSecureFolderUnlocked) {
+      clearSecureUnlockToken();
+      setIsSecureFolderUnlocked(false);
+      CloudDataStore.setSecureFiles([]);
+    }
   }, [activeTab]);
 
   // Fermeture intelligente des menus 3 traits (clic extérieur, défilement, Escape)
@@ -520,61 +518,64 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       return;
     }
 
-    const isConfigured = hasServerPin ?? hasLocalSecurePin();
-
+    const isConfigured = Boolean(hasServerPin);
     setIsSubmittingPin(true);
 
-    // 1. Si déjà configuré ou si un code est fourni, tester d'abord la validation en ligne ou locale (hachée)
-    const isLocalOk = verifyLocalSecurePin(trimmed);
-    let isWorkerOk = false;
-    try {
-      isWorkerOk = await CloudStorageAPI.verifySecurePin(trimmed);
-    } catch {}
-
-    if (isLocalOk || isWorkerOk) {
-      saveLocalSecurePin(trimmed);
-      setHasServerPin(true);
-      setIsSecureFolderUnlocked(true);
-      setSecurePinInput('');
-      setSecurePinConfirmInput('');
-      setSecurePinError(null);
-      setIsSubmittingPin(false);
-      showToast('Dossier sécurisé déverrouillé ✅');
-      return;
-    }
-
-    // 2. Si non configuré (premier enregistrement)
-    if (!isConfigured) {
-      if (trimmed.length < 4) {
-        setSecurePinError('Le code secret doit comporter au moins 4 caractères.');
-        setIsSubmittingPin(false);
-        return;
-      }
-      if (trimmed !== securePinConfirmInput.trim()) {
-        setSecurePinError('La confirmation ne correspond pas au code saisi.');
-        setIsSubmittingPin(false);
-        return;
-      }
+    // 1. Si déjà configuré : vérification stricte 100 % serveur Cloudflare D1
+    if (isConfigured) {
+      let isWorkerOk = false;
       try {
-        saveLocalSecurePin(trimmed);
-        await CloudStorageAPI.setSecurePin(trimmed).catch(() => {});
+        isWorkerOk = await CloudStorageAPI.verifySecurePin(trimmed);
+      } catch {}
+
+      if (isWorkerOk) {
         setHasServerPin(true);
         setIsSecureFolderUnlocked(true);
         setSecurePinInput('');
         setSecurePinConfirmInput('');
         setSecurePinError(null);
-        showToast('Code secret configuré avec succès ! Coffre-fort déverrouillé.');
-      } catch (err: any) {
-        setSecurePinError(err.message || 'Erreur lors de la configuration.');
-      } finally {
         setIsSubmittingPin(false);
+        await CloudDataStore.syncSecureFiles().catch(() => {});
+        invalidateCloudQueries.secure().catch(() => {});
+        showToast('Dossier sécurisé déverrouillé ✅');
+        return;
       }
+
+      setIsSubmittingPin(false);
+      setSecurePinError('Code incorrect ou serveur injoignable. Veuillez réessayer.');
       return;
     }
 
-    // 3. Sinon le code est incorrect
-    setIsSubmittingPin(false);
-    setSecurePinError('Code incorrect. Veuillez réessayer.');
+    // 2. Si non configuré (premier enregistrement sur D1)
+    if (trimmed.length < 4) {
+      setSecurePinError('Le code secret doit comporter au moins 4 caractères.');
+      setIsSubmittingPin(false);
+      return;
+    }
+    if (trimmed !== securePinConfirmInput.trim()) {
+      setSecurePinError('La confirmation ne correspond pas au code saisi.');
+      setIsSubmittingPin(false);
+      return;
+    }
+    try {
+      const res = await CloudStorageAPI.setSecurePin(trimmed);
+      if (!res.success) {
+        setSecurePinError(res.error || 'Impossible de configurer le code secret sur le serveur.');
+        return;
+      }
+      setHasServerPin(true);
+      setIsSecureFolderUnlocked(true);
+      setSecurePinInput('');
+      setSecurePinConfirmInput('');
+      setSecurePinError(null);
+      await CloudDataStore.syncSecureFiles().catch(() => {});
+      invalidateCloudQueries.secure().catch(() => {});
+      showToast('Code secret configuré avec succès ! Coffre-fort déverrouillé.');
+    } catch (err: any) {
+      setSecurePinError(err?.message || 'Erreur lors de la configuration.');
+    } finally {
+      setIsSubmittingPin(false);
+    }
   };
 
   const handleShareFile = (file: FileItem) => {

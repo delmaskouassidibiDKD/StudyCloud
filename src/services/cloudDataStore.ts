@@ -1,12 +1,11 @@
 /**
- * StudyCloud - Cache v3.0 - Architecture IndexedDB (type Google Drive)
+ * StudyCloud - Store Mémoire Pur (100 % Cloudflare D1/R2 — Zéro IndexedDB, Zéro stockage local lourd)
  *
- * TIER 1: RAM (0ms)         - currentState singleton
- * TIER 2: IndexedDB (~50ms) - plusieurs GB (vs 5MB localStorage avant)
- * TIER 3: Reseau (15s)      - Cloudflare D1/R2, source de verite
+ * TIER 1: RAM (0ms)          - currentState singleton volatil
+ * TIER 2: Réseau à la demande - Cloudflare D1/R2, source de vérité multi-appareils
  */
 
-import { CloudStorageAPI, CloudOverviewData } from './cloudStorageService';
+import { CloudStorageAPI, CloudOverviewData, hasSecureUnlockToken, clearSecureUnlockToken } from './cloudStorageService';
 import { getWorkerApiUrl } from './api';
 import { ClasseurCreatedFolder } from '../components/Folder3DModels';
 import { DownloadedItem } from './downloadsManager';
@@ -82,67 +81,8 @@ export interface CloudDataState {
   lastSyncTime: number;
 }
 
-const SYNC_COOLDOWN_MS = 15000;
-
-// IndexedDB constants - capacite plusieurs GB
-const IDB_DB_NAME = 'StudyCloudCacheDB';
-const IDB_DB_VERSION = 3;
-const IDB_STORE_NAME = 'cloud_data';
-const IDB_CACHE_KEY = 'main_cache';
-// Flag leger dans localStorage uniquement pour hasData() synchrone (<100 bytes)
-const LS_FLAG_KEY = 'sc_idb_has_data';
-
-function getCacheKey(): string {
-  const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null);
-  return uid && uid !== 'default-user' ? `cloud_data_cache_${uid}` : 'guest_cache';
-}
-
-let _idbInstance: IDBDatabase | null = null;
-let _idbOpenPromise: Promise<IDBDatabase | null> | null = null;
-
-function openIDB(): Promise<IDBDatabase | null> {
-  if (_idbInstance) return Promise.resolve(_idbInstance);
-  if (_idbOpenPromise) return _idbOpenPromise;
-  _idbOpenPromise = new Promise((resolve) => {
-    if (typeof window === 'undefined' || !window.indexedDB) { resolve(null); return; }
-    const req = window.indexedDB.open(IDB_DB_NAME, IDB_DB_VERSION);
-    req.onupgradeneeded = (e) => {
-      const db = (e.target as IDBOpenDBRequest).result;
-      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
-        db.createObjectStore(IDB_STORE_NAME);
-      }
-    };
-    req.onsuccess = (e) => { _idbInstance = (e.target as IDBOpenDBRequest).result; resolve(_idbInstance); };
-    req.onerror = () => { console.warn('[CloudDataStore] IndexedDB unavailable'); resolve(null); };
-  });
-  return _idbOpenPromise;
-}
-
-async function idbGet(key: string): Promise<any> {
-  const db = await openIDB();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE_NAME, 'readonly');
-    const req = tx.objectStore(IDB_STORE_NAME).get(key);
-    req.onsuccess = () => resolve(req.result ?? null);
-    req.onerror = () => resolve(null);
-  });
-}
-
-async function idbSet(key: string, value: any): Promise<void> {
-  const db = await openIDB();
-  if (!db) {
-    // Fallback localStorage si IndexedDB non disponible
-    try { localStorage.setItem('sc_fallback_' + key, JSON.stringify(value)); } catch { }
-    return;
-  }
-  return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
-    tx.objectStore(IDB_STORE_NAME).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-  });
-}
+const SYNC_COOLDOWN_MS = 30000;
+const FORCE_SYNC_DEDUP_MS = 2500;
 
 export const isStudyItem = (item: any): boolean => {
   if (!item) return false;
@@ -150,14 +90,6 @@ export const isStudyItem = (item: any): boolean => {
   if (item.uploadSource === 'left-menu-study' || (typeof item.uploadSource === 'string' && item.uploadSource.includes('study'))) return true;
   if (item.folderName === 'Fichiers importés' || item.source === 'Espace détude' || item.source === "Espace d'étude") return true;
   if (item.r2Key && item.r2Key.includes('/study/')) return true;
-  if (item.id && typeof item.id === 'string') {
-    try {
-      const studyRaw = localStorage.getItem('unifolder_study_imported_files');
-      if (studyRaw && studyRaw.includes(item.id)) return true;
-      const lmRaw = localStorage.getItem('unifolder_left_menu_general_imports');
-      if (lmRaw && lmRaw.includes(item.id)) return true;
-    } catch (e) { }
-  }
   return false;
 };
 
@@ -170,12 +102,6 @@ export const isMesFichiersItem = (item: any): boolean => {
   if (item.matiere && !['Documents', 'Images', 'Vidéos', 'Audio', 'menu-documents', 'menu-images', 'menu-videos', 'menu-audio'].includes(item.matiere)) return true;
   if (item.id && typeof item.id === 'string') {
     if (item.id.startsWith('mat-') || item.id.startsWith('mf-')) return true;
-    try {
-      const mfRaw = localStorage.getItem('unifolder_files_menu_items');
-      if (mfRaw && mfRaw.includes(item.id)) return true;
-      const matRaw = localStorage.getItem('unifolder_matiere_files');
-      if (matRaw && matRaw.includes(item.id)) return true;
-    } catch {}
   }
   return false;
 };
@@ -256,42 +182,22 @@ let currentState: CloudDataState = { ...defaultState };
 const listeners = new Set<(state: CloudDataState) => void>();
 let inFlightSyncPromise: Promise<void> | null = null;
 
-let hydrationResolve: (() => void) | null = null;
-const hydrationComplete = new Promise<void>((res) => { hydrationResolve = res; });
-
 const dismissedRecentSet = new Set<string>();
+const sessionDeletedIds = new Set<string>();
+const permanentlyDeletedTrashIds = new Set<string>();
 
 export function getDeletedRecentIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem('studycloud_deleted_recent_ids');
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        arr.forEach(item => {
-          if (typeof item === 'string') {
-            dismissedRecentSet.add(item);
-          }
-        });
-      }
-    }
-  } catch { }
   return dismissedRecentSet;
 }
 
 export function isRecentDismissed(id: string): boolean {
   if (!id) return false;
-  return dismissedRecentSet.has(id) || getDeletedRecentIds().has(id);
+  return dismissedRecentSet.has(id);
 }
 
-// Hydratation async depuis IndexedDB — DÉSACTIVÉE pour que tout vienne en direct du serveur Cloudflare D1
-async function hydrateFromIndexedDB(): Promise<boolean> {
-  hydrationResolve?.();
-  return false;
-}
+// Stockage local IndexedDB supprimé : 100 % RAM + Cloudflare D1/R2 en direct
+const hydrationComplete = Promise.resolve();
 
-// Persistance async dans IndexedDB - DÉSACTIVÉE : aucune duplication locale lourde.
-// Tout se passe en direct entre le serveur Cloudflare (D1/R2) et l'application.
-// Empêche la saturation mémoire (OOM "Aïe aïe aïe") et les gels sur téléphone.
 async function persistToIndexedDB(): Promise<void> {
   return Promise.resolve();
 }
@@ -304,7 +210,7 @@ export function setTombstoneChecker(fn: (id: string) => boolean) {
 const deletionListeners = new Set<(id: string, category?: string) => void>();
 
 function getLocallyDeletedFileIds(): Set<string> {
-  return new Set<string>();
+  return sessionDeletedIds;
 }
 
 let tombstoneRemover: ((id: string) => void) | null = null;
@@ -324,7 +230,7 @@ export function setFavoriteSyncNotifier(fn: (favId: string, itemId: string, isFa
 
 export function notifyFavoriteChange(itemId: string, isFav: boolean, category?: string) {
   if (!itemId) return;
-  const userId = getCurrentUserId() || localStorage.getItem('unifolder_user_id') || 'default-user';
+  const userId = getCurrentUserId() || (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : null) || 'default-user';
   const favId = `fav_${userId}_${itemId}`;
 
   if (isFav) {
@@ -346,48 +252,42 @@ export function notifyFavoriteChange(itemId: string, isFav: boolean, category?: 
   }
 }
 
-export function markItemDeleted(_id: string) {
-  // No-op : pas d'accumulation locale
+export function markItemDeleted(id: string) {
+  if (id) sessionDeletedIds.add(id);
 }
 
-export function unmarkItemDeleted(_id: string) {
-  // No-op : pas d'accumulation locale
+export function unmarkItemDeleted(id: string) {
+  if (id) sessionDeletedIds.delete(id);
 }
 
-export function markTrashItemPermanentlyDeleted(_id: string) {
-  // No-op : pas d'accumulation locale
+export function markTrashItemPermanentlyDeleted(id: string) {
+  if (id) {
+    permanentlyDeletedTrashIds.add(id);
+    sessionDeletedIds.add(id);
+  }
 }
 
-export function unmarkTrashItemPermanentlyDeleted(_id: string) {
-  // No-op : pas d'accumulation locale
+export function unmarkTrashItemPermanentlyDeleted(id: string) {
+  if (id) {
+    permanentlyDeletedTrashIds.delete(id);
+    sessionDeletedIds.delete(id);
+  }
 }
 
 export function isTrashItemPermanentlyDeleted(id: string): boolean {
   if (!id) return false;
-  try {
-    const raw = localStorage.getItem('studycloud_permanently_deleted_trash_ids');
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.includes(id)) return true;
-    }
-  } catch { }
-  return false;
+  return permanentlyDeletedTrashIds.has(id);
 }
 
 export function isItemDeleted(id: string): boolean {
   if (!id) return false;
   if (tombstoneChecker && tombstoneChecker(id)) return true;
-  return getLocallyDeletedFileIds().has(id);
+  return sessionDeletedIds.has(id);
 }
 
 function notify() {
   listeners.forEach(fn => { try { fn(currentState); } catch (e) { console.error('[CloudDataStore]', e); } });
 }
-
-// Hydratation au demarrage du module (non-bloquant)
-hydrateFromIndexedDB().then(hasData => {
-  if (hasData) notify();
-});
 
 export const CloudDataStore = {
   getState(): CloudDataState { return currentState; },
@@ -397,7 +297,6 @@ export const CloudDataStore = {
       const res = fn(currentState);
       if (res && typeof res === 'object') {
         currentState = { ...currentState, ...res };
-        persistToIndexedDB().catch(() => { });
         notify();
       }
     } catch (e) {
@@ -421,10 +320,13 @@ export const CloudDataStore = {
 
   hasData(): boolean {
     if (currentState.isLoaded) return true;
-    if (currentState.documents.length > 0 || currentState.images.length > 0) return true;
-    // Flag leger synchrone - sert a detecter si IndexedDB a des donnees avant hydratation
-    try { return localStorage.getItem(LS_FLAG_KEY) === '1'; } catch { }
-    return false;
+    return (
+      currentState.documents.length > 0 ||
+      currentState.images.length > 0 ||
+      currentState.videos.length > 0 ||
+      currentState.audio.length > 0 ||
+      currentState.classeurFolders.length > 0
+    );
   },
 
   whenReady(): Promise<void> { return hydrationComplete; },
@@ -433,10 +335,58 @@ export const CloudDataStore = {
     return this.sync(force);
   },
 
+  async syncFolder(folderId: string): Promise<FileItem[]> {
+    if (!folderId) return [];
+    const files = await CloudStorageAPI.getClasseurFiles(folderId).catch(() => null);
+    if (files !== null) {
+      const flagged = (files || []).map((f: any) => ({
+        ...f,
+        isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
+        isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
+      })).filter((f: any) => !isItemDeleted(f.id));
+      currentState = {
+        ...currentState,
+        folderFilesMap: {
+          ...currentState.folderFilesMap,
+          [folderId]: flagged,
+        },
+      };
+      notify();
+      return flagged;
+    }
+    return currentState.folderFilesMap[folderId] || [];
+  },
+
+  async syncSecureFiles(): Promise<FileItem[]> {
+    if (!hasSecureUnlockToken()) {
+      if (currentState.secure.length > 0) {
+        currentState = { ...currentState, secure: [] };
+        notify();
+      }
+      return [];
+    }
+    const sec = await CloudStorageAPI.getSecureFiles().catch(() => null);
+    if (sec !== null) {
+      const flagged = (sec || []).map((f: any) => ({
+        ...f,
+        isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
+        isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
+      })).filter((f: any) => !isItemDeleted(f.id));
+      currentState = { ...currentState, secure: flagged };
+      notify();
+      return flagged;
+    }
+    return currentState.secure;
+  },
+
   async sync(force: boolean = false): Promise<void> {
     const now = Date.now();
     if (inFlightSyncPromise) return inFlightSyncPromise;
-    if (!force && currentState.isLoaded && (now - currentState.lastSyncTime < SYNC_COOLDOWN_MS)) return;
+    if (currentState.isLoaded) {
+      const elapsed = now - currentState.lastSyncTime;
+      if (!force && elapsed < SYNC_COOLDOWN_MS) return;
+      if (force && elapsed < FORCE_SYNC_DEDUP_MS) return;
+    }
 
     currentState = { ...currentState, isSyncing: true };
     notify();
@@ -724,9 +674,9 @@ export const CloudDataStore = {
           }).catch(() => null)
         );
 
-        // 7. Dossiers du Classeur 3D et leurs fichiers internes
+        // 7. Dossiers du Classeur 3D (métadonnées uniquement — les fichiers internes sont chargés à la demande via syncFolder)
         tasks.push(
-          CloudStorageAPI.getClasseurFolders().then(async (folders) => {
+          CloudStorageAPI.getClasseurFolders().then((folders) => {
             if (folders !== null) {
               const serverList = (folders || []).map((f: any) => ({
                 ...f, isFavorite: currentState.favIdSet.has(f.id), isPinned: currentState.pinIdSet.has(f.id),
@@ -736,46 +686,44 @@ export const CloudDataStore = {
               currentState.classeurFolders = [...pendingFolders, ...serverList.filter((s: any) => !isItemDeleted(s.id))];
               currentState.isLoaded = true;
               notify();
-
-              // Téléchargement progressif des fichiers de chaque dossier 3D
-              await Promise.all(currentState.classeurFolders.map(async (folder) => {
-                const files = await CloudStorageAPI.getClasseurFiles(folder.id).catch(() => null);
-                if (files !== null) {
-                  const currentFiles = currentState.folderFilesMap[folder.id] || [];
-                  currentState.folderFilesMap[folder.id] = mergeOptimistic(
-                    flag(files).filter(isNotLocallyDeleted),
-                    currentFiles.filter(isNotLocallyDeleted)
-                  );
-                  refreshDerived();
-                  notify();
-                }
-              }));
-              persistToIndexedDB().catch(() => { });
             }
           }).catch(() => null)
         );
 
-        // 8. Vue d'ensemble & Fichiers récents
+        // 8. Vue d'ensemble, récents masqués D1 & Fichiers récents
+        tasks.push(
+          CloudStorageAPI.getDismissedRecents().then((ids) => {
+            if (Array.isArray(ids) && ids.length > 0) {
+              ids.forEach(id => dismissedRecentSet.add(id));
+              refreshDerived();
+              notify();
+            }
+          }).catch(() => null)
+        );
+
         tasks.push(
           CloudStorageAPI.getOverview().then(cloudOverview => {
             if (cloudOverview !== null) {
               currentState.overview = cloudOverview;
               refreshDerived();
               notify();
-              persistToIndexedDB().catch(() => { });
             }
           }).catch(() => null)
         );
 
-        // 9. Sécurisé & Corbeille
-        tasks.push(
-          CloudStorageAPI.getSecureFiles().then(sec => {
-            if (sec !== null) {
-              currentState.secure = flag(sec).filter(isNotLocallyDeleted);
-              notify();
-            }
-          }).catch(() => null)
-        );
+        // 9. Sécurisé (UNIQUEMENT si déverrouillé via jeton session) & Corbeille
+        if (hasSecureUnlockToken()) {
+          tasks.push(
+            CloudStorageAPI.getSecureFiles().then(sec => {
+              if (sec !== null) {
+                currentState.secure = flag(sec).filter(isNotLocallyDeleted);
+                notify();
+              }
+            }).catch(() => null)
+          );
+        } else if (currentState.secure.length > 0) {
+          currentState.secure = [];
+        }
 
         tasks.push(
           CloudStorageAPI.getTrashFiles().then(trash => {
@@ -1045,9 +993,6 @@ export const CloudDataStore = {
       } else {
         currentState.pinIdSet.delete(targetId);
       }
-      try {
-        localStorage.setItem('studycloud_pinned_ids', JSON.stringify(Array.from(currentState.pinIdSet)));
-      } catch { }
     }
 
     const updateFn = (list: FileItem[]) => list.map(f => (f.id === targetId || (patch.id && f.id === patch.id)) ? { ...f, ...patch } : f);
@@ -1163,9 +1108,6 @@ export const CloudDataStore = {
                   'documents');
       deletionListeners.forEach(fn => { try { fn(id, cat); } catch { } });
     });
-    try {
-      localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(dismissedRecentSet).slice(-500)));
-    } catch { }
     const idSet = new Set(fileIds);
     const filterFn = (list: FileItem[]) => list.filter(f => !idSet.has(f.id));
     const updatedMap = { ...currentState.folderFilesMap };
@@ -1219,9 +1161,6 @@ export const CloudDataStore = {
     notifyFavoriteChange(fileId, false, category);
     dismissedRecentSet.add(fileId);
     CloudStorageAPI.dismissRecent(fileId).catch(() => { });
-    try {
-      localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(dismissedRecentSet).slice(-500)));
-    } catch { }
     const filterFn = (list: FileItem[]) => list.filter(f => f.id !== fileId);
     const updatedMap = { ...currentState.folderFilesMap };
     if (folderId && updatedMap[folderId]) {
@@ -1268,22 +1207,6 @@ export const CloudDataStore = {
       dismissedRecentSet.add(id);
     });
 
-    // Écrire un tombstone dans localStorage pour éviter la résurrection lors du prochain sync
-    try {
-      const raw = localStorage.getItem('studycloud_deleted_file_ids');
-      const arr: string[] = raw ? JSON.parse(raw) : [];
-      let updated = false;
-      allIds.forEach(id => {
-        if (!arr.includes(id)) {
-          arr.push(id);
-          updated = true;
-        }
-      });
-      if (updated) {
-        localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(arr.slice(-500)));
-      }
-      localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(dismissedRecentSet).slice(-500)));
-    } catch { }
     // Notifier le tombstoneChecker (localSyncReplication) si disponible
     if (tombstoneChecker) {
       allIds.forEach(id => {
@@ -1335,10 +1258,6 @@ export const CloudDataStore = {
         });
       }
     });
-
-    try {
-      localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(dismissedRecentSet).slice(-500)));
-    } catch { }
 
     const nonFolderItems = arr.filter(f => f.category !== 'classeur_folder' && f.category !== 'folder' && !(f as any).model && f.sourceCategory !== 'classeur_folder');
     const nonFolderIdSet = new Set(nonFolderItems.map(f => f.id));
@@ -1485,23 +1404,9 @@ export const CloudDataStore = {
           rawCat === 'classeur' &&
           !isMediaExt;
 
-        // Débloquer le fichier des listes de suppression locale
-        try {
-          const rawDel = localStorage.getItem('studycloud_deleted_file_ids');
-          if (rawDel) {
-            const arrIds: string[] = JSON.parse(rawDel);
-            if (Array.isArray(arrIds) && arrIds.includes(file.id)) {
-              localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(arrIds.filter(id => id !== file.id)));
-            }
-          }
-          const rawPerm = localStorage.getItem('studycloud_permanently_deleted_trash_ids');
-          if (rawPerm) {
-            const arrPerm: string[] = JSON.parse(rawPerm);
-            if (Array.isArray(arrPerm) && arrPerm.includes(file.id)) {
-              localStorage.setItem('studycloud_permanently_deleted_trash_ids', JSON.stringify(arrPerm.filter(id => id !== file.id)));
-            }
-          }
-        } catch { }
+        // Débloquer le fichier des ensembles de suppression mémoire (100 % D1)
+        unmarkItemDeleted(file.id);
+        unmarkTrashItemPermanentlyDeleted(file.id);
 
         if (isRealClasseurFolder && targetFolderId) {
           restored.category = 'classeur';
@@ -1680,25 +1585,14 @@ export const CloudDataStore = {
   },
 
   emptyTrash() {
-    // Écrire les tombstones pour tous les éléments de la corbeille
-    // afin d'éviter leur résurrection lors du prochain sync
-    try {
-      const raw = localStorage.getItem('studycloud_deleted_file_ids');
-      const existing: string[] = raw ? JSON.parse(raw) : [];
-      const existingSet = new Set(existing);
-      currentState.trash.forEach(t => {
-        existingSet.add(t.id);
-        markTrashItemPermanentlyDeleted(t.id);
-      });
-      localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(Array.from(existingSet).slice(-500)));
-    } catch { }
-    // Notifier deletionListeners (dont localSyncReplication) pour chaque élément
-    currentState.trash.forEach(t => deletionListeners.forEach(fn => { try { fn(t.id, 'trash'); } catch { } }));
+    currentState.trash.forEach(t => {
+      markTrashItemPermanentlyDeleted(t.id);
+      deletionListeners.forEach(fn => { try { fn(t.id, 'trash'); } catch { } });
+    });
     currentState = {
       ...currentState,
       trash: [],
     };
-    persistToIndexedDB().catch(() => { });
     notify();
   },
 
@@ -2022,17 +1916,9 @@ export const CloudDataStore = {
         fullLyrics: (file as any).fullLyrics || meta.fullLyrics || []
       };
 
-      // Débloquer le fichier de studycloud_deleted_file_ids pour qu'il ne soit pas masqué
-      try {
-        const raw = localStorage.getItem('studycloud_deleted_file_ids');
-        if (raw) {
-          const arrIds: string[] = JSON.parse(raw);
-          if (Array.isArray(arrIds) && arrIds.includes(file.id)) {
-            const next = arrIds.filter(id => id !== file.id);
-            localStorage.setItem('studycloud_deleted_file_ids', JSON.stringify(next));
-          }
-        }
-      } catch { }
+      // Débloquer le fichier des ensembles de suppression mémoire (100 % D1)
+      unmarkItemDeleted(file.id);
+      unmarkTrashItemPermanentlyDeleted(file.id);
 
       const targetFId = (file as any).originalFolderId || (file as any).folderId || (file as any).original_folder_id;
       if (origCat === 'classeur' && targetFId) {
@@ -2303,10 +2189,6 @@ export const CloudDataStore = {
     if (isPinned) pinSet.add(itemId);
     else pinSet.delete(itemId);
 
-    try {
-      localStorage.setItem('studycloud_pinned_ids', JSON.stringify(Array.from(pinSet)));
-    } catch { }
-
     const updatePin = (list: FileItem[]) => list.map(f => f.id === itemId ? { ...f, isPinned } : f);
     const updatedMap = { ...currentState.folderFilesMap };
     for (const k of Object.keys(updatedMap)) {
@@ -2321,60 +2203,42 @@ export const CloudDataStore = {
       audio: updatePin(currentState.audio),
       folderFilesMap: updatedMap,
     };
-    persistToIndexedDB().catch(() => { });
     notify();
   },
 
   dismissRecent(fileId: string) {
     if (!fileId) return;
     dismissedRecentSet.add(fileId);
-    try {
-      localStorage.setItem('studycloud_deleted_recent_ids', JSON.stringify(Array.from(dismissedRecentSet)));
-    } catch { }
     currentState = {
       ...currentState,
       recentFiles: (currentState.recentFiles || []).filter(f => f.id !== fileId)
     };
-    persistToIndexedDB().catch(() => { });
     notify();
     CloudStorageAPI.dismissRecent(fileId).catch(() => { });
   },
 
-  async resetAndSyncForUser(userId: string): Promise<void> {
+  async resetAndSyncForUser(_userId: string): Promise<void> {
+    clearSecureUnlockToken();
     dismissedRecentSet.clear();
+    sessionDeletedIds.clear();
+    permanentlyDeletedTrashIds.clear();
     currentState = { ...defaultState };
     notify();
-    await hydrateFromIndexedDB();
-    notify();
-    CloudStorageAPI.getDismissedRecents().then((ids) => {
-      if (Array.isArray(ids) && ids.length > 0) {
-        ids.forEach(id => dismissedRecentSet.add(id));
-        currentState = {
-          ...currentState,
-          recentFiles: (currentState.recentFiles || []).filter(f => !dismissedRecentSet.has(f.id) && isRecentEligible(f))
-        };
-        notify();
-      }
-    }).catch(() => { });
     await this.sync(true);
   },
 
   async clearCache(): Promise<void> {
-    const key = getCacheKey();
+    clearSecureUnlockToken();
     dismissedRecentSet.clear();
+    sessionDeletedIds.clear();
+    permanentlyDeletedTrashIds.clear();
     currentState = { ...defaultState };
-    try { localStorage.removeItem(LS_FLAG_KEY); } catch { }
-    const db = await openIDB();
-    if (db) {
-      await new Promise<void>((resolve) => {
-        const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
-        tx.objectStore(IDB_STORE_NAME).delete(key);
-        tx.objectStore(IDB_STORE_NAME).delete(IDB_CACHE_KEY);
-        tx.objectStore(IDB_STORE_NAME).delete('guest_cache');
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      });
-    }
+    try {
+      localStorage.removeItem('sc_idb_has_data');
+      if (typeof window !== 'undefined' && window.indexedDB) {
+        window.indexedDB.deleteDatabase('StudyCloudCacheDB');
+      }
+    } catch { }
     notify();
   },
 };

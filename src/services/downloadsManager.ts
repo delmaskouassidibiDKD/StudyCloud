@@ -25,49 +25,26 @@ export interface DownloadedItem {
 
 const STORAGE_KEY = 'studycloud_downloaded_files';
 
-// Aucun élément téléchargé par défaut (uniquement des données réelles)
-const DEFAULT_DOWNLOADED_ITEMS: DownloadedItem[] = [];
+// Stockage RAM léger synchronisé avec Cloudflare D1 (zéro duplication lourde dans localStorage)
+let memoryDownloadedItems: DownloadedItem[] = [];
+
+// Purger tout reliquat historique stocké dans localStorage
+if (typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch { }
+}
 
 export function getDownloadedFiles(): DownloadedItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      // Nettoyer les faux fichiers de démonstration et fichiers locaux résiduels
-      const clean = parsed.filter(item => {
-        if (!item || !item.name) return false;
-        const isLegacyMockId = ['dl-1', 'dl-2', 'dl-3', 'dl-4', 'dl-5', 'dl-6'].includes(item?.id);
-        const isMockName = [
-          'CHI_AOP_LINEAIRE_MONT_BASE (1).pdf',
-          'CHI_AOP_LINEAIRE_MONT_BASE (1) (1).pdf',
-          'CHI_AOP_LINEAIRE_MONT_BASE.pdf',
-          'CHI_AOP_LINEAIRE_APPLICATIONS.pdf',
-          'Himra _ Ciel paroles.m4a',
-          'Projet_Algorithmique_V2.zip',
-          'Capture_ecran_Dashboard.png',
-          'Tutoriel_Physique_Ondes.mp4',
-          'Synthese_Cours_Semestre_1.docx',
-          'TD_PREPA_ANA_2MIT.pdf',
-          'Notes_Revision_Semestre_1.pdf'
-        ].includes(item?.name);
-        return !isLegacyMockId && !isMockName;
-      });
-      if (clean.length !== parsed.length) {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-        } catch {}
-      }
-      return clean;
-    }
-    return [];
-  } catch (e) {
-    return [];
-  }
+  return memoryDownloadedItems;
+}
+
+export function setMemoryDownloadedFiles(items: DownloadedItem[]): void {
+  memoryDownloadedItems = Array.isArray(items) ? items : [];
 }
 
 export function clearLegacyDownloadedFiles(): void {
+  memoryDownloadedItems = [];
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(STORAGE_KEY);
@@ -121,27 +98,24 @@ export function recordDownloadedFile(item: {
     previewUrl: item.previewUrl
   };
 
-  // Éviter les doublons stricts par ID
-  const updated = [newItem, ...current.filter(f => f.id !== newItem.id)];
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-    window.dispatchEvent(new CustomEvent('studycloud_download_updated', { detail: newItem }));
-  } catch (e) {
-    console.error('[downloadsManager] Erreur sauvegarde:', e);
+  memoryDownloadedItems = [newItem, ...current.filter(f => f.id !== newItem.id)].slice(0, 200);
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('studycloud_download_updated', { detail: newItem }));
+    } catch { }
   }
 
   return newItem;
 }
 
 /**
- * Supprime complètement un fichier téléchargé du stockage local
+ * Supprime un fichier téléchargé de la mémoire de session (la source de vérité est D1)
  */
 export function removeDownloadedFile(idOrName: string): void {
+  memoryDownloadedItems = memoryDownloadedItems.filter(f => f.id !== idOrName && f.name !== idOrName);
   if (typeof window === 'undefined') return;
   try {
-    const current = getDownloadedFiles();
-    const updated = current.filter(f => f.id !== idOrName);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    localStorage.removeItem(STORAGE_KEY);
     window.dispatchEvent(new CustomEvent('studycloud_download_updated', { detail: { id: idOrName, deleted: true } }));
   } catch (e) {
     console.error('[downloadsManager] Erreur suppression:', e);

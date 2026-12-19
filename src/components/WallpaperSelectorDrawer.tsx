@@ -24,15 +24,8 @@ export const WallpaperSelectorDrawer: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [currentWallpaper, setCurrentWallpaper] = useState<string>(() => {
     try {
-      const local = localStorage.getItem('studycloud_dashboard_wallpaper_local');
-      if (local && !local.startsWith('blob:')) {
-        if (local === '/wallpapers/wallpaper-dna.jpg' && !localStorage.getItem('studycloud_user_explicitly_chose_dna')) {
-          return DEFAULT_WALLPAPER_URL;
-        }
-        return local;
-      }
       const saved = localStorage.getItem('studycloud_dashboard_wallpaper');
-      if (saved && !saved.startsWith('blob:')) {
+      if (saved && !saved.startsWith('blob:') && !saved.startsWith('data:')) {
         if (saved === '/wallpapers/wallpaper-dna.jpg' && !localStorage.getItem('studycloud_user_explicitly_chose_dna')) {
           return DEFAULT_WALLPAPER_URL;
         }
@@ -53,9 +46,8 @@ export const WallpaperSelectorDrawer: React.FC = () => {
       if (wp) {
         setCurrentWallpaper(wp);
       } else {
-        const local = localStorage.getItem('studycloud_dashboard_wallpaper_local');
-        const saved = local || localStorage.getItem('studycloud_dashboard_wallpaper');
-        setCurrentWallpaper(saved || DEFAULT_WALLPAPER_URL);
+        const saved = localStorage.getItem('studycloud_dashboard_wallpaper');
+        setCurrentWallpaper((saved && !saved.startsWith('data:') ? saved : null) || DEFAULT_WALLPAPER_URL);
       }
     };
     const handleAutoRotationChanged = (e: any) => {

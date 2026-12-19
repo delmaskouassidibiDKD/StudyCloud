@@ -1017,12 +1017,8 @@ export default function App() {
           allowDownload: Boolean(row.allow_download),
         }));
         setFolders(mapped);
-        try {
-          const sanitizedMapped = sanitizeFoldersForStorage(mapped);
-          localStorage.setItem('unifolder_shares', JSON.stringify(sanitizedMapped));
-        } catch (e) {
-          console.warn('Erreur mise en cache locale des partages distants:', e);
-        }
+        // Mode 100 % Cloudflare D1 : purger tout ancien cache local de partages
+        try { localStorage.removeItem('unifolder_shares'); } catch {}
       }
     } catch (err) {
       console.warn('Failed to load user shares from D1:', err);
