@@ -16,7 +16,7 @@ import {
   Shield,
   Star,
   Trash2,
-  Upload,
+  UploadCloud,
   Users,
 } from 'lucide-react';
 import { DriveProAPI } from '../../services/driveProApi';
@@ -109,8 +109,8 @@ export const DriveProDashboardView: React.FC<{
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[22px] font-semibold text-[#E7EDF2]">Dashboard</h1>
-          <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
+          <h1 className="text-[22px] font-semibold text-[#F3F6FB]">{lang === 'fr' ? 'Tableau de bord' : 'Dashboard'}</h1>
+          <p className="text-[12.5px] text-[#7C8BA3] mt-0.5">
             {lang === 'fr'
               ? 'Vue synthétique de votre Espace Cloud Pro relié à votre compte StudyCloud'
               : 'Overview of your StudyCloud Drive workspace'}
@@ -120,15 +120,15 @@ export const DriveProDashboardView: React.FC<{
           <button
             type="button"
             onClick={onUpload}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12.5px] font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#FB923C] hover:to-[#F97316] text-white text-[12.5px] font-semibold shadow-md shadow-orange-500/20 transition-all cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload File</span>
+            <UploadCloud className="w-4 h-4" />
+            <span>{lang === 'fr' ? 'Ajouter des fichiers' : 'Add Files'}</span>
           </button>
           <button
             type="button"
             onClick={onNewFolder}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#22313D] hover:bg-[#2A3B49] border border-[#2B3B47] text-[#E7EDF2] text-[12.5px] font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#151D2C] hover:bg-[#1F2A40] border border-white/[0.08] text-[#F3F6FB] text-[12.5px] font-medium cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5 text-[#F4B94F]" />
             <span>{lang === 'fr' ? 'Nouveau dossier' : 'New Folder'}</span>
@@ -138,19 +138,19 @@ export const DriveProDashboardView: React.FC<{
 
       {/* Cartes KPI compactes */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-lg bg-[#22313D] border border-[#2B3B47] p-4">
-          <div className="flex items-center justify-between text-[#7E94A6] text-[12px]">
+        <div className="rounded-2xl bg-[#151D2C] border border-white/[0.08] p-4">
+          <div className="flex items-center justify-between text-[#7C8BA3] text-[12px]">
             <span>{lang === 'fr' ? 'Stockage utilisé' : 'Storage used'}</span>
-            <HardDrive className="w-4 h-4 text-[#29B8D7]" />
+            <HardDrive className="w-4 h-4 text-orange-400" />
           </div>
-          <div className="text-[20px] font-semibold text-[#E7EDF2] mt-2">{storage.percentUsed}%</div>
-          <div className="h-1.5 w-full rounded-full bg-[#172630] overflow-hidden mt-2">
-            <div className="h-full bg-[#1764F5]" style={{ width: `${Math.min(100, storage.percentUsed)}%` }} />
+          <div className="text-[20px] font-semibold text-[#F3F6FB] mt-2">{storage.percentUsed}%</div>
+          <div className="h-1.5 w-full rounded-full bg-[#0B0F17] overflow-hidden mt-2">
+            <div className="h-full bg-[#F97316]" style={{ width: `${Math.min(100, storage.percentUsed)}%` }} />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-[#7E94A6] mt-2">
+          <div className="flex items-center justify-between text-[11px] text-[#7C8BA3] mt-2">
             <span>{formatDriveBytes(storage.totalUsedBytes)} / {formatDriveBytes(storage.totalAllowedBytes)}</span>
-            <button type="button" onClick={onOpenUpgrade} className="text-[#29B8D7] hover:underline cursor-pointer">
-              Upgrade
+            <button type="button" onClick={onOpenUpgrade} className="text-orange-400 hover:underline cursor-pointer">
+              {lang === 'fr' ? 'Augmenter' : 'Upgrade'}
             </button>
           </div>
         </div>
@@ -158,14 +158,14 @@ export const DriveProDashboardView: React.FC<{
         <button
           type="button"
           onClick={onOpenFiles}
-          className="text-left rounded-lg bg-[#22313D] hover:bg-[#263744] border border-[#2B3B47] p-4 transition-colors cursor-pointer"
+          className="text-left rounded-2xl bg-[#151D2C] hover:bg-[#1D273B] border border-white/[0.08] p-4 transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#7E94A6] text-[12px]">
+          <div className="flex items-center justify-between text-[#7C8BA3] text-[12px]">
             <span>{lang === 'fr' ? 'Fichiers & Dossiers' : 'Files & Folders'}</span>
             <FolderOpen className="w-4 h-4 text-[#F4B94F]" />
           </div>
-          <div className="text-[20px] font-semibold text-[#E7EDF2] mt-2">{stats.activeFiles}</div>
-          <div className="text-[11.5px] text-[#9AAAB6] mt-1">
+          <div className="text-[20px] font-semibold text-[#F3F6FB] mt-2">{stats.activeFiles}</div>
+          <div className="text-[11.5px] text-[#9CA9BE] mt-1">
             {stats.activeFolders} {lang === 'fr' ? 'dossier(s) actif(s)' : 'active folder(s)'}
           </div>
         </button>
@@ -173,25 +173,25 @@ export const DriveProDashboardView: React.FC<{
         <button
           type="button"
           onClick={onOpenShares}
-          className="text-left rounded-lg bg-[#22313D] hover:bg-[#263744] border border-[#2B3B47] p-4 transition-colors cursor-pointer"
+          className="text-left rounded-2xl bg-[#151D2C] hover:bg-[#1D273B] border border-white/[0.08] p-4 transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#7E94A6] text-[12px]">
+          <div className="flex items-center justify-between text-[#7C8BA3] text-[12px]">
             <span>{lang === 'fr' ? 'Partages actifs' : 'Active shares'}</span>
             <Share2 className="w-4 h-4 text-[#18C76A]" />
           </div>
-          <div className="text-[20px] font-semibold text-[#E7EDF2] mt-2">{stats.sharedByMeCount}</div>
-          <div className="text-[11.5px] text-[#9AAAB6] mt-1">
+          <div className="text-[20px] font-semibold text-[#F3F6FB] mt-2">{stats.sharedByMeCount}</div>
+          <div className="text-[11.5px] text-[#9CA9BE] mt-1">
             {stats.sharedWithMeCount} {lang === 'fr' ? 'partagé(s) avec moi' : 'shared with me'}
           </div>
         </button>
 
-        <div className="rounded-lg bg-[#22313D] border border-[#2B3B47] p-4">
-          <div className="flex items-center justify-between text-[#7E94A6] text-[12px]">
+        <div className="rounded-2xl bg-[#151D2C] border border-white/[0.08] p-4">
+          <div className="flex items-center justify-between text-[#7C8BA3] text-[12px]">
             <span>{lang === 'fr' ? 'Favoris & Corbeille' : 'Favorites & Trash'}</span>
             <Star className="w-4 h-4 text-[#F4B94F]" />
           </div>
-          <div className="text-[20px] font-semibold text-[#E7EDF2] mt-2">{stats.favoritesCount}</div>
-          <div className="text-[11.5px] text-[#9AAAB6] mt-1">
+          <div className="text-[20px] font-semibold text-[#F3F6FB] mt-2">{stats.favoritesCount}</div>
+          <div className="text-[11.5px] text-[#9CA9BE] mt-1">
             {stats.trashedItems} {lang === 'fr' ? 'élément(s) en corbeille' : 'item(s) in trash'}
           </div>
         </div>
@@ -199,21 +199,21 @@ export const DriveProDashboardView: React.FC<{
 
       {/* Deux colonnes : Fichiers récents & Activité récente */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-4">
+        <div className="rounded-2xl bg-[#121826] border border-white/[0.08] p-4">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[14px] font-semibold text-[#E7EDF2]">
+            <h2 className="text-[14px] font-semibold text-[#F3F6FB]">
               {lang === 'fr' ? 'Fichiers récents' : 'Recent files'}
             </h2>
-            <button type="button" onClick={onOpenFiles} className="text-[12px] text-[#29B8D7] hover:underline cursor-pointer">
+            <button type="button" onClick={onOpenFiles} className="text-[12px] text-orange-400 hover:underline cursor-pointer">
               {lang === 'fr' ? 'Tout voir' : 'View all'}
             </button>
           </div>
           {recentFiles.length === 0 ? (
-            <p className="text-[12.5px] text-[#7E94A6] py-6 text-center">
+            <p className="text-[12.5px] text-[#7C8BA3] py-6 text-center">
               {lang === 'fr' ? 'Aucun fichier encore enregistré.' : 'No files uploaded yet.'}
             </p>
           ) : (
-            <div className="divide-y divide-[#2B3B47]/60">
+            <div className="divide-y divide-white/[0.06]/60">
               {recentFiles.map((rf) => (
                 <button
                   key={rf.id}
@@ -228,13 +228,13 @@ export const DriveProDashboardView: React.FC<{
                       deletedAt: null,
                     })
                   }
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#22313D] px-2 -mx-2 rounded transition-colors cursor-pointer"
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#151D2C] px-2 -mx-2 rounded transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <DriveProFileIcon extension={rf.extension} mimeType={rf.mimeType} size={24} className="shrink-0" />
-                    <span className="text-[13px] text-[#E7EDF2] truncate">{rf.name}</span>
+                    <span className="text-[13px] text-[#F3F6FB] truncate">{rf.name}</span>
                   </div>
-                  <div className="text-[11px] text-[#7E94A6] shrink-0">
+                  <div className="text-[11px] text-[#7C8BA3] shrink-0">
                     {formatDriveBytes(rf.sizeBytes)} · {formatDriveDate(rf.updatedAt)}
                   </div>
                 </button>
@@ -243,28 +243,28 @@ export const DriveProDashboardView: React.FC<{
           )}
         </div>
 
-        <div className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-4">
+        <div className="rounded-2xl bg-[#121826] border border-white/[0.08] p-4">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[14px] font-semibold text-[#E7EDF2]">
+            <h2 className="text-[14px] font-semibold text-[#F3F6FB]">
               {lang === 'fr' ? 'Activité récente' : 'Recent activity'}
             </h2>
-            <button type="button" onClick={onOpenRecent} className="text-[12px] text-[#29B8D7] hover:underline cursor-pointer">
+            <button type="button" onClick={onOpenRecent} className="text-[12px] text-orange-400 hover:underline cursor-pointer">
               {lang === 'fr' ? 'Journal complet' : 'Full log'}
             </button>
           </div>
           {recentActivities.length === 0 ? (
-            <p className="text-[12.5px] text-[#7E94A6] py-6 text-center">
+            <p className="text-[12.5px] text-[#7C8BA3] py-6 text-center">
               {lang === 'fr' ? 'Aucune activité enregistrée.' : 'No recent activity.'}
             </p>
           ) : (
-            <div className="divide-y divide-[#2B3B47]/60">
+            <div className="divide-y divide-white/[0.06]/60">
               {recentActivities.slice(0, 8).map((act) => (
                 <div key={act.id} className="py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
                   <div className="min-w-0">
-                    <span className="text-[#E7EDF2] font-medium">{formatActionLabel(act.action, lang)}</span>
-                    <div className="text-[11.5px] text-[#9AAAB6] truncate">{act.resourceName}</div>
+                    <span className="text-[#F3F6FB] font-medium">{formatActionLabel(act.action, lang)}</span>
+                    <div className="text-[11.5px] text-[#9CA9BE] truncate">{act.resourceName}</div>
                   </div>
-                  <span className="text-[11px] text-[#7E94A6] shrink-0">{formatDriveDateTime(act.createdAt)}</span>
+                  <span className="text-[11px] text-[#7C8BA3] shrink-0">{formatDriveDateTime(act.createdAt)}</span>
                 </div>
               ))}
             </div>
@@ -297,10 +297,10 @@ export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ la
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[22px] font-semibold text-[#E7EDF2]">
+          <h1 className="text-[22px] font-semibold text-[#F3F6FB]">
             {lang === 'fr' ? 'Activité & Récents' : 'Recent Activity'}
           </h1>
-          <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
+          <p className="text-[12.5px] text-[#7C8BA3] mt-0.5">
             {lang === 'fr'
               ? 'Historique chronologique des imports, consultations, téléchargements et partages'
               : 'Chronological log of uploads, views, downloads and shares'}
@@ -310,7 +310,7 @@ export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ la
           <select
             value={period}
             onChange={(e) => setPeriod(e.target.value as any)}
-            className="h-9 px-3 rounded-md bg-[#1D2B36] border border-[#2B3B47] text-[12.5px] text-[#E7EDF2] outline-none"
+            className="h-9 px-3 rounded-xl bg-[#0F1420] border border-white/[0.08] text-[12.5px] text-[#F3F6FB] outline-none"
           >
             <option value="all">{lang === 'fr' ? 'Toute période' : 'All time'}</option>
             <option value="today">{lang === 'fr' ? 'Aujourd’hui' : 'Today'}</option>
@@ -320,7 +320,7 @@ export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ la
           <select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="h-9 px-3 rounded-md bg-[#1D2B36] border border-[#2B3B47] text-[12.5px] text-[#E7EDF2] outline-none"
+            className="h-9 px-3 rounded-xl bg-[#0F1420] border border-white/[0.08] text-[12.5px] text-[#F3F6FB] outline-none"
           >
             <option value="all">{lang === 'fr' ? 'Tous les événements' : 'All events'}</option>
             <option value="upload">{lang === 'fr' ? 'Imports' : 'Uploads'}</option>
@@ -333,35 +333,35 @@ export const DriveProRecentActivityView: React.FC<{ lang: 'fr' | 'en' }> = ({ la
         </div>
       </div>
 
-      <div className="rounded-lg bg-[#202D39] border border-[#2B3B47] overflow-hidden">
+      <div className="rounded-2xl bg-[#121826] border border-white/[0.08] overflow-hidden">
         {loading ? (
           <div className="py-12 flex justify-center">
-            <Loader2 className="w-6 h-6 animate-spin text-[#1764F5]" />
+            <Loader2 className="w-6 h-6 animate-spin text-orange-400" />
           </div>
         ) : activities.length === 0 ? (
-          <div className="py-12 text-center text-[13px] text-[#7E94A6]">
+          <div className="py-12 text-center text-[13px] text-[#7C8BA3]">
             {lang === 'fr' ? 'Aucun événement trouvé pour ces filtres.' : 'No events found.'}
           </div>
         ) : (
-          <div className="divide-y divide-[#2B3B47]/60">
+          <div className="divide-y divide-white/[0.06]/60">
             {activities.map((a) => (
-              <div key={a.id} className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#22313D]">
+              <div key={a.id} className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#151D2C]">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded-md bg-[#1D2B36] border border-[#2B3B47] flex items-center justify-center shrink-0">
-                    <Clock className="w-4 h-4 text-[#29B8D7]" />
+                  <div className="w-8 h-8 rounded-xl bg-[#0F1420] border border-white/[0.08] flex items-center justify-center shrink-0">
+                    <Clock className="w-4 h-4 text-orange-400" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[13px] text-[#E7EDF2]">
+                    <div className="text-[13px] text-[#F3F6FB]">
                       <span className="font-medium">{formatActionLabel(a.action, lang)}</span>
-                      <span className="text-[#7E94A6]"> · </span>
-                      <span className="text-[#C6D4DF]">{a.resourceName}</span>
+                      <span className="text-[#7C8BA3]"> · </span>
+                      <span className="text-[#CBD5E1]">{a.resourceName}</span>
                     </div>
-                    <div className="text-[11.5px] text-[#7E94A6]">
+                    <div className="text-[11.5px] text-[#7C8BA3]">
                       {a.actorName || 'Utilisateur'} · {a.resourceType === 'folder' ? 'Dossier' : 'Fichier'}
                     </div>
                   </div>
                 </div>
-                <span className="text-[11.5px] text-[#7E94A6] shrink-0">{formatDriveDateTime(a.createdAt)}</span>
+                <span className="text-[11.5px] text-[#7C8BA3] shrink-0">{formatDriveDateTime(a.createdAt)}</span>
               </div>
             ))}
           </div>
@@ -410,7 +410,7 @@ export const DriveProSharesView: React.FC<{
   if (loading) {
     return (
       <div className="py-16 flex justify-center">
-        <Loader2 className="w-6 h-6 animate-spin text-[#1764F5]" />
+        <Loader2 className="w-6 h-6 animate-spin text-orange-400" />
       </div>
     );
   }
@@ -419,10 +419,10 @@ export const DriveProSharesView: React.FC<{
     return (
       <div className="space-y-5">
         <div>
-          <h1 className="text-[22px] font-semibold text-[#E7EDF2]">
+          <h1 className="text-[22px] font-semibold text-[#F3F6FB]">
             {lang === 'fr' ? 'Partagés avec moi' : 'Shared with me'} ({withMe.length})
           </h1>
-          <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
+          <p className="text-[12.5px] text-[#7C8BA3] mt-0.5">
             {lang === 'fr'
               ? 'Fichiers et dossiers partagés par d’autres membres StudyCloud'
               : 'Files and folders shared with you by other StudyCloud users'}
@@ -430,15 +430,15 @@ export const DriveProSharesView: React.FC<{
         </div>
 
         {withMe.length === 0 ? (
-          <div className="py-14 rounded-lg bg-[#202D39] border border-[#2B3B47] text-center">
-            <Users className="w-8 h-8 text-[#7E94A6] mx-auto mb-2.5" />
-            <p className="text-[13.5px] text-[#C6D4DF]">Aucun élément partagé avec vous pour l’instant.</p>
+          <div className="py-14 rounded-2xl bg-[#121826] border border-white/[0.08] text-center">
+            <Users className="w-8 h-8 text-[#7C8BA3] mx-auto mb-2.5" />
+            <p className="text-[13.5px] text-[#CBD5E1]">Aucun élément partagé avec vous pour l’instant.</p>
           </div>
         ) : (
-          <div className="rounded-lg bg-[#202D39] border border-[#2B3B47] overflow-x-auto">
+          <div className="rounded-2xl bg-[#121826] border border-white/[0.08] overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[580px] text-[13px]">
               <thead>
-                <tr className="bg-[#1D2B36] border-b border-[#2B3B47] text-[11.5px] text-[#7E94A6] uppercase">
+                <tr className="bg-[#0F1420] border-b border-white/[0.08] text-[11.5px] text-[#7C8BA3] uppercase">
                   <th className="py-2.5 px-4">Élément</th>
                   <th className="py-2.5 px-3">Propriétaire</th>
                   <th className="py-2.5 px-3">Accès</th>
@@ -446,7 +446,7 @@ export const DriveProSharesView: React.FC<{
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#2B3B47]/60">
+              <tbody className="divide-y divide-white/[0.06]/60">
                 {withMe.map((item) => {
                   const fileObj: DriveProFile = {
                     id: item.resourceId,
@@ -466,7 +466,7 @@ export const DriveProSharesView: React.FC<{
                     deletedAt: null,
                   };
                   return (
-                    <tr key={item.id} className="hover:bg-[#22313D]">
+                    <tr key={item.id} className="hover:bg-[#151D2C]">
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5">
                           {item.resourceType === 'folder' ? (
@@ -474,22 +474,22 @@ export const DriveProSharesView: React.FC<{
                           ) : (
                             <DriveProFileIcon extension={item.extension} mimeType={item.mimeType} size={24} />
                           )}
-                          <span className="font-medium text-[#E7EDF2]">{item.name}</span>
+                          <span className="font-medium text-[#F3F6FB]">{item.name}</span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">{item.ownerName}</td>
+                      <td className="py-2.5 px-3 text-[12px] text-[#9CA9BE]">{item.ownerName}</td>
                       <td className="py-2.5 px-3">
                         <span
                           className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
                             item.permission === 'editor'
                               ? 'bg-[#18C76A]/15 text-[#18C76A]'
-                              : 'bg-[#29B8D7]/15 text-[#29B8D7]'
+                              : 'bg-[#29B8D7]/15 text-orange-400'
                           }`}
                         >
                           {item.permission === 'editor' ? 'Éditeur' : 'Lecteur'}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-[12px] text-[#7E94A6]">
+                      <td className="py-2.5 px-3 text-[12px] text-[#7C8BA3]">
                         {item.expiresAt ? formatDriveDate(item.expiresAt) : 'Illimité'}
                       </td>
                       <td className="py-2.5 px-4 text-right">
@@ -497,7 +497,7 @@ export const DriveProSharesView: React.FC<{
                           <button
                             type="button"
                             onClick={() => onOpenSharedFolder(item.resourceId)}
-                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-[#1457E8] hover:bg-[#1764F5] text-white text-[11.5px] cursor-pointer"
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-[#F97316] hover:bg-[#FB923C] text-white text-[11.5px] cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" /> Ouvrir
                           </button>
@@ -506,7 +506,7 @@ export const DriveProSharesView: React.FC<{
                             <button
                               type="button"
                               onClick={() => onPreviewSharedFile(fileObj)}
-                              className="p-1.5 rounded bg-[#22313D] hover:bg-[#2B3B47] text-[#E7EDF2] cursor-pointer"
+                              className="p-1.5 rounded bg-[#151D2C] hover:bg-[#232F46] text-[#F3F6FB] cursor-pointer"
                               title="Aperçu"
                             >
                               <Eye className="w-3.5 h-3.5" />
@@ -514,7 +514,7 @@ export const DriveProSharesView: React.FC<{
                             <button
                               type="button"
                               onClick={() => onDownloadSharedFile(fileObj)}
-                              className="p-1.5 rounded bg-[#22313D] hover:bg-[#2B3B47] text-[#29B8D7] cursor-pointer"
+                              className="p-1.5 rounded bg-[#151D2C] hover:bg-[#232F46] text-orange-400 cursor-pointer"
                               title="Télécharger"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -536,10 +536,10 @@ export const DriveProSharesView: React.FC<{
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[22px] font-semibold text-[#E7EDF2]">
+        <h1 className="text-[22px] font-semibold text-[#F3F6FB]">
           {lang === 'fr' ? 'Partagés par moi' : 'Shared by me'} ({byMeUsers.length + byMeLinks.length})
         </h1>
-        <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
+        <p className="text-[12.5px] text-[#7C8BA3] mt-0.5">
           {lang === 'fr'
             ? 'Gérez les destinataires, modifiez les rôles ou révoquez vos liens actifs en un clic'
             : 'Manage recipients, update permissions or revoke active share links'}
@@ -547,15 +547,15 @@ export const DriveProSharesView: React.FC<{
       </div>
 
       {/* Partages utilisateurs */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] overflow-hidden">
-        <div className="px-4 py-3 bg-[#1D2B36] border-b border-[#2B3B47] flex items-center gap-2 text-[13px] font-semibold text-[#E7EDF2]">
-          <Users className="w-4 h-4 text-[#29B8D7]" />
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] overflow-hidden">
+        <div className="px-4 py-3 bg-[#0F1420] border-b border-white/[0.08] flex items-center gap-2 text-[13px] font-semibold text-[#F3F6FB]">
+          <Users className="w-4 h-4 text-orange-400" />
           <span>Accès accordés à des utilisateurs ({byMeUsers.length})</span>
         </div>
         {byMeUsers.length === 0 ? (
-          <p className="p-6 text-[12.5px] text-[#7E94A6] text-center">Aucun partage utilisateur actif.</p>
+          <p className="p-6 text-[12.5px] text-[#7C8BA3] text-center">Aucun partage utilisateur actif.</p>
         ) : (
-          <div className="divide-y divide-[#2B3B47]/60">
+          <div className="divide-y divide-white/[0.06]/60">
             {byMeUsers.map((sh) => (
               <div key={sh.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -565,8 +565,8 @@ export const DriveProSharesView: React.FC<{
                     <DriveProFileIcon extension={sh.extension} size={24} />
                   )}
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-[#E7EDF2] truncate">{sh.name}</div>
-                    <div className="text-[11.5px] text-[#7E94A6] truncate">
+                    <div className="text-[13px] font-medium text-[#F3F6FB] truncate">{sh.name}</div>
+                    <div className="text-[11.5px] text-[#7C8BA3] truncate">
                       Partagé avec {sh.recipientName || sh.recipientEmail} ({sh.recipientEmail})
                     </div>
                   </div>
@@ -579,7 +579,7 @@ export const DriveProSharesView: React.FC<{
                       await load();
                       onSharesChanged();
                     }}
-                    className="h-8 px-2 rounded bg-[#172630] border border-[#2B3B47] text-[12px] text-[#E7EDF2]"
+                    className="h-8 px-2 rounded bg-[#0B0F17] border border-white/[0.08] text-[12px] text-[#F3F6FB]"
                   >
                     <option value="viewer">Lecteur</option>
                     <option value="editor">Éditeur</option>
@@ -603,28 +603,28 @@ export const DriveProSharesView: React.FC<{
       </section>
 
       {/* Liens de partage actifs */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] overflow-hidden">
-        <div className="px-4 py-3 bg-[#1D2B36] border-b border-[#2B3B47] flex items-center gap-2 text-[13px] font-semibold text-[#E7EDF2]">
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] overflow-hidden">
+        <div className="px-4 py-3 bg-[#0F1420] border-b border-white/[0.08] flex items-center gap-2 text-[13px] font-semibold text-[#F3F6FB]">
           <Link2 className="w-4 h-4 text-[#18C76A]" />
           <span>Liens sécurisés actifs ({byMeLinks.length})</span>
         </div>
         {byMeLinks.length === 0 ? (
-          <p className="p-6 text-[12.5px] text-[#7E94A6] text-center">Aucun lien public actif.</p>
+          <p className="p-6 text-[12.5px] text-[#7C8BA3] text-center">Aucun lien public actif.</p>
         ) : (
-          <div className="divide-y divide-[#2B3B47]/60">
+          <div className="divide-y divide-white/[0.06]/60">
             {byMeLinks.map((lnk) => (
               <div key={lnk.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-medium text-[#E7EDF2] truncate">{lnk.name}</span>
+                    <span className="text-[13px] font-medium text-[#F3F6FB] truncate">{lnk.name}</span>
                     {lnk.hasPassword && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F4B94F]/15 text-[#F4B94F] text-[10.5px]">
                         <Lock className="w-3 h-3" /> Mot de passe
                       </span>
                     )}
                   </div>
-                  <div className="text-[11.5px] text-[#29B8D7] truncate mt-0.5">{lnk.url}</div>
-                  <div className="text-[11px] text-[#7E94A6] mt-0.5">
+                  <div className="text-[11.5px] text-orange-400 truncate mt-0.5">{lnk.url}</div>
+                  <div className="text-[11px] text-[#7C8BA3] mt-0.5">
                     {lnk.downloadCount} accès · {lnk.expiresAt ? `Expire le ${formatDriveDate(lnk.expiresAt)}` : 'Sans expiration'}
                   </div>
                 </div>
@@ -636,7 +636,7 @@ export const DriveProSharesView: React.FC<{
                       setCopiedId(lnk.id);
                       setTimeout(() => setCopiedId(null), 2000);
                     }}
-                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded bg-[#22313D] border border-[#2B3B47] text-[12px] text-[#E7EDF2] cursor-pointer"
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded bg-[#151D2C] border border-white/[0.08] text-[12px] text-[#F3F6FB] cursor-pointer"
                   >
                     {copiedId === lnk.id ? <Check className="w-3.5 h-3.5 text-[#18C76A]" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedId === lnk.id ? 'Copié' : 'Copier'}</span>
@@ -689,60 +689,60 @@ export const DriveProSettingsView: React.FC<{
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-[22px] font-semibold text-[#E7EDF2]">
+        <h1 className="text-[22px] font-semibold text-[#F3F6FB]">
           {preferences.language === 'fr' ? 'Paramètres' : 'Settings'}
         </h1>
-        <p className="text-[12.5px] text-[#7E94A6] mt-0.5">
+        <p className="text-[12.5px] text-[#7C8BA3] mt-0.5">
           Préférences d’affichage, sécurité du compte et quota de stockage StudyCloud
         </p>
       </div>
 
       {/* Profil */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-5 space-y-3">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-[#E7EDF2]">
-          <Settings className="w-4 h-4 text-[#29B8D7]" />
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] p-5 space-y-3">
+        <div className="flex items-center gap-2 text-[14px] font-semibold text-[#F3F6FB]">
+          <Settings className="w-4 h-4 text-orange-400" />
           <span>Compte connecté StudyCloud</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px] pt-1">
-          <div className="p-3 rounded bg-[#172630] border border-[#2B3B47]">
-            <div className="text-[11px] text-[#7E94A6] uppercase">Nom</div>
-            <div className="text-[#E7EDF2] font-medium mt-0.5">{bootstrap.user.name}</div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/[0.08]">
+            <div className="text-[11px] text-[#7C8BA3] uppercase">Nom</div>
+            <div className="text-[#F3F6FB] font-medium mt-0.5">{bootstrap.user.name}</div>
           </div>
-          <div className="p-3 rounded bg-[#172630] border border-[#2B3B47]">
-            <div className="text-[11px] text-[#7E94A6] uppercase">Adresse e-mail</div>
-            <div className="text-[#E7EDF2] font-medium mt-0.5">{bootstrap.user.email || '—'}</div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/[0.08]">
+            <div className="text-[11px] text-[#7C8BA3] uppercase">Adresse e-mail</div>
+            <div className="text-[#F3F6FB] font-medium mt-0.5">{bootstrap.user.email || '—'}</div>
           </div>
-          <div className="p-3 rounded bg-[#172630] border border-[#2B3B47] sm:col-span-2">
-            <div className="text-[11px] text-[#7E94A6] uppercase">Identifiant utilisateur (isolation multi-tenant D1/R2)</div>
-            <div className="text-[#9AAAB6] font-mono text-[12px] mt-0.5">{bootstrap.user.id}</div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/[0.08] sm:col-span-2">
+            <div className="text-[11px] text-[#7C8BA3] uppercase">Identifiant utilisateur (isolation multi-tenant D1/R2)</div>
+            <div className="text-[#9CA9BE] font-mono text-[12px] mt-0.5">{bootstrap.user.id}</div>
           </div>
         </div>
       </section>
 
       {/* Préférences d'affichage */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-5 space-y-4">
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <span className="text-[14px] font-semibold text-[#E7EDF2]">Préférences d’interface</span>
-          {saving && <Loader2 className="w-4 h-4 animate-spin text-[#29B8D7]" />}
+          <span className="text-[14px] font-semibold text-[#F3F6FB]">Préférences d’interface</span>
+          {saving && <Loader2 className="w-4 h-4 animate-spin text-orange-400" />}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
           <div>
-            <label className="block text-[12px] text-[#9AAAB6] mb-1.5">Affichage par défaut</label>
+            <label className="block text-[12px] text-[#9CA9BE] mb-1.5">Affichage par défaut</label>
             <select
               value={preferences.viewMode}
               onChange={(e) => savePref({ viewMode: e.target.value as 'grid' | 'list' })}
-              className="w-full h-9 px-3 rounded-md bg-[#172630] border border-[#2B3B47] text-[#E7EDF2]"
+              className="w-full h-9 px-3 rounded-xl bg-[#0B0F17] border border-white/[0.08] text-[#F3F6FB]"
             >
               <option value="grid">Grille de cartes</option>
               <option value="list">Liste détaillée (tableau)</option>
             </select>
           </div>
           <div>
-            <label className="block text-[12px] text-[#9AAAB6] mb-1.5">Langue d’interface</label>
+            <label className="block text-[12px] text-[#9CA9BE] mb-1.5">Langue d’interface</label>
             <select
               value={preferences.language}
               onChange={(e) => savePref({ language: e.target.value as 'fr' | 'en' })}
-              className="w-full h-9 px-3 rounded-md bg-[#172630] border border-[#2B3B47] text-[#E7EDF2]"
+              className="w-full h-9 px-3 rounded-xl bg-[#0B0F17] border border-white/[0.08] text-[#F3F6FB]"
             >
               <option value="fr">Français</option>
               <option value="en">English</option>
@@ -752,29 +752,29 @@ export const DriveProSettingsView: React.FC<{
       </section>
 
       {/* Stockage & Abonnement */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-5 space-y-3">
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[14px] font-semibold text-[#E7EDF2]">
+          <div className="flex items-center gap-2 text-[14px] font-semibold text-[#F3F6FB]">
             <HardDrive className="w-4 h-4 text-[#F4B94F]" />
             <span>Stockage & Abonnement StudyCloud</span>
           </div>
           <button
             type="button"
             onClick={onOpenUpgrade}
-            className="h-8 px-3.5 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12px] font-medium cursor-pointer"
+            className="h-8 px-3.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#FB923C] hover:to-[#F97316] text-white text-[12px] font-semibold cursor-pointer"
           >
-            Gérer mon forfait (Upgrade)
+            Gérer mon forfait Stockage
           </button>
         </div>
-        <div className="h-2 w-full rounded-full bg-[#172630] overflow-hidden">
+        <div className="h-2 w-full rounded-full bg-[#0B0F17] overflow-hidden">
           <div
-            className="h-full bg-[#1764F5]"
+            className="h-full bg-[#F97316]"
             style={{ width: `${Math.min(100, bootstrap.storage.percentUsed)}%` }}
           />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9AAAB6]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9CA9BE]">
           <span>
-            Utilisé : <strong className="text-[#E7EDF2]">{formatDriveBytes(bootstrap.storage.totalUsedBytes)}</strong> /{' '}
+            Utilisé : <strong className="text-[#F3F6FB]">{formatDriveBytes(bootstrap.storage.totalUsedBytes)}</strong> /{' '}
             {formatDriveBytes(bootstrap.storage.totalAllowedBytes)} ({bootstrap.storage.percentUsed}%)
           </span>
           <span>
@@ -784,12 +784,12 @@ export const DriveProSettingsView: React.FC<{
       </section>
 
       {/* Sécurité */}
-      <section className="rounded-lg bg-[#202D39] border border-[#2B3B47] p-5 space-y-2">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-[#E7EDF2]">
+      <section className="rounded-2xl bg-[#121826] border border-white/[0.08] p-5 space-y-2">
+        <div className="flex items-center gap-2 text-[14px] font-semibold text-[#F3F6FB]">
           <Shield className="w-4 h-4 text-[#18C76A]" />
           <span>Sécurité & Confidentialité</span>
         </div>
-        <ul className="text-[12.5px] text-[#9AAAB6] space-y-1.5 list-disc pl-5 pt-1">
+        <ul className="text-[12.5px] text-[#9CA9BE] space-y-1.5 list-disc pl-5 pt-1">
           <li>Stockage objet privé Cloudflare R2 avec URLs signées HMAC-SHA256 à courte durée (15 minutes).</li>
           <li>Isolation stricte par identifiant utilisateur vérifié par session StudyCloud.</li>
           <li>Vérification côté serveur des droits de lecture/écriture sur chaque fichier, dossier et partage.</li>

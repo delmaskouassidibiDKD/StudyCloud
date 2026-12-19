@@ -1,9 +1,9 @@
 import React from 'react';
+import { DnaLogo } from '../DnaLogo';
 
 /**
- * Logo géométrique provisoire pour « Espace Cloud Pro » (StudyCloud Drive)
- * — Utilisé à la fois dans la grille Page 1 (derrière Espace Cloud) et en marque compacte dans la TopBar.
- * — Conçu pour être remplacé facilement par votre logo final à tout moment.
+ * Logo applicatif « Espace Cloud Pro » aux couleurs StudyCloud (Obsidienne + Orange/Ambre + ADN + fichiers 3D)
+ * — Utilisé dans la grille Page 1 (derrière Espace Cloud) et facilement remplaçable à tout moment.
  */
 export const DriveProAppIcon: React.FC<{ className?: string }> = ({ className = 'w-full h-full' }) => (
   <svg
@@ -14,43 +14,51 @@ export const DriveProAppIcon: React.FC<{ className?: string }> = ({ className = 
     aria-hidden="true"
   >
     <defs>
-      <linearGradient id="dpTileBg" x1="8" y1="6" x2="80" y2="82" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#22313D" />
-        <stop offset="100%" stopColor="#13202A" />
+      <linearGradient id="scTileBg" x1="8" y1="6" x2="80" y2="82" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#1B2336" />
+        <stop offset="100%" stopColor="#0C111C" />
       </linearGradient>
-      <linearGradient id="dpBlueAccent" x1="22" y1="22" x2="68" y2="68" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#29B8D7" />
-        <stop offset="55%" stopColor="#1764F5" />
-        <stop offset="100%" stopColor="#1457E8" />
+      <linearGradient id="scOrangeGrad" x1="18" y1="24" x2="70" y2="68" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FB923C" />
+        <stop offset="50%" stopColor="#F97316" />
+        <stop offset="100%" stopColor="#C2410C" />
+      </linearGradient>
+      <linearGradient id="scAmberTab" x1="19" y1="24" x2="69" y2="48" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FDE68A" />
+        <stop offset="100%" stopColor="#F59E0B" />
       </linearGradient>
     </defs>
-    {/* Tuile sombre ardoise pro */}
-    <rect x="4" y="4" width="80" height="80" rx="20" fill="url(#dpTileBg)" stroke="#2F4352" strokeWidth="2.5" />
-    {/* Dossier doré arrière */}
+    {/* Tuile sombre obsidienne StudyCloud */}
+    <rect x="4" y="4" width="80" height="80" rx="22" fill="url(#scTileBg)" stroke="#334155" strokeOpacity="0.6" strokeWidth="2" />
+    {/* Halo orange discret */}
+    <ellipse cx="44" cy="48" rx="26" ry="18" fill="#F97316" fillOpacity="0.16" />
+    {/* Onglet supérieur ambre */}
     <path
-      d="M19 30C19 27.24 21.24 25 24 25H37.2C38.6 25 39.92 25.62 40.82 26.68L43.5 29.85C44.07 30.52 44.9 30.9 45.78 30.9H64C66.76 30.9 69 33.14 69 35.9V60C69 62.76 66.76 65 64 65H24C21.24 65 19 62.76 19 60V30Z"
-      fill="#F4B94F"
-      fillOpacity="0.95"
+      d="M19 31C19 28.24 21.24 26 24 26H36.8C38.2 26 39.52 26.62 40.42 27.68L43.1 30.85C43.67 31.52 44.5 31.9 45.38 31.9H64C66.76 31.9 69 34.14 69 36.9V60C69 62.76 66.76 65 64 65H24C21.24 65 19 62.76 19 60V31Z"
+      fill="url(#scAmberTab)"
+      fillOpacity="0.92"
     />
-    {/* Carte de fichiers bleu pro au premier plan */}
+    {/* Corps principal orange StudyCloud */}
     <path
-      d="M22 39C22 36.24 24.24 34 27 34H61C63.76 34 66 36.24 66 39V60C66 62.76 63.76 65 61 65H27C24.24 65 22 62.76 22 60V39Z"
-      fill="url(#dpBlueAccent)"
+      d="M21 39.5C21 36.74 23.24 34.5 26 34.5H62C64.76 34.5 67 36.74 67 39.5V60C67 62.76 64.76 65 62 65H26C23.24 65 21 62.76 21 60V39.5Z"
+      fill="url(#scOrangeGrad)"
     />
-    {/* Trois micro-barres de fichiers (DOC cyan, XLS vert, PDF corail) */}
-    <rect x="29" y="42" width="10" height="14" rx="2.5" fill="#29B8D7" />
-    <rect x="42" y="42" width="10" height="14" rx="2.5" fill="#18C76A" />
-    <rect x="55" y="42" width="5.5" height="14" rx="2" fill="#E85E55" />
-    {/* Badge PRO discret */}
-    <rect x="48" y="13" width="27" height="13" rx="6.5" fill="#1457E8" stroke="#172630" strokeWidth="1.5" />
+    {/* Reflet vitré supérieur */}
+    <rect x="24" y="36" width="40" height="3" rx="1.5" fill="#FFFFFF" fillOpacity="0.28" />
+    {/* Trois mini-feuillets 3D colorés (DOC, XLS, PDF) */}
+    <rect x="28" y="43" width="10" height="14" rx="2.8" fill="#38BDF8" />
+    <rect x="41" y="43" width="10" height="14" rx="2.8" fill="#34D399" />
+    <rect x="54" y="43" width="6.5" height="14" rx="2.5" fill="#FB7185" />
+    {/* Badge PRO orange */}
+    <rect x="49" y="12.5" width="26.5" height="13" rx="6.5" fill="#F97316" stroke="#0C111C" strokeWidth="1.5" />
     <text
-      x="61.5"
-      y="22.3"
+      x="62.2"
+      y="21.8"
       textAnchor="middle"
       fill="#FFFFFF"
       fontFamily="Inter, system-ui, sans-serif"
       fontWeight="800"
-      fontSize="7.5"
+      fontSize="7.4"
       letterSpacing="0.06em"
     >
       PRO
@@ -59,22 +67,19 @@ export const DriveProAppIcon: React.FC<{ className?: string }> = ({ className = 
 );
 
 /**
- * Marque géométrique compacte dans le coin supérieur gauche de la TopBar (fidèle au prisme coloré de la capture)
+ * Logo ADN StudyCloud minimaliste et lumineux dans le coin supérieur gauche de la TopBar
  */
-export const DriveProTopLogo: React.FC<{ size?: number }> = ({ size = 26 }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 32 32"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    aria-hidden="true"
+export const DriveProTopLogo: React.FC<{ size?: number }> = ({ size = 24 }) => (
+  <span
+    className="inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-orange-500/20 via-amber-500/10 to-orange-600/20 border border-orange-500/35 shadow-[0_0_16px_rgba(249,115,22,0.2)]"
+    style={{ width: size + 12, height: size + 12 }}
   >
-    <path d="M16 3L29 16L16 29L3 16L16 3Z" fill="#22313D" />
-    <path d="M16 3L29 16L16 16V3Z" fill="#E85E55" />
-    <path d="M16 3L3 16L16 16V3Z" fill="#F4B94F" />
-    <path d="M3 16L16 29V16H3Z" fill="#1457E8" />
-    <path d="M29 16L16 29V16H29Z" fill="#29B8D7" />
-    <rect x="12.5" y="12.5" width="7" height="7" rx="1.5" transform="rotate(45 16 16)" fill="#202D39" />
-  </svg>
+    <DnaLogo
+      width={size}
+      height={size}
+      glow
+      className="text-orange-400"
+      aria-hidden="true"
+    />
+  </span>
 );

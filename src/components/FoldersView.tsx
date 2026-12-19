@@ -2947,7 +2947,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     className="group flex flex-col items-center cursor-pointer select-none transition-transform duration-200 hover:scale-105 active:scale-[0.98] w-full max-w-[76px] sm:max-w-[84px] md:max-w-none md:w-full"
                     title="Ouvrir Espace Cloud Pro — Stockage & Collaboration Entreprise"
                   >
-                    <div className="w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_16px_rgba(20,87,232,0.35)] dark:drop-shadow-[0_10px_24px_rgba(41,184,215,0.38)] group-hover:drop-shadow-[0_14px_28px_rgba(23,100,245,0.55)] group-hover:scale-110 active:scale-95 transition-all duration-300">
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_16px_rgba(249,115,22,0.32)] dark:drop-shadow-[0_10px_24px_rgba(251,146,60,0.4)] group-hover:drop-shadow-[0_14px_28px_rgba(249,115,22,0.55)] group-hover:scale-110 active:scale-95 transition-all duration-300">
                       <DriveProAppIcon className="w-full h-full" />
                     </div>
 
