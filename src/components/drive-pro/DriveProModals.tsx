@@ -1,0 +1,833 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  Edit3,
+  Eye,
+  FolderInput,
+  FolderOpen,
+  History,
+  Info,
+  Link2,
+  Loader2,
+  Lock,
+  Share2,
+  Star,
+  Tag,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { DriveProAPI } from '../../services/driveProApi';
+import { DriveProFolderIcon } from './DriveProFileIcons';
+import {
+  DriveProFile,
+  DriveProFolder,
+  DriveProFolderTreeNode,
+  DriveProLinkShare,
+  DriveProUserShare,
+  formatDriveDate,
+} from './types';
+
+// ============================================================================
+// 1. MENU CONTEXTUEL INTELLIGENT (Folders & Files)
+// ============================================================================
+
+export interface DriveProContextMenuState {
+  x: number;
+  y: number;
+  target: { type: 'folder'; data: DriveProFolder } | { type: 'file'; data: DriveProFile };
+}
+
+export const DriveProContextMenu: React.FC<{
+  menu: DriveProContextMenuState | null;
+  onClose: () => void;
+  onAction: (action: string, target: DriveProContextMenuState['target']) => void;
+  lang: 'fr' | 'en';
+}> = ({ menu, onClose, onAction, lang }) => {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menu, onClose]);
+
+  if (!menu) return null;
+
+  const isFolder = menu.target.type === 'folder';
+  const isFav = menu.target.data.isFavorite;
+  const canEdit = menu.target.data.role === 'owner' || menu.target.data.role === 'editor';
+  const isOwner = menu.target.data.role === 'owner';
+
+  const left = Math.min(window.innerWidth - 224, Math.max(8, menu.x));
+  const top = Math.min(window.innerHeight - 340, Math.max(8, menu.y));
+
+  const items: Array<{ key: string; label: string; icon: React.ReactNode; danger?: boolean; show?: boolean }> = isFolder
+    ? [
+        { key: 'open', label: lang === 'fr' ? 'Ouvrir' : 'Open', icon: <FolderOpen className="w-3.5 h-3.5" />, show: true },
+        { key: 'download', label: lang === 'fr' ? 'Télécharger (.zip)' : 'Download (.zip)', icon: <Download className="w-3.5 h-3.5" />, show: true },
+        { key: 'rename', label: lang === 'fr' ? 'Renommer' : 'Rename', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'move', label: lang === 'fr' ? 'Déplacer' : 'Move', icon: <FolderInput className="w-3.5 h-3.5" />, show: isOwner },
+        { key: 'tag', label: lang === 'fr' ? 'Catégorie / Étiquette' : 'Category tag', icon: <Tag className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'share', label: lang === 'fr' ? 'Partager' : 'Share', icon: <Share2 className="w-3.5 h-3.5" />, show: isOwner },
+        { key: 'favorite', label: isFav ? (lang === 'fr' ? 'Retirer des favoris' : 'Unfavorite') : (lang === 'fr' ? 'Ajouter aux favoris' : 'Add to favorites'), icon: <Star className="w-3.5 h-3.5 text-[#F4B94F]" />, show: true },
+        { key: 'delete', label: lang === 'fr' ? 'Mettre à la corbeille' : 'Move to trash', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, show: isOwner },
+      ]
+    : [
+        { key: 'preview', label: lang === 'fr' ? 'Aperçu' : 'Preview', icon: <Eye className="w-3.5 h-3.5" />, show: true },
+        { key: 'download', label: lang === 'fr' ? 'Télécharger' : 'Download', icon: <Download className="w-3.5 h-3.5" />, show: true },
+        { key: 'rename', label: lang === 'fr' ? 'Renommer' : 'Rename', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'move', label: lang === 'fr' ? 'Déplacer' : 'Move', icon: <FolderInput className="w-3.5 h-3.5" />, show: isOwner },
+        { key: 'copy', label: lang === 'fr' ? 'Copier' : 'Duplicate', icon: <Copy className="w-3.5 h-3.5" />, show: true },
+        { key: 'tag', label: lang === 'fr' ? 'Catégorie / Étiquette' : 'Category tag', icon: <Tag className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'share', label: lang === 'fr' ? 'Partager' : 'Share', icon: <Share2 className="w-3.5 h-3.5" />, show: isOwner },
+        { key: 'favorite', label: isFav ? (lang === 'fr' ? 'Retirer des favoris' : 'Unfavorite') : (lang === 'fr' ? 'Ajouter aux favoris' : 'Add to favorites'), icon: <Star className="w-3.5 h-3.5 text-[#F4B94F]" />, show: true },
+        { key: 'details', label: lang === 'fr' ? 'Détails & Versions' : 'Details & Versions', icon: <Info className="w-3.5 h-3.5" />, show: true },
+        { key: 'delete', label: lang === 'fr' ? 'Mettre à la corbeille' : 'Move to trash', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, show: isOwner },
+      ];
+
+  return (
+    <div
+      ref={ref}
+      style={{ top, left }}
+      className="fixed z-[90] w-52 rounded-lg bg-[#202D39] border border-[#2B3B47] shadow-2xl py-1.5 text-[12.5px]"
+    >
+      {items
+        .filter((i) => i.show !== false)
+        .map((it) => (
+          <button
+            key={it.key}
+            type="button"
+            onClick={() => {
+              onAction(it.key, menu.target);
+              onClose();
+            }}
+            className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+              it.danger
+                ? 'text-[#FCA5A5] hover:bg-[#E85E55]/15 mt-1 border-t border-[#2B3B47]'
+                : 'text-[#D6E1EA] hover:bg-[#2A3B49]'
+            }`}
+          >
+            <span className={it.danger ? 'text-[#E85E55]' : 'text-[#8FA3B3]'}>{it.icon}</span>
+            <span>{it.label}</span>
+          </button>
+        ))}
+    </div>
+  );
+};
+
+// ============================================================================
+// 2. MODALE CRÉATION DE DOSSIER / RENOMMAGE / CATÉGORIE
+// ============================================================================
+
+export const DriveProNameModal: React.FC<{
+  open: boolean;
+  title: string;
+  initialValue: string;
+  placeholder?: string;
+  submitLabel: string;
+  showCategoryPicker?: boolean;
+  initialCategory?: string;
+  onClose: () => void;
+  onSubmit: (name: string, categoryTag?: string) => Promise<void>;
+}> = ({
+  open,
+  title,
+  initialValue,
+  placeholder,
+  submitLabel,
+  showCategoryPicker,
+  initialCategory = 'general',
+  onClose,
+  onSubmit,
+}) => {
+  const [name, setName] = useState(initialValue);
+  const [categoryTag, setCategoryTag] = useState(initialCategory);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setName(initialValue);
+      setCategoryTag(initialCategory);
+      setErr('');
+    }
+  }, [open, initialValue, initialCategory]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setErr('Veuillez saisir un nom valide.');
+      return;
+    }
+    if (/[\\/:*?"<>|]/.test(trimmed)) {
+      setErr('Caractères interdits : \\ / : * ? " < > |');
+      return;
+    }
+    setSaving(true);
+    setErr('');
+    try {
+      await onSubmit(trimmed, showCategoryPicker ? categoryTag : undefined);
+      onClose();
+    } catch (error: any) {
+      setErr(error?.message || 'Opération impossible.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-md rounded-lg bg-[#202D39] border border-[#2B3B47] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#2B3B47]">
+          <h3 className="text-[15px] font-semibold text-[#E7EDF2]">{title}</h3>
+          <button type="button" onClick={onClose} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div>
+            <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">Nom</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={placeholder}
+              autoFocus
+              className="w-full h-10 px-3 rounded-md bg-[#172630] border border-[#2B3B47] focus:border-[#1764F5] text-[13.5px] text-[#E7EDF2] outline-none"
+            />
+          </div>
+          {showCategoryPicker && (
+            <div>
+              <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">
+                Étiquette / Vue filtrée (facultatif)
+              </label>
+              <select
+                value={categoryTag}
+                onChange={(e) => setCategoryTag(e.target.value)}
+                className="w-full h-10 px-3 rounded-md bg-[#172630] border border-[#2B3B47] focus:border-[#1764F5] text-[13px] text-[#E7EDF2] outline-none"
+              >
+                <option value="general">Général (Files)</option>
+                <option value="documents">Documents</option>
+                <option value="images">Images</option>
+                <option value="projects">Projects</option>
+                <option value="design">Design</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          )}
+          {err && <p className="text-[12.5px] text-[#FCA5A5] bg-[#E85E55]/15 border border-[#E85E55]/35 rounded px-3 py-2">{err}</p>}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-4 rounded-md bg-[#1D2B36] hover:bg-[#263744] border border-[#2B3B47] text-[12.5px] text-[#C6D4DF] cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{submitLabel}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 3. MODALE DÉPLACER (Arbre de dossiers avec prévention de cycles)
+// ============================================================================
+
+export const DriveProMoveModal: React.FC<{
+  open: boolean;
+  itemsCount: number;
+  excludedFolderIds: Set<string>;
+  onClose: () => void;
+  onConfirmMove: (targetFolderId: string | null) => Promise<void>;
+}> = ({ open, itemsCount, excludedFolderIds, onClose, onConfirmMove }) => {
+  const [folders, setFolders] = useState<DriveProFolderTreeNode[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selectedDest, setSelectedDest] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedDest(null);
+    setErr('');
+    setLoading(true);
+    DriveProAPI.getFolderTree()
+      .then((res) => setFolders(res.folders || []))
+      .catch((e) => setErr(e?.message || 'Impossible de charger les dossiers.'))
+      .finally(() => setLoading(false));
+  }, [open]);
+
+  if (!open) return null;
+
+  // Empêcher de sélectionner un dossier exclu ou l'un de ses descendants
+  const isDisabledFolder = (id: string): boolean => {
+    if (excludedFolderIds.has(id)) return true;
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    let cur = byId.get(id)?.parentFolderId || null;
+    for (let i = 0; i < 32 && cur; i++) {
+      if (excludedFolderIds.has(cur)) return true;
+      cur = byId.get(cur)?.parentFolderId || null;
+    }
+    return false;
+  };
+
+  const renderTree = (parentId: string | null, depth: number): React.ReactNode => {
+    const children = folders.filter((f) => (f.parentFolderId || null) === parentId);
+    return children.map((f) => {
+      const disabled = isDisabledFolder(f.id);
+      const active = selectedDest === f.id;
+      return (
+        <React.Fragment key={f.id}>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setSelectedDest(f.id)}
+            style={{ paddingLeft: `${14 + depth * 18}px` }}
+            className={`w-full pr-3 py-2 flex items-center gap-2 text-left text-[13px] rounded transition-colors ${
+              disabled
+                ? 'opacity-40 cursor-not-allowed'
+                : active
+                ? 'bg-[#1457E8] text-white font-medium cursor-pointer'
+                : 'text-[#D6E1EA] hover:bg-[#263744] cursor-pointer'
+            }`}
+          >
+            <DriveProFolderIcon size={18} />
+            <span className="truncate">{f.name}</span>
+          </button>
+          {renderTree(f.id, depth + 1)}
+        </React.Fragment>
+      );
+    });
+  };
+
+  const handleConfirm = async () => {
+    setSaving(true);
+    setErr('');
+    try {
+      await onConfirmMove(selectedDest);
+      onClose();
+    } catch (e: any) {
+      setErr(e?.message || 'Déplacement impossible.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-md rounded-lg bg-[#202D39] border border-[#2B3B47] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#2B3B47]">
+          <h3 className="text-[15px] font-semibold text-[#E7EDF2]">
+            Déplacer {itemsCount} élément{itemsCount > 1 ? 's' : ''}
+          </h3>
+          <button type="button" onClick={onClose} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4">
+          <div className="max-h-72 overflow-y-auto rounded-md bg-[#172630] border border-[#2B3B47] p-1.5 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedDest(null)}
+              className={`w-full px-3 py-2 flex items-center gap-2 text-left text-[13px] rounded transition-colors cursor-pointer ${
+                selectedDest === null
+                  ? 'bg-[#1457E8] text-white font-medium'
+                  : 'text-[#D6E1EA] hover:bg-[#263744]'
+              }`}
+            >
+              <DriveProFolderIcon size={18} />
+              <span>Files (Racine)</span>
+            </button>
+            {loading ? (
+              <div className="py-6 flex justify-center">
+                <Loader2 className="w-5 h-5 animate-spin text-[#29B8D7]" />
+              </div>
+            ) : (
+              renderTree(null, 1)
+            )}
+          </div>
+          {err && <p className="mt-3 text-[12.5px] text-[#FCA5A5]">{err}</p>}
+          <div className="flex items-center justify-end gap-2 mt-4">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-4 rounded-md bg-[#1D2B36] border border-[#2B3B47] text-[12.5px] text-[#C6D4DF] cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleConfirm}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Déplacer ici</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 4. MODALE PARTAGE (Utilisateur StudyCloud Lecteur/Éditeur + Lien sécurisé)
+// ============================================================================
+
+export const DriveProShareModal: React.FC<{
+  target: { type: 'file' | 'folder'; id: string; name: string } | null;
+  onClose: () => void;
+  onChanged: () => void;
+}> = ({ target, onClose, onChanged }) => {
+  const [tab, setTab] = useState<'users' | 'links'>('users');
+  const [recipient, setRecipient] = useState('');
+  const [permission, setPermission] = useState<'viewer' | 'editor'>('viewer');
+  const [userExpires, setUserExpires] = useState('');
+  const [linkPassword, setLinkPassword] = useState('');
+  const [linkExpires, setLinkExpires] = useState('');
+  const [recipients, setRecipients] = useState<DriveProUserShare[]>([]);
+  const [links, setLinks] = useState<DriveProLinkShare[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const loadExistingShares = async () => {
+    if (!target) return;
+    setLoading(true);
+    try {
+      const res = await DriveProAPI.listShares();
+      setRecipients(
+        (res.sharedByMeUsers || []).filter(
+          (r) => r.resourceType === target.type && r.resourceId === target.id
+        )
+      );
+      setLinks(
+        (res.sharedByMeLinks || []).filter(
+          (l) => l.resourceType === target.type && l.resourceId === target.id
+        )
+      );
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (target) {
+      setErr('');
+      setRecipient('');
+      setLinkPassword('');
+      setLinkExpires('');
+      setUserExpires('');
+      void loadExistingShares();
+    }
+  }, [target?.id]);
+
+  if (!target) return null;
+
+  const handleAddUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recipient.trim()) return;
+    setSubmitting(true);
+    setErr('');
+    try {
+      await DriveProAPI.shareWithUser({
+        resourceType: target.type,
+        resourceId: target.id,
+        recipient: recipient.trim(),
+        permission,
+        expiresAt: userExpires ? new Date(`${userExpires}T23:59:59`).getTime() : null,
+      });
+      setRecipient('');
+      setUserExpires('');
+      await loadExistingShares();
+      onChanged();
+    } catch (e: any) {
+      setErr(e?.message || 'Impossible de partager avec cet utilisateur.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setErr('');
+    try {
+      await DriveProAPI.createShareLink({
+        resourceType: target.type,
+        resourceId: target.id,
+        password: linkPassword.trim() || undefined,
+        expiresAt: linkExpires ? new Date(`${linkExpires}T23:59:59`).getTime() : null,
+      });
+      setLinkPassword('');
+      setLinkExpires('');
+      await loadExistingShares();
+      onChanged();
+    } catch (e: any) {
+      setErr(e?.message || 'Impossible de créer le lien de partage.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const copyLink = async (id: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-lg rounded-lg bg-[#202D39] border border-[#2B3B47] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#2B3B47]">
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold text-[#E7EDF2] truncate">Partager « {target.name} »</h3>
+            <p className="text-[11.5px] text-[#7E94A6]">Permissions contrôlées côté serveur StudyCloud</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Onglets */}
+        <div className="flex border-b border-[#2B3B47] px-5 pt-2 gap-4 bg-[#1D2B36]">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('users');
+              setErr('');
+            }}
+            className={`pb-2.5 text-[12.5px] font-medium border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              tab === 'users'
+                ? 'border-[#1764F5] text-[#E7EDF2]'
+                : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Utilisateurs ({recipients.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('links');
+              setErr('');
+            }}
+            className={`pb-2.5 text-[12.5px] font-medium border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              tab === 'links'
+                ? 'border-[#1764F5] text-[#E7EDF2]'
+                : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Liens sécurisés ({links.length})</span>
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto">
+          {err && (
+            <div className="p-2.5 rounded bg-[#E85E55]/15 border border-[#E85E55]/35 text-[12.5px] text-[#FCA5A5]">
+              {err}
+            </div>
+          )}
+
+          {tab === 'users' ? (
+            <>
+              <form onSubmit={handleAddUser} className="space-y-3">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={recipient}
+                    onChange={(e) => setRecipient(e.target.value)}
+                    placeholder="Adresse e-mail ou ID utilisateur StudyCloud"
+                    className="flex-1 h-9 px-3 rounded-md bg-[#172630] border border-[#2B3B47] focus:border-[#1764F5] text-[13px] text-[#E7EDF2] outline-none"
+                  />
+                  <select
+                    value={permission}
+                    onChange={(e) => setPermission(e.target.value as 'viewer' | 'editor')}
+                    className="h-9 px-2.5 rounded-md bg-[#172630] border border-[#2B3B47] text-[12.5px] text-[#E7EDF2] outline-none"
+                  >
+                    <option value="viewer">Lecteur</option>
+                    <option value="editor">Éditeur</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-[12px] text-[#9AAAB6]">
+                    <span>Expiration (optionnel) :</span>
+                    <input
+                      type="date"
+                      value={userExpires}
+                      onChange={(e) => setUserExpires(e.target.value)}
+                      className="h-8 px-2 rounded bg-[#172630] border border-[#2B3B47] text-[12px] text-[#E7EDF2]"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={submitting || !recipient.trim()}
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Partager</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2 pt-2 border-t border-[#2B3B47]">
+                <div className="text-[11.5px] font-medium text-[#7E94A6] uppercase tracking-wider">
+                  Personnes ayant accès
+                </div>
+                {loading ? (
+                  <div className="py-4 flex justify-center">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#29B8D7]" />
+                  </div>
+                ) : recipients.length === 0 ? (
+                  <p className="text-[12.5px] text-[#7E94A6]">Aucun utilisateur invité pour le moment.</p>
+                ) : (
+                  recipients.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-[#1D2B36] border border-[#2B3B47]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-[#E7EDF2] truncate">
+                          {rec.recipientName || rec.recipientEmail}
+                        </div>
+                        <div className="text-[11px] text-[#7E94A6] truncate">
+                          {rec.recipientEmail}
+                          {rec.expiresAt ? ` · Expire le ${formatDriveDate(rec.expiresAt)}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                          value={rec.permission}
+                          onChange={async (e) => {
+                            await DriveProAPI.updateUserShare(rec.id, {
+                              permission: e.target.value as 'viewer' | 'editor',
+                            });
+                            await loadExistingShares();
+                            onChanged();
+                          }}
+                          className="h-7 px-2 rounded bg-[#172630] border border-[#2B3B47] text-[11.5px] text-[#E7EDF2]"
+                        >
+                          <option value="viewer">Lecteur</option>
+                          <option value="editor">Éditeur</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await DriveProAPI.revokeUserShare(rec.id);
+                            await loadExistingShares();
+                            onChanged();
+                          }}
+                          className="px-2 py-1 rounded text-[11.5px] text-[#FCA5A5] hover:bg-[#E85E55]/20 cursor-pointer"
+                        >
+                          Révoquer
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <form onSubmit={handleCreateLink} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11.5px] text-[#9AAAB6] mb-1">Mot de passe (optionnel)</label>
+                    <input
+                      type="password"
+                      value={linkPassword}
+                      onChange={(e) => setLinkPassword(e.target.value)}
+                      placeholder="Protéger le lien"
+                      className="w-full h-9 px-3 rounded-md bg-[#172630] border border-[#2B3B47] text-[12.5px] text-[#E7EDF2] outline-none focus:border-[#1764F5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11.5px] text-[#9AAAB6] mb-1">Expiration (optionnel)</label>
+                    <input
+                      type="date"
+                      value={linkExpires}
+                      onChange={(e) => setLinkExpires(e.target.value)}
+                      className="w-full h-9 px-3 rounded-md bg-[#172630] border border-[#2B3B47] text-[12.5px] text-[#E7EDF2] outline-none focus:border-[#1764F5]"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] text-[#7E94A6]">Permission par défaut : Lecture seule</span>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#1457E8] hover:bg-[#1764F5] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Générer un lien</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2 pt-2 border-t border-[#2B3B47]">
+                <div className="text-[11.5px] font-medium text-[#7E94A6] uppercase tracking-wider">
+                  Liens actifs
+                </div>
+                {links.length === 0 ? (
+                  <p className="text-[12.5px] text-[#7E94A6]">Aucun lien public généré pour cet élément.</p>
+                ) : (
+                  links.map((lnk) => (
+                    <div
+                      key={lnk.id}
+                      className="p-2.5 rounded-md bg-[#1D2B36] border border-[#2B3B47] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <code className="text-[11.5px] text-[#29B8D7] truncate block flex-1">{lnk.url}</code>
+                        <button
+                          type="button"
+                          onClick={() => copyLink(lnk.id, lnk.url)}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-[#22313D] hover:bg-[#2B3D4B] border border-[#2B3B47] text-[11.5px] text-[#E7EDF2] shrink-0 cursor-pointer"
+                        >
+                          {copiedId === lnk.id ? <Check className="w-3 h-3 text-[#18C76A]" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedId === lnk.id ? 'Copié' : 'Copier'}</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-[#7E94A6]">
+                        <div className="flex items-center gap-2.5">
+                          <span>Lecture seule</span>
+                          {lnk.hasPassword && (
+                            <span className="inline-flex items-center gap-1 text-[#F4B94F]">
+                              <Lock className="w-3 h-3" /> Protégé
+                            </span>
+                          )}
+                          {lnk.expiresAt && <span>Expire le {formatDriveDate(lnk.expiresAt)}</span>}
+                          <span>{lnk.downloadCount} accès</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await DriveProAPI.revokeShareLink(lnk.id);
+                            await loadExistingShares();
+                            onChanged();
+                          }}
+                          className="text-[#FCA5A5] hover:underline cursor-pointer"
+                        >
+                          Révoquer
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 5. MODALE DE CONFIRMATION DESTRUCTIVE (Suppression définitive / Vider corbeille)
+// ============================================================================
+
+export const DriveProConfirmModal: React.FC<{
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}> = ({ open, title, description, confirmLabel, onClose, onConfirm }) => {
+  const [busy, setBusy] = useState(false);
+
+  if (!open) return null;
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      await onConfirm();
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-md rounded-lg bg-[#202D39] border border-[#2B3B47] shadow-2xl p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-[#E85E55]/15 border border-[#E85E55]/35 flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5 text-[#E85E55]" />
+          </div>
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#E7EDF2]">{title}</h3>
+            <p className="text-[12.5px] text-[#9AAAB6] mt-1 leading-relaxed">{description}</p>
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-2 mt-5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 px-4 rounded-md bg-[#1D2B36] border border-[#2B3B47] text-[12.5px] text-[#C6D4DF] cursor-pointer"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={run}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#E85E55] hover:bg-[#D94B43] text-white text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{confirmLabel}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -12,6 +12,10 @@ import {
   computeMaintProStorageUsage,
 } from './maintPro';
 import {
+  handleDriveProRoutes,
+  computeDriveProStorageUsage,
+} from './drivePro';
+import {
   handlePaystackBillingRoutes,
   ensurePaystackBillingTables,
   normalizeBillingMode,
@@ -4723,7 +4727,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       dkdStudioStorage,
       teacherStorage,
       studyMarketStorage,
-      maintProStorage
+      maintProStorage,
+      driveProStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -4805,7 +4810,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       computeStudyMarketStorageUsage(db, userId, rawEnv),
 
       // 13. Module MaintPro (11 tables D1 + photos pannes, scans bons, signatures & vocaux R2 dédupliqués)
-      computeMaintProStorageUsage(db, userId, rawEnv)
+      computeMaintProStorageUsage(db, userId, rawEnv),
+
+      // 14. Module Espace Cloud Pro / StudyCloud Drive (8 tables D1 + fichiers & versions R2 privés)
+      computeDriveProStorageUsage(db, userId, rawEnv)
     ]);
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
@@ -4814,6 +4822,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
     const studioR2FilesCount = Number(dkdStudioStorage?.r2FilesCount || 0);
     const mpR2Bytes = Number(maintProStorage?.r2Bytes || 0);
     const mpR2FilesCount = Number(maintProStorage?.r2FilesCount || 0);
+    const dpR2Bytes = Number(driveProStorage?.r2Bytes || 0);
+    const dpR2FilesCount = Number(driveProStorage?.r2FilesCount || 0);
     const smProductMediaBytes =
       Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
       Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
@@ -4826,7 +4836,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount;
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -4838,7 +4848,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes;
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes;
 
     const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
@@ -4858,9 +4868,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(dkdStudioStorage?.d1TextBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0) +
-                             Number(maintProStorage?.d1TextBytes || 0);
+                             Number(maintProStorage?.d1TextBytes || 0) +
+                             Number(driveProStorage?.d1TextBytes || 0);
 
-    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount) + Number(folderCount?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -4878,7 +4889,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(dkdStudioStorage?.d1RowsCount || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0) +
-                        Number(maintProStorage?.d1RowsCount || 0);
+                        Number(maintProStorage?.d1RowsCount || 0) +
+                        Number(driveProStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -4930,7 +4942,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
@@ -4999,6 +5011,15 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           taskPhotosCount: Number(maintProStorage?.taskPhotosCount || 0),
           voucherMediaCount: Number(maintProStorage?.voucherMediaCount || 0),
           voiceNotesCount: Number(maintProStorage?.voiceNotesCount || 0),
+        },
+        drive_pro_files: {
+          count: dpR2FilesCount,
+          bytes: dpR2Bytes,
+          originalBytes: dpR2Bytes,
+          compressedBytes: dpR2Bytes,
+          activeFilesCount: Number(driveProStorage?.activeFilesCount || 0),
+          trashedFilesCount: Number(driveProStorage?.trashedFilesCount || 0),
+          versionsCount: Number(driveProStorage?.versionsCount || 0),
         }
       },
       boutique: {
@@ -5072,6 +5093,17 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           textBytes: Number(maintProStorage?.d1TextBytes || 0),
           totalBytes: Number(maintProStorage?.totalBytes || 0),
           entities: maintProStorage?.entities || {}
+        },
+        drive_pro_all: {
+          count: Number(driveProStorage?.d1RowsCount || 0),
+          r2FilesCount: dpR2FilesCount,
+          r2Bytes: dpR2Bytes,
+          foldersCount: Number(driveProStorage?.foldersCount || 0),
+          versionsCount: Number(driveProStorage?.versionsCount || 0),
+          sharesCount: Number(driveProStorage?.sharesCount || 0),
+          bytes: Number(driveProStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(driveProStorage?.d1TextBytes || 0),
+          totalBytes: Number(driveProStorage?.totalBytes || 0)
         }
       }
     };
@@ -5123,6 +5155,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       studyMarketStorage,
       creationStudioStorage,
       maintProStorage,
+      driveProStorage,
       dkdStudioStorage: {
         workspacesCount: Number(dkdStudioStorage?.projectsCount || 0),
         blueprintsCount: Number(dkdStudioStorage?.agentJobsCount || 0),
@@ -7075,6 +7108,27 @@ a:hover{transform:translateY(-2px)}
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
         if (teacherRes) return teacherRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE ESPACE CLOUD PRO (STUDYCLOUD DRIVE) — /api/drive-pro/* & /drive-share/*
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/drive-pro/') || path.startsWith('/drive-share/')) {
+        const dpRes = await handleDriveProRoutes(request, url, path, method, {
+          db: env.DB,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+        if (dpRes) return dpRes;
       }
 
       // ----------------------------------------------------------------------
