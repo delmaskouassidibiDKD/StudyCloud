@@ -2195,6 +2195,16 @@ async function renderPosterHtmlToPng(env: Env, html: string): Promise<Uint8Array
   try {
     browser = await runWithTimeout(puppeteer.launch(env.BROWSER), 18_000, "poster-browser-launch");
     const page = await browser.newPage();
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+    page.on("request", (req: any) => {
+      const reqUrl = String(req?.url?.() || "");
+      if (reqUrl.startsWith("data:") || reqUrl.startsWith("about:")) {
+        req.continue().catch(() => {});
+      } else {
+        req.abort().catch(() => {});
+      }
+    });
     await page.setViewport({ width: 1400, height: 1800, deviceScaleFactor: 1.5 });
     await runWithTimeout(page.setContent(html, { waitUntil: "load" }), 14_000, "poster-set-content");
     const shot: any = await runWithTimeout(

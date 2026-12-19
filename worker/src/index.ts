@@ -25727,19 +25727,29 @@ a:hover{transform:translateY(-2px)}
         let effFixedCr = 0;
         let effInW = 1.0;
         let effOutW = 1.0;
+        let effInPrice1m = 0;
+        let effOutPrice1m = 0;
+        let effMarginMult = 3.0;
+        let effUsdToFcfa = 610;
+        let effFcfaPerCredit = 10;
         let matchedModelRule = false;
         try {
-          const [rrRow, orRow, appAssign]: any[] = await Promise.all([
-            targetDb.prepare("SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1").bind(model, model, model, model).first().catch(() => null),
-            targetDb.prepare("SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1").bind(model, model, model).first().catch(() => null),
+          const [rrRow, orRow, appAssign, orGlobalCfg]: any[] = await Promise.all([
+            targetDb.prepare("SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1").bind(model, model, model, model).first().catch(() => null),
+            targetDb.prepare("SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m, cost_margin_multiplier FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1").bind(model, model, model).first().catch(() => null),
             appId
               ? targetDb.prepare("SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits FROM ai_app_model_assignments WHERE app_id = ? AND model_id = ? LIMIT 1").bind(appId, model).first().catch(() => null)
               : Promise.resolve(null),
+            targetDb.prepare("SELECT usd_to_fcfa_rate, fcfa_per_credit_value FROM openrouter_global_config WHERE id = 'default' LIMIT 1").first().catch(() => null),
           ]);
+          if (orGlobalCfg) {
+            if (Number(orGlobalCfg.usd_to_fcfa_rate) >= 1) effUsdToFcfa = Number(orGlobalCfg.usd_to_fcfa_rate);
+            if (Number(orGlobalCfg.fcfa_per_credit_value) > 0) effFcfaPerCredit = Number(orGlobalCfg.fcfa_per_credit_value);
+          }
           const baseRow = rrRow || orRow;
           if (baseRow) {
             matchedModelRule = true;
-            if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(baseRow.billing_mode || ''))) {
+            if (['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(String(baseRow.billing_mode || ''))) {
               effMode = String(baseRow.billing_mode);
             }
             if (Number(baseRow.tokens_per_credit) >= 1) effTpc = Number(baseRow.tokens_per_credit);
@@ -25747,10 +25757,13 @@ a:hover{transform:translateY(-2px)}
             if (Number(baseRow.fixed_credits_per_call) > 0) effFixedCr = Number(baseRow.fixed_credits_per_call);
             if (Number(baseRow.input_token_weight) > 0) effInW = Number(baseRow.input_token_weight);
             if (Number(baseRow.output_token_weight) > 0) effOutW = Number(baseRow.output_token_weight);
+            if (Number(baseRow.provider_input_price_per_1m) > 0) effInPrice1m = Number(baseRow.provider_input_price_per_1m);
+            if (Number(baseRow.provider_output_price_per_1m) > 0) effOutPrice1m = Number(baseRow.provider_output_price_per_1m);
+            if (Number(baseRow.cost_margin_multiplier) > 0) effMarginMult = Number(baseRow.cost_margin_multiplier);
           }
           if (appAssign) {
             matchedModelRule = true;
-            if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(appAssign.custom_billing_mode || ''))) {
+            if (['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(String(appAssign.custom_billing_mode || ''))) {
               effMode = String(appAssign.custom_billing_mode);
             }
             if (Number(appAssign.custom_tokens_per_credit) >= 1) effTpc = Number(appAssign.custom_tokens_per_credit);
@@ -25762,6 +25775,16 @@ a:hover{transform:translateY(-2px)}
         let computedCredits = tokens / effTpc;
         if (effMode === 'fixed_per_call') {
           computedCredits = Math.max(effMinCr, effFixedCr > 0 ? effFixedCr : effMinCr);
+        } else if (effMode === 'cost_multiplier') {
+          const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
+          const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;
+          if (effInPrice1m > 0 || effOutPrice1m > 0) {
+            const providerCostUsd = (pTok / 1_000_000) * effInPrice1m + (cTok / 1_000_000) * effOutPrice1m;
+            const creditValueUsd = effFcfaPerCredit / effUsdToFcfa;
+            computedCredits = Math.max(effMinCr, (providerCostUsd * effMarginMult) / creditValueUsd);
+          } else {
+            computedCredits = Math.max(effMinCr, (pTok * effInW + cTok * effOutW) / effTpc);
+          }
         } else if (effMode === 'weighted_tokens') {
           const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
           const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;

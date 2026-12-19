@@ -33,12 +33,17 @@ export interface ModelBillingRule {
   modelId: string;
   appId: string;
   enabled: boolean;
-  billingMode: "fixed_per_call" | "sum_tokens" | "weighted_tokens";
+  billingMode: "fixed_per_call" | "sum_tokens" | "weighted_tokens" | "cost_multiplier";
   fixedCreditsPerCall: number;
   tokensPerCredit: number;
   minCreditsPerCall: number;
   inputWeight: number;
   outputWeight: number;
+  providerInputPricePer1m: number;
+  providerOutputPricePer1m: number;
+  costMarginMultiplier: number;
+  usdToFcfaRate: number;
+  fcfaPerCreditValue: number;
 }
 
 let _resvTableReady = false;
@@ -50,7 +55,7 @@ function round2(n: number): number {
 
 /**
  * Résout dynamiquement la règle de consommation en crédits d'un modèle pour une application donnée
- * depuis D1 (`ai_app_model_assignments` prioritaire -> `robot_rouge_models` -> `ai_billing_config` -> défaut sûr).
+ * depuis D1 (`ai_app_model_assignments` prioritaire -> `robot_rouge_models` / `openrouter_models_config` -> `ai_billing_config` -> défaut sûr).
  * Respecte aussi la désactivation explicite d'un modèle dans le Tableau de Bord ("Applications IA").
  */
 export async function resolveModelBillingRule(
@@ -59,7 +64,8 @@ export async function resolveModelBillingRule(
     appId: string;
     modelId: string;
     fallbackAppId?: string;
-    defaultBillingMode?: "fixed_per_call" | "sum_tokens" | "weighted_tokens";
+    fallbackAppIds?: string[];
+    defaultBillingMode?: "fixed_per_call" | "sum_tokens" | "weighted_tokens" | "cost_multiplier";
     defaultFixedCredits?: number;
     defaultTokensPerCredit?: number;
     defaultMinCredits?: number;
@@ -69,6 +75,7 @@ export async function resolveModelBillingRule(
     appId,
     modelId,
     fallbackAppId,
+    fallbackAppIds,
     defaultBillingMode = "fixed_per_call",
     defaultFixedCredits = 0.5,
     defaultTokensPerCredit = 1000,
@@ -85,39 +92,40 @@ export async function resolveModelBillingRule(
     minCreditsPerCall: round2(Math.max(0.01, defaultMinCredits)),
     inputWeight: 1.0,
     outputWeight: 1.0,
+    providerInputPricePer1m: 0,
+    providerOutputPricePer1m: 0,
+    costMarginMultiplier: 3.0,
+    usdToFcfaRate: 610,
+    fcfaPerCreditValue: 10,
   };
 
   if (!db || typeof db.prepare !== "function") {
     return baseRule;
   }
 
+  const candidateApps = Array.from(
+    new Set([appId, ...(Array.isArray(fallbackAppIds) ? fallbackAppIds : []), ...(fallbackAppId ? [fallbackAppId] : [])].filter(Boolean))
+  );
+
   try {
-    const [assignRow, fallbackAssignRow, modelRow, orModelRow, globalCfg]: any[] = await Promise.all([
-      db
-        .prepare(
-          `SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
-           FROM ai_app_model_assignments
-           WHERE app_id = ? AND model_id = ?
-           LIMIT 1`
-        )
-        .bind(appId, modelId)
-        .first()
-        .catch(() => null),
-      fallbackAppId
-        ? db
+    const [assignRows, modelRow, orModelRow, globalCfg, orGlobalCfg]: any[] = await Promise.all([
+      Promise.all(
+        candidateApps.map((candAppId) =>
+          db
             .prepare(
               `SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
                FROM ai_app_model_assignments
                WHERE app_id = ? AND model_id = ?
                LIMIT 1`
             )
-            .bind(fallbackAppId, modelId)
+            .bind(candAppId, modelId)
             .first()
             .catch(() => null)
-        : Promise.resolve(null),
+        )
+      ),
       db
         .prepare(
-          `SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight
+          `SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m
            FROM robot_rouge_models
            WHERE model_id = ? OR id = ?
            LIMIT 1`
@@ -127,7 +135,7 @@ export async function resolveModelBillingRule(
         .catch(() => null),
       db
         .prepare(
-          `SELECT is_enabled AS is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight
+          `SELECT is_enabled AS is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m, cost_margin_multiplier
            FROM openrouter_models_config
            WHERE model_id = ?
            LIMIT 1`
@@ -145,9 +153,18 @@ export async function resolveModelBillingRule(
         )
         .first()
         .catch(() => null),
+      db
+        .prepare(
+          `SELECT usd_to_fcfa_rate, fcfa_per_credit_value
+           FROM openrouter_global_config
+           WHERE id = 'default'
+           LIMIT 1`
+        )
+        .first()
+        .catch(() => null),
     ]);
 
-    const effectiveAssign = assignRow || fallbackAssignRow || null;
+    const effectiveAssign = (Array.isArray(assignRows) ? assignRows.find(Boolean) : null) || null;
     const effectiveModel = modelRow || orModelRow || null;
 
     if (effectiveModel && Number(effectiveModel.is_active) === 0) {
@@ -160,10 +177,14 @@ export async function resolveModelBillingRule(
     if (globalCfg && Number(globalCfg.tokens_per_credit) >= 1) {
       baseRule.tokensPerCredit = Math.round(Number(globalCfg.tokens_per_credit));
     }
+    if (orGlobalCfg) {
+      if (Number(orGlobalCfg.usd_to_fcfa_rate) >= 1) baseRule.usdToFcfaRate = Number(orGlobalCfg.usd_to_fcfa_rate);
+      if (Number(orGlobalCfg.fcfa_per_credit_value) > 0) baseRule.fcfaPerCreditValue = Number(orGlobalCfg.fcfa_per_credit_value);
+    }
 
     if (effectiveModel) {
       const mMode = String(effectiveModel.billing_mode || "").trim();
-      if (mMode === "fixed_per_call" || mMode === "sum_tokens" || mMode === "weighted_tokens") {
+      if (mMode === "fixed_per_call" || mMode === "sum_tokens" || mMode === "weighted_tokens" || mMode === "cost_multiplier") {
         baseRule.billingMode = mMode;
       }
       if (Number(effectiveModel.tokens_per_credit) >= 1) {
@@ -181,11 +202,20 @@ export async function resolveModelBillingRule(
       if (Number(effectiveModel.output_token_weight) > 0) {
         baseRule.outputWeight = Number(effectiveModel.output_token_weight);
       }
+      if (Number(effectiveModel.provider_input_price_per_1m) > 0) {
+        baseRule.providerInputPricePer1m = Number(effectiveModel.provider_input_price_per_1m);
+      }
+      if (Number(effectiveModel.provider_output_price_per_1m) > 0) {
+        baseRule.providerOutputPricePer1m = Number(effectiveModel.provider_output_price_per_1m);
+      }
+      if (Number(effectiveModel.cost_margin_multiplier) > 0) {
+        baseRule.costMarginMultiplier = Number(effectiveModel.cost_margin_multiplier);
+      }
     }
 
     if (effectiveAssign) {
       const aMode = String(effectiveAssign.custom_billing_mode || "").trim();
-      if (aMode === "fixed_per_call" || aMode === "sum_tokens" || aMode === "weighted_tokens") {
+      if (aMode === "fixed_per_call" || aMode === "sum_tokens" || aMode === "weighted_tokens" || aMode === "cost_multiplier") {
         baseRule.billingMode = aMode;
       }
       if (Number(effectiveAssign.custom_tokens_per_credit) >= 1) {
@@ -220,6 +250,20 @@ export function computeCreditsFromRule(
   const pTok = Math.max(0, Number(usage?.promptTokens || 0));
   const cTok = Math.max(0, Number(usage?.completionTokens || 0));
   const tpc = Math.max(1, Number(rule.tokensPerCredit || 1000));
+  if (rule.billingMode === "cost_multiplier") {
+    const inPrice = Math.max(0, Number(rule.providerInputPricePer1m || 0));
+    const outPrice = Math.max(0, Number(rule.providerOutputPricePer1m || 0));
+    const margin = Math.max(0.1, Number(rule.costMarginMultiplier || 3.0));
+    const usdToFcfa = Math.max(1, Number(rule.usdToFcfaRate || 610));
+    const fcfaPerCredit = Math.max(0.1, Number(rule.fcfaPerCreditValue || 10));
+    if (inPrice > 0 || outPrice > 0) {
+      const providerCostUsd = (pTok / 1_000_000) * inPrice + (cTok / 1_000_000) * outPrice;
+      const creditValueUsd = fcfaPerCredit / usdToFcfa;
+      return round2(Math.max(minFloor, (providerCostUsd * margin) / creditValueUsd));
+    }
+    const weighted = pTok * (rule.inputWeight || 1) + cTok * (rule.outputWeight || 1);
+    return round2(Math.max(minFloor, weighted / tpc));
+  }
   if (rule.billingMode === "weighted_tokens") {
     const weighted = pTok * (rule.inputWeight || 1) + cTok * (rule.outputWeight || 1);
     return round2(Math.max(minFloor, weighted / tpc));
@@ -472,6 +516,18 @@ export async function reserveCreditsAtomically(params: {
   await ensureReservationTable(db);
   await reconcileExpiredCreditReservations(db, userId, { force: true }).catch(() => {});
 
+  // Vérifier le blocage d'abonnement IA / compte complet dans active_subscriptions
+  const blockedSub: any = await db
+    .prepare(
+      "SELECT id FROM active_subscriptions WHERE user_id = ? AND status = 'blocked' AND (block_scope = 'full_account' OR product_type = 'ai') LIMIT 1"
+    )
+    .bind(userId)
+    .first()
+    .catch(() => null);
+  if (blockedSub?.id) {
+    return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: 0 };
+  }
+
   const safeMinRequired = round2(Math.max(0.05, Number(minRequiredBalance) || 0.25));
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -506,8 +562,7 @@ export async function reserveCreditsAtomically(params: {
       return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
     }
 
-    // Auto-réparation atomique si gift_remaining était NULL ou désynchronisé par rapport à credits_balance/remaining_credits
-    // (sinon WHERE COALESCE(gift_remaining, 0) >= holdFromGift échouerait à tort et renverrait INSUFFICIENT_CREDITS)
+    // Auto-réparation atomique protégée par verrou optimiste (évite d'écraser un débit concurrent)
     if (hasNullGift || round2(storedGift + paidAvail) + 0.005 < totalAvail) {
       await db
         .prepare(`
@@ -518,9 +573,12 @@ export async function reserveCreditsAtomically(params: {
             credits_balance = ?,
             remaining_credits = ?,
             updated_at = datetime('now')
-          WHERE user_id = ? AND COALESCE(is_blocked, 0) = 0
+          WHERE user_id = ?
+            AND COALESCE(is_blocked, 0) = 0
+            AND (gift_remaining IS NULL OR ROUND(COALESCE(gift_remaining, 0), 2) = ?)
+            AND ROUND(COALESCE(purchased_remaining, 0), 2) = ?
         `)
-        .bind(giftAvail, paidAvail, totalAvail, totalAvail, userId)
+        .bind(giftAvail, paidAvail, totalAvail, totalAvail, userId, storedGift, paidAvail)
         .run()
         .catch(() => null);
     }

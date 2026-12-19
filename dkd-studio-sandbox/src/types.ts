@@ -44,11 +44,16 @@ export interface StudioModelConfig {
   contextWindow: number;
   outputLimit: number;
   tokensPerCredit: number;
-  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call";
+  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call" | "cost_multiplier";
   fixedCreditsPerCall?: number;
   minCreditsPerCall?: number;
   inputTokenWeight?: number;
   outputTokenWeight?: number;
+  providerInputPricePer1m?: number;
+  providerOutputPricePer1m?: number;
+  costMarginMultiplier?: number;
+  usdToFcfaRate?: number;
+  fcfaPerCreditValue?: number;
   isDefault?: boolean;
   badge?: string;
   description?: string;

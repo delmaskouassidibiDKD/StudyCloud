@@ -1225,7 +1225,7 @@ export default {
 
       const imgRule = await resolveModelBillingRule(env.DB, {
         appId: "creation-ia",
-        fallbackAppId: "assistant-delmas",
+        fallbackAppIds: ["images-ia", "assistant-delmas"],
         modelId: primaryModelId,
         defaultBillingMode: "fixed_per_call",
         defaultFixedCredits: defaultFixed,
@@ -1955,6 +1955,11 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
+      const agentRate = await checkDistributedRateLimit(env.DB, `creation_agent:${auth.userId}`, 40, 60_000);
+      if (!agentRate.allowed) {
+        return json({ success: false, error: "Trop de requêtes vers l'assistant de création. Patientez quelques secondes." }, 429, cors);
+      }
+
       // Isolation cryptographique par utilisateur dans le nom d'instance DO :
       // Même si deux utilisateurs devinaient le même convId, ils n'accèdent jamais au même DO !
       const scopedDoName = `${auth.userId}__${safeConvId}`;
@@ -1996,6 +2001,11 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
+      const restRate = await checkDistributedRateLimit(env.DB, `creation_rest:${auth.userId}`, 60, 60_000);
+      if (!restRate.allowed) {
+        return json({ success: false, error: "Trop de requêtes sur vos fichiers de création. Réessayez dans quelques secondes." }, 429, cors);
+      }
+
       const scopedDoName = `${auth.userId}__${safeConvId}`;
       const doId = env.CREATION_AGENT.idFromName(scopedDoName);
       const stub = env.CREATION_AGENT.get(doId);
@@ -2012,15 +2022,20 @@ export default {
         return json({ success: true, conversationId: safeConvId, files }, 200, cors);
       }
 
-      // POST /api/creation-agent/:conversationId/files -> indexation instantanée dans SQLite DO
+      // POST /api/creation-agent/:conversationId/files -> indexation instantanée dans SQLite DO (tailles bornées)
       if (subPath === "/files" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
+        const cleanFileId = String(body.fileId || body.id || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 128);
+        const cleanFileName = String(body.fileName || body.name || "Document").trim().slice(0, 180) || "Document";
+        const cleanMime = String(body.mimeType || body.type || "").trim().slice(0, 100);
+        const cleanExtractedText = String(body.extractedText || body.text || "").slice(0, 250_000);
+        const cleanPageCount = Math.max(0, Math.min(5000, Math.floor(Number(body.pageCount || 0) || 0)));
         const res = await stub.upsertFile({
-          fileId: String(body.fileId || body.id || ""),
-          fileName: String(body.fileName || body.name || "Document"),
-          mimeType: String(body.mimeType || body.type || ""),
-          extractedText: String(body.extractedText || body.text || ""),
-          pageCount: Number(body.pageCount || 0),
+          fileId: cleanFileId,
+          fileName: cleanFileName,
+          mimeType: cleanMime,
+          extractedText: cleanExtractedText,
+          pageCount: cleanPageCount,
           setAsPriority: body.setAsPriority !== false,
         });
         return json({ success: res.ok, ...res }, 200, cors);

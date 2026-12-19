@@ -296,9 +296,11 @@ async function loadStudioCatalogFromD1(
 
     const normalizeBillingMode = (raw: unknown): StudioModelConfig["billingMode"] => {
       const s = String(raw || "").trim();
-      if (s === "fixed_per_call" || s === "weighted_tokens" || s === "sum_tokens") return s;
+      if (s === "fixed_per_call" || s === "weighted_tokens" || s === "sum_tokens" || s === "cost_multiplier") return s;
       return "sum_tokens";
     };
+    const usdToFcfaRate = Math.max(1, Number(orCfg?.usd_to_fcfa_rate || 610));
+    const fcfaPerCreditValue = Math.max(0.1, Number(orCfg?.fcfa_per_credit_value || 10));
 
     const pool = new Map<string, StudioModelConfig & { _active: boolean }>();
 
@@ -334,6 +336,11 @@ async function loadStudioCatalogFromD1(
         minCreditsPerCall: Math.max(0.01, Number(m.min_credits_per_call ?? 0.01)),
         inputTokenWeight: Math.max(0, Number(m.input_token_weight ?? 1.0)),
         outputTokenWeight: Math.max(0, Number(m.output_token_weight ?? 1.0)),
+        providerInputPricePer1m: Math.max(0, Number(m.provider_input_price_per_1m || 0)),
+        providerOutputPricePer1m: Math.max(0, Number(m.provider_output_price_per_1m || 0)),
+        costMarginMultiplier: Math.max(0.1, Number(m.cost_margin_multiplier || 3.0)),
+        usdToFcfaRate,
+        fcfaPerCreditValue,
         isDefault: Number(m.is_default || 0) === 1,
         badge: formatProviderBadge(provider),
         supportsVision: detectSupportsVision(modelId),
@@ -378,6 +385,11 @@ async function loadStudioCatalogFromD1(
         minCreditsPerCall: Math.max(0.01, Number(m.min_credits_per_call ?? 0.01)),
         inputTokenWeight: Math.max(0, Number(m.input_token_weight ?? 1.0)),
         outputTokenWeight: Math.max(0, Number(m.output_token_weight ?? 1.0)),
+        providerInputPricePer1m: Math.max(0, Number(m.provider_input_price_per_1m || 0)),
+        providerOutputPricePer1m: Math.max(0, Number(m.provider_output_price_per_1m || 0)),
+        costMarginMultiplier: Math.max(0.1, Number(m.cost_margin_multiplier || 3.0)),
+        usdToFcfaRate,
+        fcfaPerCreditValue,
         isDefault: orCfg?.active_power_model_id === modelId,
         badge: "OpenRouter",
         supportsVision: detectSupportsVision(modelId, m.supports_vision),
@@ -406,7 +418,10 @@ async function loadStudioCatalogFromD1(
         const customTpc = Number(a.custom_tokens_per_credit || 0);
         const customModeRaw = String(a.custom_billing_mode || "").trim();
         const customMode =
-          customModeRaw === "fixed_per_call" || customModeRaw === "weighted_tokens" || customModeRaw === "sum_tokens"
+          customModeRaw === "fixed_per_call" ||
+          customModeRaw === "weighted_tokens" ||
+          customModeRaw === "sum_tokens" ||
+          customModeRaw === "cost_multiplier"
             ? customModeRaw
             : undefined;
         const customFixed = Number(a.custom_fixed_credits || 0);

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Copy, Check, FileText, Code as CodeIcon } from 'lucide-react';
 import katex from 'katex';
+import { escapeHtmlText } from '../../../utils/sanitizeHtml';
 
 interface TextCodeRendererProps {
   data: {
@@ -25,14 +26,14 @@ export function TextCodeRenderer({ data, title }: TextCodeRendererProps) {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Traiter les éventuelles formules LaTeX
+  // Traiter les éventuelles formules LaTeX (mode strict sans injection HTML)
   const renderLatex = (formula: string) => {
     try {
       return {
-        __html: katex.renderToString(formula, { throwOnError: false, displayMode: true })
+        __html: katex.renderToString(formula, { throwOnError: false, displayMode: true, trust: false })
       };
     } catch {
-      return { __html: formula };
+      return { __html: escapeHtmlText(formula) };
     }
   };
 

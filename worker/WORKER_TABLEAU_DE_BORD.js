@@ -27,8 +27,116 @@ function corsHeaders(origin = '*') {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, x-user-id, Cache-Control, Pragma, *',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, x-user-id, X-Admin-Key, Cache-Control, Pragma',
     'Access-Control-Max-Age': '86400',
+  };
+}
+
+function adminJsonHeaders(url) {
+  return {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': url.origin,
+    'Vary': 'Origin',
+  };
+}
+
+function timingSafeEqualsStr(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Garde d'accès pour toutes les routes d'administration du Tableau de Bord :
+ * - Autorise un appel serveur-à-serveur porteur de X-Admin-Key valide
+ * - Ou un appel navigateur strictement Same-Origin (Origin/Sec-Fetch-Site/Referer = url.origin)
+ * - Bloque tout appel cross-origin tiers et tout appel direct sans contexte same-origin.
+ */
+function requireAdminRequestGuard(request, url, env = {}) {
+  const expectedSecret = String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || '').trim();
+  const providedSecret = String(request.headers.get('X-Admin-Key') || '').trim();
+  if (expectedSecret && providedSecret && timingSafeEqualsStr(providedSecret, expectedSecret)) {
+    return null;
+  }
+
+  const reqOrigin = String(request.headers.get('Origin') || '').trim();
+  const secFetchSite = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+  const referer = String(request.headers.get('Referer') || '').trim();
+
+  if (reqOrigin && reqOrigin !== url.origin) {
+    return new Response(JSON.stringify({ success: false, error: 'Origine non autorisée pour les routes admin.' }), {
+      status: 403,
+      headers: adminJsonHeaders(url),
+    });
+  }
+  if (secFetchSite && secFetchSite !== 'same-origin') {
+    return new Response(JSON.stringify({ success: false, error: 'Contexte navigateur non autorisé pour les routes admin.' }), {
+      status: 403,
+      headers: adminJsonHeaders(url),
+    });
+  }
+  const hasSameOriginProof =
+    secFetchSite === 'same-origin' ||
+    reqOrigin === url.origin ||
+    referer === url.origin ||
+    referer.startsWith(url.origin + '/');
+
+  if (!hasSameOriginProof) {
+    return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise.' }), {
+      status: 401,
+      headers: adminJsonHeaders(url),
+    });
+  }
+  return null;
+}
+
+function maskSecretHintSafe(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s.length >= 6 ? '••••' + s.slice(-4) : '••••';
+}
+
+function sanitizeRobotRougeConfigForClient(cfg = {}) {
+  if (!cfg || typeof cfg !== 'object') return {};
+  const hasGemini = Boolean(String(cfg.gemini_api_key || '').trim());
+  const hasOpenai = Boolean(String(cfg.openai_api_key || '').trim());
+  const hasAnthropic = Boolean(String(cfg.anthropic_api_key || '').trim());
+  const hasDeepseek = Boolean(String(cfg.deepseek_api_key || '').trim());
+  const hasCfToken = Boolean(String(cfg.cf_ai_token || '').trim());
+  return {
+    ...cfg,
+    gemini_api_key: '',
+    openai_api_key: '',
+    anthropic_api_key: '',
+    deepseek_api_key: '',
+    cf_ai_token: '',
+    has_gemini_key: hasGemini,
+    has_openai_key: hasOpenai,
+    has_anthropic_key: hasAnthropic,
+    has_deepseek_key: hasDeepseek,
+    has_cf_ai_token: hasCfToken,
+    gemini_key_hint: maskSecretHintSafe(cfg.gemini_api_key),
+    openai_key_hint: maskSecretHintSafe(cfg.openai_api_key),
+    anthropic_key_hint: maskSecretHintSafe(cfg.anthropic_api_key),
+    deepseek_key_hint: maskSecretHintSafe(cfg.deepseek_api_key),
+    cf_token_hint: maskSecretHintSafe(cfg.cf_ai_token),
+  };
+}
+
+function sanitizeRobotRougeModelForClient(m, provider) {
+  const hasRawToken = Boolean(String(m?.api_token || '').trim());
+  const effProvider = provider || String(m?.provider || 'cloudflare');
+  return {
+    ...m,
+    api_token: '',
+    has_key: effProvider === 'cloudflare' || hasRawToken,
+    api_token_hint: hasRawToken ? maskSecretHintSafe(m.api_token) : (effProvider === 'cloudflare' ? 'Binding natif' : ''),
   };
 }
 
@@ -18166,19 +18274,34 @@ function formatBytes(bytes, decimals = 2) {
       if (isMaint && cfg.is_maintenance !== undefined) isMaint.checked = !!cfg.is_maintenance;
 
       const gKey = document.getElementById('robot-gemini-key');
-      if (gKey && cfg.gemini_api_key !== undefined) gKey.value = cfg.gemini_api_key || '';
+      if (gKey) {
+        gKey.value = '';
+        if (cfg.has_gemini_key) gKey.placeholder = (cfg.gemini_key_hint || '••••') + ' (enregistrée — laisser vide pour conserver)';
+      }
 
       const oKey = document.getElementById('robot-openai-key');
-      if (oKey && cfg.openai_api_key !== undefined) oKey.value = cfg.openai_api_key || '';
+      if (oKey) {
+        oKey.value = '';
+        if (cfg.has_openai_key) oKey.placeholder = (cfg.openai_key_hint || '••••') + ' (enregistrée — laisser vide pour conserver)';
+      }
 
       const aKey = document.getElementById('robot-anthropic-key');
-      if (aKey && cfg.anthropic_api_key !== undefined) aKey.value = cfg.anthropic_api_key || '';
+      if (aKey) {
+        aKey.value = '';
+        if (cfg.has_anthropic_key) aKey.placeholder = (cfg.anthropic_key_hint || '••••') + ' (enregistrée — laisser vide pour conserver)';
+      }
 
       const dsKey = document.getElementById('robot-deepseek-key');
-      if (dsKey && cfg.deepseek_api_key !== undefined) dsKey.value = cfg.deepseek_api_key || '';
+      if (dsKey) {
+        dsKey.value = '';
+        if (cfg.has_deepseek_key) dsKey.placeholder = (cfg.deepseek_key_hint || '••••') + ' (enregistrée — laisser vide pour conserver)';
+      }
 
       const cfToken = document.getElementById('robot-cf-token');
-      if (cfToken && cfg.cf_ai_token !== undefined) cfToken.value = cfg.cf_ai_token || '';
+      if (cfToken) {
+        cfToken.value = '';
+        if (cfg.has_cf_ai_token) cfToken.placeholder = (cfg.cf_token_hint || '••••') + ' (enregistré — laisser vide pour conserver)';
+      }
 
       const sysInst = document.getElementById('robot-system-instructions');
       if (sysInst && cfg.system_instructions !== undefined) sysInst.value = cfg.system_instructions;
@@ -18201,19 +18324,19 @@ function formatBytes(bytes, decimals = 2) {
       if (statWel) statWel.textContent = (cfg.welcome_credits !== undefined ? cfg.welcome_credits : 50) + ' cr';
 
       const bGemini = document.getElementById('badge-key-gemini');
-      if (bGemini) bGemini.textContent = cfg.gemini_api_key ? '✓ Configurée' : 'Vide';
+      if (bGemini) bGemini.textContent = (cfg.has_gemini_key || cfg.gemini_api_key) ? '✓ Configurée' : 'Vide';
 
       const bOpenai = document.getElementById('badge-key-openai');
-      if (bOpenai) bOpenai.textContent = cfg.openai_api_key ? '✓ Configurée' : 'Vide';
+      if (bOpenai) bOpenai.textContent = (cfg.has_openai_key || cfg.openai_api_key) ? '✓ Configurée' : 'Vide';
 
       const bAnthropic = document.getElementById('badge-key-anthropic');
-      if (bAnthropic) bAnthropic.textContent = cfg.anthropic_api_key ? '✓ Configurée' : 'Vide';
+      if (bAnthropic) bAnthropic.textContent = (cfg.has_anthropic_key || cfg.anthropic_api_key) ? '✓ Configurée' : 'Vide';
 
       const bDeepseek = document.getElementById('badge-key-deepseek');
-      if (bDeepseek) bDeepseek.textContent = cfg.deepseek_api_key ? '✓ Configurée' : 'Vide';
+      if (bDeepseek) bDeepseek.textContent = (cfg.has_deepseek_key || cfg.deepseek_api_key) ? '✓ Configurée' : 'Vide';
 
       const bCf = document.getElementById('badge-key-cf');
-      if (bCf) bCf.textContent = cfg.cf_ai_token ? '✓ Configuré' : 'Binding natif';
+      if (bCf) bCf.textContent = (cfg.has_cf_ai_token || cfg.cf_ai_token) ? '✓ Configuré' : 'Binding natif';
     }
 
     async function loadRobotRougeConfig() {
@@ -28889,8 +29012,10 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 2. POST /api/ai/billing/config
+  // 2. POST /api/ai/billing/config (Admin uniquement)
   if (request.method === 'POST' && path === '/api/ai/billing/config') {
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const tokensPerCredit = Math.max(1, parseInt(body.tokens_per_credit || 1000, 10));
     const welcomeCredits = Math.max(0, parseFloat(body.welcome_credits !== undefined ? body.welcome_credits : 50));
@@ -28913,34 +29038,38 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
       UPDATE robot_rouge_global_config SET welcome_credits = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 'default'
     `, [welcomeCredits]);
 
-    // Mise à jour automatique de tous les portefeuilles étudiants dans D1 (seulement si demandé explicitement)
+    // Mise à jour automatique de tous les portefeuilles étudiants dans D1 (avec synchronisation stricte gift_remaining/gift_initial)
     if (body.apply_welcome_to_all) {
       await safeRun(db, `
         UPDATE user_ai_credits 
-        SET credits_balance = ? + total_credits_purchased,
-            remaining_credits = ? + total_credits_purchased,
-            total_credits = ? + total_credits_purchased,
+        SET gift_remaining = ?,
+            gift_initial = ?,
+            credits_balance = ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0), 2),
+            remaining_credits = ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0), 2),
+            total_credits = ROUND(? + COALESCE(total_credits_purchased, 0), 2),
             updated_at = CURRENT_TIMESTAMP
         WHERE total_credits_consumed = 0 OR total_tokens_consumed = 0
-      `, [welcomeCredits, welcomeCredits, welcomeCredits]);
+      `, [welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits]);
 
       if (welcomeCredits > 0) {
         await safeRun(db, `
           UPDATE user_ai_credits 
-          SET credits_balance = MAX(credits_balance, ? + total_credits_purchased - total_credits_consumed),
-              remaining_credits = MAX(remaining_credits, ? + total_credits_purchased - total_credits_consumed),
-              total_credits = ? + total_credits_purchased,
+          SET gift_remaining = MAX(COALESCE(gift_remaining, 0), ROUND(? - COALESCE(total_credits_consumed, 0), 2)),
+              gift_initial = MAX(COALESCE(gift_initial, 0), ?),
+              credits_balance = MAX(credits_balance, ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0) - COALESCE(total_credits_consumed, 0), 2)),
+              remaining_credits = MAX(remaining_credits, ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0) - COALESCE(total_credits_consumed, 0), 2)),
+              total_credits = ROUND(? + COALESCE(total_credits_purchased, 0), 2),
               updated_at = CURRENT_TIMESTAMP
           WHERE total_credits_consumed < ?
-        `, [welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits]);
+        `, [welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits]);
       }
     }
 
     try {
       await db.prepare(`
-        INSERT OR IGNORE INTO user_ai_credits (user_id, credits_balance, total_credits_purchased, total_tokens_consumed, total_credits_consumed, plan_tier, remaining_credits, total_credits, used_credits)
-        SELECT id, ?, 0, 0, 0, 'free', ?, ?, 0 FROM users
-      `).bind(welcomeCredits, welcomeCredits, welcomeCredits).run();
+        INSERT OR IGNORE INTO user_ai_credits (user_id, credits_balance, total_credits_purchased, total_tokens_consumed, total_credits_consumed, plan_tier, remaining_credits, total_credits, used_credits, gift_remaining, gift_initial, gift_type, purchased_remaining)
+        SELECT id, ?, 0, 0, 0, 'free', ?, ?, 0, ?, ?, 'welcome', 0 FROM users
+      `).bind(welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits, welcomeCredits).run();
     } catch (e) {}
 
     return new Response(JSON.stringify({
@@ -28953,7 +29082,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
       }
     }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      headers: adminJsonHeaders(url)
     });
   }
 
@@ -29201,19 +29330,29 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     let effFixedCr = 0;
     let effInW = 1.0;
     let effOutW = 1.0;
+    let effInPrice1m = 0;
+    let effOutPrice1m = 0;
+    let effMarginMult = 3.0;
+    let effUsdToFcfa = 610;
+    let effFcfaPerCredit = 10;
     let matchedModelRule = false;
     try {
-      const [rrRow, orRow, appAssign] = await Promise.all([
-        safeFirst(db, "SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1", [model, model, model, model]),
-        safeFirst(db, "SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1", [model, model, model]),
+      const [rrRow, orRow, appAssign, orGlobalCfg] = await Promise.all([
+        safeFirst(db, "SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1", [model, model, model, model]),
+        safeFirst(db, "SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight, provider_input_price_per_1m, provider_output_price_per_1m, cost_margin_multiplier FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1", [model, model, model]),
         appId
           ? safeFirst(db, "SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits FROM ai_app_model_assignments WHERE app_id = ? AND model_id = ? LIMIT 1", [appId, model])
-          : Promise.resolve(null)
+          : Promise.resolve(null),
+        safeFirst(db, "SELECT usd_to_fcfa_rate, fcfa_per_credit_value FROM openrouter_global_config WHERE id = 'default' LIMIT 1")
       ]);
+      if (orGlobalCfg) {
+        if (Number(orGlobalCfg.usd_to_fcfa_rate) >= 1) effUsdToFcfa = Number(orGlobalCfg.usd_to_fcfa_rate);
+        if (Number(orGlobalCfg.fcfa_per_credit_value) > 0) effFcfaPerCredit = Number(orGlobalCfg.fcfa_per_credit_value);
+      }
       const baseRow = rrRow || orRow;
       if (baseRow) {
         matchedModelRule = true;
-        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(baseRow.billing_mode || ''))) {
+        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(String(baseRow.billing_mode || ''))) {
           effMode = String(baseRow.billing_mode);
         }
         if (Number(baseRow.tokens_per_credit) >= 1) effTpc = Number(baseRow.tokens_per_credit);
@@ -29221,10 +29360,13 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
         if (Number(baseRow.fixed_credits_per_call) > 0) effFixedCr = Number(baseRow.fixed_credits_per_call);
         if (Number(baseRow.input_token_weight) > 0) effInW = Number(baseRow.input_token_weight);
         if (Number(baseRow.output_token_weight) > 0) effOutW = Number(baseRow.output_token_weight);
+        if (Number(baseRow.provider_input_price_per_1m) > 0) effInPrice1m = Number(baseRow.provider_input_price_per_1m);
+        if (Number(baseRow.provider_output_price_per_1m) > 0) effOutPrice1m = Number(baseRow.provider_output_price_per_1m);
+        if (Number(baseRow.cost_margin_multiplier) > 0) effMarginMult = Number(baseRow.cost_margin_multiplier);
       }
       if (appAssign) {
         matchedModelRule = true;
-        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(appAssign.custom_billing_mode || ''))) {
+        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(String(appAssign.custom_billing_mode || ''))) {
           effMode = String(appAssign.custom_billing_mode);
         }
         if (Number(appAssign.custom_tokens_per_credit) >= 1) effTpc = Number(appAssign.custom_tokens_per_credit);
@@ -29236,6 +29378,16 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     let computedCredits = tokens / effTpc;
     if (effMode === 'fixed_per_call') {
       computedCredits = Math.max(effMinCr, effFixedCr > 0 ? effFixedCr : effMinCr);
+    } else if (effMode === 'cost_multiplier') {
+      const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
+      const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;
+      if (effInPrice1m > 0 || effOutPrice1m > 0) {
+        const providerCostUsd = (pTok / 1_000_000) * effInPrice1m + (cTok / 1_000_000) * effOutPrice1m;
+        const creditValueUsd = effFcfaPerCredit / effUsdToFcfa;
+        computedCredits = Math.max(effMinCr, (providerCostUsd * effMarginMult) / creditValueUsd);
+      } else {
+        computedCredits = Math.max(effMinCr, (pTok * effInW + cTok * effOutW) / effTpc);
+      }
     } else if (effMode === 'weighted_tokens') {
       const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
       const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;
@@ -29393,9 +29545,16 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 5. GET /api/ai/user/purchases
+  // 5. GET /api/ai/user/purchases (JWT obligatoire — zéro usurpation d'userId)
   if (request.method === 'GET' && path === '/api/ai/user/purchases') {
-    const targetUserId = (url.searchParams.get('userId') || request.headers.get('x-user-id') || 'default-user').trim();
+    const authPayload = await verifyDashboardJwt(request, env);
+    if (!authPayload?.userId) {
+      return new Response(JSON.stringify({ success: false, error: 'Authentification requise.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
+    const targetUserId = String(authPayload.userId).trim();
     const rows = await safeQuery(db, "SELECT * FROM user_ai_purchases WHERE user_id = ? ORDER BY created_at DESC", [targetUserId]);
     const sumRow = await safeFirst(db, "SELECT COALESCE(SUM(credits_amount), 0) as total FROM user_ai_purchases WHERE user_id = ? AND status IN ('completed', 'approved', 'confirmed')", [targetUserId]);
     const totalPurchased = Number(sumRow?.total || 0);
@@ -29409,17 +29568,21 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 6. GET /api/ai/admin/users
+  // 6. GET /api/ai/admin/users (Admin uniquement)
   if (request.method === 'GET' && path === '/api/ai/admin/users') {
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
     const creditsRows = await safeQuery(db, "SELECT * FROM user_ai_credits") || { results: [] };
     return new Response(JSON.stringify({ success: true, users: creditsRows.results || [] }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      headers: adminJsonHeaders(url)
     });
   }
 
-  // 7. POST /api/ai/admin/user/credits
+  // 7. POST /api/ai/admin/user/credits (Admin uniquement)
   if (request.method === 'POST' && path === '/api/ai/admin/user/credits') {
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const userId = body.user_id;
     const amount = parseFloat(body.amount || 0);
@@ -29429,7 +29592,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     if (!userId) {
       return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur requis' }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        headers: adminJsonHeaders(url)
       });
     }
 
@@ -29546,21 +29709,25 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 8. GET /api/ai/admin/logs
+  // 8. GET /api/ai/admin/logs (Admin uniquement)
   if (request.method === 'GET' && path === '/api/ai/admin/logs') {
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
     const logs = await safeQuery(db, "SELECT * FROM ai_usage_logs ORDER BY created_at DESC LIMIT 100") || { results: [] };
     const totalRow = await safeFirst(db, "SELECT COUNT(*) AS cnt FROM ai_usage_logs", [], { cnt: 0 });
     return new Response(JSON.stringify({ success: true, logs: logs.results || [], totalCount: Number(totalRow?.cnt || 0) }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      headers: adminJsonHeaders(url)
     });
   }
 
-  // 8b. DELETE /api/ai/admin/logs OU POST /api/ai/admin/logs/delete — Libérer la base D1 (unitaire ou total)
+  // 8b. DELETE /api/ai/admin/logs OU POST /api/ai/admin/logs/delete — Libérer la base D1 (Admin uniquement)
   if (
     (request.method === 'DELETE' && path === '/api/ai/admin/logs') ||
     (request.method === 'POST' && path === '/api/ai/admin/logs/delete')
   ) {
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const id = String(body.id || url.searchParams.get('id') || '').trim();
     const deleteAll = body.all === true || url.searchParams.get('all') === '1';
@@ -29575,19 +29742,25 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     } else {
       return new Response(JSON.stringify({ success: false, error: 'Précisez id, olderThanDays ou all=true' }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        headers: adminJsonHeaders(url)
       });
     }
     return new Response(JSON.stringify({ success: true, deletedCount: Number(delRes?.meta?.changes || 0) }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      headers: adminJsonHeaders(url)
     });
   }
 
-  // 9. GET /api/ai/file-perception
-  // Récupère la perception d'un fichier analysé pour cet utilisateur (valable strictement 30 minutes)
+  // 9. GET /api/ai/file-perception (JWT obligatoire — isolation stricte par utilisateur)
   if (request.method === 'GET' && path === '/api/ai/file-perception') {
-    const userId = url.searchParams.get('userId') || request.headers.get('x-user-id') || '';
+    const authPayload = await verifyDashboardJwt(request, env);
+    if (!authPayload?.userId) {
+      return new Response(JSON.stringify({ success: false, error: 'Authentification requise.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
+    const userId = String(authPayload.userId).trim();
     const fileSignature = url.searchParams.get('fileSignature') || '';
     if (!userId || !fileSignature) {
       return new Response(JSON.stringify({ success: true, perception: null }), {
@@ -29613,7 +29786,6 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     } catch {}
 
     const nowMs = Date.now();
-    // Auto-purger les perceptions expirées (> 30 minutes)
     await safeRun(db, `DELETE FROM ai_document_perceptions WHERE expires_at < ?`, [nowMs]);
 
     const row = await safeFirst(db, `SELECT * FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? AND expires_at > ?`, [userId, fileSignature, nowMs]);
@@ -29628,15 +29800,20 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 10. POST /api/ai/file-perception
-  // Enregistre l'analyse d'un document dans D1 avec un délai d'expiration de 30 minutes.
-  // Si l'utilisateur a changé de fichier, les anciens fichiers de cet utilisateur sont immédiatement purgés.
+  // 10. POST /api/ai/file-perception (JWT obligatoire)
   if (request.method === 'POST' && path === '/api/ai/file-perception') {
+    const authPayload = await verifyDashboardJwt(request, env);
+    if (!authPayload?.userId) {
+      return new Response(JSON.stringify({ success: false, error: 'Authentification requise.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
     const body = await request.json().catch(() => ({}));
-    const userId = body.userId || body.user_id || request.headers.get('x-user-id') || '';
-    const fileSignature = body.fileSignature || body.file_signature || '';
-    const fileName = body.fileName || body.file_name || '';
-    const perceptionReport = body.perceptionReport || body.perception_report || '';
+    const userId = String(authPayload.userId).trim();
+    const fileSignature = String(body.fileSignature || body.file_signature || '').slice(0, 180);
+    const fileName = String(body.fileName || body.file_name || '').slice(0, 180);
+    const perceptionReport = String(body.perceptionReport || body.perception_report || '').slice(0, 200_000);
 
     if (!userId || !fileSignature || !perceptionReport) {
       return new Response(JSON.stringify({ success: false, error: "Paramètres manquants pour l'enregistrement de perception" }), {
@@ -29662,10 +29839,9 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     } catch {}
 
     const nowMs = Date.now();
-    const expiresAt = nowMs + 30 * 60 * 1000; // 30 minutes strictes
+    const expiresAt = nowMs + 30 * 60 * 1000;
     const perceptionId = `percep_${userId}_${Date.now()}`;
 
-    // Règle demandée : quand l'utilisateur choisit un nouveau fichier, l'ancien est effacé pour son ID
     await safeRun(db, `DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_signature != ?`, [userId, fileSignature]);
 
     await safeRun(db, `
@@ -29679,10 +29855,16 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     });
   }
 
-  // 11. DELETE /api/ai/file-perception
-  // Supprime toutes les perceptions en base de données pour cet utilisateur
+  // 11. DELETE /api/ai/file-perception (JWT obligatoire)
   if (request.method === 'DELETE' && path === '/api/ai/file-perception') {
-    const userId = url.searchParams.get('userId') || request.headers.get('x-user-id') || '';
+    const authPayload = await verifyDashboardJwt(request, env);
+    if (!authPayload?.userId) {
+      return new Response(JSON.stringify({ success: false, error: 'Authentification requise.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
+    const userId = String(authPayload.userId).trim();
     if (userId) {
       await safeRun(db, `DELETE FROM ai_document_perceptions WHERE user_id = ?`, [userId]);
     }
@@ -30575,12 +30757,10 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...corsHeaders(origin) }
     });
 
-  // Protection Same-Origin sur les routes admin du Hub IA
+  // Protection stricte Same-Origin / X-Admin-Key sur les routes admin du Hub IA
   if (path.startsWith('/api/admin/')) {
-    const reqOrigin = request.headers.get('Origin');
-    if (reqOrigin && reqOrigin !== url.origin) {
-      return jsonRes({ success: false, error: 'Origine non autorisée pour les routes admin IA.' }, 403);
-    }
+    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    if (adminBlocked) return adminBlocked;
   }
 
   // S'assurer que les tables OpenRouter existent aussi
@@ -30805,7 +30985,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
           if (isDef) foundDefault = true;
           const nick = String(item.custom_nickname || '').trim().slice(0, 64);
           const rawMode = String(item.custom_billing_mode || '').trim();
-          const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(rawMode) ? rawMode : '';
+          const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(rawMode) ? rawMode : '';
           const tpc = Math.max(0, parseInt(item.custom_tokens_per_credit || 0, 10) || 0);
           const minCr = Math.max(0, Number(item.custom_min_credits || 0) || 0);
           const fixedCr = Math.max(0, Number(item.custom_fixed_credits || 0) || 0);
@@ -30831,7 +31011,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
           await db.prepare("UPDATE ai_app_model_assignments SET is_default = 0 WHERE app_id = ?").bind(appId).run().catch(() => {});
         }
         const rawMode = String(b.custom_billing_mode || '').trim();
-        const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(rawMode) ? rawMode : '';
+        const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens', 'cost_multiplier'].includes(rawMode) ? rawMode : '';
         const rowId = appId + '::' + source + '::' + modelId;
         await db.prepare(`
           INSERT INTO ai_app_model_assignments (
@@ -31348,19 +31528,18 @@ self.addEventListener('fetch', (event) => {
       // Injecte X-Admin-Key uniquement côté serveur (jamais exposé au navigateur)
       // et bloque tout appel cross-origin tiers.
       // ----------------------------------------------------------------------
+      // Garde globale Same-Origin / X-Admin-Key sur TOUTES les routes /api/admin/*
+      if (path.startsWith('/api/admin/') || path === '/api/payments/admin/reverify') {
+        const adminBlocked = requireAdminRequestGuard(request, url, env);
+        if (adminBlocked) return adminBlocked;
+      }
+
       if (
         path.startsWith('/api/admin/billing/') ||
         path === '/api/payments/admin/reverify' ||
         path.startsWith('/api/admin/moderation/') ||
         path.startsWith('/api/admin/support/')
       ) {
-        const reqOrigin = request.headers.get('Origin');
-        if (reqOrigin && reqOrigin !== url.origin) {
-          return new Response(JSON.stringify({ success: false, error: 'Origine non autorisée pour les routes admin.' }), {
-            status: 403,
-            headers: { 'Content-Type': 'application/json' }
-          });
-        }
         const adminSecret = String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || '').trim();
         if (!adminSecret) {
           return new Response(JSON.stringify({ success: false, error: 'ADMIN_API_SECRET non configuré sur le Tableau de Bord.' }), {
@@ -34357,10 +34536,10 @@ self.addEventListener('fetch', (event) => {
           cost_per_request: cfg.cost_per_request,
           welcome_credits: cfg.welcome_credits,
           edge_router_url: cfg.edge_router_url
-        } : {
+        } : sanitizeRobotRougeConfigForClient({
           ...cfg,
           ...normalizedRoles
-        };
+        });
 
         let modelsList = [];
         try {
@@ -34387,14 +34566,12 @@ self.addEventListener('fetch', (event) => {
               .trim();
             const prov = normalizeAiHubProvider(m.provider, modelId, m.api_url);
             const normalized = {
-              ...m,
+              ...sanitizeRobotRougeModelForClient(m, prov),
               id,
               model_id: modelId,
               provider: prov,
               name,
               nickname,
-              has_key: prov === 'cloudflare' || Boolean(String(m.api_token || '').trim()),
-              api_token: (prov === 'cloudflare' || isPublic) ? '' : (m.api_token || '')
             };
             if (!seenIds.has(id)) {
               seenIds.set(id, normalized);
@@ -34411,7 +34588,7 @@ self.addEventListener('fetch', (event) => {
           models: modelsList 
         }), {
           status: 200,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          headers: isPublic ? { 'Content-Type': 'application/json', ...corsHeaders(origin) } : adminJsonHeaders(url)
         });
       }
 
@@ -34550,11 +34727,16 @@ self.addEventListener('fetch', (event) => {
           const safeRoleVision = cleanM(b.role_vision_model || existingRc.role_vision_model, '@cf/google/gemma-4-26b-a4b-it');
           const safeRoleFallback = cleanM(b.role_fallback_model || existingRc.role_fallback_model || safeFbModel, '@cf/meta/llama-4-scout-17b-16e-instruct');
 
-          const nextGeminiKey = b.gemini_api_key !== undefined ? String(b.gemini_api_key).trim() : String(existingRc.gemini_api_key || '');
-          const nextOpenaiKey = b.openai_api_key !== undefined ? String(b.openai_api_key).trim() : String(existingRc.openai_api_key || '');
-          const nextAnthropicKey = b.anthropic_api_key !== undefined ? String(b.anthropic_api_key).trim() : String(existingRc.anthropic_api_key || '');
-          const nextDeepseekKey = b.deepseek_api_key !== undefined ? String(b.deepseek_api_key).trim() : String(existingRc.deepseek_api_key || '');
-          const nextCfToken = b.cf_ai_token !== undefined ? String(b.cf_ai_token).trim() : String(existingRc.cf_ai_token || '');
+          const keepOrReplaceKey = (incoming, existing, clearFlag) => {
+            if (clearFlag === true) return '';
+            const trimmed = String(incoming ?? '').trim();
+            return trimmed !== '' ? trimmed : String(existing || '');
+          };
+          const nextGeminiKey = keepOrReplaceKey(b.gemini_api_key, existingRc.gemini_api_key, b.clear_gemini_key);
+          const nextOpenaiKey = keepOrReplaceKey(b.openai_api_key, existingRc.openai_api_key, b.clear_openai_key);
+          const nextAnthropicKey = keepOrReplaceKey(b.anthropic_api_key, existingRc.anthropic_api_key, b.clear_anthropic_key);
+          const nextDeepseekKey = keepOrReplaceKey(b.deepseek_api_key, existingRc.deepseek_api_key, b.clear_deepseek_key);
+          const nextCfToken = keepOrReplaceKey(b.cf_ai_token, existingRc.cf_ai_token, b.clear_cf_token);
 
           await db.prepare(`
             INSERT INTO robot_rouge_global_config (
@@ -34605,43 +34787,47 @@ self.addEventListener('fetch', (event) => {
 
           // Synchroniser les clés dans robot_rouge_models
           try {
-            if (b.cf_ai_token && b.cf_ai_token.trim() !== '') {
-              await db.prepare("UPDATE robot_rouge_models SET api_token = ? WHERE provider = 'cloudflare'").bind(b.cf_ai_token.trim()).run().catch(() => {});
+            if (b.cf_ai_token && String(b.cf_ai_token).trim() !== '') {
+              await db.prepare("UPDATE robot_rouge_models SET api_token = ? WHERE provider = 'cloudflare'").bind(String(b.cf_ai_token).trim()).run().catch(() => {});
             }
           } catch (errSyncModels) {}
 
           if (b.welcome_credits !== undefined) {
-            const wc = Number(b.welcome_credits);
+            const wc = Math.max(0, Number(b.welcome_credits) || 0);
             await safeRun(db, "UPDATE ai_billing_config SET welcome_credits = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 'default'", [wc]);
             await safeRun(db, `
               UPDATE user_ai_credits 
-              SET credits_balance = ? + total_credits_purchased,
-                  remaining_credits = ? + total_credits_purchased,
-                  total_credits = ? + total_credits_purchased,
+              SET gift_remaining = ?,
+                  gift_initial = ?,
+                  credits_balance = ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0), 2),
+                  remaining_credits = ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0), 2),
+                  total_credits = ROUND(? + COALESCE(total_credits_purchased, 0), 2),
                   updated_at = CURRENT_TIMESTAMP
               WHERE total_credits_consumed = 0 OR total_tokens_consumed = 0
-            `, [wc, wc, wc]);
+            `, [wc, wc, wc, wc, wc]);
             if (wc > 0) {
               await safeRun(db, `
                 UPDATE user_ai_credits 
-                SET credits_balance = MAX(credits_balance, ? + total_credits_purchased - total_credits_consumed),
-                    remaining_credits = MAX(remaining_credits, ? + total_credits_purchased - total_credits_consumed),
-                    total_credits = ? + total_credits_purchased,
+                SET gift_remaining = MAX(COALESCE(gift_remaining, 0), ROUND(? - COALESCE(total_credits_consumed, 0), 2)),
+                    gift_initial = MAX(COALESCE(gift_initial, 0), ?),
+                    credits_balance = MAX(credits_balance, ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0) - COALESCE(total_credits_consumed, 0), 2)),
+                    remaining_credits = MAX(remaining_credits, ROUND(? + COALESCE(purchased_remaining, total_credits_purchased, 0) - COALESCE(total_credits_consumed, 0), 2)),
+                    total_credits = ROUND(? + COALESCE(total_credits_purchased, 0), 2),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE total_credits_consumed < ?
-              `, [wc, wc, wc, wc]);
+              `, [wc, wc, wc, wc, wc, wc]);
             }
           }
 
           const updatedCfg = await db.prepare("SELECT * FROM robot_rouge_global_config WHERE id = 'default'").first();
-          return new Response(JSON.stringify({ success: true, message: "Configuration enregistrée", config: updatedCfg }), {
+          return new Response(JSON.stringify({ success: true, message: "Configuration enregistrée", config: sanitizeRobotRougeConfigForClient(updatedCfg || {}) }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         } catch (errSave) {
           return new Response(JSON.stringify({ success: false, error: errSave.message }), {
             status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         }
       }
@@ -34663,12 +34849,11 @@ self.addEventListener('fetch', (event) => {
                 .replace(/\s{2,}/g, ' ')
                 .trim();
               return {
-                ...m,
+                ...sanitizeRobotRougeModelForClient(m, provider),
                 id,
                 model_id: modelId,
                 provider,
                 name,
-                has_key: provider === 'cloudflare' || Boolean(String(m.api_token || '').trim()),
                 nickname: (m.nickname || '')
                   .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
                   .replace(/\bworkers?\s*ai\b/gi, '')
@@ -34678,12 +34863,12 @@ self.addEventListener('fetch', (event) => {
             });
           return new Response(JSON.stringify({ success: true, models: cleanModels }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         } catch (e) {
           return new Response(JSON.stringify({ success: false, error: e.message, models: [] }), {
             status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         }
       }
@@ -34711,7 +34896,7 @@ self.addEventListener('fetch', (event) => {
           const outputLimit = Number(b.output_limit) || 0;
           const isDefault = b.is_default ? 1 : 0;
           const isActive = b.is_active !== undefined ? (b.is_active ? 1 : 0) : 1;
-          const hasBillingMode = b.billing_mode !== undefined && ['sum_tokens', 'weighted_tokens', 'fixed_per_call'].includes(String(b.billing_mode));
+          const hasBillingMode = b.billing_mode !== undefined && ['sum_tokens', 'weighted_tokens', 'fixed_per_call', 'cost_multiplier'].includes(String(b.billing_mode));
           const hasTpc = b.tokens_per_credit !== undefined && b.tokens_per_credit !== null && b.tokens_per_credit !== '';
           const hasInW = b.input_token_weight !== undefined && b.input_token_weight !== null && b.input_token_weight !== '';
           const hasOutW = b.output_token_weight !== undefined && b.output_token_weight !== null && b.output_token_weight !== '';
@@ -34731,7 +34916,7 @@ self.addEventListener('fetch', (event) => {
           if (!id || !name) {
             return new Response(JSON.stringify({ success: false, error: "Identifiant et nom de modèle requis" }), {
               status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              headers: adminJsonHeaders(url)
             });
           }
 
@@ -34780,14 +34965,17 @@ self.addEventListener('fetch', (event) => {
           ).run();
 
           const allModels = await db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all();
-          return new Response(JSON.stringify({ success: true, message: "Modèle enregistré dans D1", models: allModels?.results || [] }), {
+          const safeModels = (allModels?.results || []).map((m) =>
+            sanitizeRobotRougeModelForClient(m, normalizeAiHubProvider(m.provider, m.model_id || m.id, m.api_url))
+          );
+          return new Response(JSON.stringify({ success: true, message: "Modèle enregistré dans D1", models: safeModels }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         } catch (e) {
           return new Response(JSON.stringify({ success: false, error: e.message }), {
             status: 500,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: adminJsonHeaders(url)
           });
         }
       }
@@ -36827,8 +37015,10 @@ self.addEventListener('fetch', (event) => {
         aiPlans: (aiPlansRes && aiPlansRes.results) ? aiPlansRes.results : [],
         alertRules: (alertRulesRes && alertRulesRes.results) ? alertRulesRes.results : [],
         alertLogs: (alertLogsRes && alertLogsRes.results) ? alertLogsRes.results : [],
-        robotRougeConfig: robotRougeConfigRes,
-        robotRougeModels: (robotRougeModelsRes && robotRougeModelsRes.results) ? robotRougeModelsRes.results : [],
+        robotRougeConfig: sanitizeRobotRougeConfigForClient(robotRougeConfigRes || {}),
+        robotRougeModels: ((robotRougeModelsRes && robotRougeModelsRes.results) ? robotRougeModelsRes.results : []).map((m) =>
+          sanitizeRobotRougeModelForClient(m, normalizeAiHubProvider(m.provider, m.model_id || m.id, m.api_url))
+        ),
         aiBillingConfig: aiBillingConfigRow,
         dkdStoreConfig: dkdStoreConfigRow,
         dkdStoreCategories: (dkdStoreCatsRes && dkdStoreCatsRes.results) ? dkdStoreCatsRes.results : [],

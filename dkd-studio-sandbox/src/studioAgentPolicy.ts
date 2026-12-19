@@ -193,11 +193,16 @@ export function computeStudioTurnCredits(params: {
   tokensPerCredit: number;
   provider: StudioModelConfig["provider"];
   extraToolCredits?: number;
-  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call";
+  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call" | "cost_multiplier";
   fixedCreditsPerCall?: number;
   minCreditsPerCall?: number;
   inputTokenWeight?: number;
   outputTokenWeight?: number;
+  providerInputPricePer1m?: number;
+  providerOutputPricePer1m?: number;
+  costMarginMultiplier?: number;
+  usdToFcfaRate?: number;
+  fcfaPerCreditValue?: number;
 }): number {
   const inTok = Math.max(0, Number(params.inputTokens) || 0);
   const outTok = Math.max(0, Number(params.outputTokens) || 0);
@@ -211,6 +216,21 @@ export function computeStudioTurnCredits(params: {
     if (params.billingMode === "fixed_per_call") {
       const fixed = Math.max(0, Number(params.fixedCreditsPerCall || 0));
       llmCredits = Math.max(minFloor, fixed > 0 ? fixed : minFloor);
+    } else if (params.billingMode === "cost_multiplier") {
+      const inPrice = Math.max(0, Number(params.providerInputPricePer1m || 0));
+      const outPrice = Math.max(0, Number(params.providerOutputPricePer1m || 0));
+      const margin = Math.max(0.1, Number(params.costMarginMultiplier || 3.0));
+      const usdToFcfa = Math.max(1, Number(params.usdToFcfaRate || 610));
+      const fcfaPerCredit = Math.max(0.1, Number(params.fcfaPerCreditValue || 10));
+      if (inPrice > 0 || outPrice > 0) {
+        const providerCostUsd = (inTok / 1_000_000) * inPrice + (outTok / 1_000_000) * outPrice;
+        const creditValueUsd = fcfaPerCredit / usdToFcfa;
+        llmCredits = Math.max(minFloor, (providerCostUsd * margin) / creditValueUsd);
+      } else {
+        const inW = Math.max(0, Number(params.inputTokenWeight ?? 1.0));
+        const outW = Math.max(0, Number(params.outputTokenWeight ?? 1.0));
+        llmCredits = Math.max(minFloor, (inTok * inW + outTok * outW) / tpc);
+      }
     } else if (params.billingMode === "weighted_tokens") {
       const inW = Math.max(0, Number(params.inputTokenWeight ?? 1.0));
       const outW = Math.max(0, Number(params.outputTokenWeight ?? 1.0));

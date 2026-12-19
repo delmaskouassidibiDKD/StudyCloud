@@ -923,6 +923,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     let reservation: CreditReservation | null = null;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let emittedCharsTotal = 0;
     let extraToolCredits = 0;
     let billingFinalized = false;
 
@@ -940,7 +941,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
         actionType: "creation_ia_agent",
         targetHold: 0.5,
         minRequiredBalance: 0.1,
-      }).catch(() => null),
+      }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const })),
     ]);
 
     const finalizeBilling = async (status: "completed" | "error") => {
@@ -948,7 +949,7 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
       billingFinalized = true;
       try {
         if (!reservation) return;
-        if (status === "error" && totalInputTokens === 0 && totalOutputTokens === 0 && extraToolCredits <= 0) {
+        if (status === "error" && totalInputTokens === 0 && totalOutputTokens === 0 && emittedCharsTotal === 0 && extraToolCredits <= 0) {
           await refundCreditReservation({
             db: this.env.DB,
             reservation,
@@ -956,9 +957,22 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           });
           return;
         }
+        // Repli conservateur si un modèle streaming renvoie 0 token alors qu'une réponse a été émise
+        const effectiveInputTokens =
+          totalInputTokens > 0
+            ? totalInputTokens
+            : status === "completed" && emittedCharsTotal > 0
+            ? Math.max(1, Math.ceil((userPrompt.length + 400) / 4))
+            : 0;
+        const effectiveOutputTokens =
+          totalOutputTokens > 0
+            ? totalOutputTokens
+            : status === "completed" && emittedCharsTotal > 0
+            ? Math.max(1, Math.ceil(emittedCharsTotal / 4))
+            : 0;
         const computedCredits = computeStudioTurnCredits({
-          inputTokens: totalInputTokens,
-          outputTokens: totalOutputTokens,
+          inputTokens: effectiveInputTokens,
+          outputTokens: effectiveOutputTokens,
           tokensPerCredit: resolvedModel.config.tokensPerCredit || 1000,
           provider: resolvedModel.config.provider,
           extraToolCredits,
@@ -967,6 +981,11 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           minCreditsPerCall: resolvedModel.config.minCreditsPerCall,
           inputTokenWeight: resolvedModel.config.inputTokenWeight,
           outputTokenWeight: resolvedModel.config.outputTokenWeight,
+          providerInputPricePer1m: resolvedModel.config.providerInputPricePer1m,
+          providerOutputPricePer1m: resolvedModel.config.providerOutputPricePer1m,
+          costMarginMultiplier: resolvedModel.config.costMarginMultiplier,
+          usdToFcfaRate: resolvedModel.config.usdToFcfaRate,
+          fcfaPerCreditValue: resolvedModel.config.fcfaPerCreditValue,
         });
         const minCharge = Math.max(0.01, resolvedModel.config.minCreditsPerCall ?? 0.05);
         const finalCharge = Math.max(minCharge, computedCredits);
@@ -974,9 +993,9 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
           db: this.env.DB,
           reservation,
           actualCredits: finalCharge,
-          totalTokens: totalInputTokens + totalOutputTokens,
-          promptTokens: totalInputTokens,
-          completionTokens: totalOutputTokens,
+          totalTokens: effectiveInputTokens + effectiveOutputTokens,
+          promptTokens: effectiveInputTokens,
+          completionTokens: effectiveOutputTokens,
           modelLabel: resolvedModel.displayName,
         });
         const nextSpent = Number(((this.state.creditsSpentSession || 0) + (settled?.actualCredits ?? finalCharge)).toFixed(2));
@@ -990,16 +1009,15 @@ export class CreationAgent extends AIChatAgent<Env, CreationAgentState, Creation
     };
 
     try {
-      if (resv && !resv.ok) {
+      // Fail-closed strict : impossible de lancer un tour IA sans réservation atomique validée
+      if (!resv || !resv.ok || !resv.reservation) {
         return buildStaticTextStreamResponse(
-          resv.reason === "INSUFFICIENT_CREDITS"
+          resv?.reason === "INSUFFICIENT_CREDITS"
             ? "Crédits IA insuffisants ou compte suspendu. Rechargez votre compte StudyCloud pour continuer."
             : "Service de facturation IA temporairement indisponible. Réessayez dans un instant."
         );
       }
-      if (resv?.reservation) {
-        reservation = resv.reservation;
-      }
+      reservation = resv.reservation;
 
       this.patchState({
         status: "streaming",
@@ -1552,62 +1570,96 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             sourceFileName: z.string().optional(),
           }),
           execute: async ({ title, prompt, sourceFileName }) => {
-            const ownerId = this.getMeta("owner_user_id") || userId || "shared";
+            const ownerId = this.getMeta("owner_user_id") || userId;
+            if (!ownerId || ownerId === "shared") {
+              return { ok: false, error: "Session utilisateur requise pour générer une image." };
+            }
             const imgRule = await resolveModelBillingRule(this.env.DB, {
               appId: "creation-ia",
-              fallbackAppId: "images-ia",
+              fallbackAppIds: ["images-ia", "assistant-delmas"],
               modelId: "@cf/black-forest-labs/flux-1-schnell",
               defaultBillingMode: "fixed_per_call",
               defaultFixedCredits: 3.0,
-              defaultMinCredits: 1.0,
+              defaultMinCredits: 3.0,
             });
             if (!imgRule.enabled) {
               return { ok: false, error: "La génération d'images IA est désactivée par l'administrateur." };
             }
             const imgCost = computeCreditsFromRule(imgRule);
-            const balSnap = await getUserCreditsSnapshot(this.env.DB, ownerId).catch(() => null);
-            if (balSnap && balSnap.balance + (reservation?.heldCredits || 0) < extraToolCredits + imgCost) {
-              return {
-                ok: false,
-                error: `Crédits IA insuffisants pour générer une image (${imgCost} cr requis). Rechargez votre solde StudyCloud.`,
-              };
-            }
             const quotaCheck = await checkUserStudyCloudStorageQuota(this.env.DB, ownerId, 750 * 1024).catch(() => ({
-              allowed: true,
+              allowed: false,
               usedBytes: 0,
               quotaBytes: 0,
             }));
             if (!quotaCheck.allowed) {
               return {
                 ok: false,
-                error: "Votre quota de stockage StudyCloud est plein. Libérez de l'espace avant de générer une nouvelle image.",
+                error: "Votre quota de stockage StudyCloud est plein ou temporairement indisponible. Libérez de l'espace avant de générer une nouvelle image.",
               };
             }
-            const generated = await generateWorkspaceImageBase64(this.env, prompt);
-            if (!generated.ok || !generated.base64) {
-              return { ok: false, error: generated.error || "Génération d'image impossible pour le moment." };
+            // Réservation atomique dédiée AVANT d'invoquer Workers AI (bloque toute course parallèle)
+            const imgReserve = await reserveCreditsAtomically({
+              db: this.env.DB,
+              userId: ownerId,
+              projectId: conversationId,
+              actionType: "creation_agent_image",
+              targetHold: imgCost,
+              minRequiredBalance: imgCost,
+            }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
+            if (!imgReserve.ok || !imgReserve.reservation) {
+              return {
+                ok: false,
+                error:
+                  imgReserve.reason === "INSUFFICIENT_CREDITS"
+                    ? `Crédits IA insuffisants pour générer une image (${imgCost} cr requis). Rechargez votre solde StudyCloud.`
+                    : "Vérification des crédits IA temporairement indisponible. Réessayez dans un instant.",
+              };
             }
-            const imgId = crypto.randomUUID();
-            const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
-            const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
-            await this.env.BUCKET.put(imgKey, bytes, {
-              httpMetadata: {
-                contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
-              },
-            });
-            const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
-            if (!storedHead) {
-              return { ok: false, error: "Stockage de l'image générée impossible. Réessayez la création." };
+            try {
+              const generated = await generateWorkspaceImageBase64(this.env, prompt);
+              if (!generated.ok || !generated.base64) {
+                await refundCreditReservation({ db: this.env.DB, reservation: imgReserve.reservation, reason: "creation_agent_image_failed" });
+                return { ok: false, error: generated.error || "Génération d'image impossible pour le moment." };
+              }
+              const imgId = crypto.randomUUID();
+              const imgKey = `ai-images/${ownerId}/${imgId}.${generated.ext}`;
+              const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+              await this.env.BUCKET.put(imgKey, bytes, {
+                httpMetadata: {
+                  contentType: generated.ext === "png" ? "image/png" : generated.ext === "webp" ? "image/webp" : "image/jpeg",
+                },
+              });
+              const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
+              if (!storedHead) {
+                await refundCreditReservation({ db: this.env.DB, reservation: imgReserve.reservation, reason: "creation_agent_image_storage_failed" });
+                return { ok: false, error: "Stockage de l'image générée impossible. Réessayez la création." };
+              }
+              const settledImg = await settleCreditReservation({
+                db: this.env.DB,
+                reservation: imgReserve.reservation,
+                actualCredits: imgCost,
+                totalTokens: 0,
+                promptTokens: 0,
+                completionTokens: 0,
+                modelLabel: "@cf/black-forest-labs/flux-1-schnell",
+              });
+              const nextSpent = Number(((this.state.creditsSpentSession || 0) + (settledImg?.actualCredits ?? imgCost)).toFixed(2));
+              this.patchState({
+                creditsSpentSession: nextSpent,
+                creditsRemaining: settledImg?.remainingCredits ?? this.state.creditsRemaining,
+              });
+              await recordUserR2StorageDelta(this.env.DB, ownerId, bytes.byteLength).catch(() => {});
+              const artifact = this.recordCreationArtifact(
+                "image-generation",
+                title,
+                { imageUrl: `/api/images/file/${imgId}.${generated.ext}`, prompt, kind: "image", creditsCharged: imgCost },
+                sourceFileName || defaultSourceName
+              );
+              return { ok: true, creationId: artifact.id, toolType: "image-generation", title: artifact.title, creditsCharged: imgCost };
+            } catch (toolErr: any) {
+              await refundCreditReservation({ db: this.env.DB, reservation: imgReserve.reservation, reason: "creation_agent_image_exception" }).catch(() => {});
+              return { ok: false, error: toolErr?.message || "Erreur lors de la génération d'image." };
             }
-            extraToolCredits = Number((extraToolCredits + imgCost).toFixed(2));
-            await recordUserR2StorageDelta(this.env.DB, ownerId, bytes.byteLength, 1).catch(() => {});
-            const artifact = this.recordCreationArtifact(
-              "image-generation",
-              title,
-              { imageUrl: `/api/images/file/${imgId}.${generated.ext}`, prompt, kind: "image", creditsCharged: imgCost },
-              sourceFileName || defaultSourceName
-            );
-            return { ok: true, creationId: artifact.id, toolType: "image-generation", title: artifact.title, creditsCharged: imgCost };
           },
         }),
 
@@ -1629,75 +1681,109 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
               .describe("Sections réelles tirées du cours analysé avec tes outils"),
           }),
           execute: async ({ title, sourceFileName, sections }) => {
-            const ownerId = this.getMeta("owner_user_id") || userId || "shared";
+            const ownerId = this.getMeta("owner_user_id") || userId;
+            if (!ownerId || ownerId === "shared") {
+              return { ok: false, error: "Session utilisateur requise pour générer une infographie HD." };
+            }
             const infoRule = await resolveModelBillingRule(this.env.DB, {
               appId: "creation-ia",
-              fallbackAppId: "images-ia",
+              fallbackAppIds: ["images-ia", "assistant-delmas"],
               modelId: "pipeline:infographic-hd",
               defaultBillingMode: "fixed_per_call",
-              defaultFixedCredits: 4.0,
-              defaultMinCredits: 1.0,
+              defaultFixedCredits: 8.0,
+              defaultMinCredits: 8.0,
             });
             if (!infoRule.enabled) {
               return { ok: false, error: "La génération d'infographies HD est désactivée par l'administrateur." };
             }
             const infoCost = computeCreditsFromRule(infoRule);
-            const balSnap = await getUserCreditsSnapshot(this.env.DB, ownerId).catch(() => null);
-            if (balSnap && balSnap.balance + (reservation?.heldCredits || 0) < extraToolCredits + infoCost) {
-              return {
-                ok: false,
-                error: `Crédits IA insuffisants pour générer une infographie HD (${infoCost} cr requis). Rechargez votre solde StudyCloud.`,
-              };
-            }
             const quotaCheck = await checkUserStudyCloudStorageQuota(this.env.DB, ownerId, 1_500_000).catch(() => ({
-              allowed: true,
+              allowed: false,
               usedBytes: 0,
               quotaBytes: 0,
             }));
             if (!quotaCheck.allowed) {
               return {
                 ok: false,
-                error: "Votre quota de stockage StudyCloud est plein. Libérez de l'espace avant de générer une infographie HD.",
+                error: "Votre quota de stockage StudyCloud est plein ou temporairement indisponible. Libérez de l'espace avant de générer une infographie HD.",
               };
             }
-            const outlineText = sections
-              .map((s, i) => `### ${i + 1}. ${s.heading}\n${s.points.map((pt) => `- ${pt}`).join("\n")}`)
-              .join("\n\n");
+            // Réservation atomique dédiée AVANT d'invoquer le pipeline Infographie HD
+            const infoReserve = await reserveCreditsAtomically({
+              db: this.env.DB,
+              userId: ownerId,
+              projectId: conversationId,
+              actionType: "creation_agent_infographic",
+              targetHold: infoCost,
+              minRequiredBalance: infoCost,
+            }).catch(() => ({ ok: false as const, reason: "DB_UNAVAILABLE" as const }));
+            if (!infoReserve.ok || !infoReserve.reservation) {
+              return {
+                ok: false,
+                error:
+                  infoReserve.reason === "INSUFFICIENT_CREDITS"
+                    ? `Crédits IA insuffisants pour générer une infographie HD (${infoCost} cr requis). Rechargez votre solde StudyCloud.`
+                    : "Vérification des crédits IA temporairement indisponible. Réessayez dans un instant.",
+              };
+            }
+            try {
+              const outlineText = sections
+                .map((s, i) => `### ${i + 1}. ${s.heading}\n${s.points.map((pt) => `- ${pt}`).join("\n")}`)
+                .join("\n\n");
 
-            const posterRes = await generateEducationalInfographicPosterPng(this.env, {
-              subject: title,
-              courseText: outlineText,
-            });
-            if (!posterRes.ok || !posterRes.bytes) {
-              return { ok: false, error: posterRes.error || "Génération de l'affiche infographique impossible pour le moment." };
+              const posterRes = await generateEducationalInfographicPosterPng(this.env, {
+                subject: title,
+                courseText: outlineText,
+              });
+              if (!posterRes.ok || !posterRes.bytes) {
+                await refundCreditReservation({ db: this.env.DB, reservation: infoReserve.reservation, reason: "creation_agent_infographic_failed" });
+                return { ok: false, error: posterRes.error || "Génération de l'affiche infographique impossible pour le moment." };
+              }
+              const imgId = crypto.randomUUID();
+              const imgKey = `ai-images/${ownerId}/${imgId}.${posterRes.ext}`;
+              await this.env.BUCKET.put(imgKey, posterRes.bytes, {
+                httpMetadata: {
+                  contentType:
+                    posterRes.ext === "png" ? "image/png" : posterRes.ext === "webp" ? "image/webp" : "image/jpeg",
+                },
+              });
+              const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
+              if (!storedHead) {
+                await refundCreditReservation({ db: this.env.DB, reservation: infoReserve.reservation, reason: "creation_agent_infographic_storage_failed" });
+                return { ok: false, error: "Stockage de l'affiche générée impossible. Réessayez." };
+              }
+              const settledInfo = await settleCreditReservation({
+                db: this.env.DB,
+                reservation: infoReserve.reservation,
+                actualCredits: infoCost,
+                totalTokens: 0,
+                promptTokens: 0,
+                completionTokens: 0,
+                modelLabel: "pipeline:infographic-hd",
+              });
+              const nextSpent = Number(((this.state.creditsSpentSession || 0) + (settledInfo?.actualCredits ?? infoCost)).toFixed(2));
+              this.patchState({
+                creditsSpentSession: nextSpent,
+                creditsRemaining: settledInfo?.remainingCredits ?? this.state.creditsRemaining,
+              });
+              await recordUserR2StorageDelta(this.env.DB, ownerId, posterRes.bytes.byteLength).catch(() => {});
+              const artifact = this.recordCreationArtifact(
+                "infographie-image",
+                posterRes.title || title,
+                {
+                  imageUrl: `/api/images/file/${imgId}.${posterRes.ext}`,
+                  kind: "infographic",
+                  posterOnly: true,
+                  modelUsed: posterRes.modelUsed,
+                  creditsCharged: infoCost,
+                },
+                sourceFileName || defaultSourceName
+              );
+              return { ok: true, creationId: artifact.id, toolType: "infographie-image", title: artifact.title, creditsCharged: infoCost };
+            } catch (toolErr: any) {
+              await refundCreditReservation({ db: this.env.DB, reservation: infoReserve.reservation, reason: "creation_agent_infographic_exception" }).catch(() => {});
+              return { ok: false, error: toolErr?.message || "Erreur lors de la génération de l'infographie HD." };
             }
-            const imgId = crypto.randomUUID();
-            const imgKey = `ai-images/${ownerId}/${imgId}.${posterRes.ext}`;
-            await this.env.BUCKET.put(imgKey, posterRes.bytes, {
-              httpMetadata: {
-                contentType:
-                  posterRes.ext === "png" ? "image/png" : posterRes.ext === "webp" ? "image/webp" : "image/jpeg",
-              },
-            });
-            const storedHead = await this.env.BUCKET.head(imgKey).catch(() => null);
-            if (!storedHead) {
-              return { ok: false, error: "Stockage de l'affiche générée impossible. Réessayez." };
-            }
-            extraToolCredits = Number((extraToolCredits + infoCost).toFixed(2));
-            await recordUserR2StorageDelta(this.env.DB, ownerId, posterRes.bytes.byteLength, 1).catch(() => {});
-            const artifact = this.recordCreationArtifact(
-              "infographie-image",
-              posterRes.title || title,
-              {
-                imageUrl: `/api/images/file/${imgId}.${posterRes.ext}`,
-                kind: "infographic",
-                posterOnly: true,
-                modelUsed: posterRes.modelUsed,
-                creditsCharged: infoCost,
-              },
-              sourceFileName || defaultSourceName
-            );
-            return { ok: true, creationId: artifact.id, toolType: "infographie-image", title: artifact.title, creditsCharged: infoCost };
           },
         }),
 
@@ -1932,6 +2018,7 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
                     textStarted = true;
                   }
                   emittedText += part.text;
+                  emittedCharsTotal += part.text.length;
                   writer.write({ type: "text-delta", id: textId, delta: part.text });
                 } else if (part.type === "error") {
                   attemptErr = (part as any).error || new Error("Erreur flux LLM");

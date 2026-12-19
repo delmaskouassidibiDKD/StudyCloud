@@ -547,6 +547,11 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
         minCreditsPerCall: resolveModel.config.minCreditsPerCall,
         inputTokenWeight: resolveModel.config.inputTokenWeight,
         outputTokenWeight: resolveModel.config.outputTokenWeight,
+        providerInputPricePer1m: resolveModel.config.providerInputPricePer1m,
+        providerOutputPricePer1m: resolveModel.config.providerOutputPricePer1m,
+        costMarginMultiplier: resolveModel.config.costMarginMultiplier,
+        usdToFcfaRate: resolveModel.config.usdToFcfaRate,
+        fcfaPerCreditValue: resolveModel.config.fcfaPerCreditValue,
       });
 
       if (actualCredits <= 0) {
