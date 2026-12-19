@@ -5231,13 +5231,13 @@ export function AssistantChat({
         setPreProofreadText(inputValue);
         setInputValue(res.correctedText);
       }
-    } catch {
-      showTransientDictationError("Correction momentanément indisponible.");
+    } catch (err: any) {
+      showTransientDictationError(err?.message || "Correction momentanément indisponible.");
     } finally {
       setIsProofreadingInput(false);
       setTimeout(() => textareaRef.current?.focus(), 40);
     }
-  }, [inputValue, isProofreadingInput, isDictating, isTranscribingDictation, showTransientDictationError]);
+  }, [inputValue, chatLanguage, isProofreadingInput, isDictating, isTranscribingDictation, showTransientDictationError]);
 
   useEffect(() => {
     return () => {

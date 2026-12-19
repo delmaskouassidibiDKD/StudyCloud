@@ -33,6 +33,7 @@ import {
   isNativeSpeechRecognitionSupported,
   isPureStopCommand,
   isResumeContinuationCommand,
+  isStrictBargeInCommand,
   isWhisperHallucinationOrNoise,
   loadLiveVoicePreferences,
   normalizeSpeechCompare,
@@ -352,7 +353,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
     });
   }, []);
 
-  const stopSpeechRecognitionOnly = useCallback(() => {
+  const stopSpeechRecognitionOnly = useCallback((abort = false) => {
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
@@ -363,7 +364,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         recognitionRef.current.onresult = null;
         recognitionRef.current.onerror = null;
         recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
+        if (abort && typeof recognitionRef.current.abort === 'function') {
+          recognitionRef.current.abort();
+        } else {
+          recognitionRef.current.stop();
+        }
       } catch {}
       recognitionRef.current = null;
     }
@@ -547,12 +552,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       abortActiveChat();
       speakerRef.current?.stop(false);
       onInterruptAi();
-      // Quand l'utilisateur vient de couper la voix en parlant (barge-in humain),
-      // ouvrir une fenêtre de grâce immédiate pour NE PAS jeter ses premiers mots
-      // derrière le délai postGuard ! On garde le filtre anti-écho textuel uniquement.
+      // Quand l'utilisateur vient de couper la voix en parlant (barge-in humain vérifié) ou par tap,
+      // ouvrir une courte fenêtre de grâce (1,8 s) pour éviter de jeter ses premiers mots,
+      // tout en conservant TOUJOURS le filtre anti-écho strict actif.
       aiFinishedSpeakingAtRef.current = Date.now();
       if (options?.fromHumanSpeech) {
-        bargeInGraceUntilRef.current = Date.now() + 4500;
+        bargeInGraceUntilRef.current = Date.now() + 1800;
       }
       vadSegmentStartedDuringSpeechRef.current = false;
       // Synchroniser la réponse partielle déjà streamée/énoncée pour que
@@ -581,17 +586,19 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         }
         setInterimTranscript(cleanStart);
       } else {
+        // Interruption manuelle ou sans texte : purger le tampon audio accumulé pendant la voix IA
+        stopSpeechRecognitionOnly(true);
         bufferedTranscriptRef.current = '';
         latestInterimRef.current = '';
         setInterimTranscript('');
       }
 
-      // Ne pas redémarrer la reconnaissance si elle tourne déjà en continu (évite de perdre la suite de la phrase)
+      // Ne pas redémarrer la reconnaissance si elle tourne déjà en continu avec le texte humain en cours
       if (!userMicMutedRef.current && !isRecRunningRef.current) {
         ensureListeningRef.current(false);
       }
     },
-    [abortActiveChat, onInterruptAi]
+    [abortActiveChat, onInterruptAi, stopSpeechRecognitionOnly]
   );
 
   // Envoyer une phrase parlée directement vers `/api/voice/chat` (réponse streaming immédiate, zéro spinner agent)
@@ -624,21 +631,17 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         return;
       }
 
-      // Garde finale anti-auto-réponse : quand l'IA vient de parler (< 4,5 s) ou
-      // parle encore, un transcript proche de sa propre parole (même déformé par
-      // la réverbération de la pièce) est un écho haut-parleur — on le rejette.
+      // Garde finale anti-auto-réponse : quand l'IA vient de parler (< 7,5 s) ou
+      // parle encore, tout transcript proche de sa propre parole (même déformé par
+      // la réverbération de la pièce ou limité à 1-2 mots) est un écho haut-parleur — on le rejette.
       // Les commandes « continue » sont exemptées (reprise locale du reste).
       const sinceAiEndForGate = Date.now() - aiFinishedSpeakingAtRef.current;
       if (
-        (phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || sinceAiEndForGate < 4500) &&
+        (phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || sinceAiEndForGate < 7500) &&
         !isResumeContinuationCommand(cleaned)
       ) {
-        const heardWordCount = cleaned.split(/\s+/).filter(Boolean).length;
         const recentWindow = recentAiSpokenRef.current || latestAiCleanTextRef.current;
-        const gateWindow =
-          heardWordCount <= 3
-            ? `${currentSpokenPhraseRef.current} ${recentWindow.slice(-260)}`.trim()
-            : `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
+        const gateWindow = `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
         if (gateWindow && isLikelyAiSpeakerEcho(cleaned, gateWindow, true)) {
           bufferedTranscriptRef.current = '';
           latestInterimRef.current = '';
@@ -920,11 +923,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       const graceMs = Math.max(1200, prefsRef.current.silenceGraceMs || 1800);
       const session = await createSileroVadSession({
         stream,
-        // Seuils plus sensibles pour bien capter la voix même à distance raisonnable de l'appareil
-        positiveSpeechThreshold: 0.42,
-        negativeSpeechThreshold: 0.25,
+        // Seuils équilibrés : capte bien la voix humaine sans déclencher sur des micro-bruits / éclats haut-parleur
+        positiveSpeechThreshold: 0.5,
+        negativeSpeechThreshold: 0.28,
         redemptionMs: graceMs,
-        minSpeechMs: 180,
+        minSpeechMs: 280,
         onProbability: (prob) => {
           if (!isOpenRef.current || userMicMutedRef.current) return;
           if (prob > 0.2) setMicLevel((prev) => Math.max(prev, Math.min(1, prob)));
@@ -934,17 +937,9 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           if (phaseRef.current === 'speaking') {
             vadSegmentStartedDuringSpeechRef.current = true;
           }
-          // Barge-in instantané (< 250 ms) dès que la voix humaine est détectée pendant Piper (<audio> AEC matériel),
-          // sauf si la protection anti-écho maximale est activée.
-          if (
-            !prefsRef.current.strictAntiEcho &&
-            aecEnabledRef.current !== false &&
-            phaseRef.current === 'speaking' &&
-            speakerRef.current?.isUsingBrowserAecAudio() &&
-            Date.now() - speechStartedAtRef.current > 320
-          ) {
-            triggerInterrupt('', { fromHumanSpeech: true });
-          }
+          // NE PAS déclencher d'interruption aveugle uniquement sur le niveau VAD :
+          // la réverbération de la voix de l'IA dans la pièce déclenche Silero même avec AEC.
+          // L'interruption vocale est validée sur le texte transcrit (isGenuineHumanBargeIn).
         },
         onSpeechEnd: async (wavBlob, durationMs) => {
           if (!isOpenRef.current || userMicMutedRef.current) return;
@@ -953,11 +948,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           vadSegmentStartedDuringSpeechRef.current = false;
           const segmentPhase = phaseRef.current;
 
-          // Pendant que l'IA parle : en mode anti-écho maximal, ignorer ; sinon valider l'interruption humaine.
+          // Pendant que l'IA parle : en mode anti-écho maximal ou sur mobile sans AEC, ignorer ;
+          // sinon valider strictement l'interruption humaine sur le texte transcrit.
           if (segmentPhase === 'speaking') {
             if (prefsRef.current.strictAntiEcho) return;
-            if (isTranscribingRef.current || durationMs < 320) return;
-            if (Date.now() - lastBargeProbeAtRef.current < 1200) return;
+            if (isMobileDevice && !speakerRef.current?.isUsingBrowserAecAudio()) return;
+            if (isTranscribingRef.current || durationMs < 420) return;
+            if (Date.now() - speechStartedAtRef.current < 550) return;
+            if (Date.now() - lastBargeProbeAtRef.current < 1500) return;
             lastBargeProbeAtRef.current = Date.now();
             isTranscribingRef.current = true;
             try {
@@ -968,7 +966,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               if (!isOpenRef.current || phaseRef.current !== 'speaking') return;
               if (
                 res.text &&
-                res.text.length >= 2 &&
                 !isWhisperHallucinationOrNoise(res.text) &&
                 isGenuineHumanBargeIn(
                   res.text,
@@ -991,8 +988,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             return;
           }
 
-          if (segmentPhase !== 'listening' || isTranscribingRef.current || durationMs < 220) return;
-          const echoGuardMs = speakerRef.current?.isUsingBrowserAecAudio() ? 300 : 750;
+          if (segmentPhase !== 'listening' || isTranscribingRef.current || durationMs < 280) return;
+          const echoGuardMs = speakerRef.current?.isUsingBrowserAecAudio() ? 650 : 1200;
           if (Date.now() - aiFinishedSpeakingAtRef.current < echoGuardMs && !overlappedSpeaking) return;
 
           isTranscribingRef.current = true;
@@ -1004,21 +1001,28 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               isAutoLangModeRef.current ? null : activeLangRef.current || 'fr'
             );
             if (!isOpenRef.current) return;
-            if (res.text && res.text.length >= 2 && !isWhisperHallucinationOrNoise(res.text)) {
+            if (res.text && !isWhisperHallucinationOrNoise(res.text)) {
               if (isPureStopCommand(res.text)) {
                 setPhase('listening');
                 phaseRef.current = 'listening';
               } else {
-                const heardWordCount = res.text.trim().split(/\s+/).filter(Boolean).length;
                 const recentWindow = recentAiSpokenRef.current || latestAiCleanTextRef.current;
-                const aiWindow =
-                  heardWordCount <= 3
-                    ? `${currentSpokenPhraseRef.current} ${recentWindow.slice(-260)}`.trim()
-                    : `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
-                if (
-                  (overlappedSpeaking || Date.now() - aiFinishedSpeakingAtRef.current < 4500) &&
-                  isLikelyAiSpeakerEcho(res.text, aiWindow, true)
-                ) {
+                const aiWindow = `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
+                const sinceEnd = Date.now() - aiFinishedSpeakingAtRef.current;
+                const isEcho =
+                  (overlappedSpeaking || sinceEnd < 7500) &&
+                  Boolean(aiWindow) &&
+                  isLikelyAiSpeakerEcho(res.text, aiWindow, true);
+                const failedOverlapGate =
+                  overlappedSpeaking &&
+                  sinceEnd < 1800 &&
+                  !isGenuineHumanBargeIn(
+                    res.text,
+                    recentWindow,
+                    currentSpokenPhraseRef.current,
+                    Boolean(speakerRef.current?.isUsingBrowserAecAudio())
+                  );
+                if (isEcho || failedOverlapGate) {
                   setPhase('listening');
                   phaseRef.current = 'listening';
                 } else {
@@ -1126,12 +1130,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           mediaStreamRef.current &&
           typeof MediaRecorder !== 'undefined'
         ) {
-          if (Date.now() - aiFinishedSpeakingAtRef.current > 650) {
+          if (Date.now() - aiFinishedSpeakingAtRef.current > 1200) {
             if (!autoEnergyRecRef.current) {
-              if (rms > 0.022) {
+              if (rms > 0.025) {
                 if (autoEnergySpeechStartRef.current === 0) {
                   autoEnergySpeechStartRef.current = nowPerf;
-                } else if (nowPerf - autoEnergySpeechStartRef.current > 140) {
+                } else if (nowPerf - autoEnergySpeechStartRef.current > 180) {
                   try {
                     const mime = pickMobileMime();
                     const rec = mime
@@ -1147,7 +1151,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                       autoEnergyRecRef.current = null;
                       if (!isOpenRef.current || phaseRef.current !== 'listening' || isTranscribingRef.current) return;
                       const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
-                      if (blob.size < 1400) return;
+                      if (blob.size < 1800) return;
                       isTranscribingRef.current = true;
                       setPhase('transcribing');
                       phaseRef.current = 'transcribing';
@@ -1157,19 +1161,16 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                           isAutoLangModeRef.current ? null : activeLangRef.current || 'fr'
                         );
                         if (!isOpenRef.current) return;
-                        if (res.text && res.text.length >= 2 && !isWhisperHallucinationOrNoise(res.text)) {
+                        if (res.text && !isWhisperHallucinationOrNoise(res.text)) {
                           if (isPureStopCommand(res.text)) {
                             setPhase('listening');
                             phaseRef.current = 'listening';
                           } else {
-                            const heardWordCount = res.text.trim().split(/\s+/).filter(Boolean).length;
                             const recentWindow = recentAiSpokenRef.current || latestAiCleanTextRef.current;
-                            const aiWindow =
-                              heardWordCount <= 3
-                                ? `${currentSpokenPhraseRef.current} ${recentWindow.slice(-260)}`.trim()
-                                : `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
+                            const aiWindow = `${currentSpokenPhraseRef.current} ${recentWindow}`.trim();
                             if (
-                              Date.now() - aiFinishedSpeakingAtRef.current < 4500 &&
+                              Date.now() - aiFinishedSpeakingAtRef.current < 7500 &&
+                              aiWindow &&
                               isLikelyAiSpeakerEcho(res.text, aiWindow, true)
                             ) {
                               setPhase('listening');
@@ -1239,10 +1240,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
       if (!isOpenRef.current || userMicMutedRef.current) return;
       setVoiceError(null);
 
-      // Si la protection anti-écho maximale est active et que l'IA est en train de parler,
-      // on met le micro en pause jusqu'à la fin de sa phrase (zéro risque d'auto-réponse).
-      if (prefsRef.current.strictAntiEcho && phaseRef.current === 'speaking' && !forceSwitchPhase) {
-        stopSpeechRecognitionOnly();
+      // Si la protection anti-écho maximale est active OU sur mobile sans AEC pendant que l'IA parle,
+      // on met le micro en pause (.abort()) jusqu'à la fin de sa phrase (zéro risque d'auto-réponse).
+      const mustPauseDuringAiSpeech =
+        prefsRef.current.strictAntiEcho ||
+        (isMobileDevice && !speakerRef.current?.isUsingBrowserAecAudio());
+      if (mustPauseDuringAiSpeech && phaseRef.current === 'speaking' && !forceSwitchPhase) {
+        stopSpeechRecognitionOnly(true);
         return;
       }
 
@@ -1277,7 +1281,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
 
       const scheduleSubmission = (combinedText: string, isFinalChunk: boolean) => {
         if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-        if (combinedText.length < 2) return;
+        if (!combinedText || isWhisperHallucinationOrNoise(combinedText)) return;
         const waitMs = computeNaturalEndOfTurnDelayMs(
           combinedText,
           prefsRef.current.silenceGraceMs || 1800,
@@ -1287,10 +1291,18 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           const toSend = `${bufferedTranscriptRef.current} ${latestInterimRef.current}`.trim();
           bufferedTranscriptRef.current = '';
           latestInterimRef.current = '';
-          if (toSend.length < 2 || phaseRef.current !== 'listening') return;
+          if (!toSend || phaseRef.current !== 'listening') return;
           if (isPureStopCommand(toSend) || isWhisperHallucinationOrNoise(toSend)) {
             setInterimTranscript('');
             return;
+          }
+          // Ultime contrôle anti-écho avant soumission
+          if (Date.now() - aiFinishedSpeakingAtRef.current < 7500 && !isResumeContinuationCommand(toSend)) {
+            const aiWindow = `${currentSpokenPhraseRef.current} ${recentAiSpokenRef.current || latestAiCleanTextRef.current}`.trim();
+            if (aiWindow && isLikelyAiSpeakerEcho(toSend, aiWindow, true)) {
+              setInterimTranscript('');
+              return;
+            }
           }
           void submitSpokenPromptRef.current(toSend);
         }, waitMs);
@@ -1313,6 +1325,13 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         rec.onresult = (event: any) => {
           if (!isOpenRef.current || userMicMutedRef.current || useWhisperVadRef.current) return;
 
+          // Pendant la réflexion du serveur : vider tout résidu pour éviter qu'un bruit ne parte après coup
+          if (phaseRef.current === 'thinking') {
+            bufferedTranscriptRef.current = '';
+            latestInterimRef.current = '';
+            return;
+          }
+
           let finalChunk = '';
           let interimChunk = '';
           for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -1325,12 +1344,22 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           const freshlyHeard = `${finalChunk} ${interimChunk}`.trim();
           if (!freshlyHeard || isWhisperHallucinationOrNoise(freshlyHeard)) return;
 
-          // Pendant que l'IA parle : couper immédiatement sa voix sur une vraie interruption humaine
-          // ET conserver intégralement les mots prononcés comme consigne !
+          // Pendant que l'IA parle : couper sa voix UNIQUEMENT sur une vraie interruption humaine vérifiée
+          // (jamais sur 2 lettres, un écho haut-parleur ou une voix OS mobile sans AEC).
           if (phaseRef.current === 'speaking') {
             if (prefsRef.current.strictAntiEcho) return;
             const usingAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
-            if (Date.now() - speechStartedAtRef.current < 240) return;
+            if (isMobileDevice && !usingAec) return;
+            if (Date.now() - speechStartedAtRef.current < 550) return;
+
+            const cleanFinal = finalChunk.trim();
+            const cleanInterim = interimChunk.trim();
+            const compactLen = freshlyHeard.replace(/[^\p{L}\p{N}]/gu, '').length;
+            const isExplicitStopCmd = isStrictBargeInCommand(freshlyHeard);
+            // Ignorer les courts interims instables pendant que l'IA parle (évite les faux déclenchements sur 2 syllabes)
+            if (!isExplicitStopCmd && !cleanFinal && compactLen < 10) {
+              return;
+            }
             if (
               !isGenuineHumanBargeIn(
                 freshlyHeard,
@@ -1345,8 +1374,6 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               triggerInterrupt('', { fromHumanSpeech: true });
               return;
             }
-            const cleanFinal = finalChunk.trim();
-            const cleanInterim = interimChunk.trim();
             triggerInterrupt(cleanFinal || cleanInterim, {
               fromHumanSpeech: true,
               initialIsInterim: !cleanFinal,
@@ -1362,17 +1389,16 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           if (phaseRef.current !== 'listening') return;
 
           // Garde anti-réverbération après fin de parole IA :
-          // Si l'utilisateur vient de couper l'IA par la voix (barge-in humain),
-          // NE PAS jeter ses premiers mots derrière postGuard ! Seul le filtre textuel anti-écho reste actif.
+          // bloque les derniers mots/échos de la voix de l'IA qui arrivent avec latence du haut-parleur.
           const usingAec = Boolean(speakerRef.current?.isUsingBrowserAecAudio());
           const sinceAiEnd = Date.now() - aiFinishedSpeakingAtRef.current;
           const inHumanBargeIn = Date.now() < bargeInGraceUntilRef.current;
-          const postGuard = usingAec ? 280 : 750;
+          const postGuard = usingAec ? 650 : 1200;
           if (!inHumanBargeIn && sinceAiEnd < postGuard) return;
-          const echoCheckWindowMs = usingAec ? 3500 : 4500;
-          if (sinceAiEnd < echoCheckWindowMs) {
+          const echoCheckWindowMs = usingAec ? 6500 : 8000;
+          if (sinceAiEnd < echoCheckWindowMs && !isResumeContinuationCommand(freshlyHeard)) {
             const aiWindow = `${currentSpokenPhraseRef.current} ${recentAiSpokenRef.current || latestAiCleanTextRef.current}`.trim();
-            if (aiWindow && isLikelyAiSpeakerEcho(freshlyHeard, aiWindow, inHumanBargeIn ? false : !usingAec)) return;
+            if (aiWindow && isLikelyAiSpeakerEcho(freshlyHeard, aiWindow, true)) return;
           }
 
           const cleanFinal = finalChunk.trim();
@@ -1431,13 +1457,22 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           }
 
           const buffered = bufferedTranscriptRef.current.trim();
-          if (buffered.length >= 2 && phaseRef.current === 'listening' && !silenceTimerRef.current && !isSubmittingTurnRef.current) {
+          if (
+            buffered &&
+            !isWhisperHallucinationOrNoise(buffered) &&
+            phaseRef.current === 'listening' &&
+            !silenceTimerRef.current &&
+            !isSubmittingTurnRef.current
+          ) {
             scheduleSubmission(buffered, true);
           }
 
+          const pauseRecWhileSpeaking =
+            prefsRef.current.strictAntiEcho ||
+            (isMobileDevice && !speakerRef.current?.isUsingBrowserAecAudio());
           const shouldRestart =
             phaseRef.current === 'listening' ||
-            (phaseRef.current === 'speaking' && !prefsRef.current.strictAntiEcho);
+            (phaseRef.current === 'speaking' && !pauseRecWhileSpeaking);
 
           if (shouldRestart) {
             setTimeout(() => {
@@ -1449,7 +1484,10 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               ) {
                 return;
               }
-              if (phaseRef.current === 'speaking' && prefsRef.current.strictAntiEcho) return;
+              const mustPauseNow =
+                prefsRef.current.strictAntiEcho ||
+                (isMobileDevice && !speakerRef.current?.isUsingBrowserAecAudio());
+              if (phaseRef.current === 'speaking' && mustPauseNow) return;
               const nextBcp = getBcp47ForLanguage(activeLangRef.current || 'fr');
               if (nextBcp !== recognitionLangRef.current) {
                 ensureListeningRef.current(phaseRef.current === 'listening');
@@ -1529,10 +1567,17 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             appendRecentAiSpeech(phrase);
             setCurrentSpokenPhrase(phrase);
           }
-          // Si la protection anti-écho maximale est activée, on coupe le micro pendant que l'IA parle.
-          // Sinon, on garde l'écoute active pour une interruption vocale naturelle validée anti-écho.
-          if (prefsRef.current.strictAntiEcho) {
-            stopSpeechRecognitionOnly();
+          // Vider tout tampon résiduel dès que l'IA commence à parler
+          bufferedTranscriptRef.current = '';
+          latestInterimRef.current = '';
+          setInterimTranscript('');
+          // Si la protection anti-écho maximale est active OU sur mobile sans AEC matériel (voix OS),
+          // on coupe immédiatement le micro (.abort()) pendant que l'IA parle -> zéro risque d'auto-écoute.
+          const mustPauseMic =
+            prefsRef.current.strictAntiEcho ||
+            (isMobileDevice && !speakerRef.current?.isUsingBrowserAecAudio());
+          if (mustPauseMic) {
+            stopSpeechRecognitionOnly(true);
           } else if (!userMicMutedRef.current && !useWhisperVadRef.current && !sttFallbackToWhisperRef.current) {
             ensureListeningRef.current(false);
           }
@@ -1552,19 +1597,19 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
         setInterimTranscript('');
         setPhase('listening');
         phaseRef.current = 'listening';
-        // Purger le tampon de reconnaissance accumulé pendant la lecture IA avant de réouvrir l'écoute
-        // afin d'éviter que les derniers mots de la réverbération ne déclenchent une auto-réponse.
+        // Purger immédiatement (.abort()) le tampon de reconnaissance accumulé pendant la lecture IA
+        // avant de réouvrir l'écoute, afin que la fin de la voix de l'IA ne soit JAMAIS finalisée comme parole humaine.
         if (!useWhisperVadRef.current && !sttFallbackToWhisperRef.current) {
-          stopSpeechRecognitionOnly();
+          stopSpeechRecognitionOnly(true);
         }
         if (!userMicMutedRef.current) {
           const reopenDelayMs = prefsRef.current.strictAntiEcho
             ? usedAec
-              ? 300
-              : 780
+              ? 650
+              : 1250
             : usedAec
-            ? 240
-            : 650;
+            ? 550
+            : 1150;
           setTimeout(() => {
             if (isOpenRef.current && phaseRef.current === 'listening' && !userMicMutedRef.current) {
               ensureListeningRef.current(false);

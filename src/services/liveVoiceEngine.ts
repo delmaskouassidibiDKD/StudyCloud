@@ -719,9 +719,21 @@ export function detectSpokenLanguage(
 
 /**
  * Filtre anti-écho multilingue : distingue l'écho du haut-parleur d'une vraie interruption humaine.
+ * Commandes strictes d'interruption (ne contient PAS « oui », « non », « ok », « bonjour », « continue »
+ * que l'IA prononce fréquemment elle-même dans ses réponses).
  */
-const MULTILINGUAL_INTERRUPT_REGEX =
-  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|arrêtez|silence|non|oui|ok|eh|hé|hey|allo|allô|excuse|excusez|pardon|minute|une\s+seconde|un\s+instant|wait|hold\s+on|pause|quiet|warte|halt|moment|espera|para|oye|aspetta|ferma|fala|continue|poursuis|reprends|écoute|ecoute|écoutez|ecoutez|coupe|tais\s*toi|salut|bonjour|vas-y)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+const STRICT_BARGE_IN_COMMAND_REGEX =
+  /^(?:(?:stop|stopp|attends|attend|attendez|arrete|arrête|arrêtez|silence|excuse[-\s]?moi|excusez[-\s]?moi|pardon|minute|une\s+seconde|un\s+instant|wait|hold\s+on|pause|quiet|shut\s+up|warte|halt|moment|espera|para|aspetta|ferma|coupe|tais\s*toi|chut)(?=$|\s|[^\p{L}\p{N}])|待って|止めて|ちょっと|等等|停|توقف|انتظر|подожди|стоп|잠깐|멈춰)/iu;
+
+/**
+ * Détecte une commande explicite d'interruption vocale (« stop », « attends », « arrête », « pardon »...).
+ */
+export function isStrictBargeInCommand(transcript: string): boolean {
+  const norm = normalizeSpeechCompare(transcript);
+  if (!norm) return false;
+  const wordCount = norm.split(' ').filter(Boolean).length;
+  return wordCount <= 3 && STRICT_BARGE_IN_COMMAND_REGEX.test(norm);
+}
 
 /**
  * Détecte une pure commande d'arrêt silencieux (« stop », « arrête », « tais-toi », « pause »)
@@ -737,7 +749,8 @@ export function isPureStopCommand(transcript: string): boolean {
 
 /**
  * Détecte les hallucinations classiques de Whisper sur un souffle, un silence ou un bruit faible
- * (ex: « Sous-titres réalisés par... », « Merci d'avoir regardé », « Amara.org », ponctuation seule).
+ * (ex: « Sous-titres réalisés par... », « Merci d'avoir regardé », « Amara.org », ponctuation seule),
+ * ainsi que les micro-fragments de 1 à 2 lettres ou 1 à 2 mots purement parasites (« de », « la », « et le », « euh »).
  */
 const WHISPER_HALLUCINATION_PATTERNS: RegExp[] = [
   /sous[-\s]?titr(?:es?|age)/i,
@@ -755,17 +768,53 @@ const WHISPER_HALLUCINATION_PATTERNS: RegExp[] = [
   /^[\[(]?\s*(?:musique|music|applaudissements|applause|rires|laughter|silence|bruit|noise|♪+)\s*[\])]?$/i,
 ];
 
+const IDEOGRAPHIC_SCRIPT_REGEX = /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0E00-\u0E7F]/;
+
+// Mots purement grammaticaux / hésitations / syllabes parasites qui ne forment jamais
+// à eux seuls (1 ou 2 mots isolés) une vraie prise de parole destinée à l'IA.
+const MICRO_NOISE_FUNCTION_WORDS = new Set([
+  'euh', 'eu', 'hum', 'hmm', 'hm', 'mm', 'mmm', 'ah', 'oh', 'eh', 'he', 'ha', 'bah', 'ben', 'bof',
+  'pff', 'hein', 'uh', 'um', 'er', 'erm', 'mh', 'mhm', 'ouf',
+  'le', 'la', 'les', 'l', 'un', 'une', 'des', 'du', 'de', 'd', 'au', 'aux', 'a', 'et', 'ou',
+  'en', 'y', 'je', 'j', 'tu', 'il', 'elle', 'on', 'nous', 'vous', 'ils', 'elles',
+  'ce', 'cet', 'cette', 'ces', 'c', 'se', 's', 'sa', 'son', 'ses', 'ma', 'mon', 'mes',
+  'ta', 'ton', 'tes', 'ne', 'n', 'me', 'm', 'te', 't', 'que', 'qui', 'qu', 'dont',
+  'si', 'ni', 'car', 'or', 'donc', 'mais', 'par', 'pour', 'sur', 'sous', 'dans', 'avec', 'sans',
+  'vers', 'chez', 'est', 'sont', 'etre', 'avoir', 'ca', 'cela', 'ceci',
+  'the', 'an', 'of', 'to', 'in', 'at', 'by', 'for', 'and', 'but', 'is', 'it', 'we', 'you', 'they', 'so', 'as', 'if', 'be', 'my',
+]);
+
 export function isWhisperHallucinationOrNoise(rawText: string): boolean {
   const text = String(rawText || '').trim();
   if (!text) return true;
   const alnum = text.replace(/[^\p{L}\p{N}]/gu, '');
-  if (alnum.length < 2) return true;
+  const isIdeographic = IDEOGRAPHIC_SCRIPT_REGEX.test(alnum);
+  // Bloquer systématiquement les micro-fragments de 1 à 2 lettres (ex: « de », « le », « la », « et », « ah », « un »)
+  // qui passent parfois à travers le micro ou un écho résiduel (sauf idéogrammes CJK >= 2 caractères).
+  if (isIdeographic ? alnum.length < 2 : alnum.length < 3) {
+    return true;
+  }
   for (const rx of WHISPER_HALLUCINATION_PATTERNS) {
     if (rx.test(text)) return true;
   }
+  const foldedTokens = normalizeSpeechCompare(text)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(' ')
+    .filter(Boolean);
+  if (foldedTokens.length === 0) return true;
+
+  // Bloquer les micro-fragments de 1 à 2 mots composés uniquement d'articles / pronoms / hésitations
+  // (ex: « de la », « et le », « euh », « je ne », « c est », « et donc », « un de »).
+  if (!isIdeographic && foldedTokens.length <= 2 && foldedTokens.every((tok) => MICRO_NOISE_FUNCTION_WORDS.has(tok))) {
+    return true;
+  }
+
   // Répétition mécanique du même caractère/syllabe (ex: "euh euh euh euh", "a a a a")
-  const tokens = normalizeSpeechCompare(text).split(' ').filter(Boolean);
-  if (tokens.length >= 4 && new Set(tokens).size === 1) {
+  if (foldedTokens.length >= 3 && new Set(foldedTokens).size === 1 && foldedTokens[0].length <= 3) {
+    return true;
+  }
+  if (foldedTokens.length >= 4 && new Set(foldedTokens).size === 1) {
     return true;
   }
   return false;
@@ -1008,70 +1057,82 @@ function charTrigramContainment(needle: string, haystack: string): number {
 
 export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, strict = false): boolean {
   const normHeard = normalizeSpeechCompare(heard);
-  if (!normHeard || normHeard.length < 2) return true;
+  if (!normHeard) return true;
+  if (isWhisperHallucinationOrNoise(normHeard)) return true;
+
   const normAi = normalizeSpeechCompare(aiSpokenWindow);
   if (!normAi) return false;
-
-  if (!strict && MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
-    // Seules les interjections courtes (« attends », « stop », « continue ») sont
-    // exonérées du filtre anti-écho : une phrase longue commençant par un de ces
-    // mots peut être l'écho de la propre réponse de l'IA (« Oui, dans ton cours… »).
-    const heardWordCount = normHeard.split(' ').filter(Boolean).length;
-    if (heardWordCount <= 3) {
-      return false;
-    }
-  }
 
   const foldedHeard = foldAccentsForEcho(normHeard);
   const foldedAi = foldAccentsForEcho(normAi);
 
-  if (normHeard.length >= 4 && (normAi.includes(normHeard) || foldedAi.includes(foldedHeard))) {
+  // Commandes explicites d'arrêt (« stop », « attends », « arrête », « silence ») exonérées
+  // UNIQUEMENT si l'IA elle-même n'est pas en train de prononcer ce mot exact.
+  if (!strict && isStrictBargeInCommand(normHeard) && !foldedAi.includes(foldedHeard)) {
+    return false;
+  }
+
+  if (foldedHeard.length >= 3 && (normAi.includes(normHeard) || foldedAi.includes(foldedHeard))) {
     return true;
   }
 
   // Pour les écritures sans espaces (chinois/japonais/thaï), comparer par bigrammes
-  if (/[\u3040-\u30FF\u4E00-\u9FFF\u0E00-\u0E7F]/.test(normHeard)) {
+  if (IDEOGRAPHIC_SCRIPT_REGEX.test(normHeard)) {
     const compactHeard = normHeard.replace(/\s+/g, '');
     const compactAi = normAi.replace(/\s+/g, '');
-    if (compactHeard.length >= 3 && compactAi.includes(compactHeard)) return true;
+    if (compactHeard.length >= 2 && compactAi.includes(compactHeard)) return true;
     let hits = 0;
     let total = 0;
     for (let i = 0; i <= compactHeard.length - 2; i++) {
       total++;
       if (compactAi.includes(compactHeard.slice(i, i + 2))) hits++;
     }
-    return total > 0 && hits / total >= 0.65;
+    return total > 0 && hits / total >= (strict ? 0.55 : 0.65);
   }
 
-  const heardWords = foldedHeard.split(' ').filter((w) => w.length >= 3);
+  const allHeardTokens = foldedHeard.split(' ').filter(Boolean);
+  const allAiTokens = foldedAi.split(' ').filter(Boolean);
+  const aiAllSet = new Set(allAiTokens);
+
+  const heardWords = allHeardTokens.filter((w) => w.length >= 3);
   if (heardWords.length === 0) {
-    // Mot très court (ex: "le", "de", "et") capté pendant l'IA -> écho probable
-    return foldedAi.split(' ').includes(foldedHeard);
+    // Tous les tokens font <= 2 lettres (ex: « de la », « et le ») : si au moins un apparaît dans la voix IA -> écho
+    return allHeardTokens.every((t) => aiAllSet.has(t)) || foldedAi.includes(foldedHeard);
   }
-  const aiWordsArr = foldedAi.split(' ').filter((w) => w.length >= 3);
+
+  const aiWordsArr = allAiTokens.filter((w) => w.length >= 3);
   const aiWordsSet = new Set(aiWordsArr);
   let matched = 0;
   for (const w of heardWords) {
     if (aiWordsSet.has(w)) {
-      matched++;
-    } else if (w.length >= 5) {
-      // Tolérance aux petites déformations acoustiques (ex: « transformé » vs « transforme », « photosynthese » vs « photo synthese »)
-      const prefix = w.slice(0, Math.max(4, w.length - 2));
-      if (aiWordsArr.some((aw) => aw.startsWith(prefix) || w.startsWith(aw.slice(0, Math.max(4, aw.length - 2))))) {
+      matched += 1;
+    } else if (w.length >= 4) {
+      // Tolérance aux petites déformations acoustiques (ex: « cours » vs « cour », « transformé » vs « transforme »)
+      const prefix = w.slice(0, Math.max(3, w.length - 2));
+      if (
+        aiWordsArr.some(
+          (aw) =>
+            aw.length >= 4 &&
+            (aw.startsWith(prefix) || w.startsWith(aw.slice(0, Math.max(3, aw.length - 2))))
+        )
+      ) {
         matched += 0.85;
       }
     }
   }
-  // Pour 1 seul mot entendu pendant que l'IA parle, s'il figure dans le texte de l'IA c'est un écho
-  if (heardWords.length === 1 && matched >= 0.85) return true;
-  if (matched / heardWords.length >= (strict ? 0.35 : 0.48)) {
+
+  // 1 seul mot entendu dans la fenêtre d'écho : s'il figure dans le texte récent de l'IA -> écho garanti
+  if (heardWords.length === 1 && matched >= 0.8) return true;
+  // 2 mots courts dans la fenêtre stricte (ex: « le cours », « en fait ») : dès qu'un mot significatif colle -> écho
+  if (strict && heardWords.length === 2 && matched >= 0.85) return true;
+  if (matched / heardWords.length >= (strict ? 0.30 : 0.45)) {
     return true;
   }
 
-  // Comparaison phonétique/trigrammes : attrape l'écho déformé par la réverbération de la pièce
-  if (foldedHeard.length >= 8) {
+  // Comparaison phonétique par trigrammes dès 5 caractères : attrape l'écho déformé par la réverbération de la pièce
+  if (foldedHeard.length >= 5) {
     const trigramRatio = charTrigramContainment(foldedHeard, foldedAi);
-    if (trigramRatio >= (strict ? 0.56 : 0.68)) {
+    if (trigramRatio >= (strict ? 0.48 : 0.62)) {
       return true;
     }
   }
@@ -1081,10 +1142,14 @@ export function isLikelyAiSpeakerEcho(heard: string, aiSpokenWindow: string, str
 
 /**
  * Décide si ce que le micro vient de capter pendant que l'IA parle est une VRAIE interruption
- * humaine (et non l'écho des haut-parleurs).
- * - Avec AEC matériel navigateur (`usingBrowserAec = true`), on coupe dès 2 caractères non-écho.
- * - Sans AEC matériel (`speechSynthesis` OS sur haut-parleur), on exige soit un mot-clé
- *   d'interruption absent de la phrase en cours, soit >= 2 mots nouveaux absents de la réponse IA.
+ * humaine (et non l'écho des haut-parleurs ou un micro-fragment parasite de 2 lettres / 2 mots).
+ * - Exige TOUJOURS une vérification anti-écho complète (même avec AEC navigateur, qui laisse parfois
+ *   passer la réverbération de la pièce ou la fin d'une phrase précédente).
+ * - Accepte :
+ *     1) Une commande d'arrêt explicite (« stop », « attends », « arrête », « silence », « pardon »)
+ *        absente de ce que l'IA vient de dire ; OU
+ *     2) Une vraie phrase humaine (>= 2 mots significatifs avec AEC, >= 3 mots sans AEC)
+ *        avec recouvrement quasi nul sur le discours de l'IA.
  */
 export function isGenuineHumanBargeIn(
   heard: string,
@@ -1092,59 +1157,73 @@ export function isGenuineHumanBargeIn(
   currentPhrase: string,
   usingBrowserAec: boolean
 ): boolean {
+  if (isWhisperHallucinationOrNoise(heard)) return false;
+
   const normHeard = normalizeSpeechCompare(heard);
-  if (!normHeard || normHeard.length < 2) return false;
-
-  const combinedAi = `${currentPhrase} ${fullAiText}`.trim();
-  const normCurrent = normalizeSpeechCompare(currentPhrase);
-  const normFull = normalizeSpeechCompare(combinedAi);
-  const heardWordCount = normHeard.split(' ').filter(Boolean).length;
-
-  if (usingBrowserAec) {
-    // AEC matériel actif. Interruption courte (« attends », « stop »…) acceptée
-    // sauf si elle fait partie de la phrase que l'IA est en train de prononcer
-    // (écho temps réel, les haut-parleurs arrivent au micro avec ~200 ms de retard).
-    // Phrase longue : filtre anti-écho strict (les fragments de la voix de l'IA
-    // déformés par la pièce ne doivent pas passer pour une vraie interruption).
-    if (heardWordCount <= 3) {
-      return !(normCurrent && normCurrent.includes(normHeard));
-    }
-    return !isLikelyAiSpeakerEcho(normHeard, combinedAi, true);
+  const foldedHeard = foldAccentsForEcho(normHeard);
+  const compactAlnum = foldedHeard.replace(/\s+/g, '');
+  const isIdeographic = IDEOGRAPHIC_SCRIPT_REGEX.test(normHeard);
+  if (isIdeographic ? compactAlnum.length < 2 : compactAlnum.length < 3) {
+    return false;
   }
 
-  // Sans AEC matériel (voix OS sur haut-parleur) : vérification anti-écho stricte
-  if (MULTILINGUAL_INTERRUPT_REGEX.test(normHeard)) {
-    // Vérifier que le mot-clé d'interruption n'est pas justement en train d'être prononcé par l'IA
-    if (normCurrent && normCurrent.includes(normHeard)) {
-      return false;
-    }
-    // Phrase longue commençant par un mot-clé mais reprenant quasi mot pour mot
-    // la réponse de l'IA : écho de sa propre voix, pas un vrai barge-in.
-    if (heardWordCount > 3 && isLikelyAiSpeakerEcho(normHeard, combinedAi, true)) {
+  const combinedAi = `${currentPhrase} ${fullAiText}`.trim();
+  const foldedRecentAi = foldAccentsForEcho(`${currentPhrase} ${fullAiText.slice(-260)}`.trim());
+  const foldedCombinedAi = foldAccentsForEcho(combinedAi);
+
+  // 1. Commande d'interruption explicite (« stop », « attends », « arrête », « pardon »)
+  if (isStrictBargeInCommand(normHeard)) {
+    if (foldedRecentAi && foldedRecentAi.includes(foldedHeard)) {
       return false;
     }
     return true;
   }
 
-  if (isLikelyAiSpeakerEcho(normHeard, combinedAi)) {
+  // 2. Filtre anti-écho strict systématique (y compris avec AEC navigateur)
+  if (combinedAi && isLikelyAiSpeakerEcho(normHeard, combinedAi, true)) {
     return false;
   }
 
-  // Exiger au moins 2 mots significatifs (ou 10 caractères) avec très faible recouvrement avec la réponse IA
-  const heardWords = normHeard.split(' ').filter((w) => w.length >= 2);
-  if (heardWords.length < 2 && normHeard.length < 10) {
-    return false;
+  if (isIdeographic) {
+    return compactAlnum.length >= (usingBrowserAec ? 3 : 4);
   }
 
-  const aiWordSet = new Set(normFull.split(' ').filter((w) => w.length >= 3));
-  const significantHeard = heardWords.filter((w) => w.length >= 3);
-  if (significantHeard.length === 0) return false;
+  // 3. Exiger une vraie prise de parole humaine substantielle (jamais 2 lettres ni 1-2 mots d'écho)
+  const allTokens = foldedHeard.split(' ').filter(Boolean);
+  const meaningfulWords = allTokens.filter((w) => w.length >= 3 && !MICRO_NOISE_FUNCTION_WORDS.has(w));
 
-  let overlap = 0;
-  for (const w of significantHeard) {
-    if (aiWordSet.has(w)) overlap++;
+  if (usingBrowserAec) {
+    if (meaningfulWords.length < 2 && compactAlnum.length < 10) {
+      return false;
+    }
+  } else {
+    if (meaningfulWords.length < 3 && (meaningfulWords.length < 2 || compactAlnum.length < 14)) {
+      return false;
+    }
   }
-  return overlap / significantHeard.length < 0.35;
+
+  if (meaningfulWords.length === 0) return false;
+
+  // Vérification finale d'indépendance lexicale et phonétique vis-à-vis de la parole IA
+  if (foldedCombinedAi) {
+    const aiWordSet = new Set(foldedCombinedAi.split(' ').filter((w) => w.length >= 3));
+    let overlap = 0;
+    for (const w of meaningfulWords) {
+      if (aiWordSet.has(w)) overlap++;
+    }
+    const maxOverlapRatio = usingBrowserAec ? 0.25 : 0.20;
+    if (overlap / meaningfulWords.length > maxOverlapRatio) {
+      return false;
+    }
+    if (foldedHeard.length >= 6) {
+      const triRatio = charTrigramContainment(foldedHeard, foldedCombinedAi);
+      if (triRatio >= (usingBrowserAec ? 0.45 : 0.38)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -2170,6 +2249,48 @@ export async function transcribeAudioBlobWithCloudflare(
 }
 
 /**
+ * Vérification de sécurité côté client garantissant que la correction reçue est bien
+ * une réécriture corrigée du texte utilisateur (et jamais des questions proposées par l'IA).
+ */
+function isPlausibleClientProofread(original: string, candidate: string): boolean {
+  const orig = original.trim();
+  const cand = candidate.trim();
+  if (!cand || cand.length < 2) return false;
+
+  const maxLen = orig.length <= 24 ? orig.length * 2.2 + 30 : orig.length * 1.6 + 45;
+  const minLen = orig.length <= 16 ? 2 : Math.max(3, Math.floor(orig.length * 0.45) - 6);
+  if (cand.length > maxLen || cand.length < minLen) return false;
+
+  const origHasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+/.test(orig);
+  const candHasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+/.test(cand);
+  if (!origHasList && candHasList) return false;
+
+  const origQCount = (orig.match(/\?/g) || []).length;
+  const candQCount = (cand.match(/\?/g) || []).length;
+  if (candQCount >= 2 && candQCount > origQCount) return false;
+
+  const origNorm = foldAccentsForEcho(orig);
+  const candNorm = foldAccentsForEcho(cand);
+  const origFirst = origNorm.split(' ')[0] || '';
+  if (
+    /^(?:bien sur|avec plaisir|voici|voila quelques|voila des|voila le texte|texte corrige|correction|excellente question|je peux vous|je peux t|comment puis je|que souhaitez vous|que voulez vous|voulez vous|souhaitez vous|aimerais tu|veux tu que|n hesitez pas|sur quel sujet|sure|certainly|of course|here is|here are|would you like)/i.test(
+      candNorm
+    ) &&
+    (!origFirst || !candNorm.startsWith(origFirst))
+  ) {
+    return false;
+  }
+
+  if (origNorm.length >= 12) {
+    const triA = charTrigramContainment(origNorm, candNorm);
+    const triB = charTrigramContainment(candNorm, origNorm);
+    if (Math.max(triA, triB) < 0.25) return false;
+  }
+
+  return true;
+}
+
+/**
  * Correction orthographique, grammaticale et ponctuation ultra-rapide
  * du texte dicté ou saisi dans le champ chat (sans répondre à la question).
  */
@@ -2206,9 +2327,14 @@ export async function proofreadDictatedText(
     window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
   }
 
+  const candidate = data.correctedText.trim();
+  if (!candidate || !isPlausibleClientProofread(clean, candidate)) {
+    return { correctedText: clean, changed: false };
+  }
+
   return {
-    correctedText: data.correctedText.trim() || clean,
-    changed: Boolean(data.changed),
+    correctedText: candidate,
+    changed: candidate !== clean,
   };
 }
 

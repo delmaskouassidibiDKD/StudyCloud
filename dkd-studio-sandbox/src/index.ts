@@ -421,7 +421,7 @@ export default {
       const proofRule = await resolveModelBillingRule(env.DB, {
         appId: "creation-ia",
         fallbackAppId: "assistant-delmas",
-        modelId: "@cf/meta/llama-3.1-8b-instruct-fast",
+        modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         defaultBillingMode: "fixed_per_call",
         defaultFixedCredits: 0.25,
         defaultMinCredits: 0.25,
@@ -429,7 +429,7 @@ export default {
       if (!proofRule.enabled) {
         return json({ success: false, error: "Le correcteur IA est désactivé par l'administrateur." }, 403, cors);
       }
-      const estPromptTok = Math.max(40, Math.ceil((boundedText.length + 420) / 4));
+      const estPromptTok = Math.max(60, Math.ceil((boundedText.length + 700) / 4));
       const estCredits = computeCreditsFromRule(proofRule, {
         promptTokens: estPromptTok,
         completionTokens: Math.ceil(boundedText.length / 4),
@@ -448,42 +448,215 @@ export default {
         return insufficientCreditsResponse(reserve.remainingBalance || 0, estCredits, cors);
       }
 
+      const rawLangHint = String(body?.language || "").trim().slice(0, 12);
+      const langInstruction = rawLangHint
+        ? `Langue principale attendue : ${rawLangHint} (mais conserve toujours la langue réellement écrite dans <texte_brut>).`
+        : "Conserve exactement la langue utilisée dans <texte_brut>.";
+
       const sysPrompt =
-        "Tu es un correcteur orthographique, grammatical et de ponctuation strict pour des messages dictés à la voix. " +
-        "RÈGLES ABSOLUES : " +
-        "1. Corrige UNIQUEMENT les fautes d'orthographe, de grammaire, d'accords, de ponctuation, de majuscules et les erreurs évidentes de transcription vocale. " +
-        "2. Garde exactement la même langue, le même sens et le même ton que le texte original. " +
-        "3. Ne réponds JAMAIS à la question contenue dans le texte. " +
-        "4. N'ajoute aucun préambule, aucune explication, aucun guillemet autour du résultat. " +
-        "5. Renvoie EXCLUSIVEMENT le texte corrigé.";
+        "Tu es un moteur de correction orthographique, grammaticale et syntaxique STRICT (comme Antidote ou LanguageTool). " +
+        "Tu ne discutes JAMAIS avec l'utilisateur et tu ne réponds JAMAIS au contenu de sa phrase. " +
+        "RÈGLES IMPÉRATIVES : " +
+        "1. Lis uniquement le texte placé entre <texte_brut> et </texte_brut>. " +
+        "2. Corrige toutes les fautes d'orthographe, de grammaire, de conjugaison, d'accords (genre/nombre), d'accents, d'homophones (a/à, et/est, ce/se, ces/ses, ou/où, é/er), de ponctuation, de majuscules et les tournures maladroites ou mal transcrites pour produire un français (ou la langue d'origine) propre, naturel et correct. " +
+        "3. Garde EXACTEMENT le même sens, la même intention et le même type de phrase (une demande reste une demande, une affirmation reste une affirmation, une question reste une question). " +
+        "4. INTERDICTION ABSOLUE de répondre au texte, d'ajouter des commentaires, d'expliquer les fautes, ou de proposer des questions / suggestions à l'utilisateur. " +
+        "5. " + langInstruction + " " +
+        "6. Réponds UNIQUEMENT par un objet JSON valide sur une seule ligne : {\"corrected\": \"...\"}.";
+
+      const normalizeProofCompare = (s: string): string =>
+        String(s || "")
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^\p{L}\p{N}\s]/gu, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+      const trigramSimilarity = (aRaw: string, bRaw: string): number => {
+        const a = normalizeProofCompare(aRaw);
+        const b = normalizeProofCompare(bRaw);
+        if (a.length < 4 || b.length < 4) return 1;
+        const setA = new Set<string>();
+        const setB = new Set<string>();
+        for (let i = 0; i <= a.length - 3; i++) setA.add(a.slice(i, i + 3));
+        for (let i = 0; i <= b.length - 3; i++) setB.add(b.slice(i, i + 3));
+        let inter = 0;
+        for (const t of setA) {
+          if (setB.has(t)) inter++;
+        }
+        const denom = Math.max(1, Math.min(setA.size, setB.size));
+        return inter / denom;
+      };
+
+      const isPlausibleProofread = (original: string, candidate: string): boolean => {
+        const orig = original.trim();
+        const cand = candidate.trim();
+        if (!cand || cand.length < 2) return false;
+
+        // Rejeter toute inflation anormale (signe d'une réponse IA ou d'une liste de propositions)
+        const maxLen = orig.length <= 24 ? orig.length * 2.2 + 30 : orig.length * 1.6 + 45;
+        const minLen = orig.length <= 16 ? 2 : Math.max(3, Math.floor(orig.length * 0.45) - 6);
+        if (cand.length > maxLen || cand.length < minLen) return false;
+
+        // Rejeter les listes numérotées / à puces créées artificiellement (propositions de questions)
+        const origHasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+/.test(orig);
+        const candHasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+/.test(cand);
+        if (!origHasList && candHasList) return false;
+
+        // Rejeter la multiplication de questions (l'IA qui propose des questions au lieu de corriger)
+        const origQCount = (orig.match(/\?/g) || []).length;
+        const candQCount = (cand.match(/\?/g) || []).length;
+        if (candQCount >= 2 && candQCount > origQCount) return false;
+
+        // Rejeter les réponses conversationnelles / propositions de l'assistant non présentes dans l'original
+        const origNorm = normalizeProofCompare(orig);
+        const candNorm = normalizeProofCompare(cand);
+        const origFirstWord = origNorm.split(" ")[0] || "";
+        const assistantChatterStart =
+          /^(?:bien sur|avec plaisir|voici|voila quelques|voila des|voila le texte|texte corrige|correction|bonjour !|salut !|excellente question|je peux vous|je peux t|comment puis je|que souhaitez vous|que voulez vous|voulez vous|souhaitez vous|aimerais tu|veux tu que|n hesitez pas|sur quel sujet|pourriez vous preciser|sure|certainly|of course|here is|here are|would you like|what would you like)/i;
+        if (assistantChatterStart.test(candNorm) && (!origFirstWord || !candNorm.startsWith(origFirstWord))) {
+          return false;
+        }
+
+        // Rejeter si une phrase affirmative est transformée en question d'assistant (« Voulez-vous… ? »)
+        const looksInterrogativeOrig =
+          origQCount > 0 ||
+          /\b(?:est ce|comment|pourquoi|quand|ou|quel|quelle|quels|quelles|qui|quoi|combien|peux tu|tu peux|pouvez vous|puis je|c est quoi|c koi|koi|kel|kelle|pk|pq|what|how|why|when|where|who|which|can you|could you|do you|does|is it|are you)\b/i.test(
+            origNorm
+          );
+        if (
+          !looksInterrogativeOrig &&
+          candQCount > 0 &&
+          /\b(?:voulez vous|souhaitez vous|veux tu|aimerais tu|avez vous besoin|que souhaitez|que voulez|sur quoi|quel sujet|would you like|do you want)\b/i.test(
+            candNorm
+          )
+        ) {
+          return false;
+        }
+
+        // Vérifier la fidélité au texte original (un texte corrigé partage toujours une base lexicale/trigrammes forte)
+        if (origNorm.length >= 12) {
+          const triSim = trigramSimilarity(origNorm, candNorm);
+          const origTokens = origNorm.split(" ").filter((w) => w.length >= 3);
+          const candTokens = candNorm.split(" ").filter((w) => w.length >= 3);
+          let tokenOverlap = 0;
+          if (origTokens.length > 0 && candTokens.length > 0) {
+            let hits = 0;
+            for (const ot of origTokens) {
+              const stem = ot.slice(0, Math.max(3, ot.length - 2));
+              if (candTokens.some((ct) => ct === ot || ct.startsWith(stem) || ot.startsWith(ct.slice(0, Math.max(3, ct.length - 2))))) {
+                hits++;
+              }
+            }
+            tokenOverlap = hits / origTokens.length;
+          }
+          const minSim = origNorm.length >= 25 ? 0.32 : 0.25;
+          if (Math.max(triSim, tokenOverlap) < minSim) {
+            return false;
+          }
+        }
+
+        return true;
+      };
+
+      const extractCorrectedText = (rawOutput: string, original: string): string => {
+        let s = String(rawOutput || "").trim();
+        if (!s) return "";
+        // Retirer d'éventuels blocs Markdown ```json ... ```
+        s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+
+        // 1. Parsing JSON strict
+        const firstBrace = s.indexOf("{");
+        const lastBrace = s.lastIndexOf("}");
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+          const jsonSlice = s.slice(firstBrace, lastBrace + 1);
+          try {
+            const parsed = JSON.parse(jsonSlice);
+            if (typeof parsed?.corrected === "string" && parsed.corrected.trim()) {
+              s = parsed.corrected.trim();
+            }
+          } catch {
+            const m = jsonSlice.match(/"corrected"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+            if (m && m[1]) {
+              try {
+                s = JSON.parse(`"${m[1]}"`).trim();
+              } catch {
+                s = m[1].trim();
+              }
+            }
+          }
+        }
+
+        // Nettoyer balises XML résiduelles ou préfixes de label
+        s = s
+          .replace(/<\/?texte_brut>/gi, "")
+          .replace(/^(?:texte\s+corrig[ée]|correction|phrase\s+corrig[ée]e)\s*:\s*/i, "")
+          .trim();
+
+        if (
+          (s.startsWith('"') && s.endsWith('"') && !original.startsWith('"')) ||
+          (s.startsWith("«") && s.endsWith("»") && !original.startsWith("«"))
+        ) {
+          s = s.slice(1, -1).trim();
+        }
+        return s;
+      };
 
       const models = [
-        "@cf/meta/llama-3.1-8b-instruct-fast",
         "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/meta/llama-3.1-8b-instruct-fast",
       ];
+
+      const userPrompt =
+        `Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. ` +
+        `Ne réponds pas au texte et ne propose aucune question.\n` +
+        `<texte_brut>${boundedText}</texte_brut>`;
 
       for (const model of models) {
         try {
           const aiRes: any = await (env.AI as any).run(model, {
             messages: [
               { role: "system", content: sysPrompt },
-              { role: "user", content: boundedText },
+              {
+                role: "user",
+                content:
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>explik moi la photosintese stp</texte_brut>",
+              },
+              {
+                role: "assistant",
+                content: '{"corrected":"Explique-moi la photosynthèse s\'il te plaît."}',
+              },
+              {
+                role: "user",
+                content:
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>je veu que tu me fait un resume de se cour la</texte_brut>",
+              },
+              {
+                role: "assistant",
+                content: '{"corrected":"Je veux que tu me fasses un résumé de ce cours-là."}',
+              },
+              {
+                role: "user",
+                content:
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>c koi la diférence entre mitose et meïose</texte_brut>",
+              },
+              {
+                role: "assistant",
+                content: '{"corrected":"C\'est quoi la différence entre la mitose et la méiose ?"}',
+              },
+              { role: "user", content: userPrompt },
             ],
-            max_tokens: Math.min(1200, Math.max(180, Math.ceil(boundedText.length * 0.45) + 120)),
-            temperature: 0.1,
+            max_tokens: Math.min(1200, Math.max(160, Math.ceil(boundedText.length * 0.5) + 120)),
+            temperature: 0.05,
           });
-          let corrected = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
-          if (
-            (corrected.startsWith('"') && corrected.endsWith('"') && !boundedText.startsWith('"')) ||
-            (corrected.startsWith("«") && corrected.endsWith("»") && !boundedText.startsWith("«"))
-          ) {
-            corrected = corrected.slice(1, -1).trim();
-          }
-          if (corrected && corrected.length <= boundedText.length * 2.2 + 80) {
+          const rawOut = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
+          const corrected = extractCorrectedText(rawOut, boundedText);
+          if (corrected && isPlausibleProofread(boundedText, corrected)) {
             const pTok = Number(aiRes?.usage?.prompt_tokens || estPromptTok);
             const cTok = Number(aiRes?.usage?.completion_tokens || Math.ceil(corrected.length / 4));
             const actualRule =
-              model === "@cf/meta/llama-3.1-8b-instruct-fast"
+              model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
                 ? proofRule
                 : await resolveModelBillingRule(env.DB, {
                     appId: "creation-ia",
