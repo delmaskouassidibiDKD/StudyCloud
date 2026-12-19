@@ -267,12 +267,12 @@ export const DriveProPreviewPanel: React.FC<{
   return (
     <div className="fixed inset-0 z-[92] bg-black/80 flex flex-col">
       {/* Barre supérieure du panneau de prévisualisation */}
-      <header className="h-14 px-4 bg-[#121826] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+      <header className="h-14 px-4 bg-[#1B2632] border-b border-[#293746] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={28} className="shrink-0" />
           <div className="min-w-0">
-            <h2 className="text-[14px] font-semibold text-[#F3F6FB] truncate">{file.name}</h2>
-            <p className="text-[11px] text-[#7C8BA3] truncate">
+            <h2 className="text-[14px] font-semibold text-[#E7EDF2] truncate">{file.name}</h2>
+            <p className="text-[11px] text-[#7E94A6] truncate">
               {formatDriveBytes(file.sizeBytes)} · v{file.versionNumber || 1} · {formatDriveDateTime(file.updatedAt)} · Lecture seule
             </p>
           </div>
@@ -282,7 +282,7 @@ export const DriveProPreviewPanel: React.FC<{
           <button
             type="button"
             onClick={() => onDownload(file)}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[#F97316] hover:bg-[#FB923C] text-white text-[12px] font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12px] font-medium cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Télécharger</span>
@@ -291,7 +291,7 @@ export const DriveProPreviewPanel: React.FC<{
             <button
               type="button"
               onClick={() => onShare(file)}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[#151D2C] hover:bg-[#1F2A40] border border-white/[0.08] text-[#F3F6FB] text-[12px] cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#E7EDF2] text-[12px] cursor-pointer"
               title="Partager"
             >
               <Share2 className="w-3.5 h-3.5" />
@@ -301,18 +301,18 @@ export const DriveProPreviewPanel: React.FC<{
           <button
             type="button"
             onClick={() => onToggleFavorite(file)}
-            className="p-2 rounded-xl bg-[#151D2C] hover:bg-[#1F2A40] border border-white/[0.08] text-[#F3F6FB] cursor-pointer"
+            className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#E7EDF2] cursor-pointer"
             title={file.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
           >
-            <Star className={`w-3.5 h-3.5 ${file.isFavorite ? 'text-[#F4B94F] fill-[#F4B94F]' : 'text-[#9CA9BE]'}`} />
+            <Star className={`w-3.5 h-3.5 ${file.isFavorite ? 'text-[#F4B94F] fill-[#F4B94F]' : 'text-[#9AAAB6]'}`} />
           </button>
           <button
             type="button"
             onClick={() => setShowInspector((v) => !v)}
-            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-[12px] cursor-pointer ${
               showInspector
-                ? 'bg-[#F97316]/20 border-orange-500/60 text-[#F3F6FB]'
-                : 'bg-[#151D2C] border-white/[0.08] text-[#CBD5E1] hover:bg-[#1F2A40]'
+                ? 'bg-[#D96B27]/20 border-[#E37835]/60 text-[#E7EDF2]'
+                : 'bg-[#1F2C39] border-[#293746] text-[#C6D4DF] hover:bg-[#2A3B49]'
             }`}
             title="Détails & Versions"
           >
@@ -326,7 +326,7 @@ export const DriveProPreviewPanel: React.FC<{
                 onDelete(file);
                 onClose();
               }}
-              className="p-2 rounded-xl bg-[#151D2C] hover:bg-[#E85E55]/20 border border-white/[0.08] text-[#FCA5A5] cursor-pointer"
+              className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#E85E55]/20 border border-[#293746] text-[#FCA5A5] cursor-pointer"
               title="Mettre à la corbeille"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -336,7 +336,7 @@ export const DriveProPreviewPanel: React.FC<{
             type="button"
             onClick={onClose}
             aria-label="Fermer l'aperçu"
-            className="p-2 rounded-xl bg-[#0F1420] hover:bg-[#232F46] text-[#CBD5E1] cursor-pointer ml-1"
+            className="p-2 rounded-md bg-[#18222D] hover:bg-[#293746] text-[#C6D4DF] cursor-pointer ml-1"
           >
             <X className="w-4 h-4" />
           </button>
@@ -345,10 +345,10 @@ export const DriveProPreviewPanel: React.FC<{
 
       {/* Corps : Aperçu + Tiroir Détails & Versions */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 bg-[#0B0F17] flex flex-col overflow-hidden relative">
+        <div className="flex-1 min-w-0 bg-[#141E27] flex flex-col overflow-hidden relative">
           {loadingPreview ? (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#9CA9BE]">
-              <Loader2 className="w-7 h-7 animate-spin text-orange-400" />
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#9AAAB6]">
+              <Loader2 className="w-7 h-7 animate-spin text-[#E37835]" />
               <span className="text-[13px]">Chargement sécurisé de l’aperçu…</span>
             </div>
           ) : previewError ? (
@@ -358,7 +358,7 @@ export const DriveProPreviewPanel: React.FC<{
               <button
                 type="button"
                 onClick={() => onDownload(file)}
-                className="inline-flex items-center gap-2 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#FB923C] text-white text-[13px] font-medium cursor-pointer"
+                className="inline-flex items-center gap-2 h-9 px-4 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[13px] font-medium cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>Télécharger le fichier original</span>
@@ -372,15 +372,15 @@ export const DriveProPreviewPanel: React.FC<{
             />
           ) : kind === 'image' && signedUrl ? (
             <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="flex items-center justify-center gap-2 py-2 bg-[#0F1420] border-b border-white/[0.08]">
-                <button type="button" onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))} className="p-1.5 rounded bg-[#151D2C] text-[#F3F6FB] hover:bg-[#232F46] cursor-pointer" title="Zoom -">
+              <div className="flex items-center justify-center gap-2 py-2 bg-[#18222D] border-b border-[#293746]">
+                <button type="button" onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Zoom -">
                   <ZoomOut className="w-4 h-4" />
                 </button>
-                <span className="text-[12px] text-[#9CA9BE] w-12 text-center">{Math.round(imgZoom * 100)}%</span>
-                <button type="button" onClick={() => setImgZoom((z) => Math.min(4, z + 0.25))} className="p-1.5 rounded bg-[#151D2C] text-[#F3F6FB] hover:bg-[#232F46] cursor-pointer" title="Zoom +">
+                <span className="text-[12px] text-[#9AAAB6] w-12 text-center">{Math.round(imgZoom * 100)}%</span>
+                <button type="button" onClick={() => setImgZoom((z) => Math.min(4, z + 0.25))} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Zoom +">
                   <ZoomIn className="w-4 h-4" />
                 </button>
-                <button type="button" onClick={() => setImgRotation((r) => (r + 90) % 360)} className="p-1.5 rounded bg-[#151D2C] text-[#F3F6FB] hover:bg-[#232F46] cursor-pointer" title="Pivoter">
+                <button type="button" onClick={() => setImgRotation((r) => (r + 90) % 360)} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Pivoter">
                   <RotateCw className="w-4 h-4" />
                 </button>
               </div>
@@ -395,7 +395,7 @@ export const DriveProPreviewPanel: React.FC<{
             </div>
           ) : kind === 'csv' ? (
             <div className="flex-1 overflow-auto p-4">
-              <div className="rounded-2xl bg-[#121826] border border-white/[0.08] overflow-x-auto">
+              <div className="rounded-lg bg-[#1B2632] border border-[#293746] overflow-x-auto">
                 <table className="w-full text-left border-collapse text-[12.5px]">
                   <tbody>
                     {parseCsvRows(textContent).map((row, rIdx) => (
@@ -403,8 +403,8 @@ export const DriveProPreviewPanel: React.FC<{
                         key={rIdx}
                         className={
                           rIdx === 0
-                            ? 'bg-[#0F1420] font-semibold text-[#F3F6FB] border-b border-white/[0.08]'
-                            : 'border-b border-white/[0.08]/50 text-[#CBD5E1] hover:bg-[#151D2C]'
+                            ? 'bg-[#18222D] font-semibold text-[#E7EDF2] border-b border-[#293746]'
+                            : 'border-b border-[#293746]/50 text-[#C6D4DF] hover:bg-[#1F2C39]'
                         }
                       >
                         {row.map((cell, cIdx) => (
@@ -428,19 +428,19 @@ export const DriveProPreviewPanel: React.FC<{
                     setCopiedText(true);
                     setTimeout(() => setCopiedText(false), 1800);
                   }}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded bg-[#151D2C] border border-white/[0.08] text-[12px] text-[#F3F6FB] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded bg-[#1F2C39] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-[#18C76A]" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedText ? 'Copié' : 'Copier le texte'}</span>
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto rounded-2xl bg-[#111D26] border border-white/[0.08] p-4 text-[12.5px] leading-relaxed text-[#F3F6FB] font-mono whitespace-pre-wrap break-words">
+              <pre className="flex-1 overflow-auto rounded-lg bg-[#111D26] border border-[#293746] p-4 text-[12.5px] leading-relaxed text-[#E7EDF2] font-mono whitespace-pre-wrap break-words">
                 {textContent}
               </pre>
             </div>
           ) : kind === 'docx' ? (
-            <div className="flex-1 overflow-auto p-4 bg-[#0B0F17]">
-              <div ref={docxHostRef} className="max-w-4xl mx-auto bg-white text-black rounded-2xl shadow-xl p-4 min-h-[300px]" />
+            <div className="flex-1 overflow-auto p-4 bg-[#141E27]">
+              <div ref={docxHostRef} className="max-w-4xl mx-auto bg-white text-black rounded-lg shadow-xl p-4 min-h-[300px]" />
             </div>
           ) : kind === 'xlsx' ? (
             <div className="flex-1 flex flex-col overflow-hidden p-4">
@@ -454,7 +454,7 @@ export const DriveProPreviewPanel: React.FC<{
                       className={`px-3 py-1.5 rounded text-[12px] font-medium shrink-0 cursor-pointer ${
                         activeSheet === sheetName
                           ? 'bg-[#18C76A] text-[#0E1E16]'
-                          : 'bg-[#121826] text-[#9CA9BE] border border-white/[0.08] hover:text-[#F3F6FB]'
+                          : 'bg-[#1B2632] text-[#9AAAB6] border border-[#293746] hover:text-[#E7EDF2]'
                       }`}
                     >
                       {sheetName}
@@ -462,7 +462,7 @@ export const DriveProPreviewPanel: React.FC<{
                   ))}
                 </div>
               )}
-              <div className="flex-1 overflow-auto rounded-2xl bg-[#121826] border border-white/[0.08]">
+              <div className="flex-1 overflow-auto rounded-lg bg-[#1B2632] border border-[#293746]">
                 <table className="w-full text-left border-collapse text-[12.5px]">
                   <tbody>
                     {(xlsxSheets[activeSheet] || []).map((row, rIdx) => (
@@ -470,12 +470,12 @@ export const DriveProPreviewPanel: React.FC<{
                         key={rIdx}
                         className={
                           rIdx === 0
-                            ? 'bg-[#0F1420] font-semibold text-[#F3F6FB] border-b border-white/[0.08]'
-                            : 'border-b border-white/[0.08]/50 text-[#CBD5E1]'
+                            ? 'bg-[#18222D] font-semibold text-[#E7EDF2] border-b border-[#293746]'
+                            : 'border-b border-[#293746]/50 text-[#C6D4DF]'
                         }
                       >
                         {(Array.isArray(row) ? row : []).map((cell, cIdx) => (
-                          <td key={cIdx} className="px-3 py-2 border-r border-white/[0.08]/40 whitespace-nowrap">
+                          <td key={cIdx} className="px-3 py-2 border-r border-[#293746]/40 whitespace-nowrap">
                             {cell !== undefined && cell !== null ? String(cell) : ''}
                           </td>
                         ))}
@@ -489,7 +489,7 @@ export const DriveProPreviewPanel: React.FC<{
             <div className="flex-1 flex flex-col items-center justify-center p-6">
               {pptxSlides.length > 0 ? (
                 <div className="w-full max-w-3xl">
-                  <div className="rounded-2xl bg-[#121826] border border-white/[0.08] p-8 min-h-[320px] flex flex-col justify-center space-y-3 shadow-xl">
+                  <div className="rounded-lg bg-[#1B2632] border border-[#293746] p-8 min-h-[320px] flex flex-col justify-center space-y-3 shadow-xl">
                     <div className="text-[11px] uppercase tracking-wider text-[#F28C38] font-semibold">
                       Diapositive {pptxSlides[activeSlideIdx]?.num} / {pptxSlides.length}
                     </div>
@@ -499,15 +499,15 @@ export const DriveProPreviewPanel: React.FC<{
                           key={i}
                           className={
                             i === 0
-                              ? 'text-[20px] font-semibold text-[#F3F6FB]'
-                              : 'text-[14px] text-[#CBD5E1] leading-relaxed'
+                              ? 'text-[20px] font-semibold text-[#E7EDF2]'
+                              : 'text-[14px] text-[#C6D4DF] leading-relaxed'
                           }
                         >
                           {t}
                         </p>
                       ))
                     ) : (
-                      <p className="text-[13px] text-[#7C8BA3]">Diapositive visuelle sans texte extractible.</p>
+                      <p className="text-[13px] text-[#7E94A6]">Diapositive visuelle sans texte extractible.</p>
                     )}
                   </div>
                   <div className="flex items-center justify-center gap-3 mt-4">
@@ -515,25 +515,25 @@ export const DriveProPreviewPanel: React.FC<{
                       type="button"
                       disabled={activeSlideIdx === 0}
                       onClick={() => setActiveSlideIdx((i) => Math.max(0, i - 1))}
-                      className="inline-flex items-center gap-1 h-8 px-3 rounded bg-[#151D2C] border border-white/[0.08] text-[12px] text-[#F3F6FB] disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center gap-1 h-8 px-3 rounded bg-[#1F2C39] border border-[#293746] text-[12px] text-[#E7EDF2] disabled:opacity-40 cursor-pointer"
                     >
                       <ChevronLeft className="w-4 h-4" /> Précédente
                     </button>
-                    <span className="text-[12px] text-[#9CA9BE]">
+                    <span className="text-[12px] text-[#9AAAB6]">
                       {activeSlideIdx + 1} / {pptxSlides.length}
                     </span>
                     <button
                       type="button"
                       disabled={activeSlideIdx >= pptxSlides.length - 1}
                       onClick={() => setActiveSlideIdx((i) => Math.min(pptxSlides.length - 1, i + 1))}
-                      className="inline-flex items-center gap-1 h-8 px-3 rounded bg-[#151D2C] border border-white/[0.08] text-[12px] text-[#F3F6FB] disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center gap-1 h-8 px-3 rounded bg-[#1F2C39] border border-[#293746] text-[12px] text-[#E7EDF2] disabled:opacity-40 cursor-pointer"
                     >
                       Suivante <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
               ) : (
-                <p className="text-[13px] text-[#9CA9BE]">Aucune diapositive lisible. Téléchargez la présentation pour l’ouvrir.</p>
+                <p className="text-[13px] text-[#9AAAB6]">Aucune diapositive lisible. Téléchargez la présentation pour l’ouvrir.</p>
               )}
             </div>
           ) : kind === 'audio' && signedUrl ? (
@@ -549,17 +549,17 @@ export const DriveProPreviewPanel: React.FC<{
             /* Format non prévisualisable : affichage honnête + métadonnées + Télécharger */
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
               <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={64} className="mb-4" />
-              <h3 className="text-[16px] font-semibold text-[#F3F6FB]">{file.name}</h3>
-              <p className="text-[13px] text-[#9CA9BE] mt-1.5 leading-relaxed">
-                L’aperçu intégré n’est pas disponible pour le format <strong className="text-[#F3F6FB]">.{(file.extension || 'inconnu').toUpperCase()}</strong> ({file.mimeType}).
+              <h3 className="text-[16px] font-semibold text-[#E7EDF2]">{file.name}</h3>
+              <p className="text-[13px] text-[#9AAAB6] mt-1.5 leading-relaxed">
+                L’aperçu intégré n’est pas disponible pour le format <strong className="text-[#E7EDF2]">.{(file.extension || 'inconnu').toUpperCase()}</strong> ({file.mimeType}).
               </p>
-              <p className="text-[12px] text-[#7C8BA3] mt-1">
+              <p className="text-[12px] text-[#7E94A6] mt-1">
                 Taille : {formatDriveBytes(file.sizeBytes)} · Modifié le {formatDriveDateTime(file.updatedAt)}
               </p>
               <button
                 type="button"
                 onClick={() => onDownload(file)}
-                className="mt-5 inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#FB923C] text-white text-[13px] font-medium cursor-pointer"
+                className="mt-5 inline-flex items-center gap-2 h-10 px-5 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[13px] font-medium cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>Télécharger le fichier</span>
@@ -570,15 +570,15 @@ export const DriveProPreviewPanel: React.FC<{
 
         {/* Tiroir droit : Détails complets & Historique des versions */}
         {showInspector && (
-          <aside className="w-80 max-w-[90vw] bg-[#121826] border-l border-white/[0.08] flex flex-col shrink-0">
-            <div className="flex border-b border-white/[0.08] px-4 pt-2 gap-4 bg-[#0F1420]">
+          <aside className="w-80 max-w-[90vw] bg-[#1B2632] border-l border-[#293746] flex flex-col shrink-0">
+            <div className="flex border-b border-[#293746] px-4 pt-2 gap-4 bg-[#18222D]">
               <button
                 type="button"
                 onClick={() => setInspectorTab('details')}
                 className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
                   inspectorTab === 'details'
-                    ? 'border-orange-500 text-[#F3F6FB]'
-                    : 'border-transparent text-[#7C8BA3] hover:text-[#F3F6FB]'
+                    ? 'border-[#E37835] text-[#E7EDF2]'
+                    : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
                 }`}
               >
                 <Info className="w-3.5 h-3.5" />
@@ -589,8 +589,8 @@ export const DriveProPreviewPanel: React.FC<{
                 onClick={() => setInspectorTab('versions')}
                 className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
                   inspectorTab === 'versions'
-                    ? 'border-orange-500 text-[#F3F6FB]'
-                    : 'border-transparent text-[#7C8BA3] hover:text-[#F3F6FB]'
+                    ? 'border-[#E37835] text-[#E7EDF2]'
+                    : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
                 }`}
               >
                 <History className="w-3.5 h-3.5" />
@@ -601,51 +601,51 @@ export const DriveProPreviewPanel: React.FC<{
             <div className="flex-1 overflow-y-auto p-4 text-[12.5px]">
               {detailsLoading && !details ? (
                 <div className="py-8 flex justify-center">
-                  <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
+                  <Loader2 className="w-5 h-5 animate-spin text-[#29B8D7]" />
                 </div>
               ) : inspectorTab === 'details' ? (
                 <dl className="space-y-3">
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Emplacement</dt>
-                    <dd className="text-[#F3F6FB] mt-0.5 break-words">{details?.file.locationPath || 'Files'}</dd>
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Emplacement</dt>
+                    <dd className="text-[#E7EDF2] mt-0.5 break-words">{details?.file.locationPath || 'Files'}</dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Type MIME / Extension</dt>
-                    <dd className="text-[#F3F6FB] mt-0.5 break-all">
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Type MIME / Extension</dt>
+                    <dd className="text-[#E7EDF2] mt-0.5 break-all">
                       .{(file.extension || '—').toUpperCase()} · {file.mimeType}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Taille exacte</dt>
-                    <dd className="text-[#F3F6FB] mt-0.5">
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Taille exacte</dt>
+                    <dd className="text-[#E7EDF2] mt-0.5">
                       {formatDriveBytes(file.sizeBytes)} ({file.sizeBytes.toLocaleString('fr-FR')} octets)
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Propriétaire & Droits</dt>
-                    <dd className="text-[#F3F6FB] mt-0.5">
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Propriétaire & Droits</dt>
+                    <dd className="text-[#E7EDF2] mt-0.5">
                       {details?.file.owner.name || file.ownerName} ·{' '}
-                      <span className="text-orange-400">
+                      <span className="text-[#29B8D7]">
                         {file.role === 'owner' ? 'Propriétaire' : file.role === 'editor' ? 'Éditeur' : 'Lecteur'}
                       </span>
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Créé le</dt>
-                    <dd className="text-[#CBD5E1] mt-0.5">{formatDriveDateTime(file.createdAt)}</dd>
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Créé le</dt>
+                    <dd className="text-[#C6D4DF] mt-0.5">{formatDriveDateTime(file.createdAt)}</dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Dernière modification</dt>
-                    <dd className="text-[#CBD5E1] mt-0.5">{formatDriveDateTime(file.updatedAt)}</dd>
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Dernière modification</dt>
+                    <dd className="text-[#C6D4DF] mt-0.5">{formatDriveDateTime(file.updatedAt)}</dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Version active</dt>
-                    <dd className="text-[#F3F6FB] mt-0.5">Version {details?.file.versionNumber || file.versionNumber || 1}</dd>
+                    <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Version active</dt>
+                    <dd className="text-[#E7EDF2] mt-0.5">Version {details?.file.versionNumber || file.versionNumber || 1}</dd>
                   </div>
                   {(details?.file.checksum || file.checksum) && (
                     <div>
-                      <dt className="text-[11px] text-[#7C8BA3] uppercase tracking-wider">Empreinte SHA-256</dt>
-                      <dd className="text-[11px] font-mono text-[#9CA9BE] mt-0.5 break-all bg-[#0B0F17] p-2 rounded border border-white/[0.08]">
+                      <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Empreinte SHA-256</dt>
+                      <dd className="text-[11px] font-mono text-[#9AAAB6] mt-0.5 break-all bg-[#141E27] p-2 rounded border border-[#293746]">
                         {details?.file.checksum || file.checksum}
                       </dd>
                     </div>
@@ -654,33 +654,33 @@ export const DriveProPreviewPanel: React.FC<{
               ) : (
                 <div className="space-y-2.5">
                   {(details?.versions || []).length === 0 ? (
-                    <p className="text-[#7C8BA3]">Une seule version enregistrée.</p>
+                    <p className="text-[#7E94A6]">Une seule version enregistrée.</p>
                   ) : (
                     details!.versions.map((v) => (
                       <div
                         key={v.id}
-                        className={`p-3 rounded-xl border ${
+                        className={`p-3 rounded-md border ${
                           v.isCurrent
-                            ? 'bg-[#F97316]/12 border-orange-500/50'
-                            : 'bg-[#0F1420] border-white/[0.08]'
+                            ? 'bg-[#D96B27]/12 border-[#E37835]/50'
+                            : 'bg-[#18222D] border-[#293746]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-[#F3F6FB]">Version {v.versionNumber}</span>
+                          <span className="font-semibold text-[#E7EDF2]">Version {v.versionNumber}</span>
                           {v.isCurrent && (
                             <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[#18C76A]/20 text-[#18C76A] font-medium">
                               Active
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-[#7C8BA3] mt-1">
+                        <div className="text-[11px] text-[#7E94A6] mt-1">
                           {formatDriveBytes(v.sizeBytes)} · {formatDriveDateTime(v.createdAt)}
                         </div>
                         <div className="flex items-center gap-2 mt-2.5">
                           <button
                             type="button"
                             onClick={() => onDownload(file, v.id)}
-                            className="inline-flex items-center gap-1 text-[11.5px] text-orange-400 hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11.5px] text-[#29B8D7] hover:underline cursor-pointer"
                           >
                             <Download className="w-3 h-3" /> Télécharger
                           </button>

@@ -1,89 +1,174 @@
 import React, { useId } from 'react';
-import {
-  Briefcase,
-  FileText,
-  Folder,
-  Image as ImageIcon,
-  Layers,
-  Palette,
-} from 'lucide-react';
+
+function shadeHex(hex: string, amount: number): string {
+  try {
+    let clean = hex.replace('#', '').trim();
+    if (clean.length === 3) clean = clean.split('').map((c) => c + c).join('');
+    if (clean.length !== 6) return hex;
+    const r = Math.min(255, Math.max(0, parseInt(clean.slice(0, 2), 16) + amount));
+    const g = Math.min(255, Math.max(0, parseInt(clean.slice(2, 4), 16) + amount));
+    const b = Math.min(255, Math.max(0, parseInt(clean.slice(4, 6), 16) + amount));
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  } catch {
+    return hex;
+  }
+}
 
 /**
- * Icône de dossier épurée style StudyCloud (Lucide Icon dans un écrin verre/ambre subtil)
+ * Vrai dossier 3D satiné dans le style Espace Cloud :
+ * Dos avec onglet, feuille papier discrète à l'intérieur, rabat avant en relief 3D,
+ * biseau lumineux supérieur, ombre de tranche inférieure et drop-shadow réaliste.
  */
 export const DriveProFolderIcon: React.FC<{
   size?: number;
   color?: string;
   className?: string;
-}> = ({ size = 48, color = '#F97316', className = '' }) => {
-  const isLegacyGold = color.toUpperCase() === '#F4B94F';
-  const accent = isLegacyGold ? '#F97316' : color;
-  const compact = size <= 24;
-
-  if (compact) {
-    return (
-      <span
-        className={`inline-flex items-center justify-center rounded-lg shrink-0 ${className}`}
-        style={{
-          width: size + 4,
-          height: size + 4,
-          backgroundColor: `${accent}1A`,
-          border: `1px solid ${accent}38`,
-          color: accent,
-        }}
-        aria-hidden="true"
-      >
-        <Folder style={{ width: Math.max(12, Math.round(size * 0.72)), height: Math.max(12, Math.round(size * 0.72)) }} strokeWidth={1.9} />
-      </span>
-    );
-  }
+}> = ({ size = 48, color = '#F4B94F', className = '' }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const isDefaultGold = color.toUpperCase() === '#F4B94F';
+  const backTop = isDefaultGold ? '#DC9F34' : shadeHex(color, -18);
+  const backBottom = isDefaultGold ? '#B87D1C' : shadeHex(color, -42);
+  const frontTop = isDefaultGold ? '#FAD075' : shadeHex(color, 18);
+  const frontMid = color;
+  const frontBottom = isDefaultGold ? '#DA9B2E' : shadeHex(color, -26);
+  const edgeBottom = isDefaultGold ? '#A97217' : shadeHex(color, -52);
+  const showPaper = size >= 30;
 
   return (
-    <span
-      className={`inline-flex items-center justify-center rounded-2xl shrink-0 relative ${className}`}
+    <svg
+      width={size}
+      height={Math.round(size * 0.86)}
+      viewBox="0 0 60 52"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
       style={{
-        width: size,
-        height: size,
-        background: `linear-gradient(145deg, ${accent}24 0%, ${accent}0D 100%)`,
-        border: `1px solid ${accent}40`,
-        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 8px 18px -6px ${accent}35`,
-        color: accent,
+        filter: size >= 30 ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.34))' : 'drop-shadow(0 2px 3px rgba(0,0,0,0.28))',
       }}
       aria-hidden="true"
     >
-      <Folder
-        style={{ width: Math.round(size * 0.52), height: Math.round(size * 0.52) }}
-        strokeWidth={1.75}
-        fill={`${accent}26`}
+      <defs>
+        <linearGradient id={`fback-${uid}`} x1="4" y1="4" x2="56" y2="46" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={backTop} />
+          <stop offset="100%" stopColor={backBottom} />
+        </linearGradient>
+        <linearGradient id={`ffront-${uid}`} x1="30" y1="13" x2="30" y2="47" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={frontTop} />
+          <stop offset="48%" stopColor={frontMid} />
+          <stop offset="100%" stopColor={frontBottom} />
+        </linearGradient>
+        <linearGradient id={`fsheen-${uid}`} x1="4" y1="13" x2="52" y2="47" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.28" />
+          <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0.14" />
+        </linearGradient>
+      </defs>
+
+      {/* Dos du dossier avec onglet supérieur gauche */}
+      <path
+        d="M4 9.5C4 6.73858 6.23858 4.5 9 4.5H21.2C22.65 4.5 24.02 5.14 24.95 6.25L27.8 9.65C28.4 10.37 29.29 10.78 30.22 10.78H51C53.7614 10.78 56 13.0186 56 15.78V42.5C56 45.2614 53.7614 47.5 51 47.5H9C6.23858 47.5 4 45.2614 4 42.5V9.5Z"
+        fill={`url(#fback-${uid})`}
       />
-    </span>
+      {/* Biseau fin sur l'onglet arrière */}
+      <path
+        d="M8.5 5.2H21.1C22.3 5.2 23.4 5.75 24.2 6.65L27.1 10.1"
+        stroke="#FFFFFF"
+        strokeOpacity="0.35"
+        strokeWidth="1"
+        strokeLinecap="round"
+      />
+
+      {/* Feuille de papier blanche qui dépasse légèrement entre le dos et le rabat */}
+      {showPaper && (
+        <g>
+          <rect x="9.5" y="10.2" width="41" height="14" rx="2.2" fill="#F8FAFC" />
+          <rect x="9.5" y="10.2" width="41" height="14" rx="2.2" stroke="#CBD5E1" strokeOpacity="0.55" strokeWidth="0.6" />
+          <rect x="14" y="13" width="18" height="1.5" rx="0.75" fill="#94A3B8" fillOpacity="0.55" />
+        </g>
+      )}
+
+      {/* Tranche / épaisseur 3D inférieure */}
+      <path
+        d="M4 20C4 17.2386 6.23858 15 9 15H51C53.7614 15 56 17.2386 56 20V43.5C56 46.2614 53.7614 48.5 51 48.5H9C6.23858 48.5 4 46.2614 4 43.5V20Z"
+        fill={edgeBottom}
+      />
+
+      {/* Rabat avant 3D bombé */}
+      <path
+        d="M3.5 18.2C3.5 15.6043 5.60426 13.5 8.2 13.5H51.8C54.3957 13.5 56.5 15.6043 56.5 18.2L55.6 42.6C55.5 45.08 53.46 47 50.98 47H9.02C6.54 47 4.5 45.08 4.4 42.6L3.5 18.2Z"
+        fill={`url(#ffront-${uid})`}
+      />
+
+      {/* Reflet satiné 3D */}
+      <path
+        d="M3.5 18.2C3.5 15.6043 5.60426 13.5 8.2 13.5H51.8C54.3957 13.5 56.5 15.6043 56.5 18.2L55.6 42.6C55.5 45.08 53.46 47 50.98 47H9.02C6.54 47 4.5 45.08 4.4 42.6L3.5 18.2Z"
+        fill={`url(#fsheen-${uid})`}
+      />
+
+      {/* Liseré lumineux de biseau supérieur */}
+      <path
+        d="M7.5 14.4H52.5"
+        stroke="#FFFFFF"
+        strokeOpacity="0.6"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+
+      {/* Ombre fine de biseau inférieur */}
+      <path
+        d="M8.5 46.1H51.5"
+        stroke="#000000"
+        strokeOpacity="0.22"
+        strokeWidth="1.1"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 };
 
 /**
- * Mini-icône épurée Lucide pour les catégories de la barre latérale
- * (compatible avec l'appel existant `color` + option `categoryId` pour icône dédiée)
+ * Vrai mini-dossier 3D coloré pour la barre latérale (Fichiers, Images, Documents, Projets, Design, Autres)
  */
-export const DriveProMiniFolderIcon: React.FC<{
-  color: string;
-  size?: number;
-  categoryId?: string;
-}> = ({ color, size = 15, categoryId }) => {
-  const style = { width: size, height: size, color };
-  switch (categoryId) {
-    case 'images':
-      return <ImageIcon style={style} strokeWidth={1.9} aria-hidden="true" />;
-    case 'documents':
-      return <FileText style={style} strokeWidth={1.9} aria-hidden="true" />;
-    case 'projects':
-      return <Briefcase style={style} strokeWidth={1.9} aria-hidden="true" />;
-    case 'design':
-      return <Palette style={style} strokeWidth={1.9} aria-hidden="true" />;
-    case 'other':
-      return <Layers style={style} strokeWidth={1.9} aria-hidden="true" />;
-    default:
-      return <Folder style={style} strokeWidth={1.9} aria-hidden="true" />;
-  }
+export const DriveProMiniFolderIcon: React.FC<{ color: string; size?: number }> = ({
+  color,
+  size = 16,
+}) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const backColor = shadeHex(color, -28);
+  const topColor = shadeHex(color, 18);
+  const bottomColor = shadeHex(color, -20);
+
+  return (
+    <svg
+      width={size}
+      height={Math.round(size * 0.86)}
+      viewBox="0 0 20 17"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))' }}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={`mf-${uid}`} x1="10" y1="4.5" x2="10" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={topColor} />
+          <stop offset="55%" stopColor={color} />
+          <stop offset="100%" stopColor={bottomColor} />
+        </linearGradient>
+      </defs>
+      {/* Dos avec onglet */}
+      <path
+        d="M1.2 3C1.2 2.00589 2.00589 1.2 3 1.2H7.4C7.9 1.2 8.37 1.42 8.7 1.8L9.75 3C9.97 3.25 10.29 3.4 10.62 3.4H17C17.9941 3.4 18.8 4.20589 18.8 5.2V14C18.8 14.9941 17.9941 15.8 17 15.8H3C2.00589 15.8 1.2 14.9941 1.2 14V3Z"
+        fill={backColor}
+      />
+      {/* Rabat avant 3D */}
+      <path
+        d="M1.2 6.2C1.2 5.20589 2.00589 4.4 3 4.4H17C17.9941 4.4 18.8 5.20589 18.8 6.2V14C18.8 14.9941 17.9941 15.8 17 15.8H3C2.00589 15.8 1.2 14.9941 1.2 14V6.2Z"
+        fill={`url(#mf-${uid})`}
+      />
+      {/* Biseau lumineux supérieur */}
+      <path d="M2.6 5.05H17.4" stroke="#FFFFFF" strokeOpacity="0.45" strokeWidth="0.75" strokeLinecap="round" />
+    </svg>
+  );
 };
 
 export interface FileTypeVisualSpec {
@@ -92,8 +177,8 @@ export interface FileTypeVisualSpec {
   topColor: string;
   bottomColor: string;
   edgeColor: string;
+  foldTopColor: string;
   foldColor: string;
-  pillColor: string;
   badgeText: string;
 }
 
@@ -104,72 +189,72 @@ export function getFileTypeVisual(extension?: string, mimeType?: string): FileTy
   if (ext === 'pdf' || mime === 'application/pdf') {
     return {
       label: 'PDF',
-      bodyColor: '#F43F5E',
-      topColor: '#FB7185',
-      bottomColor: '#E11D48',
-      edgeColor: '#9F1239',
-      foldColor: '#FDA4AF',
-      pillColor: '#881337',
+      bodyColor: '#E85E55',
+      topColor: '#F4766E',
+      bottomColor: '#CE433A',
+      edgeColor: '#9E2B24',
+      foldTopColor: '#FAB2AD',
+      foldColor: '#C9473F',
       badgeText: 'PDF',
     };
   }
   if (ext === 'doc' || ext === 'docx' || ext === 'odt' || ext === 'rtf' || mime.includes('word')) {
     return {
       label: 'DOC',
-      bodyColor: '#0EA5E9',
-      topColor: '#38BDF8',
-      bottomColor: '#0284C7',
-      edgeColor: '#075985',
-      foldColor: '#7DD3FC',
-      pillColor: '#0C4A6E',
+      bodyColor: '#29B8D7',
+      topColor: '#4BCEEB',
+      bottomColor: '#1997B5',
+      edgeColor: '#106E85',
+      foldTopColor: '#9BE4F5',
+      foldColor: '#1E9AB6',
       badgeText: 'DOC',
     };
   }
   if (ext === 'xls' || ext === 'xlsx' || ext === 'csv' || ext === 'ods' || mime.includes('excel') || mime.includes('spreadsheet')) {
     return {
       label: 'XLS',
-      bodyColor: '#10B981',
-      topColor: '#34D399',
-      bottomColor: '#059669',
-      edgeColor: '#065F46',
-      foldColor: '#6EE7B7',
-      pillColor: '#064E3B',
+      bodyColor: '#18C76A',
+      topColor: '#36DF84',
+      bottomColor: '#10A253',
+      edgeColor: '#0A743B',
+      foldTopColor: '#8CEEB8',
+      foldColor: '#12A456',
       badgeText: ext === 'csv' ? 'CSV' : 'XLS',
     };
   }
   if (ext === 'ppt' || ext === 'pptx' || ext === 'odp' || mime.includes('presentation') || mime.includes('powerpoint')) {
     return {
       label: 'PPT',
-      bodyColor: '#F97316',
-      topColor: '#FB923C',
-      bottomColor: '#EA580C',
-      edgeColor: '#9A3412',
-      foldColor: '#FDBA74',
-      pillColor: '#7C2D12',
+      bodyColor: '#F28C38',
+      topColor: '#FCA559',
+      bottomColor: '#D46E1D',
+      edgeColor: '#9B4B0D',
+      foldTopColor: '#FDD0A6',
+      foldColor: '#D47221',
       badgeText: 'PPT',
     };
   }
   if (['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'avif', 'bmp', 'heic'].includes(ext) || mime.startsWith('image/')) {
     return {
       label: 'IMG',
-      bodyColor: '#EC4899',
-      topColor: '#F472B6',
-      bottomColor: '#DB2777',
-      edgeColor: '#9D174D',
-      foldColor: '#F9A8D4',
-      pillColor: '#831843',
+      bodyColor: '#E14972',
+      topColor: '#F1688D',
+      bottomColor: '#BE3157',
+      edgeColor: '#8D1E3C',
+      foldTopColor: '#F9ADC2',
+      foldColor: '#BE3459',
       badgeText: (ext || 'IMG').toUpperCase().slice(0, 4),
     };
   }
   if (['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v'].includes(ext) || mime.startsWith('video/')) {
     return {
       label: 'VID',
-      bodyColor: '#6366F1',
-      topColor: '#818CF8',
-      bottomColor: '#4F46E5',
-      edgeColor: '#3730A3',
-      foldColor: '#A5B4FC',
-      pillColor: '#312E81',
+      bodyColor: '#5B7CFA',
+      topColor: '#7B97FF',
+      bottomColor: '#3E5FD9',
+      edgeColor: '#2A42A3',
+      foldTopColor: '#B5C5FF',
+      foldColor: '#4161DA',
       badgeText: (ext || 'VID').toUpperCase().slice(0, 4),
     };
   }
@@ -177,66 +262,67 @@ export function getFileTypeVisual(extension?: string, mimeType?: string): FileTy
     return {
       label: 'AUD',
       bodyColor: '#14B8A6',
-      topColor: '#2DD4BF',
-      bottomColor: '#0D9488',
-      edgeColor: '#115E59',
-      foldColor: '#5EEAD4',
-      pillColor: '#134E4A',
+      topColor: '#2FD3C1',
+      bottomColor: '#0D9485',
+      edgeColor: '#08695E',
+      foldTopColor: '#8AEBE0',
+      foldColor: '#0E9485',
       badgeText: (ext || 'AUD').toUpperCase().slice(0, 4),
     };
   }
   if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(ext) || mime.includes('zip')) {
     return {
       label: 'ZIP',
-      bodyColor: '#8B5CF6',
-      topColor: '#A78BFA',
-      bottomColor: '#7C3AED',
-      edgeColor: '#5B21B6',
-      foldColor: '#C4B5FD',
-      pillColor: '#4C1D95',
+      bodyColor: '#8B74E8',
+      topColor: '#A693F5',
+      bottomColor: '#6B54CC',
+      edgeColor: '#4A369B',
+      foldTopColor: '#CFC5FA',
+      foldColor: '#6F58CC',
       badgeText: (ext || 'ZIP').toUpperCase().slice(0, 4),
     };
   }
   if (['txt', 'md', 'json', 'ts', 'tsx', 'js', 'jsx', 'py', 'html', 'css', 'sql', 'xml', 'yml', 'yaml'].includes(ext) || mime.startsWith('text/')) {
     return {
       label: 'TXT',
-      bodyColor: '#F59E0B',
-      topColor: '#FBBF24',
-      bottomColor: '#D97706',
-      edgeColor: '#92400E',
-      foldColor: '#FDE68A',
-      pillColor: '#78350F',
+      bodyColor: '#3B82F6',
+      topColor: '#609BFF',
+      bottomColor: '#2563EB',
+      edgeColor: '#1A44A8',
+      foldTopColor: '#A6C8FF',
+      foldColor: '#2563EB',
       badgeText: (ext || 'TXT').toUpperCase().slice(0, 4),
     };
   }
   if (['fig', 'sketch', 'psd', 'ai', 'eps', 'xd'].includes(ext)) {
     return {
       label: 'DES',
-      bodyColor: '#FB7185',
-      topColor: '#FDA4AF',
-      bottomColor: '#F97316',
-      edgeColor: '#9A3412',
-      foldColor: '#FED7AA',
-      pillColor: '#7C2D12',
+      bodyColor: '#E86A4A',
+      topColor: '#F58569',
+      bottomColor: '#C54E30',
+      edgeColor: '#8F331B',
+      foldTopColor: '#FABBA9',
+      foldColor: '#C85235',
       badgeText: ext.toUpperCase().slice(0, 4),
     };
   }
 
   return {
     label: 'FILE',
-    bodyColor: '#64748B',
-    topColor: '#94A3B8',
-    bottomColor: '#475569',
-    edgeColor: '#1E293B',
-    foldColor: '#CBD5E1',
-    pillColor: '#0F172A',
+    bodyColor: '#5B7083',
+    topColor: '#768B9E',
+    bottomColor: '#445768',
+    edgeColor: '#2C3A47',
+    foldTopColor: '#AEBFCE',
+    foldColor: '#465869',
     badgeText: (ext || 'FILE').toUpperCase().slice(0, 4),
   };
 }
 
 /**
- * Icône de fichier 3D glossy StudyCloud :
- * Relief extrudé (tranche 3D), ombre au sol, reflet vitré supérieur, coin plié 3D et pilule couleur brillante.
+ * Vraie icône de document 3D satinée aux couleurs authentiques (DOC cyan, XLS vert, PDF rouge-corail...) :
+ * Tranche d'épaisseur 3D, dégradé satiné, biseau supérieur lumineux, coin plié 3D avec ombre portée,
+ * drop-shadow propre et libellé blanc net.
  */
 export const DriveProFileIcon: React.FC<{
   extension?: string;
@@ -246,102 +332,85 @@ export const DriveProFileIcon: React.FC<{
 }> = ({ extension, mimeType, size = 48, className = '' }) => {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const spec = getFileTypeVisual(extension, mimeType);
-  const w = Math.round(size * 0.88);
-  const bodyGradId = `dp3d-body-${uid}`;
-  const glossGradId = `dp3d-gloss-${uid}`;
-  const foldGradId = `dp3d-fold-${uid}`;
+  const w = Math.round(size * 0.84);
 
   return (
     <svg
       width={w}
       height={size}
-      viewBox="0 0 48 56"
+      viewBox="0 0 46 55"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
+      style={{
+        filter: size >= 30 ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.34))' : 'drop-shadow(0 2px 3px rgba(0,0,0,0.28))',
+      }}
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={bodyGradId} x1="6" y1="3" x2="42" y2="50" gradientUnits="userSpaceOnUse">
+        <linearGradient id={`doc-body-${uid}`} x1="4" y1="2" x2="41" y2="50" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={spec.topColor} />
-          <stop offset="55%" stopColor={spec.bodyColor} />
+          <stop offset="52%" stopColor={spec.bodyColor} />
           <stop offset="100%" stopColor={spec.bottomColor} />
         </linearGradient>
-        <linearGradient id={glossGradId} x1="8" y1="3" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
-          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        <linearGradient id={`doc-sheen-${uid}`} x1="4" y1="2" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.28" />
+          <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.03" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0.14" />
         </linearGradient>
-        <linearGradient id={foldGradId} x1="30" y1="3" x2="43" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.85" />
+        <linearGradient id={`doc-fold-${uid}`} x1="29" y1="2" x2="41" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={spec.foldTopColor} />
           <stop offset="100%" stopColor={spec.foldColor} />
         </linearGradient>
       </defs>
 
-      {/* Ombre portée 3D au sol */}
-      <ellipse cx="24" cy="52.5" rx="16.5" ry="2.6" fill="#000000" fillOpacity="0.38" />
-
-      {/* Tranche / épaisseur 3D inférieure & droite */}
+      {/* Épaisseur / tranche 3D subtile inférieure & droite */}
       <path
-        d="M9 6.5H31.5L44 19V47.5C44 49.9853 41.9853 52 39.5 52H9.5C7.01472 52 5 49.9853 5 47.5V10.5C5 8.29086 6.79086 6.5 9 6.5Z"
+        d="M7 4.5H30.5L43 17V49.2C43 51.0225 41.5225 52.5 39.7 52.5H7.3C5.47746 52.5 4 51.0225 4 49.2V7.8C4 5.97746 5.47746 4.5 7.3 4.5Z"
         fill={spec.edgeColor}
       />
 
-      {/* Face avant 3D bombée */}
+      {/* Face avant 3D du document */}
       <path
-        d="M8.5 3H30L42.5 15.5V44.5C42.5 46.9853 40.4853 49 38 49H8.5C6.01472 49 4 46.9853 4 44.5V7.5C4 5.01472 6.01472 3 8.5 3Z"
-        fill={`url(#${bodyGradId})`}
+        d="M6.3 2H29L41.5 14.5V46.7C41.5 48.5225 40.0225 50 38.2 50H6.3C4.47746 50 3 48.5225 3 46.7V5.3C3 3.47746 4.47746 2 6.3 2Z"
+        fill={`url(#doc-body-${uid})`}
       />
 
-      {/* Reflet spéculaire vitré 3D en haut à gauche */}
+      {/* Reflet satiné 3D */}
       <path
-        d="M8.5 3.6H29.5L41.8 15.8V21C31 17 17 19 4.6 25V7.5C4.6 5.34609 6.34609 3.6 8.5 3.6Z"
-        fill={`url(#${glossGradId})`}
+        d="M6.3 2H29L41.5 14.5V46.7C41.5 48.5225 40.0225 50 38.2 50H6.3C4.47746 50 3 48.5225 3 46.7V5.3C3 3.47746 4.47746 2 6.3 2Z"
+        fill={`url(#doc-sheen-${uid})`}
       />
 
-      {/* Liséré lumineux supérieur */}
+      {/* Biseau lumineux supérieur */}
       <path
-        d="M8.5 3.5H29.6"
+        d="M6.5 2.75H28.6"
         stroke="#FFFFFF"
         strokeOpacity="0.55"
         strokeWidth="1"
         strokeLinecap="round"
       />
 
-      {/* Ombre projetée sous le coin plié */}
-      <path d="M30 15.5L42.5 15.5L42.5 21L30 15.5Z" fill="#000000" fillOpacity="0.22" />
+      {/* Ombre douce projetée sous le coin plié */}
+      <path d="M29 14.5L41.5 14.5L41.5 19.2L29 14.5Z" fill="#000000" fillOpacity="0.2" />
 
       {/* Coin plié en relief 3D */}
       <path
-        d="M30 3L42.5 15.5H33.5C31.567 15.5 30 13.933 30 12V3Z"
-        fill={`url(#${foldGradId})`}
+        d="M29 2L41.5 14.5H32.2C30.4327 14.5 29 13.0673 29 11.3V2Z"
+        fill={`url(#doc-fold-${uid})`}
       />
 
-      {/* Mini lignes décoratives subtiles en haut du document */}
-      <rect x="9.5" y="13.5" width="13" height="2" rx="1" fill="#FFFFFF" fillOpacity="0.38" />
-      <rect x="9.5" y="18" width="17" height="2" rx="1" fill="#FFFFFF" fillOpacity="0.24" />
-
-      {/* Pilule 3D contrastée portant l'extension (DOC / XLS / PDF / ...) */}
-      <rect
-        x="7.5"
-        y="26.5"
-        width="31.5"
-        height="15.5"
-        rx="5"
-        fill={spec.pillColor}
-        fillOpacity="0.62"
-        stroke="#FFFFFF"
-        strokeOpacity="0.22"
-        strokeWidth="0.8"
-      />
+      {/* Libellé blanc centré net et professionnel (DOC / XLS / PDF / ...) */}
       <text
-        x="23.25"
-        y="37.4"
+        x="22.2"
+        y="35.2"
         textAnchor="middle"
         fill="#FFFFFF"
         fontFamily="Inter, system-ui, -apple-system, sans-serif"
         fontWeight="800"
-        fontSize={spec.badgeText.length >= 4 ? '8.8' : '10.6'}
-        letterSpacing="0.04em"
+        fontSize={spec.badgeText.length >= 4 ? '9.8' : '11.8'}
+        letterSpacing="0.03em"
+        style={{ textShadow: '0 1px 2px rgba(0,0,0,0.25)' }}
       >
         {spec.badgeText}
       </text>
