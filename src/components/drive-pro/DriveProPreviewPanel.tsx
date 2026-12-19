@@ -8,11 +8,16 @@ import {
   History,
   Info,
   Loader2,
+  Maximize2,
+  Pause,
+  Play,
   RotateCcw,
   RotateCw,
   Share2,
   Star,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -65,6 +70,465 @@ function parseCsvRows(text: string): string[][] {
   const sep = lines[0]?.includes(';') && !lines[0]?.includes(',') ? ';' : ',';
   return lines.map((line) => line.split(sep).map((cell) => cell.replace(/^"|"$/g, '').trim()));
 }
+
+function formatMediaTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
+
+/**
+ * Lecteur vidéo encadré haute fiabilité (ordinateur & téléphone) :
+ * - Cadre strictement contenu (`min-h-0` + `object-contain`) pour ne jamais pousser les contrôles hors de l'écran.
+ * - Barre de progression / timeline, lecture/pause, -10s/+10s, temps écoulé, volume, vitesse et plein écran TOUJOURS visibles.
+ */
+const DriveProVideoPlayer: React.FC<{ src: string; title: string }> = ({ src, title }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+    setMediaError(null);
+  }, [src]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName || '';
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag)) return;
+      const vid = videoRef.current;
+      if (!vid) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (vid.paused) void vid.play().catch(() => {});
+        else vid.pause();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        vid.currentTime = Math.max(0, vid.currentTime - 5);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        vid.currentTime = Math.min(vid.duration || 0, vid.currentTime + 5);
+      } else if (e.key.toLowerCase() === 'm') {
+        vid.muted = !vid.muted;
+        setMuted(vid.muted);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const togglePlay = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused || vid.ended) {
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
+
+  const skipBy = (delta: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const max = Number.isFinite(vid.duration) ? vid.duration : duration;
+    const next = Math.min(max || 0, Math.max(0, vid.currentTime + delta));
+    vid.currentTime = next;
+    setCurrentTime(next);
+  };
+
+  const handleSeek = (val: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.currentTime = val;
+    setCurrentTime(val);
+  };
+
+  const handleVolumeChange = (val: number) => {
+    const vid = videoRef.current;
+    setVolume(val);
+    if (vid) {
+      vid.volume = val;
+      vid.muted = val === 0;
+      setMuted(val === 0);
+    }
+  };
+
+  const toggleMute = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const nextMuted = !muted;
+    vid.muted = nextMuted;
+    setMuted(nextMuted);
+    if (!nextMuted && volume === 0) {
+      vid.volume = 0.8;
+      setVolume(0.8);
+    }
+  };
+
+  const cycleRate = () => {
+    const vid = videoRef.current;
+    const idx = PLAYBACK_RATES.indexOf(playbackRate);
+    const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+    setPlaybackRate(next);
+    if (vid) vid.playbackRate = next;
+  };
+
+  const toggleFullscreen = () => {
+    const container = containerRef.current;
+    const vid = videoRef.current as any;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (container && container.requestFullscreen) {
+      void container.requestFullscreen().catch(() => {
+        if (vid?.webkitEnterFullscreen) vid.webkitEnterFullscreen();
+      });
+    } else if (vid?.webkitEnterFullscreen) {
+      vid.webkitEnterFullscreen();
+    }
+  };
+
+  const playedPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const bufferedPercent = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+
+  return (
+    <div ref={containerRef} className="flex-1 min-h-0 w-full flex flex-col bg-[#0B1117] overflow-hidden">
+      {/* Cadre vidéo strictement borné (ne déborde jamais hors de l'écran, ordinateur ou téléphone) */}
+      <div className="flex-1 min-h-0 w-full p-2 sm:p-4 flex items-center justify-center overflow-hidden">
+        <div className="relative w-full h-full max-w-5xl rounded-lg bg-black border border-[#243440] overflow-hidden flex items-center justify-center shadow-2xl">
+          {mediaError ? (
+            <div className="p-6 text-center text-[13px] text-[#FCA5A5] max-w-sm">
+              {mediaError}
+            </div>
+          ) : (
+            <>
+              <video
+                ref={videoRef}
+                src={src}
+                playsInline
+                preload="metadata"
+                aria-label={title}
+                onClick={togglePlay}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (Number.isFinite(vid.duration)) setDuration(vid.duration);
+                  vid.playbackRate = playbackRate;
+                }}
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget;
+                  setCurrentTime(vid.currentTime);
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) setDuration(vid.duration);
+                }}
+                onProgress={(e) => {
+                  const vid = e.currentTarget;
+                  if (vid.buffered.length > 0) {
+                    setBufferedEnd(vid.buffered.end(vid.buffered.length - 1));
+                  }
+                }}
+                onPlay={() => {
+                  setIsPlaying(true);
+                  setIsBuffering(false);
+                }}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
+                onWaiting={() => setIsBuffering(true)}
+                onCanPlay={() => setIsBuffering(false)}
+                onError={() => setMediaError('Impossible de lire ce format vidéo dans le navigateur. Téléchargez le fichier pour le lire localement.')}
+                className="w-full h-full max-w-full max-h-full object-contain cursor-pointer"
+              />
+
+              {/* Bouton Lecture centré discret en pause */}
+              {!isPlaying && !isBuffering && (
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  aria-label="Lire la vidéo"
+                  className="absolute w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#D96B27]/90 hover:bg-[#E37835] text-white shadow-2xl flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
+                >
+                  <Play className="w-6 h-6 sm:w-7 sm:h-7 ml-0.5 fill-white" />
+                </button>
+              )}
+
+              {isBuffering && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
+                  <Loader2 className="w-8 h-8 animate-spin text-[#E37835]" />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Barre de progression & contrôles TOUJOURS VISIBLES sous le cadre vidéo */}
+      <div className="shrink-0 bg-[#141E27] border-t border-[#293746] px-3 sm:px-5 py-2.5 sm:py-3">
+        <div className="max-w-5xl mx-auto space-y-2">
+          {/* Ligne d'avancement interactive (Timeline) */}
+          <div className="flex items-center gap-2.5">
+            <span className="text-[11px] sm:text-[12px] font-medium text-[#E7EDF2] tabular-nums shrink-0 min-w-[40px]">
+              {formatMediaTime(currentTime)}
+            </span>
+            <div className="relative flex-1 h-5 flex items-center group">
+              <div className="w-full h-1.5 rounded-full bg-[#243440] overflow-hidden relative">
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#3B5266] transition-all"
+                  style={{ width: `${bufferedPercent}%` }}
+                />
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#E37835]"
+                  style={{ width: `${playedPercent}%` }}
+                />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={duration || 0}
+                step={0.1}
+                value={Math.min(currentTime, duration || 0)}
+                aria-label="Avancement de la vidéo"
+                onChange={(e) => handleSeek(Number(e.target.value))}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              />
+              <div
+                className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#E37835] border-2 border-white shadow"
+                style={{ left: `${playedPercent}%` }}
+              />
+            </div>
+            <span className="text-[11px] sm:text-[12px] text-[#9AAAB6] tabular-nums shrink-0 min-w-[40px] text-right">
+              {formatMediaTime(duration)}
+            </span>
+          </div>
+
+          {/* Boutons : Lecture/Pause, -10s, +10s, Volume, Vitesse, Plein écran */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12px] font-medium cursor-pointer"
+                title={isPlaying ? 'Pause' : 'Lecture'}
+              >
+                {isPlaying ? <Pause className="w-3.5 h-3.5 fill-white" /> : <Play className="w-3.5 h-3.5 fill-white" />}
+                <span className="hidden sm:inline">{isPlaying ? 'Pause' : 'Lecture'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => skipBy(-10)}
+                title="Reculer de 10 secondes"
+                className="inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[11.5px] text-[#E7EDF2] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>10s</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => skipBy(10)}
+                title="Avancer de 10 secondes"
+                className="inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[11.5px] text-[#E7EDF2] cursor-pointer"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>10s</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={toggleMute}
+                title={muted || volume === 0 ? 'Activer le son' : 'Couper le son'}
+                className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#E7EDF2] cursor-pointer"
+              >
+                {muted || volume === 0 ? <VolumeX className="w-3.5 h-3.5 text-[#FCA5A5]" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                aria-label="Volume"
+                onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                className="hidden sm:block w-20 h-1.5 rounded-lg appearance-none bg-[#243440] accent-[#E37835] cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={cycleRate}
+                title="Vitesse de lecture"
+                className="h-8 px-2.5 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[11.5px] font-medium text-[#E7EDF2] tabular-nums cursor-pointer"
+              >
+                {playbackRate}×
+              </button>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title="Plein écran"
+                className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#E7EDF2] cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Lecteur audio encadré avec barre d'avancement toujours visible (ordinateur & téléphone)
+ */
+const DriveProAudioPlayer: React.FC<{
+  src: string;
+  file: DriveProFile;
+}> = ({ src, file }) => {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(false);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused || el.ended) void el.play().catch(() => {});
+    else el.pause();
+  };
+
+  const skipBy = (delta: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    const next = Math.min(el.duration || duration || 0, Math.max(0, el.currentTime + delta));
+    el.currentTime = next;
+    setCurrentTime(next);
+  };
+
+  const playedPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-lg rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-5 sm:p-6 space-y-5">
+        <div className="flex items-center gap-3.5">
+          <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={48} className="shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-[#E7EDF2] truncate">{file.name}</div>
+            <div className="text-[12px] text-[#7E94A6] mt-0.5">
+              {formatDriveBytes(file.sizeBytes)} · Audio
+            </div>
+          </div>
+        </div>
+
+        <audio
+          ref={audioRef}
+          src={src}
+          preload="metadata"
+          onLoadedMetadata={(e) => {
+            if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+          }}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          className="hidden"
+        />
+
+        {/* Barre d'avancement audio */}
+        <div className="flex items-center gap-2.5">
+          <span className="text-[11.5px] text-[#E7EDF2] tabular-nums shrink-0 min-w-[40px]">
+            {formatMediaTime(currentTime)}
+          </span>
+          <div className="relative flex-1 h-5 flex items-center">
+            <div className="w-full h-1.5 rounded-full bg-[#141E27] overflow-hidden relative">
+              <div className="absolute inset-y-0 left-0 bg-[#E37835]" style={{ width: `${playedPercent}%` }} />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.1}
+              value={Math.min(currentTime, duration || 0)}
+              aria-label="Avancement audio"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (audioRef.current) audioRef.current.currentTime = v;
+                setCurrentTime(v);
+              }}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+            <div
+              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#E37835] border-2 border-white shadow"
+              style={{ left: `${playedPercent}%` }}
+            />
+          </div>
+          <span className="text-[11.5px] text-[#9AAAB6] tabular-nums shrink-0 min-w-[40px] text-right">
+            {formatMediaTime(duration)}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={togglePlay}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12.5px] font-medium cursor-pointer"
+            >
+              {isPlaying ? <Pause className="w-4 h-4 fill-white" /> : <Play className="w-4 h-4 fill-white" />}
+              <span>{isPlaying ? 'Pause' : 'Lecture'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => skipBy(-10)}
+              className="inline-flex items-center gap-1 h-9 px-2.5 rounded-md bg-[#141E27] hover:bg-[#243440] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>10s</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => skipBy(10)}
+              className="inline-flex items-center gap-1 h-9 px-2.5 rounded-md bg-[#141E27] hover:bg-[#243440] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>10s</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (audioRef.current) {
+                audioRef.current.muted = !muted;
+                setMuted(!muted);
+              }
+            }}
+            className="p-2 rounded-md bg-[#141E27] hover:bg-[#243440] border border-[#293746] text-[#E7EDF2] cursor-pointer"
+            title={muted ? 'Activer le son' : 'Couper le son'}
+          >
+            {muted ? <VolumeX className="w-4 h-4 text-[#FCA5A5]" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const DriveProPreviewPanel: React.FC<{
   file: DriveProFile | null;
@@ -388,8 +852,8 @@ export const DriveProPreviewPanel: React.FC<{
               </button>
             </div>
           ) : kind === 'pdf' && blobUrl ? (
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="md:hidden flex items-center justify-between px-3 py-2 bg-[#18222D] border-b border-[#293746] text-[12px]">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="md:hidden flex items-center justify-between px-3 py-2 bg-[#18222D] border-b border-[#293746] text-[12px] shrink-0">
                 <span className="text-[#9AAAB6]">Aperçu PDF</span>
                 <a
                   href={blobUrl}
@@ -403,16 +867,26 @@ export const DriveProPreviewPanel: React.FC<{
               <iframe
                 src={blobUrl}
                 title={file.name}
-                className="flex-1 w-full h-full border-0 bg-[#0F1B23]"
+                className="flex-1 min-h-0 w-full h-full border-0 bg-[#0F1B23]"
               />
             </div>
           ) : kind === 'image' && imageDisplaySrc ? (
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="flex items-center justify-center gap-2 py-2 bg-[#18222D] border-b border-[#293746]">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex items-center justify-center gap-2 py-2 bg-[#18222D] border-b border-[#293746] shrink-0">
                 <button type="button" onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Zoom -">
                   <ZoomOut className="w-4 h-4" />
                 </button>
-                <span className="text-[12px] text-[#9AAAB6] w-12 text-center">{Math.round(imgZoom * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImgZoom(1);
+                    setImgRotation(0);
+                  }}
+                  title="Réinitialiser l'affichage"
+                  className="text-[12px] text-[#9AAAB6] hover:text-[#E7EDF2] min-w-[48px] text-center tabular-nums cursor-pointer"
+                >
+                  {Math.round(imgZoom * 100)}%
+                </button>
                 <button type="button" onClick={() => setImgZoom((z) => Math.min(4, z + 0.25))} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Zoom +">
                   <ZoomIn className="w-4 h-4" />
                 </button>
@@ -420,7 +894,7 @@ export const DriveProPreviewPanel: React.FC<{
                   <RotateCw className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex-1 overflow-auto flex items-center justify-center p-6">
+              <div className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-3 sm:p-6">
                 <img
                   src={imageDisplaySrc}
                   alt={file.name}
@@ -430,7 +904,7 @@ export const DriveProPreviewPanel: React.FC<{
               </div>
             </div>
           ) : kind === 'csv' ? (
-            <div className="flex-1 overflow-auto p-4">
+            <div className="flex-1 min-h-0 overflow-auto p-2.5 sm:p-4">
               <div className="rounded-lg bg-[#1B2632] border border-[#293746] overflow-x-auto">
                 <table className="w-full text-left border-collapse text-[12.5px]">
                   <tbody>
@@ -455,8 +929,8 @@ export const DriveProPreviewPanel: React.FC<{
               </div>
             </div>
           ) : kind === 'text' ? (
-            <div className="flex-1 flex flex-col overflow-hidden p-4">
-              <div className="flex justify-end mb-2">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-2.5 sm:p-4">
+              <div className="flex justify-end mb-2 shrink-0">
                 <button
                   type="button"
                   onClick={async () => {
@@ -470,18 +944,18 @@ export const DriveProPreviewPanel: React.FC<{
                   <span>{copiedText ? 'Copié' : 'Copier le texte'}</span>
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto rounded-lg bg-[#111D26] border border-[#293746] p-4 text-[12.5px] leading-relaxed text-[#E7EDF2] font-mono whitespace-pre-wrap break-words">
+              <pre className="flex-1 min-h-0 overflow-auto rounded-lg bg-[#111D26] border border-[#293746] p-3 sm:p-4 text-[12.5px] leading-relaxed text-[#E7EDF2] font-mono whitespace-pre-wrap break-words">
                 {textContent}
               </pre>
             </div>
           ) : kind === 'docx' ? (
-            <div className="flex-1 overflow-auto p-4 bg-[#141E27]">
-              <div ref={docxHostRef} className="max-w-4xl mx-auto bg-white text-black rounded-lg shadow-xl p-4 min-h-[300px]" />
+            <div className="flex-1 min-h-0 overflow-auto p-2.5 sm:p-4 bg-[#141E27]">
+              <div ref={docxHostRef} className="max-w-4xl mx-auto bg-white text-black rounded-lg shadow-xl p-3 sm:p-4 min-h-[300px] overflow-x-auto" />
             </div>
           ) : kind === 'xlsx' ? (
-            <div className="flex-1 flex flex-col overflow-hidden p-4">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-2.5 sm:p-4">
               {Object.keys(xlsxSheets).length > 1 && (
-                <div className="flex items-center gap-1.5 mb-3 overflow-x-auto pb-1">
+                <div className="flex items-center gap-1.5 mb-3 overflow-x-auto pb-1 shrink-0">
                   {Object.keys(xlsxSheets).map((sheetName) => (
                     <button
                       key={sheetName}
@@ -498,7 +972,7 @@ export const DriveProPreviewPanel: React.FC<{
                   ))}
                 </div>
               )}
-              <div className="flex-1 overflow-auto rounded-lg bg-[#1B2632] border border-[#293746]">
+              <div className="flex-1 min-h-0 overflow-auto rounded-lg bg-[#1B2632] border border-[#293746]">
                 <table className="w-full text-left border-collapse text-[12.5px]">
                   <tbody>
                     {(xlsxSheets[activeSheet] || []).map((row, rIdx) => (
@@ -522,10 +996,10 @@ export const DriveProPreviewPanel: React.FC<{
               </div>
             </div>
           ) : kind === 'pptx' ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-6">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center p-3 sm:p-6">
               {pptxSlides.length > 0 ? (
-                <div className="w-full max-w-3xl">
-                  <div className="rounded-lg bg-[#1B2632] border border-[#293746] p-8 min-h-[320px] flex flex-col justify-center space-y-3 shadow-xl">
+                <div className="w-full max-w-3xl my-auto">
+                  <div className="rounded-lg bg-[#1B2632] border border-[#293746] p-4 sm:p-8 min-h-[240px] sm:min-h-[320px] flex flex-col justify-center space-y-3 shadow-xl">
                     <div className="text-[11px] uppercase tracking-wider text-[#F28C38] font-semibold">
                       Diapositive {pptxSlides[activeSlideIdx]?.num} / {pptxSlides.length}
                     </div>
@@ -535,8 +1009,8 @@ export const DriveProPreviewPanel: React.FC<{
                           key={i}
                           className={
                             i === 0
-                              ? 'text-[20px] font-semibold text-[#E7EDF2]'
-                              : 'text-[14px] text-[#C6D4DF] leading-relaxed'
+                              ? 'text-[17px] sm:text-[20px] font-semibold text-[#E7EDF2]'
+                              : 'text-[13px] sm:text-[14px] text-[#C6D4DF] leading-relaxed'
                           }
                         >
                           {t}
@@ -573,17 +1047,12 @@ export const DriveProPreviewPanel: React.FC<{
               )}
             </div>
           ) : kind === 'audio' && signedUrl ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 gap-5">
-              <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={64} />
-              <audio src={signedUrl} controls className="w-full max-w-md" />
-            </div>
+            <DriveProAudioPlayer src={signedUrl} file={file} />
           ) : kind === 'video' && signedUrl ? (
-            <div className="flex-1 flex items-center justify-center p-4 bg-black">
-              <video src={signedUrl} controls className="max-w-full max-h-full rounded shadow-2xl" />
-            </div>
+            <DriveProVideoPlayer src={signedUrl} title={file.name} />
           ) : (
             /* Format non prévisualisable : affichage honnête + métadonnées + Télécharger */
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
               <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={64} className="mb-4" />
               <h3 className="text-[16px] font-semibold text-[#E7EDF2]">{file.name}</h3>
               <p className="text-[13px] text-[#9AAAB6] mt-1.5 leading-relaxed">

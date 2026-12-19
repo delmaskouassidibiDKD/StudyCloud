@@ -12,6 +12,8 @@ import {
   Link2,
   Loader2,
   Lock,
+  Palette,
+  RotateCcw,
   Share2,
   Star,
   Trash2,
@@ -21,8 +23,14 @@ import {
 import { DriveProAPI } from '../../services/driveProApi';
 import { DriveProFolderIcon } from './DriveProFileIcons';
 import {
+  describeFolderStyle,
+  DriveProFolderModelPickerModal,
+  DriveProStyledFolderIcon,
+} from './DriveProFolderCustomizer';
+import {
   DriveProFile,
   DriveProFolder,
+  DriveProFolderStyle,
   DriveProFolderTreeNode,
   DriveProLinkShare,
   DriveProUserShare,
@@ -79,7 +87,7 @@ export const DriveProContextMenu: React.FC<{
     ? [
         { key: 'open', label: lang === 'fr' ? 'Ouvrir' : 'Open', icon: <FolderOpen className="w-3.5 h-3.5" />, show: true },
         { key: 'download', label: lang === 'fr' ? 'Télécharger (.zip)' : 'Download (.zip)', icon: <Download className="w-3.5 h-3.5" />, show: true },
-        { key: 'rename', label: lang === 'fr' ? 'Renommer / Catégorie' : 'Rename / Category', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'rename', label: lang === 'fr' ? 'Renommer / Modèle' : 'Rename / Model', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
         { key: 'move', label: lang === 'fr' ? 'Déplacer' : 'Move', icon: <FolderInput className="w-3.5 h-3.5" />, show: isOwner },
         { key: 'share', label: lang === 'fr' ? 'Partager' : 'Share', icon: <Share2 className="w-3.5 h-3.5" />, show: isOwner },
         { key: 'favorite', label: isFav ? (lang === 'fr' ? 'Retirer des favoris' : 'Unfavorite') : (lang === 'fr' ? 'Ajouter aux favoris' : 'Add to favorites'), icon: <Star className="w-3.5 h-3.5 text-[#F4B94F]" />, show: true },
@@ -139,8 +147,10 @@ export const DriveProNameModal: React.FC<{
   submitLabel: string;
   showCategoryPicker?: boolean;
   initialCategory?: string;
+  showFolderModelCustomizer?: boolean;
+  initialFolderStyle?: DriveProFolderStyle | null;
   onClose: () => void;
-  onSubmit: (name: string, categoryTag?: string) => Promise<void>;
+  onSubmit: (name: string, categoryTag?: string, folderStyle?: DriveProFolderStyle | null) => Promise<void>;
 }> = ({
   open,
   title,
@@ -149,11 +159,15 @@ export const DriveProNameModal: React.FC<{
   submitLabel,
   showCategoryPicker,
   initialCategory = 'general',
+  showFolderModelCustomizer = false,
+  initialFolderStyle = null,
   onClose,
   onSubmit,
 }) => {
   const [name, setName] = useState(initialValue);
   const [categoryTag, setCategoryTag] = useState(initialCategory);
+  const [folderStyle, setFolderStyle] = useState<DriveProFolderStyle | null>(initialFolderStyle);
+  const [customizerOpen, setCustomizerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -161,11 +175,17 @@ export const DriveProNameModal: React.FC<{
     if (open) {
       setName(initialValue);
       setCategoryTag(initialCategory);
+      setFolderStyle(initialFolderStyle || null);
+      setCustomizerOpen(false);
       setErr('');
     }
-  }, [open, initialValue, initialCategory]);
+  }, [open, initialValue, initialCategory, initialFolderStyle]);
 
   if (!open) return null;
+
+  const isCustomized = Boolean(
+    folderStyle && (folderStyle.model !== 0 || folderStyle.primaryColor.toUpperCase() !== '#F4B94F')
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,7 +201,11 @@ export const DriveProNameModal: React.FC<{
     setSaving(true);
     setErr('');
     try {
-      await onSubmit(trimmed, showCategoryPicker ? categoryTag : undefined);
+      await onSubmit(
+        trimmed,
+        showCategoryPicker ? categoryTag : undefined,
+        showFolderModelCustomizer ? folderStyle : undefined
+      );
       onClose();
     } catch (error: any) {
       setErr(error?.message || 'Opération impossible.');
@@ -191,69 +215,131 @@ export const DriveProNameModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={onClose}>
-      <div
-        className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#293746]">
-          <h3 className="text-[15px] font-semibold text-[#E7EDF2]">{title}</h3>
-          <button type="button" onClick={onClose} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div>
-            <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">Nom</label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={placeholder}
-              autoFocus
-              className="w-full h-10 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13.5px] text-[#E7EDF2] outline-none"
-            />
+    <>
+      <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={onClose}>
+        <div
+          className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#293746]">
+            <h3 className="text-[15px] font-semibold text-[#E7EDF2]">{title}</h3>
+            <button type="button" onClick={onClose} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          {showCategoryPicker && (
+          <form onSubmit={handleSubmit} className="p-5 space-y-4">
             <div>
-              <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">
-                Étiquette / Vue filtrée (facultatif)
-              </label>
-              <select
-                value={categoryTag}
-                onChange={(e) => setCategoryTag(e.target.value)}
-                className="w-full h-10 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] outline-none"
-              >
-                <option value="general" className="bg-[#1B2632] text-[#E7EDF2]">Général (Fichiers)</option>
-                <option value="documents" className="bg-[#1B2632] text-[#E7EDF2]">Documents</option>
-                <option value="images" className="bg-[#1B2632] text-[#E7EDF2]">Images</option>
-                <option value="projects" className="bg-[#1B2632] text-[#E7EDF2]">Projets</option>
-                <option value="design" className="bg-[#1B2632] text-[#E7EDF2]">Design</option>
-                <option value="other" className="bg-[#1B2632] text-[#E7EDF2]">Autres</option>
-              </select>
+              <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">Nom</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={placeholder}
+                autoFocus
+                className="w-full h-10 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13.5px] text-[#E7EDF2] outline-none"
+              />
             </div>
-          )}
-          {err && <p className="text-[12.5px] text-[#FCA5A5] bg-[#E85E55]/15 border border-[#E85E55]/35 rounded px-3 py-2">{err}</p>}
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 px-4 rounded-md bg-[#18222D] hover:bg-[#263744] border border-[#293746] text-[12.5px] text-[#C6D4DF] cursor-pointer"
-            >
-              Annuler
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
-            >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{submitLabel}</span>
-            </button>
-          </div>
-        </form>
+            {showCategoryPicker && (
+              <div>
+                <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">
+                  Étiquette / Vue filtrée (facultatif)
+                </label>
+                <select
+                  value={categoryTag}
+                  onChange={(e) => setCategoryTag(e.target.value)}
+                  className="w-full h-10 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] outline-none"
+                >
+                  <option value="general" className="bg-[#1B2632] text-[#E7EDF2]">Général (Fichiers)</option>
+                  <option value="documents" className="bg-[#1B2632] text-[#E7EDF2]">Documents</option>
+                  <option value="images" className="bg-[#1B2632] text-[#E7EDF2]">Images</option>
+                  <option value="projects" className="bg-[#1B2632] text-[#E7EDF2]">Projets</option>
+                  <option value="design" className="bg-[#1B2632] text-[#E7EDF2]">Design</option>
+                  <option value="other" className="bg-[#1B2632] text-[#E7EDF2]">Autres</option>
+                </select>
+              </div>
+            )}
+
+            {/* Modèle de dossier : jaune classique par défaut ou « Personnaliser » comme dans le Classeur */}
+            {showFolderModelCustomizer && (
+              <div>
+                <label className="block text-[12px] font-medium text-[#9AAAB6] mb-1.5">
+                  Modèle de dossier
+                </label>
+                <div className="p-3 rounded-md bg-[#141E27] border border-[#293746] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-14 h-10 rounded bg-[#1B2632] border border-[#293746] flex items-center justify-center p-1 shrink-0">
+                      <DriveProStyledFolderIcon
+                        name={name.trim() || 'Dossier'}
+                        color={folderStyle?.primaryColor || '#F4B94F'}
+                        folderStyle={folderStyle}
+                        size={30}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium text-[#E7EDF2] truncate">
+                        {describeFolderStyle(folderStyle)}
+                      </div>
+                      <div className="text-[11px] text-[#7E94A6] truncate">
+                        {isCustomized ? 'Modèle personnalisé enregistré' : 'Laisser en jaune ou personnaliser'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isCustomized && (
+                      <button
+                        type="button"
+                        onClick={() => setFolderStyle(null)}
+                        title="Revenir au dossier jaune classique"
+                        className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#9AAAB6] hover:text-[#E7EDF2] cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCustomizerOpen(true)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#E37835]/50 text-[#E7EDF2] text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Palette className="w-3.5 h-3.5 text-[#E37835]" />
+                      <span>Personnaliser</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {err && <p className="text-[12.5px] text-[#FCA5A5] bg-[#E85E55]/15 border border-[#E85E55]/35 rounded px-3 py-2">{err}</p>}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 px-4 rounded-md bg-[#18222D] hover:bg-[#263744] border border-[#293746] text-[12.5px] text-[#C6D4DF] cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+              >
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{submitLabel}</span>
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
-    </div>
+
+      {showFolderModelCustomizer && (
+        <DriveProFolderModelPickerModal
+          open={customizerOpen}
+          folderName={name}
+          initialStyle={folderStyle}
+          onClose={() => setCustomizerOpen(false)}
+          onApply={(nextStyle) => setFolderStyle(nextStyle)}
+        />
+      )}
+    </>
   );
 };
 
@@ -319,7 +405,7 @@ export const DriveProMoveModal: React.FC<{
                 : 'text-[#D6E1EA] hover:bg-[#263744] cursor-pointer'
             }`}
           >
-            <DriveProFolderIcon size={18} />
+            <DriveProFolderIcon size={18} color={f.color || '#F4B94F'} />
             <span className="truncate">{f.name}</span>
           </button>
           {renderTree(f.id, depth + 1)}

@@ -13,6 +13,7 @@ import type {
   DriveProFile,
   DriveProFileDetails,
   DriveProFolder,
+  DriveProFolderStyle,
   DriveProFolderTreeNode,
   DriveProItemsResponse,
   DriveProLinkShare,
@@ -147,7 +148,7 @@ export const DriveProAPI = {
 
   globalSearch(q: string): Promise<{
     success: boolean;
-    folders: Array<{ id: string; name: string; parentFolderId: string | null; categoryTag: string; updatedAt: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
+    folders: Array<{ id: string; name: string; parentFolderId: string | null; categoryTag: string; color?: string; updatedAt: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
     files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; categoryTag: string; updatedAt: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
   }> {
     return dpRequest(`/api/drive-pro/search?q=${encodeURIComponent(q)}`);
@@ -162,6 +163,7 @@ export const DriveProAPI = {
     parentFolderId?: string | null;
     categoryTag?: string;
     color?: string;
+    folderStyle?: DriveProFolderStyle | null;
   }): Promise<{ success: boolean; folder: DriveProFolder }> {
     return dpRequest('/api/drive-pro/folders', {
       method: 'POST',
@@ -172,11 +174,18 @@ export const DriveProAPI = {
 
   updateFolder(
     folderId: string,
-    patch: { name?: string; parentFolderId?: string | null; categoryTag?: string; color?: string }
+    patch: {
+      name?: string;
+      parentFolderId?: string | null;
+      categoryTag?: string;
+      color?: string;
+      folderStyle?: DriveProFolderStyle | null;
+    }
   ): Promise<{ success: boolean; folder: Partial<DriveProFolder> }> {
     return dpRequest(`/api/drive-pro/folders/${encodeURIComponent(folderId)}`, {
       method: 'PATCH',
       body: patch,
+      notifyStorage: true,
     });
   },
 

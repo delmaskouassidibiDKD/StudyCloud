@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { DriveProFileIcon, DriveProFolderIcon } from './DriveProFileIcons';
+import { DriveProStyledFolderIcon } from './DriveProFolderCustomizer';
 import {
   DriveProBreadcrumb,
   DriveProCategory,
@@ -868,9 +869,16 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                         </div>
                       </div>
 
-                      {/* Centre : Grande icône dossier jaune doré + Nom sur une seule ligne */}
+                      {/* Centre : Grande icône dossier 3D (jaune classique ou modèle personnalisé) + Nom sur une seule ligne */}
                       <div className={cardBodyClass}>
-                        <DriveProFolderIcon size={gridIconSize} color={folder.color || '#F4B94F'} className={cardIconMarginClass} />
+                        <DriveProStyledFolderIcon
+                          name={folder.name}
+                          color={folder.color || '#F4B94F'}
+                          folderStyle={folder.folderStyle}
+                          dateText={formatDriveDate(folder.updatedAt)}
+                          size={gridIconSize}
+                          className={cardIconMarginClass}
+                        />
                         <span
                           className={cardTitleClass}
                           title={folder.name}
@@ -1097,7 +1105,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                     </td>
                     <td className={`${listCellPadClass} px-3`}>
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <DriveProFolderIcon size={listIconSize} color={folder.color || '#F4B94F'} className="shrink-0" />
+                        <DriveProFolderIcon size={listIconSize} color={folder.folderStyle?.primaryColor || folder.color || '#F4B94F'} className="shrink-0" />
                         <span className="text-[#E7EDF2] font-medium truncate whitespace-nowrap">{folder.name}</span>
                         {folder.isFavorite && <Star className="w-3.5 h-3.5 text-[#F4B94F] fill-[#F4B94F] shrink-0" />}
                       </div>

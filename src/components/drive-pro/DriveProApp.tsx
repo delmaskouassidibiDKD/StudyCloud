@@ -57,6 +57,7 @@ import {
   DriveProCategory,
   DriveProFile,
   DriveProFolder,
+  DriveProFolderStyle,
   DriveProPreferences,
   DriveProSection,
   DriveProTypeFilter,
@@ -175,7 +176,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearching, setGlobalSearching] = useState(false);
   const [globalResults, setGlobalResults] = useState<{
-    folders: Array<{ id: string; name: string; parentFolderId: string | null; shared: boolean; permission?: 'viewer' | 'editor' }>;
+    folders: Array<{ id: string; name: string; parentFolderId: string | null; color?: string; shared: boolean; permission?: 'viewer' | 'editor' }>;
     files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; updatedAt?: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
   }>({ folders: [], files: [] });
 
@@ -195,6 +196,8 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     id: string;
     name: string;
     categoryTag: string;
+    color?: string;
+    folderStyle?: DriveProFolderStyle | null;
   } | null>(null);
   const [moveTargets, setMoveTargets] = useState<Array<{ type: 'file' | 'folder'; id: string }>>([]);
   const [shareTarget, setShareTarget] = useState<{ type: 'file' | 'folder'; id: string; name: string } | null>(null);
@@ -821,6 +824,10 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             id,
             name,
             categoryTag: target.data.categoryTag || 'general',
+            color: isFolder ? target.data.color : undefined,
+            folderStyle: isFolder
+              ? (target.data.folderStyle || (target.data.color && target.data.color !== '#F4B94F' ? { model: 0, primaryColor: target.data.color } : null))
+              : undefined,
           });
           break;
         case 'move':
@@ -1199,7 +1206,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                             className="w-full px-2.5 py-2 rounded hover:bg-[#263744] flex items-center justify-between gap-2 text-left cursor-pointer"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <DriveProFolderIcon size={18} />
+                              <DriveProFolderIcon size={18} color={f.color || '#F4B94F'} />
                               <span className="text-[#E7EDF2] truncate">{f.name}</span>
                             </div>
                             {f.shared && <span className="text-[10px] text-[#29B8D7] shrink-0">Partagé</span>}
@@ -2009,7 +2016,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         lang={lang}
       />
 
-      {/* Modale Nouveau dossier */}
+      {/* Modale Nouveau dossier (jaune classique ou modèle 3D personnalisé) */}
       <DriveProNameModal
         open={newFolderOpen}
         title="Nouveau dossier"
@@ -2017,32 +2024,42 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         placeholder="Ex : Contrats 2026, Maquettes, Factures…"
         submitLabel="Créer le dossier"
         showCategoryPicker
+        showFolderModelCustomizer
         initialCategory={activeCategory !== 'files' ? activeCategory : 'general'}
         onClose={() => setNewFolderOpen(false)}
-        onSubmit={async (name, categoryTag) => {
+        onSubmit={async (name, categoryTag, folderStyle) => {
           await DriveProAPI.createFolder({
             name,
             parentFolderId: activeSection === 'files' ? currentFolderId : null,
             categoryTag: categoryTag || 'general',
+            color: folderStyle?.primaryColor || '#F4B94F',
+            folderStyle: folderStyle ?? null,
           });
           showToast(`Dossier « ${name} » créé.`);
           await refreshAll();
         }}
       />
 
-      {/* Modale Renommer / Étiquette */}
+      {/* Modale Renommer / Étiquette / Modèle de dossier */}
       <DriveProNameModal
         open={Boolean(renameTarget)}
         title={renameTarget?.type === 'folder' ? 'Modifier le dossier' : 'Modifier le fichier'}
         initialValue={renameTarget?.name || ''}
         submitLabel="Enregistrer"
         showCategoryPicker
+        showFolderModelCustomizer={renameTarget?.type === 'folder'}
         initialCategory={renameTarget?.categoryTag || 'general'}
+        initialFolderStyle={renameTarget?.type === 'folder' ? (renameTarget.folderStyle ?? null) : null}
         onClose={() => setRenameTarget(null)}
-        onSubmit={async (name, categoryTag) => {
+        onSubmit={async (name, categoryTag, folderStyle) => {
           if (!renameTarget) return;
           if (renameTarget.type === 'folder') {
-            await DriveProAPI.updateFolder(renameTarget.id, { name, categoryTag });
+            await DriveProAPI.updateFolder(renameTarget.id, {
+              name,
+              categoryTag,
+              color: folderStyle?.primaryColor || '#F4B94F',
+              folderStyle: folderStyle ?? null,
+            });
           } else {
             await DriveProAPI.updateFile(renameTarget.id, { name, categoryTag });
           }

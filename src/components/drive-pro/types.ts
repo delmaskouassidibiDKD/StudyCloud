@@ -58,12 +58,33 @@ export interface DriveProPreferences {
   cardScale?: number;
 }
 
+export type DriveProFolderIconType =
+  | 'chart'
+  | 'atom'
+  | 'moon'
+  | 'book'
+  | 'quantum'
+  | 'flask'
+  | 'gear'
+  | 'orbital';
+
+export interface DriveProFolderStyle {
+  model: 0 | 1 | 2 | 3 | 4;
+  variantId?: string;
+  primaryColor: string;
+  secondaryColor?: string;
+  badge?: string;
+  iconType?: DriveProFolderIconType;
+  textDark?: boolean;
+}
+
 export interface DriveProFolder {
   id: string;
   parentFolderId: string | null;
   name: string;
   categoryTag: string;
   color: string;
+  folderStyle?: DriveProFolderStyle | null;
   sizeBytes: number;
   itemsCount: number;
   isFavorite: boolean;
@@ -105,6 +126,7 @@ export interface DriveProFolderTreeNode {
   parentFolderId: string | null;
   name: string;
   categoryTag: string;
+  color?: string;
 }
 
 export interface DriveProFileVersion {

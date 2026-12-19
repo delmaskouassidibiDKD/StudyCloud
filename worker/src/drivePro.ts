@@ -172,6 +172,7 @@ async function ensureDriveProTables(db: any): Promise<void> {
       name TEXT NOT NULL,
       category_tag TEXT NOT NULL DEFAULT 'general',
       color TEXT NOT NULL DEFAULT '#F4B94F',
+      style_json TEXT DEFAULT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       deleted_at INTEGER DEFAULT NULL
@@ -311,7 +312,76 @@ async function ensureDriveProTables(db: any): Promise<void> {
     .prepare('ALTER TABLE dp_user_preferences ADD COLUMN card_scale INTEGER NOT NULL DEFAULT 100')
     .run()
     .catch(() => {});
+  await db
+    .prepare('ALTER TABLE dp_folders ADD COLUMN style_json TEXT DEFAULT NULL')
+    .run()
+    .catch(() => {});
   initializedDriveProDbs.add(db);
+}
+
+const VALID_FOLDER_ICON_TYPES = new Set([
+  'chart',
+  'atom',
+  'moon',
+  'book',
+  'quantum',
+  'flask',
+  'gear',
+  'orbital',
+]);
+
+interface SanitizedFolderStyle {
+  model: 0 | 1 | 2 | 3 | 4;
+  variantId?: string;
+  primaryColor: string;
+  secondaryColor?: string;
+  badge?: string;
+  iconType?: string;
+  textDark?: boolean;
+}
+
+function sanitizeFolderStyle(raw: unknown, fallbackColor = '#F4B94F'): SanitizedFolderStyle | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawModel = Number(obj.model);
+  const model: 0 | 1 | 2 | 3 | 4 =
+    rawModel === 1 || rawModel === 2 || rawModel === 3 || rawModel === 4 ? rawModel : 0;
+  const primaryColor = /^#[0-9a-fA-F]{6}$/.test(String(obj.primaryColor || ''))
+    ? String(obj.primaryColor).toUpperCase()
+    : (/^#[0-9a-fA-F]{6}$/.test(fallbackColor) ? fallbackColor.toUpperCase() : '#F4B94F');
+
+  const out: SanitizedFolderStyle = { model, primaryColor };
+  if (typeof obj.variantId === 'string' && /^[a-zA-Z0-9_-]{1,24}$/.test(obj.variantId.trim())) {
+    out.variantId = obj.variantId.trim();
+  }
+  if (typeof obj.secondaryColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.secondaryColor.trim())) {
+    out.secondaryColor = obj.secondaryColor.trim().toUpperCase();
+  }
+  if (typeof obj.badge === 'string') {
+    const cleanBadge = obj.badge
+      .replace(/[\u0000-\u001F\u007F<>"'`\\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 28);
+    if (cleanBadge) out.badge = cleanBadge;
+  }
+  if (typeof obj.iconType === 'string' && VALID_FOLDER_ICON_TYPES.has(obj.iconType.trim())) {
+    out.iconType = obj.iconType.trim();
+  }
+  if (obj.textDark !== undefined) {
+    out.textDark = Boolean(obj.textDark);
+  }
+  return out;
+}
+
+function parseStoredFolderStyle(rawJson: unknown, fallbackColor = '#F4B94F'): SanitizedFolderStyle | null {
+  if (!rawJson || typeof rawJson !== 'string') return null;
+  try {
+    const parsed = JSON.parse(rawJson);
+    return sanitizeFolderStyle(parsed, fallbackColor);
+  } catch {
+    return null;
+  }
 }
 
 function normalizeIdentityName(input: unknown): string {
@@ -1016,7 +1086,7 @@ export async function computeDriveProStorageUsage(
         .catch(() => ({})),
       db
         .prepare(
-          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(name) + LENGTH(category_tag)), 0) as textBytes
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(name) + LENGTH(category_tag) + LENGTH(COALESCE(style_json,''))), 0) as textBytes
            FROM dp_folders WHERE owner_id = ?`
         )
         .bind(userId)
@@ -2035,12 +2105,14 @@ export async function handleDriveProRoutes(
       })
       .map((f: any) => {
         const st = folderStatsMap.get(String(f.id)) || { sizeBytes: 0, itemsCount: 0 };
+        const baseColor = String(f.color || '#F4B94F');
         return {
           id: String(f.id),
           parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
           name: String(f.name),
           categoryTag: String(f.category_tag || 'general'),
-          color: String(f.color || '#F4B94F'),
+          color: baseColor,
+          folderStyle: parseStoredFolderStyle(f.style_json, baseColor),
           sizeBytes: st.sizeBytes,
           itemsCount: st.itemsCount,
           isFavorite: favFolderSet.has(String(f.id)),
@@ -2135,7 +2207,7 @@ export async function handleDriveProRoutes(
     const [ownFoldersRes, ownFilesRes, sharedFilesRes, sharedFoldersRes]: any[] = await Promise.all([
       db
         .prepare(
-          `SELECT id, name, parent_folder_id, category_tag, updated_at
+          `SELECT id, name, parent_folder_id, category_tag, color, updated_at
            FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL AND (name LIKE ? ESCAPE '\\' OR category_tag LIKE ? ESCAPE '\\')
            ORDER BY updated_at DESC LIMIT 20`
         )
@@ -2165,7 +2237,7 @@ export async function handleDriveProRoutes(
         .catch(() => ({ results: [] })),
       db
         .prepare(
-          `SELECT f.id, f.name, f.parent_folder_id, f.category_tag, f.updated_at, sr.permission
+          `SELECT f.id, f.name, f.parent_folder_id, f.category_tag, f.color, f.updated_at, sr.permission
            FROM dp_share_recipients sr
            INNER JOIN dp_folders f ON f.id = sr.resource_id AND f.deleted_at IS NULL
            WHERE sr.recipient_user_id = ? AND sr.resource_type = 'folder' AND sr.revoked_at IS NULL
@@ -2186,6 +2258,7 @@ export async function handleDriveProRoutes(
             name: f.name,
             parentFolderId: f.parent_folder_id,
             categoryTag: f.category_tag,
+            color: String(f.color || '#F4B94F'),
             updatedAt: Number(f.updated_at),
             shared: false,
           })),
@@ -2194,6 +2267,7 @@ export async function handleDriveProRoutes(
             name: f.name,
             parentFolderId: f.parent_folder_id,
             categoryTag: f.category_tag,
+            color: String(f.color || '#F4B94F'),
             updatedAt: Number(f.updated_at),
             shared: true,
             permission: f.permission,
@@ -2235,7 +2309,7 @@ export async function handleDriveProRoutes(
   // --------------------------------------------------------------------------
   if (path === '/api/drive-pro/folders/tree' && method === 'GET') {
     const { results } = await db
-      .prepare('SELECT id, parent_folder_id, name, category_tag FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL ORDER BY name ASC')
+      .prepare('SELECT id, parent_folder_id, name, category_tag, color FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL ORDER BY name ASC')
       .bind(userId)
       .all()
       .catch(() => ({ results: [] }));
@@ -2247,6 +2321,7 @@ export async function handleDriveProRoutes(
           parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
           name: String(f.name),
           categoryTag: String(f.category_tag || 'general'),
+          color: String(f.color || '#F4B94F'),
         })),
       },
       200,
@@ -2265,7 +2340,12 @@ export async function handleDriveProRoutes(
     }
     const parentFolderId = body?.parentFolderId ? String(body.parentFolderId).trim() : null;
     const categoryTag = String(body?.categoryTag || 'general').toLowerCase().slice(0, 32);
-    const color = /^#[0-9a-fA-F]{6}$/.test(String(body?.color || '')) ? String(body.color) : '#F4B94F';
+    const rawColor = /^#[0-9a-fA-F]{6}$/.test(String(body?.color || '')) ? String(body.color).toUpperCase() : '#F4B94F';
+    const folderStyle = sanitizeFolderStyle(body?.folderStyle, rawColor);
+    const color = folderStyle?.primaryColor || rawColor;
+    const styleJson = folderStyle && (folderStyle.model !== 0 || folderStyle.primaryColor !== '#F4B94F')
+      ? JSON.stringify(folderStyle)
+      : null;
 
     let targetOwnerId = userId;
     let folderRole: 'owner' | 'editor' = 'owner';
@@ -2319,10 +2399,10 @@ export async function handleDriveProRoutes(
     const now = Date.now();
     await db
       .prepare(
-        `INSERT INTO dp_folders (id, owner_id, parent_folder_id, name, category_tag, color, created_at, updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        `INSERT INTO dp_folders (id, owner_id, parent_folder_id, name, category_tag, color, style_json, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
       )
-      .bind(id, targetOwnerId, parentFolderId, name, categoryTag, color, now, now)
+      .bind(id, targetOwnerId, parentFolderId, name, categoryTag, color, styleJson, now, now)
       .run();
 
     await logActivity(db, {
@@ -2346,6 +2426,7 @@ export async function handleDriveProRoutes(
           name,
           categoryTag,
           color,
+          folderStyle: styleJson ? folderStyle : null,
           sizeBytes: 0,
           itemsCount: 0,
           isFavorite: false,
@@ -2542,12 +2623,35 @@ export async function handleDriveProRoutes(
       }
 
       const nextCategory = body?.categoryTag !== undefined ? String(body.categoryTag).toLowerCase().slice(0, 32) : String(access.record.category_tag || 'general');
-      const nextColor = body?.color && /^#[0-9a-fA-F]{6}$/.test(String(body.color)) ? String(body.color) : String(access.record.color || '#F4B94F');
+      const existingColor = String(access.record.color || '#F4B94F');
+      let nextColor = body?.color && /^#[0-9a-fA-F]{6}$/.test(String(body.color)) ? String(body.color).toUpperCase() : existingColor;
+      let nextStyleJson: string | null = access.record.style_json ? String(access.record.style_json) : null;
+      let parsedNextStyle = parseStoredFolderStyle(nextStyleJson, nextColor);
+
+      if (body?.folderStyle !== undefined) {
+        if (body.folderStyle === null) {
+          nextStyleJson = null;
+          parsedNextStyle = null;
+          if (!body?.color) nextColor = '#F4B94F';
+        } else {
+          const sanitized = sanitizeFolderStyle(body.folderStyle, nextColor);
+          if (sanitized) {
+            nextColor = sanitized.primaryColor;
+            if (sanitized.model === 0 && sanitized.primaryColor === '#F4B94F') {
+              nextStyleJson = null;
+              parsedNextStyle = null;
+            } else {
+              nextStyleJson = JSON.stringify(sanitized);
+              parsedNextStyle = sanitized;
+            }
+          }
+        }
+      }
       const now = Date.now();
 
       await db
-        .prepare('UPDATE dp_folders SET name = ?, parent_folder_id = ?, category_tag = ?, color = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-        .bind(nextName, nextParent, nextCategory, nextColor, now, folderId, targetOwnerId)
+        .prepare('UPDATE dp_folders SET name = ?, parent_folder_id = ?, category_tag = ?, color = ?, style_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
+        .bind(nextName, nextParent, nextCategory, nextColor, nextStyleJson, now, folderId, targetOwnerId)
         .run();
 
       await logActivity(db, {
@@ -2558,8 +2662,26 @@ export async function handleDriveProRoutes(
         resourceId: folderId,
         resourceName: nextName,
       });
+      if (deps.recalculateUserStorage) {
+        await deps.recalculateUserStorage(targetOwnerId).catch(() => {});
+      }
 
-      return jsonResponse({ success: true, folder: { id: folderId, name: nextName, parentFolderId: nextParent, categoryTag: nextCategory, color: nextColor, updatedAt: now } }, 200, origin);
+      return jsonResponse(
+        {
+          success: true,
+          folder: {
+            id: folderId,
+            name: nextName,
+            parentFolderId: nextParent,
+            categoryTag: nextCategory,
+            color: nextColor,
+            folderStyle: parsedNextStyle,
+            updatedAt: now,
+          },
+        },
+        200,
+        origin
+      );
     }
 
     // 6d. Suppression logique (Corbeille) ou définitive (`?permanent=1`)

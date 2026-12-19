@@ -978,3 +978,100 @@ test('10. Double vérification partage (e-mail + nom anti-énumération), avatar
   const boot3 = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
   assert.equal(boot3.recentActivities.length, 0);
 });
+
+test('11. Personnalisation des modèles de dossiers 3D (D1, réinitialisation, isolation & anti-XSS strict)', async () => {
+  const h = createDriveProHarness();
+
+  // 1) Création d'un dossier personnalisé Modèle 2 (Bicolore + Badge)
+  const createRes = await h.callApi('/api/drive-pro/folders', {
+    method: 'POST',
+    token: 'token-alice',
+    json: {
+      name: 'Finances 2026',
+      categoryTag: 'documents',
+      color: '#29B8D7',
+      folderStyle: {
+        model: 2,
+        variantId: 'm2-2',
+        primaryColor: '#29b8d7',
+        secondaryColor: '#cee4fd',
+        badge: 'FINANCES 2026',
+        textDark: true,
+      },
+    },
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.folder.color, '#29B8D7');
+  assert.equal(created.folder.folderStyle.model, 2);
+  assert.equal(created.folder.folderStyle.badge, 'FINANCES 2026');
+
+  // 2) Vérifier persistance D1 lors du listage
+  const list1 = await (await h.callApi('/api/drive-pro/items?scope=files', { token: 'token-alice' })).json();
+  const persisted = list1.folders.find((f: any) => f.id === created.folder.id);
+  assert.ok(persisted);
+  assert.equal(persisted.folderStyle.model, 2);
+  assert.equal(persisted.folderStyle.primaryColor, '#29B8D7');
+  assert.equal(persisted.folderStyle.secondaryColor, '#CEE4FD');
+
+  // 3) Sécurité : payload malveillant XSS / injection dans folderStyle -> strictement nettoyé
+  const xssRes = await h.callApi('/api/drive-pro/folders', {
+    method: 'POST',
+    token: 'token-alice',
+    json: {
+      name: 'Test Securite',
+      folderStyle: {
+        model: 99,
+        variantId: '../<script>',
+        primaryColor: 'javascript:alert(1)',
+        secondaryColor: 'expression(bad)',
+        badge: '<script>alert("xss")</script>SAFE',
+        iconType: '../../etc/passwd',
+      },
+    },
+  });
+  assert.equal(xssRes.status, 201);
+  const xssFolder = (await xssRes.json()).folder;
+  assert.equal(xssFolder.color, '#F4B94F');
+  assert.equal(xssFolder.folderStyle, null); // model retombé à 0 + couleur par défaut -> null propre
+
+  // 4) Modification d'un dossier vers Modèle 3 + contrôle d'accès Bob refusé
+  const bobForbidden = await h.callApi(`/api/drive-pro/folders/${created.folder.id}`, {
+    method: 'PATCH',
+    token: 'token-bob',
+    json: {
+      folderStyle: { model: 3, primaryColor: '#18C76A', iconType: 'flask' },
+    },
+  });
+  assert.equal(bobForbidden.status, 404);
+
+  const patchM3 = await h.callApi(`/api/drive-pro/folders/${created.folder.id}`, {
+    method: 'PATCH',
+    token: 'token-alice',
+    json: {
+      folderStyle: {
+        model: 3,
+        variantId: 'm3-6',
+        primaryColor: '#18c76a',
+        iconType: 'flask',
+        badge: '<b>TEST</b>',
+      },
+    },
+  });
+  assert.equal(patchM3.status, 200);
+  const patchedM3 = (await patchM3.json()).folder;
+  assert.equal(patchedM3.folderStyle.model, 3);
+  assert.equal(patchedM3.folderStyle.iconType, 'flask');
+  assert.ok(!String(patchedM3.folderStyle.badge || '').includes('<'));
+
+  // 5) Réinitialisation vers le dossier jaune classique (folderStyle: null)
+  const resetRes = await h.callApi(`/api/drive-pro/folders/${created.folder.id}`, {
+    method: 'PATCH',
+    token: 'token-alice',
+    json: { folderStyle: null },
+  });
+  assert.equal(resetRes.status, 200);
+  const resetFolder = (await resetRes.json()).folder;
+  assert.equal(resetFolder.color, '#F4B94F');
+  assert.equal(resetFolder.folderStyle, null);
+});
