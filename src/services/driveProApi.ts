@@ -370,13 +370,16 @@ export const DriveProAPI = {
   },
 
   batchAction(params: {
-    action: 'move' | 'trash' | 'favorite';
+    action: 'move' | 'trash' | 'favorite' | 'unfavorite' | 'restore' | 'delete_permanent';
     items: Array<{ type: 'file' | 'folder'; id: string }>;
     targetFolderId?: string | null;
   }): Promise<{ success: boolean; affected: number }> {
+    const permanent = params.action === 'delete_permanent';
     return dpRequest('/api/drive-pro/batch', {
       method: 'POST',
       body: params,
+      notifyStorage: permanent,
+      immediateStorage: permanent,
     });
   },
 
@@ -402,14 +405,14 @@ export const DriveProAPI = {
     recipient: string;
     permission: 'viewer' | 'editor';
     expiresAt?: number | null;
-  }): Promise<{ success: boolean; share?: DriveProUserShare; updated?: boolean }> {
+  }): Promise<{ success: boolean; id?: string; share?: DriveProUserShare; updated?: boolean }> {
     return dpRequest('/api/drive-pro/shares/user', {
       method: 'POST',
       body: params,
     });
   },
 
-  updateUserShare(shareRecId: string, patch: { permission?: 'viewer' | 'editor'; revoke?: boolean }): Promise<{ success: boolean }> {
+  updateUserShare(shareRecId: string, patch: { permission: 'viewer' | 'editor' }): Promise<{ success: boolean }> {
     return dpRequest(`/api/drive-pro/shares/user/${encodeURIComponent(shareRecId)}`, {
       method: 'PATCH',
       body: patch,

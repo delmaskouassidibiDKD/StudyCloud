@@ -56,20 +56,51 @@ const SHARE_DOWNLOAD_TTL_SECONDS = 10 * 60; // 10 minutes
 const MAX_FOLDER_DEPTH = 32;
 
 const BLOCKED_EXTENSIONS = new Set([
-  'exe', 'bat', 'cmd', 'com', 'scr', 'pif', 'msi', 'msp', 'vbs', 'vbe', 'jse', 'wsf', 'wsh', 'ps1', 'dll', 'sys', 'drv', 'cpl', 'hta', 'reg',
+  'exe', 'bat', 'cmd', 'com', 'scr', 'pif', 'msi', 'msp', 'vbs', 'vbe', 'jse', 'wsf', 'wsh',
+  'ps1', 'dll', 'sys', 'drv', 'cpl', 'hta', 'reg', 'lnk', 'jar', 'js', 'mjs', 'cjs', 'sh',
+  'bash', 'chm', 'url', 'apk', 'dmg', 'iso', 'php', 'phtml', 'asp', 'aspx', 'jsp',
+  'docm', 'xlsm', 'pptm', 'swf', 'xhtml',
 ]);
 
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'avif', 'bmp', 'ico', 'heic']);
+// Liste blanche stricte des types MIME autorisés en affichage inline (anti-XSS XML/SVG/HTML)
+const INLINE_SAFE_MIME_EXACT = new Set([
+  'application/pdf',
+  'application/json',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+const SHARE_PAGE_SECURITY_HEADERS: Record<string, string> = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy':
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+};
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'ico', 'heic']);
 const DOCUMENT_EXTENSIONS = new Set(['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'odt', 'ods', 'odp']);
 const DESIGN_EXTENSIONS = new Set(['fig', 'sketch', 'psd', 'ai', 'eps', 'xd', 'indd', 'svg', 'blend', 'obj', 'stl']);
-const PROJECT_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'py', 'java', 'go', 'rs', 'c', 'cpp', 'cs', 'php', 'rb', 'html', 'css', 'scss', 'json', 'yaml', 'yml', 'toml', 'xml', 'sql', 'sh', 'zip', 'tar', 'gz', '7z', 'rar']);
+const PROJECT_EXTENSIONS = new Set(['ts', 'tsx', 'jsx', 'py', 'java', 'go', 'rs', 'c', 'cpp', 'cs', 'rb', 'html', 'css', 'scss', 'json', 'yaml', 'yml', 'toml', 'xml', 'sql', 'zip', 'tar', 'gz', '7z', 'rar']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'ogv']);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac']);
 const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']);
 
 const initializedDriveProDbs = new WeakSet<object>();
 
-// Rate-limiter léger en mémoire par isolate (anti-abus uploads & unlocks liens publics)
+// Rate-limiter léger en mémoire (complément rapide) + persistant D1 pour sécurité multi-isolates
 const driveProRateBuckets = new Map<string, number[]>();
 
 function checkDriveRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
@@ -89,11 +120,48 @@ function checkDriveRateLimit(key: string, maxRequests: number, windowMs: number)
   return true;
 }
 
+async function checkDriveRateLimitD1(
+  db: any,
+  rawKey: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<boolean> {
+  if (!checkDriveRateLimit(rawKey, maxRequests, windowMs)) return false;
+  try {
+    const keyHash = await sha256HexText(rawKey);
+    const now = Date.now();
+    const row: any = await db
+      .prepare('SELECT attempts, reset_at FROM dp_rate_limits WHERE rate_key = ? LIMIT 1')
+      .bind(keyHash)
+      .first()
+      .catch(() => null);
+    if (!row || Number(row.reset_at || 0) <= now) {
+      await db
+        .prepare(
+          `INSERT INTO dp_rate_limits (rate_key, attempts, reset_at) VALUES (?, 1, ?)
+           ON CONFLICT(rate_key) DO UPDATE SET attempts = 1, reset_at = excluded.reset_at`
+        )
+        .bind(keyHash, now + windowMs)
+        .run();
+      return true;
+    }
+    const attempts = Number(row.attempts || 0);
+    if (attempts >= maxRequests) return false;
+    await db
+      .prepare('UPDATE dp_rate_limits SET attempts = attempts + 1 WHERE rate_key = ?')
+      .bind(keyHash)
+      .run();
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 // ============================================================================
-// 1. AUTO-INITIALISATION IDEMPOTENTE DES 8 TABLES D1
+// 1. AUTO-INITIALISATION IDEMPOTENTE DES TABLES D1
 // ============================================================================
 
-export async function ensureDriveProTables(db: any): Promise<void> {
+async function ensureDriveProTables(db: any): Promise<void> {
   if (!db || initializedDriveProDbs.has(db)) return;
 
   const statements = [
@@ -218,6 +286,12 @@ export async function ensureDriveProTables(db: any): Promise<void> {
       sort_dir TEXT NOT NULL DEFAULT 'desc',
       updated_at INTEGER NOT NULL
     )`,
+
+    `CREATE TABLE IF NOT EXISTS dp_rate_limits (
+      rate_key TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      reset_at INTEGER NOT NULL
+    )`,
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
@@ -249,7 +323,45 @@ function genShareCode(): string {
   return out;
 }
 
-export function sanitizeItemName(raw: unknown): string {
+function safeDecodeUriComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function escapeSqlLike(q: string): string {
+  return q.replace(/[\\%_]/g, (m) => `\\${m}`);
+}
+
+function parseSafeInt(raw: string | null, fallback: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function buildContentDispositionHeader(disposition: 'inline' | 'attachment', filename: string): string {
+  const clean = String(filename || 'fichier').replace(/[\r\n"]/g, '_').trim() || 'fichier';
+  const asciiFallback = clean
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/["\\;]/g, '_')
+    .trim() || 'fichier';
+  const encoded = encodeURIComponent(clean).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function isSafeInlineMime(mimeType: string): boolean {
+  const base = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (!base) return false;
+  if (INLINE_SAFE_MIME_EXACT.has(base)) return true;
+  if (base.startsWith('audio/') || base.startsWith('video/')) return true;
+  return false;
+}
+
+function sanitizeItemName(raw: unknown): string {
   const cleaned = String(raw ?? '')
     .replace(/[\x00-\x1f\x7f]/g, '')
     .replace(/[\\/:"*?<>|]/g, '_')
@@ -260,26 +372,33 @@ export function sanitizeItemName(raw: unknown): string {
   return cleaned;
 }
 
-export function extractExtension(filename: string): string {
-  const base = String(filename || '').trim();
+function extractExtension(filename: string): string {
+  // Supprime les points/espaces finaux pour bloquer les bypass du type "malware.exe."
+  const base = String(filename || '').trim().replace(/[\s.]+$/g, '');
   const idx = base.lastIndexOf('.');
   if (idx <= 0 || idx === base.length - 1) return '';
   return base.slice(idx + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
 }
 
-export function inferCategoryTagFromFile(filename: string, mimeType = ''): string {
+function hasBlockedExtension(filename: string): string | null {
+  const ext = extractExtension(filename);
+  if (ext && BLOCKED_EXTENSIONS.has(ext)) return ext;
+  return null;
+}
+
+function inferCategoryTagFromFile(filename: string, mimeType = ''): string {
   const ext = extractExtension(filename);
   const mime = String(mimeType || '').toLowerCase();
-  if (IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/')) return 'images';
+  if (IMAGE_EXTENSIONS.has(ext) || (mime.startsWith('image/') && !mime.includes('svg'))) return 'images';
   if (DOCUMENT_EXTENSIONS.has(ext) || mime.includes('pdf') || mime.includes('word') || mime.includes('excel') || mime.includes('spreadsheet') || mime.includes('presentation') || mime.startsWith('text/')) {
     return 'documents';
   }
-  if (DESIGN_EXTENSIONS.has(ext)) return 'design';
+  if (DESIGN_EXTENSIONS.has(ext) || mime.includes('svg')) return 'design';
   if (PROJECT_EXTENSIONS.has(ext)) return 'projects';
   return 'other';
 }
 
-export function matchesTypeFilter(file: { extension?: string; mime_type?: string }, typeFilter: string): boolean {
+function matchesTypeFilter(file: { extension?: string; mime_type?: string }, typeFilter: string): boolean {
   const tf = String(typeFilter || 'all').toLowerCase();
   if (!tf || tf === 'all') return true;
   const ext = String(file.extension || '').toLowerCase();
@@ -306,18 +425,20 @@ export function matchesTypeFilter(file: { extension?: string; mime_type?: string
     case 'other':
       return (
         ext !== 'pdf' &&
-        !['doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx'].includes(ext) &&
+        !DOCUMENT_EXTENSIONS.has(ext) &&
         !IMAGE_EXTENSIONS.has(ext) &&
         !VIDEO_EXTENSIONS.has(ext) &&
         !AUDIO_EXTENSIONS.has(ext) &&
-        !ARCHIVE_EXTENSIONS.has(ext)
+        !ARCHIVE_EXTENSIONS.has(ext) &&
+        !['json', 'xml'].includes(ext) &&
+        !mime.startsWith('text/')
       );
     default:
       return true;
   }
 }
 
-export function matchesCategoryView(
+function matchesCategoryView(
   item: { extension?: string; mime_type?: string; category_tag?: string },
   category: string
 ): boolean {
@@ -329,13 +450,13 @@ export function matchesCategoryView(
 
   switch (cat) {
     case 'images':
-      return tag === 'images' || IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/');
+      return tag === 'images' || IMAGE_EXTENSIONS.has(ext) || (mime.startsWith('image/') && !mime.includes('svg'));
     case 'documents':
       return tag === 'documents' || DOCUMENT_EXTENSIONS.has(ext) || mime === 'application/pdf' || mime.includes('word') || mime.includes('excel') || mime.includes('spreadsheet') || mime.includes('presentation');
     case 'projects':
       return tag === 'projects' || PROJECT_EXTENSIONS.has(ext);
     case 'design':
-      return tag === 'design' || DESIGN_EXTENSIONS.has(ext);
+      return tag === 'design' || DESIGN_EXTENSIONS.has(ext) || mime.includes('svg');
     case 'other':
       return (
         tag === 'other' ||
@@ -380,29 +501,57 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+async function derivePbkdf2Hex(password: string, saltHex: string, iterations = 100_000): Promise<string> {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const saltBytes = new Uint8Array(saltHex.length / 2);
+  for (let i = 0; i < saltBytes.length; i++) {
+    saltBytes[i] = parseInt(saltHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const out = new Uint8Array(bits);
+  let hex = '';
+  for (let i = 0; i < out.length; i++) hex += out[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
 async function hashSharePassword(password: string): Promise<string> {
-  const saltBytes = new Uint8Array(12);
+  const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
   let salt = '';
   for (let i = 0; i < saltBytes.length; i++) salt += saltBytes[i].toString(16).padStart(2, '0');
-  const digest = await sha256HexText(`dp_pwd_v1:${salt}:${password}`);
-  return `v1:${salt}:${digest}`;
+  const digest = await derivePbkdf2Hex(password, salt, 100_000);
+  return `v2:${salt}:${digest}`;
 }
 
 async function verifySharePassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
   if (!storedHash) return true;
   const parts = String(storedHash).split(':');
-  if (parts.length !== 3 || parts[0] !== 'v1') return false;
-  const [, salt, expected] = parts;
-  const actual = await sha256HexText(`dp_pwd_v1:${salt}:${password}`);
-  return constantTimeEqual(actual, expected);
+  if (parts.length !== 3) return false;
+  const [ver, salt, expected] = parts;
+  if (ver === 'v2') {
+    const actual = await derivePbkdf2Hex(password, salt, 100_000);
+    return constantTimeEqual(actual, expected);
+  }
+  if (ver === 'v1') {
+    const actual = await sha256HexText(`dp_pwd_v1:${salt}:${password}`);
+    return constantTimeEqual(actual, expected);
+  }
+  return false;
 }
 
 async function signPayload(payload: string, secret: string): Promise<string> {
+  if (!secret || !secret.trim()) {
+    throw new Error('DRIVE_PRO_HMAC_SECRET_MISSING');
+  }
   const enc = new TextEncoder();
   const cryptoKey = await crypto.subtle.importKey(
     'raw',
-    enc.encode(secret || 'studycloud-drive-pro-hmac-v1'),
+    enc.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
@@ -420,7 +569,7 @@ async function buildSignedFileUrl(params: {
   versionId: string;
   storageKey: string;
   disposition: 'inline' | 'attachment';
-  filename: string;
+  filename?: string;
   jwtSecret: string;
   ttlSeconds?: number;
 }): Promise<string> {
@@ -432,7 +581,6 @@ async function buildSignedFileUrl(params: {
     d: params.disposition,
     exp: String(exp),
     sig,
-    fn: params.filename,
   });
   return `${params.baseUrl}/api/drive-pro/media/${encodeURIComponent(params.fileId)}?${qs.toString()}`;
 }
@@ -536,16 +684,46 @@ async function isDescendantOrSelf(
       .bind(current, ownerId)
       .first()
       .catch(() => null);
-    if (!row) break;
+    if (!row) return false;
     if (row.parent_folder_id === folderId) return true;
     current = row.parent_folder_id ? String(row.parent_folder_id) : null;
   }
-  return false;
+  // Fail-closed : si l'arborescence dépasse MAX_FOLDER_DEPTH, refuser le déplacement
+  return current !== null;
 }
 
-async function collectFolderSubtreeIds(db: any, ownerId: string, rootFolderId: string): Promise<string[]> {
+async function getFolderDepth(db: any, ownerId: string, folderId: string | null): Promise<number> {
+  if (!folderId) return 0;
+  let depth = 0;
+  let current: string | null = folderId;
+  const seen = new Set<string>();
+  while (current && depth <= MAX_FOLDER_DEPTH) {
+    if (seen.has(current)) return MAX_FOLDER_DEPTH + 1;
+    seen.add(current);
+    depth++;
+    const row: any = await db
+      .prepare('SELECT parent_folder_id FROM dp_folders WHERE id = ? AND owner_id = ? LIMIT 1')
+      .bind(current, ownerId)
+      .first()
+      .catch(() => null);
+    if (!row) break;
+    current = row.parent_folder_id ? String(row.parent_folder_id) : null;
+  }
+  return depth;
+}
+
+async function collectFolderSubtreeIds(
+  db: any,
+  ownerId: string,
+  rootFolderId: string,
+  onlyActive = false
+): Promise<string[]> {
   const { results } = await db
-    .prepare('SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ?')
+    .prepare(
+      onlyActive
+        ? 'SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL'
+        : 'SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ?'
+    )
     .bind(ownerId)
     .all()
     .catch(() => ({ results: [] }));
@@ -616,13 +794,20 @@ async function checkUserResourceAccess(
     };
   }
 
-  // 2. Héritage d'un dossier ancêtre partagé avec l'utilisateur
+  // 2. Héritage d'un dossier ancêtre partagé avec l'utilisateur (vérifie deleted_at AVANT partage)
   let ancestorId: string | null =
     resourceType === 'file'
       ? (record.folder_id ? String(record.folder_id) : null)
       : (record.parent_folder_id ? String(record.parent_folder_id) : null);
 
   for (let depth = 0; depth < MAX_FOLDER_DEPTH && ancestorId; depth++) {
+    const parentRow: any = await db
+      .prepare('SELECT parent_folder_id, deleted_at FROM dp_folders WHERE id = ? LIMIT 1')
+      .bind(ancestorId)
+      .first()
+      .catch(() => null);
+    if (!parentRow || parentRow.deleted_at) break;
+
     const folderShare: any = await db
       .prepare(
         `SELECT permission, expires_at FROM dp_share_recipients
@@ -640,12 +825,6 @@ async function checkUserResourceAccess(
         record,
       };
     }
-    const parentRow: any = await db
-      .prepare('SELECT parent_folder_id, deleted_at FROM dp_folders WHERE id = ? LIMIT 1')
-      .bind(ancestorId)
-      .first()
-      .catch(() => null);
-    if (!parentRow || parentRow.deleted_at) break;
     ancestorId = parentRow.parent_folder_id ? String(parentRow.parent_folder_id) : null;
   }
 
@@ -655,12 +834,16 @@ async function checkUserResourceAccess(
 async function buildFolderBreadcrumbs(
   db: any,
   folderId: string | null,
-  ownerId: string
+  ownerId: string,
+  viewerUserId?: string
 ): Promise<Array<{ id: string; name: string }>> {
   if (!folderId) return [];
   const trail: Array<{ id: string; name: string }> = [];
   let current: string | null = folderId;
   const seen = new Set<string>();
+  const isOwner = !viewerUserId || viewerUserId === ownerId;
+  const now = Date.now();
+
   for (let i = 0; i < MAX_FOLDER_DEPTH && current; i++) {
     if (seen.has(current)) break;
     seen.add(current);
@@ -671,6 +854,23 @@ async function buildFolderBreadcrumbs(
       .catch(() => null);
     if (!row) break;
     trail.unshift({ id: String(row.id), name: String(row.name) });
+
+    // Anti-fuite ancêtres privés : pour un collaborateur, s'arrêter dès qu'on atteint le dossier partagé racine
+    if (!isOwner && viewerUserId) {
+      const directShare: any = await db
+        .prepare(
+          `SELECT id, expires_at FROM dp_share_recipients
+           WHERE resource_type = 'folder' AND resource_id = ? AND recipient_user_id = ? AND revoked_at IS NULL
+           LIMIT 1`
+        )
+        .bind(current, viewerUserId)
+        .first()
+        .catch(() => null);
+      if (directShare && (!directShare.expires_at || Number(directShare.expires_at) > now)) {
+        break;
+      }
+    }
+
     current = row.parent_folder_id ? String(row.parent_folder_id) : null;
   }
   return trail;
@@ -678,16 +878,25 @@ async function buildFolderBreadcrumbs(
 
 async function computeFolderRecursiveStats(
   db: any,
-  ownerId: string
+  ownerId: string,
+  includeTrashed = false
 ): Promise<Map<string, { sizeBytes: number; itemsCount: number }>> {
   const [foldersRes, filesRes] = await Promise.all([
     db
-      .prepare('SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
+      .prepare(
+        includeTrashed
+          ? 'SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ?'
+          : 'SELECT id, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL'
+      )
       .bind(ownerId)
       .all()
       .catch(() => ({ results: [] })),
     db
-      .prepare('SELECT folder_id, size_bytes FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL')
+      .prepare(
+        includeTrashed
+          ? 'SELECT folder_id, size_bytes FROM dp_files WHERE owner_id = ?'
+          : 'SELECT folder_id, size_bytes FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL'
+      )
       .bind(ownerId)
       .all()
       .catch(() => ({ results: [] })),
@@ -755,7 +964,7 @@ export async function computeDriveProStorageUsage(
   if (!db || !userId) return empty;
   try {
     await ensureDriveProTables(db);
-    const [filesRow, versionsRow, foldersRow, sharesRow, favRow, actRow]: any[] = await Promise.all([
+    const [filesRow, versionsRow, foldersRow, sharesRow, recRow, favRow, actRow, prefRow]: any[] = await Promise.all([
       db
         .prepare(
           `SELECT
@@ -797,6 +1006,14 @@ export async function computeDriveProStorageUsage(
         .first()
         .catch(() => ({})),
       db
+        .prepare(
+          `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(recipient_email,'')) + LENGTH(COALESCE(recipient_name,''))), 0) as textBytes
+           FROM dp_share_recipients WHERE owner_id = ?`
+        )
+        .bind(userId)
+        .first()
+        .catch(() => ({})),
+      db
         .prepare(`SELECT COUNT(*) as cnt FROM dp_favorites WHERE user_id = ?`)
         .bind(userId)
         .first()
@@ -809,6 +1026,11 @@ export async function computeDriveProStorageUsage(
         .bind(userId)
         .first()
         .catch(() => ({})),
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM dp_user_preferences WHERE user_id = ?`)
+        .bind(userId)
+        .first()
+        .catch(() => ({})),
     ]);
 
     // Les versions contiennent toutes les révisions R2 stockées (y compris courante) -> prendre max(versions, current) pour éviter le double comptage
@@ -817,19 +1039,23 @@ export async function computeDriveProStorageUsage(
     const r2Bytes = Math.max(versionsBytes, currentBytes);
     const r2FilesCount = Math.max(Number(versionsRow?.cnt || 0), Number(filesRow?.totalCnt || 0));
 
+    const totalSharesCount = Number(sharesRow?.cnt || 0) + Number(recRow?.cnt || 0);
+
     const d1RowsCount =
       Number(filesRow?.totalCnt || 0) +
       Number(versionsRow?.cnt || 0) +
       Number(foldersRow?.cnt || 0) +
-      Number(sharesRow?.cnt || 0) +
+      totalSharesCount +
       Number(favRow?.cnt || 0) +
-      Number(actRow?.cnt || 0);
+      Number(actRow?.cnt || 0) +
+      Number(prefRow?.cnt || 0);
 
     const d1TextBytes =
       Number(filesRow?.textBytes || 0) +
       Number(versionsRow?.textBytes || 0) +
       Number(foldersRow?.textBytes || 0) +
       Number(sharesRow?.textBytes || 0) +
+      Number(recRow?.textBytes || 0) +
       Number(actRow?.textBytes || 0);
 
     const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
@@ -841,7 +1067,7 @@ export async function computeDriveProStorageUsage(
       trashedFilesCount: Number(filesRow?.trashedCnt || 0),
       versionsCount: Number(versionsRow?.cnt || 0),
       foldersCount: Number(foldersRow?.cnt || 0),
-      sharesCount: Number(sharesRow?.cnt || 0),
+      sharesCount: totalSharesCount,
       d1RowsCount,
       d1TextBytes,
       d1EstimatedBytes,
@@ -1012,13 +1238,16 @@ export async function handleDriveProRoutes(
   // --------------------------------------------------------------------------
   if (path.startsWith('/drive-share/')) {
     const parts = path.split('/').filter(Boolean); // ['drive-share', code, sub?]
-    const code = decodeURIComponent(parts[1] || '').trim();
+    const decodedCode = safeDecodeUriComponent(parts[1] || '');
+    const code = (decodedCode || '').trim();
     const sub = parts[2] || '';
-    if (!code) {
-      return new Response(renderDriveShareHtml({ code: '', title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }), {
-        status: 404,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      });
+
+    // Rejeter les sous-chemins inconnus ou mal encodés (404/400)
+    if (!code || parts.length > 3 || (sub && sub !== 'unlock')) {
+      return new Response(
+        renderDriveShareHtml({ code: '', title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }),
+        { status: decodedCode === null ? 400 : 404, headers: SHARE_PAGE_SECURITY_HEADERS }
+      );
     }
 
     const share: any = await db
@@ -1028,23 +1257,24 @@ export async function handleDriveProRoutes(
       .catch(() => null);
 
     if (!share || share.revoked_at) {
-      return new Response(renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }), {
-        status: 404,
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-      });
+      return new Response(
+        renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName: '', requiresPassword: false, notFound: true }),
+        { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
+      );
     }
 
     const now = Date.now();
     const isExpired = Boolean(share.expires_at && Number(share.expires_at) <= now);
     const ownerRow: any = await db
-      .prepare('SELECT name, email FROM users WHERE id = ? LIMIT 1')
+      .prepare('SELECT name FROM users WHERE id = ? LIMIT 1')
       .bind(share.created_by)
       .first()
       .catch(() => null);
-    const ownerName = String(ownerRow?.name || ownerRow?.email || 'Propriétaire');
+    // Ne jamais exposer publiquement l'adresse e-mail du propriétaire
+    const ownerName = String(ownerRow?.name || '').trim() || 'Utilisateur StudyCloud';
 
     let resourceTitle = 'Ressource partagée';
-    let targetFiles: any[] = [];
+    let targetFiles: Array<{ row: any; displayName: string }> = [];
 
     if (share.resource_type === 'file') {
       const f: any = await db
@@ -1053,13 +1283,13 @@ export async function handleDriveProRoutes(
         .first()
         .catch(() => null);
       if (!f) {
-        return new Response(renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName, requiresPassword: false, notFound: true }), {
-          status: 404,
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-        });
+        return new Response(
+          renderDriveShareHtml({ code, title: '', resourceType: 'file', ownerName, requiresPassword: false, notFound: true }),
+          { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
+        );
       }
       resourceTitle = String(f.original_name);
-      targetFiles = [f];
+      targetFiles = [{ row: f, displayName: String(f.original_name) }];
     } else {
       const folder: any = await db
         .prepare('SELECT * FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
@@ -1067,39 +1297,74 @@ export async function handleDriveProRoutes(
         .first()
         .catch(() => null);
       if (!folder) {
-        return new Response(renderDriveShareHtml({ code, title: '', resourceType: 'folder', ownerName, requiresPassword: false, notFound: true }), {
-          status: 404,
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-        });
+        return new Response(
+          renderDriveShareHtml({ code, title: '', resourceType: 'folder', ownerName, requiresPassword: false, notFound: true }),
+          { status: 404, headers: SHARE_PAGE_SECURITY_HEADERS }
+        );
       }
       resourceTitle = String(folder.name);
-      const { results } = await db
-        .prepare('SELECT * FROM dp_files WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY original_name ASC LIMIT 200')
-        .bind(folder.id, share.created_by)
+      // Parcours récursif des sous-dossiers actifs du dossier partagé
+      const subtreeIds = await collectFolderSubtreeIds(db, String(share.created_by), String(folder.id), true);
+      const { results: activeFolders } = await db
+        .prepare('SELECT id, name, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
+        .bind(share.created_by)
         .all()
         .catch(() => ({ results: [] }));
-      targetFiles = results || [];
+      const fMap = new Map<string, { name: string; parent: string | null }>();
+      for (const af of activeFolders || []) {
+        fMap.set(String(af.id), { name: String(af.name), parent: af.parent_folder_id ? String(af.parent_folder_id) : null });
+      }
+      const relPrefixFor = (fid: string): string => {
+        const segs: string[] = [];
+        let cur: string | null = fid;
+        for (let i = 0; i < MAX_FOLDER_DEPTH && cur && cur !== String(folder.id); i++) {
+          const info = fMap.get(cur);
+          if (!info) break;
+          segs.unshift(info.name);
+          cur = info.parent;
+        }
+        return segs.join('/');
+      };
+
+      const collected: Array<{ row: any; displayName: string }> = [];
+      for (const fid of subtreeIds) {
+        if (collected.length >= 200) break;
+        const { results: fRows } = await db
+          .prepare('SELECT * FROM dp_files WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY original_name ASC LIMIT 200')
+          .bind(fid, share.created_by)
+          .all()
+          .catch(() => ({ results: [] }));
+        const relDir = relPrefixFor(fid);
+        for (const row of fRows || []) {
+          if (collected.length >= 200) break;
+          collected.push({
+            row,
+            displayName: relDir ? `${relDir}/${row.original_name}` : String(row.original_name),
+          });
+        }
+      }
+      targetFiles = collected;
     }
 
     if (isExpired) {
       return new Response(
         renderDriveShareHtml({
           code,
-          title: resourceTitle,
+          title: 'Lien expiré',
           resourceType: share.resource_type,
           ownerName,
           requiresPassword: false,
           expired: true,
         }),
-        { status: 410, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+        { status: 410, headers: SHARE_PAGE_SECURITY_HEADERS }
       );
     }
 
     const buildFilesWithSignedUrls = async () =>
       Promise.all(
-        targetFiles.map(async (f) => ({
+        targetFiles.map(async ({ row: f, displayName }) => ({
           id: String(f.id),
-          name: String(f.original_name),
+          name: displayName,
           sizeBytes: Number(f.size_bytes || 0),
           extension: String(f.extension || ''),
           downloadUrl: await buildSignedFileUrl({
@@ -1108,7 +1373,6 @@ export async function handleDriveProRoutes(
             versionId: String(f.version_id || 'v1'),
             storageKey: String(f.storage_key),
             disposition: 'attachment',
-            filename: String(f.original_name),
             jwtSecret,
             ttlSeconds: SHARE_DOWNLOAD_TTL_SECONDS,
           }),
@@ -1116,18 +1380,19 @@ export async function handleDriveProRoutes(
       );
 
     if (sub === 'unlock' && method === 'POST') {
-      const ip = request.headers.get('CF-Connecting-IP') || 'anon';
-      if (!checkDriveRateLimit(`share_unlock:${code}:${ip}`, 12, 60_000)) {
+      const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+      const allowedRate = await checkDriveRateLimitD1(db, `share_unlock:${code}:${ip}`, 10, 60_000);
+      if (!allowedRate) {
         return new Response(
           renderDriveShareHtml({
             code,
-            title: resourceTitle,
+            title: 'Contenu protégé',
             resourceType: share.resource_type,
             ownerName,
             requiresPassword: true,
             errorMsg: 'Trop de tentatives. Patientez une minute.',
           }),
-          { status: 429, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+          { status: 429, headers: SHARE_PAGE_SECURITY_HEADERS }
         );
       }
 
@@ -1135,10 +1400,10 @@ export async function handleDriveProRoutes(
       const ct = request.headers.get('Content-Type') || '';
       if (ct.includes('application/json')) {
         const body: any = await request.json().catch(() => ({}));
-        pwd = String(body?.password || '');
+        pwd = String(body?.password || '').trim();
       } else {
         const form = await request.formData().catch(() => null);
-        pwd = String(form?.get('password') || '');
+        pwd = String(form?.get('password') || '').trim();
       }
 
       const ok = await verifySharePassword(pwd, share.password_hash);
@@ -1146,13 +1411,13 @@ export async function handleDriveProRoutes(
         return new Response(
           renderDriveShareHtml({
             code,
-            title: resourceTitle,
+            title: 'Contenu protégé',
             resourceType: share.resource_type,
             ownerName,
             requiresPassword: true,
             errorMsg: 'Mot de passe incorrect.',
           }),
-          { status: 401, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+          { status: 401, headers: SHARE_PAGE_SECURITY_HEADERS }
         );
       }
 
@@ -1172,20 +1437,24 @@ export async function handleDriveProRoutes(
           files: filesList,
           expiresAt: share.expires_at ? Number(share.expires_at) : null,
         }),
-        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+        { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
       );
+    }
+
+    if (method !== 'GET') {
+      return new Response('Method Not Allowed', { status: 405, headers: SHARE_PAGE_SECURITY_HEADERS });
     }
 
     if (share.password_hash) {
       return new Response(
         renderDriveShareHtml({
           code,
-          title: resourceTitle,
+          title: 'Contenu protégé',
           resourceType: share.resource_type,
           ownerName,
           requiresPassword: true,
         }),
-        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+        { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
       );
     }
 
@@ -1205,34 +1474,41 @@ export async function handleDriveProRoutes(
         files: filesList,
         expiresAt: share.expires_at ? Number(share.expires_at) : null,
       }),
-      { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+      { status: 200, headers: SHARE_PAGE_SECURITY_HEADERS }
     );
   }
 
   // --------------------------------------------------------------------------
   // B. STREAMING MÉDIA R2 SIGNÉ HMAC (`/api/drive-pro/media/:fileId`)
-  //    Sécurité : aucune URL publique brute ; signature HMAC + expiration obligatoires.
+  //    Sécurité : aucune URL publique brute ; signature HMAC + expiration + actif obligatoire.
   // --------------------------------------------------------------------------
   const mediaMatch = /^\/api\/drive-pro\/media\/([^/]+)$/.exec(path);
   if (mediaMatch && method === 'GET') {
-    const fileId = decodeURIComponent(mediaMatch[1]);
+    const fileId = safeDecodeUriComponent(mediaMatch[1]);
+    if (!fileId) return errorResponse('Identifiant de fichier invalide.', 400, origin);
+
     const versionId = url.searchParams.get('v') || '';
     const disposition = url.searchParams.get('d') === 'attachment' ? 'attachment' : 'inline';
     const expStr = url.searchParams.get('exp') || '';
     const sig = url.searchParams.get('sig') || '';
-    const fnParam = sanitizeItemName(url.searchParams.get('fn') || 'fichier');
 
-    if (!fileId || !expStr || !sig) {
+    if (!expStr || !sig) {
       return errorResponse('Signature de téléchargement manquante.', 401, origin);
     }
 
     let storageKey = '';
     let mimeType = 'application/octet-stream';
-    let origName = fnParam || 'fichier';
+    let origName = 'fichier';
 
+    // Vérification stricte deleted_at IS NULL : un fichier mis en corbeille n'est plus téléchargeable
     if (versionId && versionId !== 'v1') {
       const vRow: any = await db
-        .prepare('SELECT storage_key, mime_type, original_name FROM dp_file_versions WHERE id = ? AND file_id = ? LIMIT 1')
+        .prepare(
+          `SELECT v.storage_key, v.mime_type, v.original_name
+           FROM dp_file_versions v
+           INNER JOIN dp_files f ON f.id = v.file_id AND f.deleted_at IS NULL
+           WHERE v.id = ? AND v.file_id = ? LIMIT 1`
+        )
         .bind(versionId, fileId)
         .first()
         .catch(() => null);
@@ -1244,7 +1520,7 @@ export async function handleDriveProRoutes(
     }
     if (!storageKey) {
       const fRow: any = await db
-        .prepare('SELECT storage_key, mime_type, original_name FROM dp_files WHERE id = ? LIMIT 1')
+        .prepare('SELECT storage_key, mime_type, original_name FROM dp_files WHERE id = ? AND deleted_at IS NULL LIMIT 1')
         .bind(fileId)
         .first()
         .catch(() => null);
@@ -1258,15 +1534,20 @@ export async function handleDriveProRoutes(
       return errorResponse('Clé de stockage invalide.', 403, origin);
     }
 
-    const valid = await verifySignedFileUrl({
-      fileId,
-      versionId,
-      storageKey,
-      disposition,
-      expStr,
-      sig,
-      jwtSecret,
-    });
+    let valid = false;
+    try {
+      valid = await verifySignedFileUrl({
+        fileId,
+        versionId,
+        storageKey,
+        disposition,
+        expStr,
+        sig,
+        jwtSecret,
+      });
+    } catch {
+      return errorResponse('Configuration de signature serveur invalide.', 503, origin);
+    }
     if (!valid) {
       return errorResponse('Lien signé invalide ou expiré.', 403, origin);
     }
@@ -1275,27 +1556,62 @@ export async function handleDriveProRoutes(
       return errorResponse('Stockage objet R2 indisponible.', 503, origin);
     }
 
-    const obj = await bucket.get(storageKey);
+    // Support HTTP Range (206 Partial Content) pour lecture audio/vidéo fluide (Safari/iOS)
+    const rangeHeader = request.headers.get('Range');
+    let obj: any = null;
+    let partialRange: { start: number; end: number; total: number } | null = null;
+
+    if (rangeHeader && /^bytes=(\d+)-(\d*)$/i.test(rangeHeader.trim())) {
+      const mRange = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
+      const start = Number(mRange?.[1] || 0);
+      const end = mRange?.[2] ? Number(mRange[2]) : undefined;
+      if (Number.isFinite(start) && start >= 0 && (end === undefined || (Number.isFinite(end) && end >= start))) {
+        const rangeArg = end !== undefined ? { offset: start, length: end - start + 1 } : { offset: start };
+        obj = await bucket.get(storageKey, { range: rangeArg }).catch(() => null);
+        if (obj && typeof obj.size === 'number') {
+          const total = Number(obj.size);
+          if (start >= total) {
+            return new Response(null, {
+              status: 416,
+              headers: { ...corsHeaders(origin), 'Content-Range': `bytes */${total}` },
+            });
+          }
+          const actualEnd = end !== undefined ? Math.min(end, total - 1) : total - 1;
+          partialRange = { start, end: actualEnd, total };
+        }
+      }
+    }
+
+    if (!obj) {
+      obj = await bucket.get(storageKey);
+    }
     if (!obj) {
       return errorResponse('Contenu du fichier introuvable dans le stockage cloud.', 404, origin);
     }
 
-    // Anti-XSS : ne jamais exécuter du HTML ou SVG brut en inline sur le domaine du Worker
-    const lowerMime = mimeType.toLowerCase();
-    const safeDisposition =
-      lowerMime.includes('html') || lowerMime.includes('javascript')
-        ? 'attachment'
-        : disposition;
+    // Anti-XSS strict : liste blanche inline uniquement ; tout XML/SVG/HTML/JS est forcé en attachment + CSP sandbox
+    const safeInline = isSafeInlineMime(mimeType);
+    const safeDisposition: 'inline' | 'attachment' = safeInline ? disposition : 'attachment';
+    const contentTypeHeader = safeInline ? mimeType : 'application/octet-stream';
 
     const headers: Record<string, string> = {
       ...corsHeaders(origin),
-      'Content-Type': mimeType || 'application/octet-stream',
-      'Content-Disposition': `${safeDisposition}; filename="${origName.replace(/"/g, '')}"`,
+      'Content-Type': contentTypeHeader,
+      'Content-Disposition': buildContentDispositionHeader(safeDisposition, origName),
       'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=300',
     };
-    if (lowerMime.includes('svg')) {
-      headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+    if (partialRange) {
+      headers['Content-Range'] = `bytes ${partialRange.start}-${partialRange.end}/${partialRange.total}`;
+      headers['Content-Length'] = String(partialRange.end - partialRange.start + 1);
+      return new Response(obj.body, { status: 206, headers });
+    }
+    if (typeof obj.size === 'number') {
+      headers['Content-Length'] = String(obj.size);
     }
 
     return new Response(obj.body, { status: 200, headers });
@@ -1314,7 +1630,8 @@ export async function handleDriveProRoutes(
   // 1. BOOTSTRAP & DASHBOARD (`GET /api/drive-pro/bootstrap`)
   // --------------------------------------------------------------------------
   if (path === '/api/drive-pro/bootstrap' && method === 'GET') {
-    const [quota, driveUsage, prefsRow, countsRow, favCountRow, sharedWithMeRow, sharedByMeRow, recentFilesRes, recentActsRes]: any[] =
+    const now = Date.now();
+    const [quota, driveUsage, prefsRow, countsRow, foldersCountRow, favCountRow, sharedWithMeRow, sharedByMeRow, recentFilesRes, recentActsRes]: any[] =
       await Promise.all([
         deps.checkStorageQuota
           ? deps.checkStorageQuota(userId, 0).catch(() => null)
@@ -1337,25 +1654,58 @@ export async function handleDriveProRoutes(
           .first()
           .catch(() => ({})),
         db
-          .prepare('SELECT COUNT(*) as cnt FROM dp_favorites WHERE user_id = ?')
+          .prepare(
+            `SELECT
+               SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) as activeFolders,
+               SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) as trashedFolders
+             FROM dp_folders WHERE owner_id = ?`
+          )
+          .bind(userId)
+          .first()
+          .catch(() => ({})),
+        db
+          .prepare(
+            `SELECT COUNT(*) as cnt
+             FROM dp_favorites fav
+             LEFT JOIN dp_files f ON fav.resource_type = 'file' AND f.id = fav.resource_id
+             LEFT JOIN dp_folders d ON fav.resource_type = 'folder' AND d.id = fav.resource_id
+             WHERE fav.user_id = ?
+               AND ((fav.resource_type = 'file' AND f.id IS NOT NULL AND f.deleted_at IS NULL)
+                 OR (fav.resource_type = 'folder' AND d.id IS NOT NULL AND d.deleted_at IS NULL))`
+          )
           .bind(userId)
           .first()
           .catch(() => ({ cnt: 0 })),
         db
           .prepare(
-            `SELECT COUNT(*) as cnt FROM dp_share_recipients
-             WHERE recipient_user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
+            `SELECT COUNT(*) as cnt
+             FROM dp_share_recipients sr
+             LEFT JOIN dp_files f ON sr.resource_type = 'file' AND f.id = sr.resource_id
+             LEFT JOIN dp_folders d ON sr.resource_type = 'folder' AND d.id = sr.resource_id
+             WHERE sr.recipient_user_id = ? AND sr.revoked_at IS NULL AND (sr.expires_at IS NULL OR sr.expires_at > ?)
+               AND ((sr.resource_type = 'file' AND f.id IS NOT NULL AND f.deleted_at IS NULL)
+                 OR (sr.resource_type = 'folder' AND d.id IS NOT NULL AND d.deleted_at IS NULL))`
           )
-          .bind(userId, Date.now())
+          .bind(userId, now)
           .first()
           .catch(() => ({ cnt: 0 })),
         db
           .prepare(
             `SELECT
-               (SELECT COUNT(*) FROM dp_shares WHERE created_by = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) +
-               (SELECT COUNT(*) FROM dp_share_recipients WHERE owner_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) as cnt`
+               (SELECT COUNT(*) FROM dp_shares s
+                LEFT JOIN dp_files f ON s.resource_type = 'file' AND f.id = s.resource_id
+                LEFT JOIN dp_folders d ON s.resource_type = 'folder' AND d.id = s.resource_id
+                WHERE s.created_by = ? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
+                  AND ((s.resource_type = 'file' AND f.id IS NOT NULL AND f.deleted_at IS NULL)
+                    OR (s.resource_type = 'folder' AND d.id IS NOT NULL AND d.deleted_at IS NULL))) +
+               (SELECT COUNT(*) FROM dp_share_recipients sr
+                LEFT JOIN dp_files f ON sr.resource_type = 'file' AND f.id = sr.resource_id
+                LEFT JOIN dp_folders d ON sr.resource_type = 'folder' AND d.id = sr.resource_id
+                WHERE sr.owner_id = ? AND sr.revoked_at IS NULL AND (sr.expires_at IS NULL OR sr.expires_at > ?)
+                  AND ((sr.resource_type = 'file' AND f.id IS NOT NULL AND f.deleted_at IS NULL)
+                    OR (sr.resource_type = 'folder' AND d.id IS NOT NULL AND d.deleted_at IS NULL))) as cnt`
           )
-          .bind(userId, Date.now(), userId, Date.now())
+          .bind(userId, now, userId, now)
           .first()
           .catch(() => ({ cnt: 0 })),
         db
@@ -1376,12 +1726,6 @@ export async function handleDriveProRoutes(
           .catch(() => ({ results: [] })),
       ]);
 
-    const activeFoldersRow: any = await db
-      .prepare('SELECT COUNT(*) as cnt FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
-      .bind(userId)
-      .first()
-      .catch(() => ({ cnt: 0 }));
-
     const allActiveFilesRes: any = await db
       .prepare('SELECT extension, mime_type, category_tag FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL')
       .bind(userId)
@@ -1398,7 +1742,8 @@ export async function handleDriveProRoutes(
       if (matchesCategoryView(f, 'other')) categoryCounts.other++;
     }
 
-    const totalAllowedBytes = Math.max(100 * 1024 * 1024, Number(quota?.totalAllowedBytes || 100 * 1024 * 1024));
+    const rawQuotaAllowed = Number(quota?.totalAllowedBytes);
+    const totalAllowedBytes = Number.isFinite(rawQuotaAllowed) && rawQuotaAllowed > 0 ? rawQuotaAllowed : 100 * 1024 * 1024;
     const totalUsedBytes = Number(quota?.totalUsedBytes ?? driveUsage.totalBytes);
     const percentUsed = Math.min(100, Math.round((totalUsedBytes / totalAllowedBytes) * 100));
 
@@ -1427,8 +1772,8 @@ export async function handleDriveProRoutes(
         },
         stats: {
           activeFiles: Number(countsRow?.activeFiles || 0),
-          activeFolders: Number(activeFoldersRow?.cnt || 0),
-          trashedItems: Number(countsRow?.trashedFiles || 0),
+          activeFolders: Number(foldersCountRow?.activeFolders || 0),
+          trashedItems: Number(countsRow?.trashedFiles || 0) + Number(foldersCountRow?.trashedFolders || 0),
           favoritesCount: Number(favCountRow?.cnt || 0),
           sharedWithMeCount: Number(sharedWithMeRow?.cnt || 0),
           sharedByMeCount: Number(sharedByMeRow?.cnt || 0),
@@ -1470,12 +1815,14 @@ export async function handleDriveProRoutes(
     const category = (url.searchParams.get('category') || 'files').toLowerCase();
     const typeFilter = (url.searchParams.get('type') || 'all').toLowerCase();
     const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-    const dateFrom = Number(url.searchParams.get('dateFrom') || 0);
-    const dateTo = Number(url.searchParams.get('dateTo') || 0);
+    const rawDateFrom = Number(url.searchParams.get('dateFrom') || 0);
+    const rawDateTo = Number(url.searchParams.get('dateTo') || 0);
+    const dateFrom = Number.isFinite(rawDateFrom) && rawDateFrom > 0 ? rawDateFrom : 0;
+    const dateTo = Number.isFinite(rawDateTo) && rawDateTo > 0 ? rawDateTo : 0;
     const sortBy = (url.searchParams.get('sortBy') || 'updated_at').toLowerCase();
     const sortDir = (url.searchParams.get('sortDir') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
-    const limit = Math.min(100, Math.max(10, Number(url.searchParams.get('limit') || 50)));
-    const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
+    const limit = parseSafeInt(url.searchParams.get('limit'), 50, 10, 100);
+    const offset = parseSafeInt(url.searchParams.get('offset'), 0, 0, 100_000);
 
     // Charger les favoris de l'utilisateur courant
     const favRowsRes: any = await db
@@ -1504,11 +1851,12 @@ export async function handleDriveProRoutes(
       activeAccessRole = access.role || 'viewer';
     }
 
-    const folderStatsMap = await computeFolderRecursiveStats(db, activeOwnerId);
-    const breadcrumbs = await buildFolderBreadcrumbs(db, folderIdParam, activeOwnerId);
+    const folderStatsMap = await computeFolderRecursiveStats(db, activeOwnerId, scope === 'trash');
+    const breadcrumbs = await buildFolderBreadcrumbs(db, folderIdParam, activeOwnerId, userId);
 
     let rawFolders: any[] = [];
     let rawFiles: any[] = [];
+    const itemRoleMap = new Map<string, 'owner' | 'editor' | 'viewer'>();
 
     if (scope === 'trash') {
       const [fRes, fiRes]: any[] = await Promise.all([
@@ -1531,23 +1879,53 @@ export async function handleDriveProRoutes(
           .prepare(
             `SELECT f.* FROM dp_folders f
              INNER JOIN dp_favorites fav ON fav.resource_type = 'folder' AND fav.resource_id = f.id AND fav.user_id = ?
-             WHERE f.owner_id = ? AND f.deleted_at IS NULL`
+             WHERE f.deleted_at IS NULL`
           )
-          .bind(userId, userId)
+          .bind(userId)
           .all()
           .catch(() => ({ results: [] })),
         db
           .prepare(
             `SELECT fi.* FROM dp_files fi
              INNER JOIN dp_favorites fav ON fav.resource_type = 'file' AND fav.resource_id = fi.id AND fav.user_id = ?
-             WHERE fi.owner_id = ? AND fi.deleted_at IS NULL`
+             WHERE fi.deleted_at IS NULL`
           )
-          .bind(userId, userId)
+          .bind(userId)
           .all()
           .catch(() => ({ results: [] })),
       ]);
-      rawFolders = fRes?.results || [];
-      rawFiles = fiRes?.results || [];
+      const extraOwners = new Set<string>();
+      for (const f of fRes?.results || []) {
+        if (String(f.owner_id) === userId) {
+          rawFolders.push(f);
+          itemRoleMap.set(`folder:${f.id}`, 'owner');
+        } else {
+          const acc = await checkUserResourceAccess(db, userId, 'folder', String(f.id));
+          if (acc.allowed && acc.role) {
+            rawFolders.push(f);
+            itemRoleMap.set(`folder:${f.id}`, acc.role);
+            extraOwners.add(String(f.owner_id));
+          }
+        }
+      }
+      for (const fi of fiRes?.results || []) {
+        if (String(fi.owner_id) === userId) {
+          rawFiles.push(fi);
+          itemRoleMap.set(`file:${fi.id}`, 'owner');
+        } else {
+          const acc = await checkUserResourceAccess(db, userId, 'file', String(fi.id));
+          if (acc.allowed && acc.role) {
+            rawFiles.push(fi);
+            itemRoleMap.set(`file:${fi.id}`, acc.role);
+          }
+        }
+      }
+      for (const foreignOwnerId of extraOwners) {
+        const foreignStats = await computeFolderRecursiveStats(db, foreignOwnerId, false);
+        for (const [k, v] of foreignStats.entries()) {
+          if (!folderStatsMap.has(k)) folderStatsMap.set(k, v);
+        }
+      }
     } else if (category !== 'files' && !folderIdParam) {
       // Vues filtrées (Images, Documents, Projects, Design, Other) : affichent tous les fichiers correspondants + dossiers tagués
       const [fRes, fiRes]: any[] = await Promise.all([
@@ -1625,7 +2003,7 @@ export async function handleDriveProRoutes(
           isFavorite: favFolderSet.has(String(f.id)),
           ownerId: String(f.owner_id),
           ownerName: String(f.owner_id) === userId ? ownerName : 'Partagé',
-          role: activeAccessRole,
+          role: itemRoleMap.get(`folder:${f.id}`) || activeAccessRole,
           createdAt: Number(f.created_at),
           updatedAt: Number(f.updated_at),
           deletedAt: f.deleted_at ? Number(f.deleted_at) : null,
@@ -1655,7 +2033,7 @@ export async function handleDriveProRoutes(
         isFavorite: favFileSet.has(String(f.id)),
         ownerId: String(f.owner_id),
         ownerName: String(f.owner_id) === userId ? ownerName : 'Partagé',
-        role: activeAccessRole,
+        role: itemRoleMap.get(`file:${f.id}`) || activeAccessRole,
         createdAt: Number(f.created_at),
         updatedAt: Number(f.updated_at),
         deletedAt: f.deleted_at ? Number(f.deleted_at) : null,
@@ -1709,13 +2087,13 @@ export async function handleDriveProRoutes(
     if (!q) {
       return jsonResponse({ success: true, folders: [], files: [] }, 200, origin);
     }
-    const like = `%${q.replace(/[%_]/g, '')}%`;
+    const like = `%${escapeSqlLike(q)}%`;
     const now = Date.now();
     const [ownFoldersRes, ownFilesRes, sharedFilesRes, sharedFoldersRes]: any[] = await Promise.all([
       db
         .prepare(
           `SELECT id, name, parent_folder_id, category_tag, updated_at
-           FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL AND (name LIKE ? OR category_tag LIKE ?)
+           FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL AND (name LIKE ? ESCAPE '\\' OR category_tag LIKE ? ESCAPE '\\')
            ORDER BY updated_at DESC LIMIT 20`
         )
         .bind(userId, like, like)
@@ -1724,7 +2102,7 @@ export async function handleDriveProRoutes(
       db
         .prepare(
           `SELECT id, original_name, folder_id, extension, mime_type, size_bytes, category_tag, updated_at
-           FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL AND (original_name LIKE ? OR extension LIKE ? OR category_tag LIKE ?)
+           FROM dp_files WHERE owner_id = ? AND deleted_at IS NULL AND (original_name LIKE ? ESCAPE '\\' OR extension LIKE ? ESCAPE '\\' OR category_tag LIKE ? ESCAPE '\\')
            ORDER BY updated_at DESC LIMIT 30`
         )
         .bind(userId, like, like, like)
@@ -1736,7 +2114,7 @@ export async function handleDriveProRoutes(
            FROM dp_share_recipients sr
            INNER JOIN dp_files fi ON fi.id = sr.resource_id AND fi.deleted_at IS NULL
            WHERE sr.recipient_user_id = ? AND sr.resource_type = 'file' AND sr.revoked_at IS NULL
-             AND (sr.expires_at IS NULL OR sr.expires_at > ?) AND fi.original_name LIKE ?
+             AND (sr.expires_at IS NULL OR sr.expires_at > ?) AND fi.original_name LIKE ? ESCAPE '\\'
            LIMIT 15`
         )
         .bind(userId, now, like)
@@ -1748,7 +2126,7 @@ export async function handleDriveProRoutes(
            FROM dp_share_recipients sr
            INNER JOIN dp_folders f ON f.id = sr.resource_id AND f.deleted_at IS NULL
            WHERE sr.recipient_user_id = ? AND sr.resource_type = 'folder' AND sr.revoked_at IS NULL
-             AND (sr.expires_at IS NULL OR sr.expires_at > ?) AND f.name LIKE ?
+             AND (sr.expires_at IS NULL OR sr.expires_at > ?) AND f.name LIKE ? ESCAPE '\\'
            LIMIT 10`
         )
         .bind(userId, now, like)
@@ -1847,12 +2225,34 @@ export async function handleDriveProRoutes(
     const color = /^#[0-9a-fA-F]{6}$/.test(String(body?.color || '')) ? String(body.color) : '#F4B94F';
 
     let targetOwnerId = userId;
+    let folderRole: 'owner' | 'editor' = 'owner';
     if (parentFolderId) {
       const access = await checkUserResourceAccess(db, userId, 'folder', parentFolderId);
       if (!access.allowed || (access.role !== 'owner' && access.role !== 'editor') || !access.ownerId) {
         return errorResponse('Permission insuffisante pour créer un dossier ici.', 403, origin);
       }
       targetOwnerId = access.ownerId;
+      folderRole = access.role;
+      const depth = await getFolderDepth(db, targetOwnerId, parentFolderId);
+      if (depth >= MAX_FOLDER_DEPTH) {
+        return errorResponse(`Profondeur maximale de dossiers atteinte (${MAX_FOLDER_DEPTH} niveaux).`, 400, origin);
+      }
+    }
+
+    if (deps.checkStorageQuota) {
+      const quota = await deps.checkStorageQuota(targetOwnerId, 0);
+      if (quota && !quota.allowed) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'STORAGE_QUOTA_EXCEEDED',
+            error: quota.error || 'Quota de stockage StudyCloud dépassé ou compte restreint.',
+            storage: quota,
+          },
+          413,
+          origin
+        );
+      }
     }
 
     // Détection doublon dans le répertoire courant
@@ -1907,8 +2307,11 @@ export async function handleDriveProRoutes(
           itemsCount: 0,
           isFavorite: false,
           ownerId: targetOwnerId,
+          ownerName: targetOwnerId === userId ? String(authUser.name || authUser.email || 'Moi') : 'Partagé',
+          role: folderRole,
           createdAt: now,
           updatedAt: now,
+          deletedAt: null,
         },
       },
       201,
@@ -1920,8 +2323,14 @@ export async function handleDriveProRoutes(
   // 6. OPÉRATIONS SUR UN DOSSIER (`/api/drive-pro/folders/:id...`)
   // --------------------------------------------------------------------------
   const folderActionMatch = /^\/api\/drive-pro\/folders\/([^/]+)(?:\/(restore|files-manifest))?$/.exec(path);
-  if (folderActionMatch) {
-    const folderId = decodeURIComponent(folderActionMatch[1]);
+  if (
+    folderActionMatch &&
+    ((folderActionMatch[2] === 'files-manifest' && method === 'GET') ||
+      (folderActionMatch[2] === 'restore' && method === 'POST') ||
+      (!folderActionMatch[2] && (method === 'PATCH' || method === 'DELETE')))
+  ) {
+    const folderId = safeDecodeUriComponent(folderActionMatch[1]);
+    if (!folderId) return errorResponse('Identifiant de dossier invalide.', 400, origin);
     const subAction = folderActionMatch[2] || '';
 
     const access = await checkUserResourceAccess(db, userId, 'folder', folderId);
@@ -1932,7 +2341,10 @@ export async function handleDriveProRoutes(
 
     // 6a. Manifeste de téléchargement ZIP d'un dossier (récursif avec chemins relatifs)
     if (subAction === 'files-manifest' && method === 'GET') {
-      const subtreeIds = await collectFolderSubtreeIds(db, targetOwnerId, folderId);
+      if (access.record.deleted_at) {
+        return errorResponse('Impossible de télécharger un dossier dans la corbeille.', 404, origin);
+      }
+      const subtreeIds = await collectFolderSubtreeIds(db, targetOwnerId, folderId, true);
       const { results: allFolders } = await db
         .prepare('SELECT id, name, parent_folder_id FROM dp_folders WHERE owner_id = ? AND deleted_at IS NULL')
         .bind(targetOwnerId)
@@ -2025,6 +2437,9 @@ export async function handleDriveProRoutes(
       if (access.role !== 'owner' && access.role !== 'editor') {
         return errorResponse('Permission d’édition requise.', 403, origin);
       }
+      if (access.record.deleted_at) {
+        return errorResponse('Restaurez ce dossier avant de le modifier.', 400, origin);
+      }
       const body: any = await request.json().catch(() => ({}));
       const nextName = body?.name !== undefined ? sanitizeItemName(body.name) : String(access.record.name);
       if (!nextName) return errorResponse('Nom de dossier invalide.', 400, origin);
@@ -2033,22 +2448,54 @@ export async function handleDriveProRoutes(
       let moved = false;
       if (body?.parentFolderId !== undefined) {
         nextParent = body.parentFolderId ? String(body.parentFolderId).trim() : null;
-        if (nextParent) {
-          const parentExists: any = await db
-            .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
-            .bind(nextParent, targetOwnerId)
-            .first()
-            .catch(() => null);
-          if (!parentExists) {
-            return errorResponse('Dossier de destination introuvable.', 404, origin);
+        moved = nextParent !== (access.record.parent_folder_id || null);
+        if (moved) {
+          // Anti-escalade : un collaborateur éditeur ne peut déplacer un dossier que vers un dossier où il a aussi droit d'écriture (jamais vers la racine ou un dossier privé du propriétaire)
+          if (access.role !== 'owner') {
+            if (!nextParent) {
+              return errorResponse('Seul le propriétaire peut déplacer ce dossier à la racine.', 403, origin);
+            }
+            const destAccess = await checkUserResourceAccess(db, userId, 'folder', nextParent);
+            if (!destAccess.allowed || (destAccess.role !== 'owner' && destAccess.role !== 'editor') || destAccess.ownerId !== targetOwnerId) {
+              return errorResponse('Permission d’écriture requise sur le dossier de destination.', 403, origin);
+            }
           }
-          // Règle d'intégrité absolue : interdire de déplacer un dossier dans lui-même ou un descendant !
-          const cycle = await isDescendantOrSelf(db, targetOwnerId, folderId, nextParent);
-          if (cycle) {
-            return errorResponse('Impossible de déplacer un dossier dans lui-même ou dans l’un de ses sous-dossiers.', 400, origin);
+          if (nextParent) {
+            const parentExists: any = await db
+              .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+              .bind(nextParent, targetOwnerId)
+              .first()
+              .catch(() => null);
+            if (!parentExists) {
+              return errorResponse('Dossier de destination introuvable.', 404, origin);
+            }
+            // Règle d'intégrité absolue : interdire de déplacer un dossier dans lui-même ou un descendant !
+            const cycle = await isDescendantOrSelf(db, targetOwnerId, folderId, nextParent);
+            if (cycle) {
+              return errorResponse('Impossible de déplacer un dossier dans lui-même ou dans l’un de ses sous-dossiers.', 400, origin);
+            }
+            const destDepth = await getFolderDepth(db, targetOwnerId, nextParent);
+            if (destDepth >= MAX_FOLDER_DEPTH) {
+              return errorResponse(`Profondeur maximale de dossiers atteinte (${MAX_FOLDER_DEPTH} niveaux).`, 400, origin);
+            }
           }
         }
-        moved = nextParent !== (access.record.parent_folder_id || null);
+      }
+
+      // Vérifier doublon de nom dans le dossier de destination
+      const dupSibling: any = nextParent
+        ? await db
+            .prepare('SELECT id FROM dp_folders WHERE owner_id = ? AND parent_folder_id = ? AND LOWER(name) = LOWER(?) AND id != ? AND deleted_at IS NULL LIMIT 1')
+            .bind(targetOwnerId, nextParent, nextName, folderId)
+            .first()
+            .catch(() => null)
+        : await db
+            .prepare('SELECT id FROM dp_folders WHERE owner_id = ? AND parent_folder_id IS NULL AND LOWER(name) = LOWER(?) AND id != ? AND deleted_at IS NULL LIMIT 1')
+            .bind(targetOwnerId, nextName, folderId)
+            .first()
+            .catch(() => null);
+      if (dupSibling) {
+        return jsonResponse({ success: false, code: 'DUPLICATE_NAME', error: `Un dossier nommé « ${nextName} » existe déjà ici.` }, 409, origin);
       }
 
       const nextCategory = body?.categoryTag !== undefined ? String(body.categoryTag).toLowerCase().slice(0, 32) : String(access.record.category_tag || 'general');
@@ -2078,7 +2525,7 @@ export async function handleDriveProRoutes(
         return errorResponse('Seul le propriétaire peut supprimer ce dossier.', 403, origin);
       }
       const permanent = url.searchParams.get('permanent') === '1';
-      const subtreeIds = await collectFolderSubtreeIds(db, targetOwnerId, folderId);
+      const subtreeIds = await collectFolderSubtreeIds(db, targetOwnerId, folderId, !permanent);
       const now = Date.now();
 
       if (!permanent) {
@@ -2097,7 +2544,7 @@ export async function handleDriveProRoutes(
         return jsonResponse({ success: true, trashed: true }, 200, origin);
       }
 
-      // Purge définitive : supprimer tous les blobs R2 + versions + lignes D1 + partages + favoris
+      // Purge définitive : supprimer tous les blobs R2 puis transactions D1 atomiques par fichier/dossier
       for (const sid of subtreeIds) {
         const { results: filesInDir } = await db
           .prepare('SELECT id, storage_key FROM dp_files WHERE folder_id = ? AND owner_id = ?')
@@ -2119,16 +2566,20 @@ export async function handleDriveProRoutes(
               }
             }
           }
-          await db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, targetOwnerId).run();
-          await db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
-          await db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
-          await db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
-          await db.prepare('DELETE FROM dp_files WHERE id = ? AND owner_id = ?').bind(f.id, targetOwnerId).run();
+          await db.batch([
+            db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, targetOwnerId),
+            db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_files WHERE id = ? AND owner_id = ?').bind(f.id, targetOwnerId),
+          ]);
         }
-        await db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('folder', sid).run();
-        await db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('folder', sid).run();
-        await db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('folder', sid).run();
-        await db.prepare('DELETE FROM dp_folders WHERE id = ? AND owner_id = ?').bind(sid, targetOwnerId).run();
+        await db.batch([
+          db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+          db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+          db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+          db.prepare('DELETE FROM dp_folders WHERE id = ? AND owner_id = ?').bind(sid, targetOwnerId),
+        ]);
       }
 
       await logActivity(db, {
@@ -2194,11 +2645,17 @@ export async function handleDriveProRoutes(
   // 8. UPLOAD BINAIRE RÉEL VERS R2 PRIVÉ + VERSIONING (`POST /api/drive-pro/files/upload`)
   // --------------------------------------------------------------------------
   if (path === '/api/drive-pro/files/upload' && method === 'POST') {
-    if (!checkDriveRateLimit(`upload:${userId}`, 60, 60_000)) {
+    if (!checkDriveRateLimit(`upload:${userId}`, 180, 60_000)) {
       return errorResponse('Trop d’uploads simultanés. Patientez quelques secondes.', 429, origin);
     }
     if (!bucket) {
       return errorResponse('Stockage objet R2 indisponible.', 503, origin);
+    }
+
+    // Garde anti-OOM avant le parsing multipart/form-data
+    const rawContentLength = Number(request.headers.get('Content-Length') || 0);
+    if (Number.isFinite(rawContentLength) && rawContentLength > MAX_UPLOAD_BYTES + 2 * 1024 * 1024) {
+      return errorResponse('Fichier trop volumineux. Limite maximale : 100 MB par fichier.', 413, origin);
     }
 
     const formData = await request.formData().catch(() => null);
@@ -2219,15 +2676,12 @@ export async function handleDriveProRoutes(
     }
 
     const ext = extractExtension(safeName);
-    if (ext && BLOCKED_EXTENSIONS.has(ext)) {
-      return errorResponse(`Format exécutable non autorisé pour des raisons de sécurité (.${ext}).`, 400, origin);
+    if (hasBlockedExtension(safeName)) {
+      return errorResponse(`Format exécutable ou script non autorisé pour des raisons de sécurité (.${ext || 'bloqué'}).`, 400, origin);
     }
 
     const fileBytes = await fileObj.arrayBuffer();
     const sizeBytes = fileBytes.byteLength;
-    if (sizeBytes === 0) {
-      return errorResponse('Impossible de téléverser un fichier vide (0 octet).', 400, origin);
-    }
     if (sizeBytes > MAX_UPLOAD_BYTES) {
       return errorResponse(`Fichier trop volumineux (${formatBytesHuman(sizeBytes)}). Limite maximale : 100 MB par fichier.`, 413, origin);
     }
@@ -2293,10 +2747,15 @@ export async function handleDriveProRoutes(
       );
     }
 
-    // Cas A : Remplacement -> crée une nouvelle version en conservant l'historique !
+    // Cas A : Remplacement -> crée une nouvelle version en conservant l'historique (numéro strictement croissant même après restauration) !
     if (existingRow && collisionPolicy === 'replace') {
       const fileId = String(existingRow.id);
-      const nextVersionNumber = Number(existingRow.version_number || 1) + 1;
+      const maxVerRow: any = await db
+        .prepare('SELECT COALESCE(MAX(version_number), 0) AS maxVer FROM dp_file_versions WHERE file_id = ? AND owner_id = ?')
+        .bind(fileId, targetOwnerId)
+        .first()
+        .catch(() => ({ maxVer: 0 }));
+      const nextVersionNumber = Math.max(Number(existingRow.version_number || 1), Number(maxVerRow?.maxVer || 0)) + 1;
       const versionId = genId('ver');
       const storageKey = `drive-pro/${targetOwnerId}/${fileId}/${versionId}`;
 
@@ -2305,22 +2764,32 @@ export async function handleDriveProRoutes(
         customMetadata: { ownerId: targetOwnerId, fileId, versionId, checksum },
       });
 
-      await db
-        .prepare(
-          `INSERT INTO dp_file_versions (id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(versionId, fileId, targetOwnerId, nextVersionNumber, storageKey, safeName, mimeType, sizeBytes, checksum, userId, now)
-        .run();
+      try {
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO dp_file_versions (id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(versionId, fileId, targetOwnerId, nextVersionNumber, storageKey, safeName, mimeType, sizeBytes, checksum, userId, now),
+          db
+            .prepare(
+              `UPDATE dp_files
+               SET storage_key = ?, mime_type = ?, extension = ?, category_tag = ?, size_bytes = ?, checksum = ?, version_id = ?, version_number = ?, updated_at = ?
+               WHERE id = ? AND owner_id = ?`
+            )
+            .bind(storageKey, mimeType, ext, categoryTag, sizeBytes, checksum, versionId, nextVersionNumber, now, fileId, targetOwnerId),
+        ]);
+      } catch (err) {
+        await bucket.delete(storageKey).catch(() => {});
+        throw err;
+      }
 
-      await db
-        .prepare(
-          `UPDATE dp_files
-           SET storage_key = ?, mime_type = ?, extension = ?, category_tag = ?, size_bytes = ?, checksum = ?, version_id = ?, version_number = ?, updated_at = ?
-           WHERE id = ? AND owner_id = ?`
-        )
-        .bind(storageKey, mimeType, ext, categoryTag, sizeBytes, checksum, versionId, nextVersionNumber, now, fileId, targetOwnerId)
-        .run();
+      const favCheck: any = await db
+        .prepare('SELECT user_id FROM dp_favorites WHERE user_id = ? AND resource_type = ? AND resource_id = ? LIMIT 1')
+        .bind(userId, 'file', fileId)
+        .first()
+        .catch(() => null);
 
       await logActivity(db, {
         actorId: userId,
@@ -2350,7 +2819,7 @@ export async function handleDriveProRoutes(
             checksum,
             versionId,
             versionNumber: nextVersionNumber,
-            isFavorite: false,
+            isFavorite: Boolean(favCheck),
             ownerId: targetOwnerId,
             createdAt: Number(existingRow.created_at),
             updatedAt: now,
@@ -2361,9 +2830,10 @@ export async function handleDriveProRoutes(
       );
     }
 
-    // Cas B : Nouveau fichier (ou keep_both avec suffixe unique)
+    // Cas B : Nouveau fichier (ou keep_both avec suffixe unique garanti)
     let finalName = safeName;
     if (existingRow && collisionPolicy === 'keep_both') {
+      let foundUnique = false;
       for (let i = 2; i <= 99; i++) {
         const candidate = appendSuffixBeforeExt(safeName, i);
         const dupCheck = folderId
@@ -2379,8 +2849,12 @@ export async function handleDriveProRoutes(
               .catch(() => null);
         if (!dupCheck) {
           finalName = candidate;
+          foundUnique = true;
           break;
         }
+      }
+      if (!foundUnique) {
+        finalName = appendSuffixBeforeExt(safeName, (Date.now() % 90000) + 100);
       }
     }
 
@@ -2393,23 +2867,28 @@ export async function handleDriveProRoutes(
       customMetadata: { ownerId: targetOwnerId, fileId, versionId, checksum },
     });
 
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO dp_files (
-            id, owner_id, folder_id, original_name, storage_key, mime_type, extension, category_tag,
-            size_bytes, checksum, version_id, version_number, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`
-        )
-        .bind(fileId, targetOwnerId, folderId, finalName, storageKey, mimeType, ext, categoryTag, sizeBytes, checksum, versionId, now, now),
-      db
-        .prepare(
-          `INSERT INTO dp_file_versions (
-            id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at
-          ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(versionId, fileId, targetOwnerId, storageKey, finalName, mimeType, sizeBytes, checksum, userId, now),
-    ]);
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO dp_files (
+              id, owner_id, folder_id, original_name, storage_key, mime_type, extension, category_tag,
+              size_bytes, checksum, version_id, version_number, created_at, updated_at, deleted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`
+          )
+          .bind(fileId, targetOwnerId, folderId, finalName, storageKey, mimeType, ext, categoryTag, sizeBytes, checksum, versionId, now, now),
+        db
+          .prepare(
+            `INSERT INTO dp_file_versions (
+              id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(versionId, fileId, targetOwnerId, storageKey, finalName, mimeType, sizeBytes, checksum, userId, now),
+      ]);
+    } catch (err) {
+      await bucket.delete(storageKey).catch(() => {});
+      throw err;
+    }
 
     await logActivity(db, {
       actorId: userId,
@@ -2454,11 +2933,15 @@ export async function handleDriveProRoutes(
   // --------------------------------------------------------------------------
   const fileVersionRestoreMatch = /^\/api\/drive-pro\/files\/([^/]+)\/versions\/([^/]+)\/restore$/.exec(path);
   if (fileVersionRestoreMatch && method === 'POST') {
-    const fileId = decodeURIComponent(fileVersionRestoreMatch[1]);
-    const versionId = decodeURIComponent(fileVersionRestoreMatch[2]);
+    const fileId = safeDecodeUriComponent(fileVersionRestoreMatch[1]);
+    const versionId = safeDecodeUriComponent(fileVersionRestoreMatch[2]);
+    if (!fileId || !versionId) return errorResponse('Identifiant de fichier ou version invalide.', 400, origin);
     const access = await checkUserResourceAccess(db, userId, 'file', fileId);
     if (!access.allowed || (access.role !== 'owner' && access.role !== 'editor') || !access.ownerId || !access.record) {
       return errorResponse('Permission insuffisante pour restaurer une version.', 403, origin);
+    }
+    if (access.record.deleted_at) {
+      return errorResponse('Restaurez ce fichier depuis la corbeille avant de changer de version.', 400, origin);
     }
     const ver: any = await db
       .prepare('SELECT * FROM dp_file_versions WHERE id = ? AND file_id = ? AND owner_id = ? LIMIT 1')
@@ -2490,8 +2973,16 @@ export async function handleDriveProRoutes(
   }
 
   const fileMatch = /^\/api\/drive-pro\/files\/([^/]+)(?:\/(signed-url|details|copy|restore))?$/.exec(path);
-  if (fileMatch) {
-    const fileId = decodeURIComponent(fileMatch[1]);
+  if (
+    fileMatch &&
+    ((fileMatch[2] === 'signed-url' && method === 'GET') ||
+      (fileMatch[2] === 'details' && method === 'GET') ||
+      (fileMatch[2] === 'copy' && method === 'POST') ||
+      (fileMatch[2] === 'restore' && method === 'POST') ||
+      (!fileMatch[2] && (method === 'PATCH' || method === 'DELETE')))
+  ) {
+    const fileId = safeDecodeUriComponent(fileMatch[1]);
+    if (!fileId) return errorResponse('Identifiant de fichier invalide.', 400, origin);
     const subAction = fileMatch[2] || '';
     const access = await checkUserResourceAccess(db, userId, 'file', fileId);
     if (!access.allowed || !access.ownerId || !access.record) {
@@ -2502,6 +2993,9 @@ export async function handleDriveProRoutes(
 
     // 9a. Génération d'URL signée à courte durée (Aperçu inline ou Téléchargement)
     if (subAction === 'signed-url' && method === 'GET') {
+      if (f.deleted_at) {
+        return errorResponse('Ce fichier est dans la corbeille. Restaurez-le pour y accéder.', 404, origin);
+      }
       const disposition = url.searchParams.get('download') === '1' ? 'attachment' : 'inline';
       const requestedVersionId = url.searchParams.get('versionId') || String(f.version_id || 'v1');
       let storageKey = String(f.storage_key);
@@ -2549,7 +3043,7 @@ export async function handleDriveProRoutes(
           .bind(fileId, targetOwnerId)
           .all()
           .catch(() => ({ results: [] })),
-        buildFolderBreadcrumbs(db, f.folder_id ? String(f.folder_id) : null, targetOwnerId),
+        buildFolderBreadcrumbs(db, f.folder_id ? String(f.folder_id) : null, targetOwnerId, userId),
         access.role === 'owner'
           ? db
               .prepare('SELECT * FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ? AND revoked_at IS NULL ORDER BY created_at DESC')
@@ -2586,7 +3080,7 @@ export async function handleDriveProRoutes(
               name: String(ownerRow?.name || ownerRow?.email || 'Utilisateur'),
               email: String(ownerRow?.email || ''),
             },
-            locationPath: ['Files', ...breadcrumbs.map((b) => b.name)].join(' / '),
+            locationPath: [access.role === 'owner' ? 'Mes fichiers' : 'Partagé', ...breadcrumbs.map((b) => b.name)].join(' / '),
             createdAt: Number(f.created_at),
             updatedAt: Number(f.updated_at),
           },
@@ -2627,13 +3121,34 @@ export async function handleDriveProRoutes(
       );
     }
 
-    // 9c. Copier un fichier (copie binaire R2 + contrôle quota)
+    // 9c. Copier un fichier (copie binaire R2 en flux + vérification destination + nom unique + contrôle quota)
     if (subAction === 'copy' && method === 'POST') {
       if (!bucket) return errorResponse('Stockage objet R2 indisponible.', 503, origin);
+      if (f.deleted_at) return errorResponse('Impossible de copier un fichier dans la corbeille.', 400, origin);
       const body: any = await request.json().catch(() => ({}));
-      const destFolderId = body?.folderId !== undefined ? (body.folderId ? String(body.folderId) : null) : (f.folder_id ? String(f.folder_id) : null);
-      const sizeBytes = Number(f.size_bytes || 0);
 
+      // Si on copie un fichier partagé sans dossier cible explicite, copier à la racine du destinataire (jamais dans un dossier d'autrui)
+      let destFolderId: string | null;
+      if (body?.folderId !== undefined) {
+        destFolderId = body.folderId ? String(body.folderId).trim() : null;
+      } else if (targetOwnerId === userId) {
+        destFolderId = f.folder_id ? String(f.folder_id) : null;
+      } else {
+        destFolderId = null;
+      }
+
+      if (destFolderId) {
+        const destFolderRow: any = await db
+          .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+          .bind(destFolderId, userId)
+          .first()
+          .catch(() => null);
+        if (!destFolderRow) {
+          return errorResponse('Dossier de destination introuvable ou non autorisé.', 403, origin);
+        }
+      }
+
+      const sizeBytes = Number(f.size_bytes || 0);
       if (deps.checkStorageQuota) {
         const quota = await deps.checkStorageQuota(userId, sizeBytes);
         if (quota && !quota.allowed) {
@@ -2643,32 +3158,68 @@ export async function handleDriveProRoutes(
 
       const srcObj = await bucket.get(String(f.storage_key));
       if (!srcObj) return errorResponse('Fichier source introuvable sur R2.', 404, origin);
-      const bytes = await srcObj.arrayBuffer();
+
+      // Générer un nom unique dans le dossier de destination
+      const baseName = String(f.original_name);
+      let copyName = appendSuffixBeforeExt(baseName, 2);
+      let foundCopyName = false;
+      for (let i = 2; i <= 99; i++) {
+        const candidate = appendSuffixBeforeExt(baseName, i);
+        const dupCopy: any = destFolderId
+          ? await db
+              .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id = ? AND LOWER(original_name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+              .bind(userId, destFolderId, candidate)
+              .first()
+              .catch(() => null)
+          : await db
+              .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id IS NULL AND LOWER(original_name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+              .bind(userId, candidate)
+              .first()
+              .catch(() => null);
+        if (!dupCopy) {
+          copyName = candidate;
+          foundCopyName = true;
+          break;
+        }
+      }
+      if (!foundCopyName) {
+        copyName = appendSuffixBeforeExt(baseName, (Date.now() % 90000) + 100);
+      }
 
       const copyId = genId('fil');
       const verId = genId('ver');
       const copyKey = `drive-pro/${userId}/${copyId}/${verId}`;
-      const copyName = appendSuffixBeforeExt(String(f.original_name), 2);
       const now = Date.now();
 
-      await bucket.put(copyKey, bytes, { httpMetadata: { contentType: String(f.mime_type || 'application/octet-stream') } });
-      await db.batch([
-        db
-          .prepare(
-            `INSERT INTO dp_files (
-              id, owner_id, folder_id, original_name, storage_key, mime_type, extension, category_tag,
-              size_bytes, checksum, version_id, version_number, created_at, updated_at, deleted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`
-          )
-          .bind(copyId, userId, destFolderId, copyName, copyKey, f.mime_type, f.extension, f.category_tag, sizeBytes, f.checksum, verId, now, now),
-        db
-          .prepare(
-            `INSERT INTO dp_file_versions (
-              id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at
-            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .bind(verId, copyId, userId, copyKey, copyName, f.mime_type, sizeBytes, f.checksum, userId, now),
-      ]);
+      // Flux direct sans charger le fichier complet en RAM quand srcObj.body est disponible
+      const putPayload = srcObj.body !== undefined && srcObj.body !== null ? srcObj.body : await srcObj.arrayBuffer();
+      await bucket.put(copyKey, putPayload, {
+        httpMetadata: { contentType: String(f.mime_type || 'application/octet-stream') },
+        customMetadata: { ownerId: userId, fileId: copyId, versionId: verId, checksum: String(f.checksum || '') },
+      });
+
+      try {
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO dp_files (
+                id, owner_id, folder_id, original_name, storage_key, mime_type, extension, category_tag,
+                size_bytes, checksum, version_id, version_number, created_at, updated_at, deleted_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`
+            )
+            .bind(copyId, userId, destFolderId, copyName, copyKey, f.mime_type, f.extension, f.category_tag, sizeBytes, f.checksum, verId, now, now),
+          db
+            .prepare(
+              `INSERT INTO dp_file_versions (
+                id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at
+              ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(verId, copyId, userId, copyKey, copyName, f.mime_type, sizeBytes, f.checksum, userId, now),
+        ]);
+      } catch (err) {
+        await bucket.delete(copyKey).catch(() => {});
+        throw err;
+      }
 
       await logActivity(db, {
         actorId: userId,
@@ -2718,28 +3269,59 @@ export async function handleDriveProRoutes(
       if (access.role !== 'owner' && access.role !== 'editor') {
         return errorResponse('Permission d’édition requise.', 403, origin);
       }
+      if (f.deleted_at) {
+        return errorResponse('Restaurez ce fichier avant de le modifier.', 400, origin);
+      }
       const body: any = await request.json().catch(() => ({}));
       const nextName = body?.name !== undefined ? sanitizeItemName(body.name) : String(f.original_name);
       if (!nextName) return errorResponse('Nom de fichier invalide.', 400, origin);
 
-      const nextExt = extractExtension(nextName) || String(f.extension || '');
-      if (nextExt && BLOCKED_EXTENSIONS.has(nextExt)) {
-        return errorResponse(`Extension non autorisée (.${nextExt}).`, 400, origin);
+      const nextExt = body?.name !== undefined ? extractExtension(nextName) : String(f.extension || '');
+      if (hasBlockedExtension(nextName)) {
+        return errorResponse(`Extension non autorisée (.${nextExt || 'bloqué'}).`, 400, origin);
       }
 
       let nextFolderId: string | null = f.folder_id ? String(f.folder_id) : null;
       let moved = false;
       if (body?.folderId !== undefined) {
         nextFolderId = body.folderId ? String(body.folderId).trim() : null;
-        if (nextFolderId) {
-          const destOk: any = await db
-            .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
-            .bind(nextFolderId, targetOwnerId)
+        moved = nextFolderId !== (f.folder_id || null);
+        if (moved) {
+          // Anti-escalade : un collaborateur éditeur ne peut déplacer un fichier que vers un dossier où il a aussi droit d'écriture
+          if (access.role !== 'owner') {
+            if (!nextFolderId) {
+              return errorResponse('Seul le propriétaire peut déplacer ce fichier à la racine.', 403, origin);
+            }
+            const destAccess = await checkUserResourceAccess(db, userId, 'folder', nextFolderId);
+            if (!destAccess.allowed || (destAccess.role !== 'owner' && destAccess.role !== 'editor') || destAccess.ownerId !== targetOwnerId) {
+              return errorResponse('Permission d’écriture requise sur le dossier de destination.', 403, origin);
+            }
+          }
+          if (nextFolderId) {
+            const destOk: any = await db
+              .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+              .bind(nextFolderId, targetOwnerId)
+              .first()
+              .catch(() => null);
+            if (!destOk) return errorResponse('Dossier de destination introuvable.', 404, origin);
+          }
+        }
+      }
+
+      // Vérifier doublon de nom dans le répertoire cible
+      const dupFile: any = nextFolderId
+        ? await db
+            .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id = ? AND LOWER(original_name) = LOWER(?) AND id != ? AND deleted_at IS NULL LIMIT 1')
+            .bind(targetOwnerId, nextFolderId, nextName, fileId)
+            .first()
+            .catch(() => null)
+        : await db
+            .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id IS NULL AND LOWER(original_name) = LOWER(?) AND id != ? AND deleted_at IS NULL LIMIT 1')
+            .bind(targetOwnerId, nextName, fileId)
             .first()
             .catch(() => null);
-          if (!destOk) return errorResponse('Dossier de destination introuvable.', 404, origin);
-        }
-        moved = nextFolderId !== (f.folder_id || null);
+      if (dupFile) {
+        return jsonResponse({ success: false, code: 'DUPLICATE_NAME', error: `Un fichier nommé « ${nextName} » existe déjà ici.` }, 409, origin);
       }
 
       const nextCategory = body?.categoryTag !== undefined ? String(body.categoryTag).toLowerCase().slice(0, 32) : String(f.category_tag || 'general');
@@ -2855,21 +3437,22 @@ export async function handleDriveProRoutes(
           }
         }
       }
-      await db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, userId).run();
-      await db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
-      await db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
-      await db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id).run();
+      await db.batch([
+        db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, userId),
+        db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+        db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+        db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+        db.prepare('DELETE FROM dp_files WHERE id = ? AND owner_id = ?').bind(f.id, userId),
+      ]);
     }
     for (const d of trashedFolders || []) {
-      await db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id).run();
-      await db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id).run();
-      await db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id).run();
+      await db.batch([
+        db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id),
+        db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id),
+        db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('folder', d.id),
+        db.prepare('DELETE FROM dp_folders WHERE id = ? AND owner_id = ?').bind(d.id, userId),
+      ]);
     }
-
-    await db.batch([
-      db.prepare('DELETE FROM dp_files WHERE owner_id = ? AND deleted_at IS NOT NULL').bind(userId),
-      db.prepare('DELETE FROM dp_folders WHERE owner_id = ? AND deleted_at IS NOT NULL').bind(userId),
-    ]);
 
     await logActivity(db, {
       actorId: userId,
@@ -2900,12 +3483,26 @@ export async function handleDriveProRoutes(
 
     if (action === 'favorite') {
       for (const it of items) {
-        if (it.type !== 'file' && it.type !== 'folder') continue;
-        await db
+        if ((it.type !== 'file' && it.type !== 'folder') || !it.id) continue;
+        const access = await checkUserResourceAccess(db, userId, it.type, String(it.id));
+        if (!access.allowed || !access.record || access.record.deleted_at) continue;
+        const res = await db
           .prepare('INSERT OR IGNORE INTO dp_favorites (user_id, resource_type, resource_id, created_at) VALUES (?, ?, ?, ?)')
-          .bind(userId, it.type, it.id, now)
+          .bind(userId, it.type, String(it.id), now)
           .run();
-        affected++;
+        if (Number(res?.meta?.changes ?? 1) > 0) affected++;
+      }
+      return jsonResponse({ success: true, affected }, 200, origin);
+    }
+
+    if (action === 'unfavorite') {
+      for (const it of items) {
+        if ((it.type !== 'file' && it.type !== 'folder') || !it.id) continue;
+        const res = await db
+          .prepare('DELETE FROM dp_favorites WHERE user_id = ? AND resource_type = ? AND resource_id = ?')
+          .bind(userId, it.type, String(it.id))
+          .run();
+        if (Number(res?.meta?.changes ?? 0) > 0) affected++;
       }
       return jsonResponse({ success: true, affected }, 200, origin);
     }
@@ -2919,38 +3516,219 @@ export async function handleDriveProRoutes(
           .first()
           .catch(() => null);
         if (!dest) return errorResponse('Dossier de destination introuvable.', 404, origin);
+        const destDepth = await getFolderDepth(db, userId, targetFolderId);
+        if (destDepth >= MAX_FOLDER_DEPTH) {
+          return errorResponse(`Profondeur maximale de dossiers atteinte (${MAX_FOLDER_DEPTH} niveaux).`, 400, origin);
+        }
       }
       for (const it of items) {
-        if (it.type === 'folder') {
-          if (await isDescendantOrSelf(db, userId, it.id, targetFolderId)) continue;
-          await db
-            .prepare('UPDATE dp_folders SET parent_folder_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-            .bind(targetFolderId, now, it.id, userId)
+        if (it.type === 'folder' && it.id) {
+          if (await isDescendantOrSelf(db, userId, String(it.id), targetFolderId)) continue;
+          const res = await db
+            .prepare('UPDATE dp_folders SET parent_folder_id = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL')
+            .bind(targetFolderId, now, String(it.id), userId)
             .run();
-          affected++;
-        } else if (it.type === 'file') {
-          await db
-            .prepare('UPDATE dp_files SET folder_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-            .bind(targetFolderId, now, it.id, userId)
+          if (Number(res?.meta?.changes ?? 0) > 0) affected++;
+        } else if (it.type === 'file' && it.id) {
+          const res = await db
+            .prepare('UPDATE dp_files SET folder_id = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL')
+            .bind(targetFolderId, now, String(it.id), userId)
             .run();
-          affected++;
+          if (Number(res?.meta?.changes ?? 0) > 0) affected++;
         }
+      }
+      if (affected > 0) {
+        await logActivity(db, {
+          actorId: userId,
+          ownerId: userId,
+          action: 'move',
+          resourceType: 'folder',
+          resourceId: targetFolderId || 'root',
+          resourceName: `${affected} élément(s) déplacé(s)`,
+        });
       }
       return jsonResponse({ success: true, affected }, 200, origin);
     }
 
     if (action === 'trash') {
       for (const it of items) {
-        if (it.type === 'folder') {
-          const subtree = await collectFolderSubtreeIds(db, userId, it.id);
+        if (it.type === 'folder' && it.id) {
+          const row: any = await db
+            .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1')
+            .bind(String(it.id), userId)
+            .first()
+            .catch(() => null);
+          if (!row) continue;
+          const subtree = await collectFolderSubtreeIds(db, userId, String(it.id), true);
           for (const sid of subtree) {
-            await db.prepare('UPDATE dp_folders SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?').bind(now, now, sid, userId).run();
-            await db.prepare('UPDATE dp_files SET deleted_at = ?, updated_at = ? WHERE folder_id = ? AND owner_id = ?').bind(now, now, sid, userId).run();
+            await db.prepare('UPDATE dp_folders SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').bind(now, now, sid, userId).run();
+            await db.prepare('UPDATE dp_files SET deleted_at = ?, updated_at = ? WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL').bind(now, now, sid, userId).run();
           }
           affected++;
-        } else if (it.type === 'file') {
-          await db.prepare('UPDATE dp_files SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?').bind(now, now, it.id, userId).run();
+        } else if (it.type === 'file' && it.id) {
+          const res = await db
+            .prepare('UPDATE dp_files SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL')
+            .bind(now, now, String(it.id), userId)
+            .run();
+          if (Number(res?.meta?.changes ?? 0) > 0) affected++;
+        }
+      }
+      if (affected > 0) {
+        await logActivity(db, {
+          actorId: userId,
+          ownerId: userId,
+          action: 'trash',
+          resourceType: 'folder',
+          resourceId: 'batch',
+          resourceName: `${affected} élément(s) envoyé(s) à la corbeille`,
+        });
+      }
+      return jsonResponse({ success: true, affected }, 200, origin);
+    }
+
+    if (action === 'restore') {
+      for (const it of items) {
+        if (it.type === 'folder' && it.id) {
+          const row: any = await db
+            .prepare('SELECT id, parent_folder_id FROM dp_folders WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL LIMIT 1')
+            .bind(String(it.id), userId)
+            .first()
+            .catch(() => null);
+          if (!row) continue;
+          let nextParent = row.parent_folder_id ? String(row.parent_folder_id) : null;
+          if (nextParent) {
+            const pRow: any = await db
+              .prepare('SELECT deleted_at FROM dp_folders WHERE id = ? AND owner_id = ? LIMIT 1')
+              .bind(nextParent, userId)
+              .first()
+              .catch(() => null);
+            if (!pRow || pRow.deleted_at) nextParent = null;
+          }
+          const subtree = await collectFolderSubtreeIds(db, userId, String(it.id));
+          await db.prepare('UPDATE dp_folders SET parent_folder_id = ?, deleted_at = NULL, updated_at = ? WHERE id = ? AND owner_id = ?').bind(nextParent, now, String(it.id), userId).run();
+          for (const sid of subtree) {
+            await db.prepare('UPDATE dp_folders SET deleted_at = NULL, updated_at = ? WHERE id = ? AND owner_id = ?').bind(now, sid, userId).run();
+            await db.prepare('UPDATE dp_files SET deleted_at = NULL, updated_at = ? WHERE folder_id = ? AND owner_id = ?').bind(now, sid, userId).run();
+          }
           affected++;
+        } else if (it.type === 'file' && it.id) {
+          const row: any = await db
+            .prepare('SELECT id, folder_id FROM dp_files WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL LIMIT 1')
+            .bind(String(it.id), userId)
+            .first()
+            .catch(() => null);
+          if (!row) continue;
+          let nextFolderId = row.folder_id ? String(row.folder_id) : null;
+          if (nextFolderId) {
+            const pRow: any = await db
+              .prepare('SELECT deleted_at FROM dp_folders WHERE id = ? AND owner_id = ? LIMIT 1')
+              .bind(nextFolderId, userId)
+              .first()
+              .catch(() => null);
+            if (!pRow || pRow.deleted_at) nextFolderId = null;
+          }
+          await db.prepare('UPDATE dp_files SET folder_id = ?, deleted_at = NULL, updated_at = ? WHERE id = ? AND owner_id = ?').bind(nextFolderId, now, String(it.id), userId).run();
+          affected++;
+        }
+      }
+      if (affected > 0) {
+        await logActivity(db, {
+          actorId: userId,
+          ownerId: userId,
+          action: 'restore',
+          resourceType: 'folder',
+          resourceId: 'batch',
+          resourceName: `${affected} élément(s) restauré(s)`,
+        });
+      }
+      return jsonResponse({ success: true, affected }, 200, origin);
+    }
+
+    if (action === 'delete_permanent') {
+      for (const it of items) {
+        if (it.type === 'folder' && it.id) {
+          const row: any = await db
+            .prepare('SELECT id FROM dp_folders WHERE id = ? AND owner_id = ? LIMIT 1')
+            .bind(String(it.id), userId)
+            .first()
+            .catch(() => null);
+          if (!row) continue;
+          const subtree = await collectFolderSubtreeIds(db, userId, String(it.id));
+          for (const sid of subtree) {
+            const { results: filesInDir } = await db
+              .prepare('SELECT id, storage_key FROM dp_files WHERE folder_id = ? AND owner_id = ?')
+              .bind(sid, userId)
+              .all()
+              .catch(() => ({ results: [] }));
+            for (const f of filesInDir || []) {
+              const { results: vers } = await db
+                .prepare('SELECT storage_key FROM dp_file_versions WHERE file_id = ? AND owner_id = ?')
+                .bind(f.id, userId)
+                .all()
+                .catch(() => ({ results: [] }));
+              const keys = new Set<string>([String(f.storage_key)]);
+              for (const v of vers || []) keys.add(String(v.storage_key));
+              if (bucket) {
+                for (const k of keys) {
+                  if (isSafeDriveProR2Key(k, userId)) await bucket.delete(k).catch(() => {});
+                }
+              }
+              await db.batch([
+                db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, userId),
+                db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+                db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+                db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+                db.prepare('DELETE FROM dp_files WHERE id = ? AND owner_id = ?').bind(f.id, userId),
+              ]);
+            }
+            await db.batch([
+              db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+              db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+              db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('folder', sid),
+              db.prepare('DELETE FROM dp_folders WHERE id = ? AND owner_id = ?').bind(sid, userId),
+            ]);
+          }
+          affected++;
+        } else if (it.type === 'file' && it.id) {
+          const f: any = await db
+            .prepare('SELECT id, storage_key FROM dp_files WHERE id = ? AND owner_id = ? LIMIT 1')
+            .bind(String(it.id), userId)
+            .first()
+            .catch(() => null);
+          if (!f) continue;
+          const { results: vers } = await db
+            .prepare('SELECT storage_key FROM dp_file_versions WHERE file_id = ? AND owner_id = ?')
+            .bind(f.id, userId)
+            .all()
+            .catch(() => ({ results: [] }));
+          const keys = new Set<string>([String(f.storage_key)]);
+          for (const v of vers || []) keys.add(String(v.storage_key));
+          if (bucket) {
+            for (const k of keys) {
+              if (isSafeDriveProR2Key(k, userId)) await bucket.delete(k).catch(() => {});
+            }
+          }
+          await db.batch([
+            db.prepare('DELETE FROM dp_file_versions WHERE file_id = ? AND owner_id = ?').bind(f.id, userId),
+            db.prepare('DELETE FROM dp_favorites WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_shares WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_share_recipients WHERE resource_type = ? AND resource_id = ?').bind('file', f.id),
+            db.prepare('DELETE FROM dp_files WHERE id = ? AND owner_id = ?').bind(f.id, userId),
+          ]);
+          affected++;
+        }
+      }
+      if (affected > 0) {
+        await logActivity(db, {
+          actorId: userId,
+          ownerId: userId,
+          action: 'delete_permanent',
+          resourceType: 'folder',
+          resourceId: 'batch',
+          resourceName: `${affected} élément(s) supprimé(s) définitivement`,
+        });
+        if (deps.recalculateUserStorage) {
+          await deps.recalculateUserStorage(userId).catch(() => {});
         }
       }
       return jsonResponse({ success: true, affected }, 200, origin);
@@ -3021,7 +3799,8 @@ export async function handleDriveProRoutes(
           `SELECT sr.*,
              CASE WHEN sr.resource_type = 'file' THEN f.original_name ELSE d.name END as resource_name,
              CASE WHEN sr.resource_type = 'file' THEN f.extension ELSE '' END as extension,
-             CASE WHEN sr.resource_type = 'file' THEN f.size_bytes ELSE 0 END as size_bytes
+             CASE WHEN sr.resource_type = 'file' THEN f.size_bytes ELSE 0 END as size_bytes,
+             CASE WHEN sr.resource_type = 'file' THEN f.deleted_at ELSE d.deleted_at END as res_deleted_at
            FROM dp_share_recipients sr
            LEFT JOIN dp_files f ON sr.resource_type = 'file' AND f.id = sr.resource_id
            LEFT JOIN dp_folders d ON sr.resource_type = 'folder' AND d.id = sr.resource_id
@@ -3036,7 +3815,8 @@ export async function handleDriveProRoutes(
           `SELECT s.*,
              CASE WHEN s.resource_type = 'file' THEN f.original_name ELSE d.name END as resource_name,
              CASE WHEN s.resource_type = 'file' THEN f.extension ELSE '' END as extension,
-             CASE WHEN s.resource_type = 'file' THEN f.size_bytes ELSE 0 END as size_bytes
+             CASE WHEN s.resource_type = 'file' THEN f.size_bytes ELSE 0 END as size_bytes,
+             CASE WHEN s.resource_type = 'file' THEN f.deleted_at ELSE d.deleted_at END as res_deleted_at
            FROM dp_shares s
            LEFT JOIN dp_files f ON s.resource_type = 'file' AND f.id = s.resource_id
            LEFT JOIN dp_folders d ON s.resource_type = 'folder' AND d.id = s.resource_id
@@ -3069,7 +3849,7 @@ export async function handleDriveProRoutes(
             createdAt: Number(r.created_at),
           })),
         sharedByMeUsers: (byMeUsersRes?.results || [])
-          .filter((r: any) => r.resource_name)
+          .filter((r: any) => !r.res_deleted_at && r.resource_name)
           .map((r: any) => ({
             id: r.id,
             resourceType: r.resource_type,
@@ -3082,10 +3862,11 @@ export async function handleDriveProRoutes(
             recipientName: r.recipient_name,
             permission: r.permission === 'editor' ? 'editor' : 'viewer',
             expiresAt: r.expires_at ? Number(r.expires_at) : null,
+            isExpired: Boolean(r.expires_at && Number(r.expires_at) <= now),
             createdAt: Number(r.created_at),
           })),
         sharedByMeLinks: (byMeLinksRes?.results || [])
-          .filter((l: any) => l.resource_name)
+          .filter((l: any) => !l.res_deleted_at && l.resource_name)
           .map((l: any) => ({
             id: l.id,
             resourceType: l.resource_type,
@@ -3098,6 +3879,7 @@ export async function handleDriveProRoutes(
             permission: l.permission || 'viewer',
             hasPassword: Boolean(l.password_hash),
             expiresAt: l.expires_at ? Number(l.expires_at) : null,
+            isExpired: Boolean(l.expires_at && Number(l.expires_at) <= now),
             downloadCount: Number(l.download_count || 0),
             createdAt: Number(l.created_at),
           })),
@@ -3107,32 +3889,47 @@ export async function handleDriveProRoutes(
     );
   }
 
-  // 13b. Partager avec un compte StudyCloud (email ou ID)
+  // 13b. Partager avec un compte StudyCloud par adresse e-mail (rate-limité D1)
   if (path === '/api/drive-pro/shares/user' && method === 'POST') {
+    if (!(await checkDriveRateLimitD1(db, `share_user:${userId}`, 20, 60_000))) {
+      return errorResponse('Trop de partages envoyés. Patientez une minute avant de réessayer.', 429, origin);
+    }
     const body: any = await request.json().catch(() => ({}));
     const resourceType = body?.resourceType === 'folder' ? 'folder' : 'file';
     const resourceId = String(body?.resourceId || '').trim();
-    const targetQuery = String(body?.recipient || '').trim();
+    const targetEmail = String(body?.recipient || '').trim().toLowerCase();
     const permission = body?.permission === 'editor' ? 'editor' : 'viewer';
-    const expiresAt = body?.expiresAt ? Number(body.expiresAt) : null;
+    const rawExpires = body?.expiresAt;
+    let expiresAt: number | null = null;
+    if (rawExpires !== undefined && rawExpires !== null && rawExpires !== '') {
+      const parsedExp = Number(rawExpires);
+      if (!Number.isFinite(parsedExp) || parsedExp <= Date.now()) {
+        return errorResponse('Date d’expiration invalide ou déjà passée.', 400, origin);
+      }
+      expiresAt = Math.floor(parsedExp);
+    }
 
-    if (!resourceId || !targetQuery) {
-      return errorResponse('Ressource et destinataire (e-mail ou identifiant) requis.', 400, origin);
+    if (!resourceId || !targetEmail || !targetEmail.includes('@')) {
+      return errorResponse('Ressource et adresse e-mail StudyCloud valide requises.', 400, origin);
     }
 
     const access = await checkUserResourceAccess(db, userId, resourceType, resourceId);
     if (!access.allowed || access.role !== 'owner' || !access.record) {
       return errorResponse('Seul le propriétaire peut partager cette ressource.', 403, origin);
     }
+    if (access.record.deleted_at) {
+      return errorResponse('Impossible de partager un élément placé dans la corbeille.', 400, origin);
+    }
 
+    // Recherche stricte par e-mail (interdit l'énumération d'e-mails via user_id brut)
     const targetUser: any = await db
-      .prepare('SELECT id, name, email FROM users WHERE LOWER(email) = LOWER(?) OR id = ? LIMIT 1')
-      .bind(targetQuery, targetQuery)
+      .prepare('SELECT id, name, email FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1')
+      .bind(targetEmail)
       .first()
       .catch(() => null);
 
     if (!targetUser) {
-      return errorResponse('Aucun compte StudyCloud trouvé avec cette adresse e-mail ou cet identifiant.', 404, origin);
+      return errorResponse('Aucun compte StudyCloud trouvé avec cette adresse e-mail.', 404, origin);
     }
     if (String(targetUser.id) === userId) {
       return errorResponse('Vous êtes déjà propriétaire de cet élément.', 400, origin);
@@ -3222,7 +4019,8 @@ export async function handleDriveProRoutes(
   // 13c. Modifier rôle ou révoquer un partage utilisateur
   const userSharePatchMatch = /^\/api\/drive-pro\/shares\/user\/([^/]+)$/.exec(path);
   if (userSharePatchMatch && (method === 'PATCH' || method === 'DELETE')) {
-    const recId = decodeURIComponent(userSharePatchMatch[1]);
+    const recId = safeDecodeUriComponent(userSharePatchMatch[1]);
+    if (!recId) return errorResponse('Identifiant de partage invalide.', 400, origin);
     const row: any = await db
       .prepare('SELECT * FROM dp_share_recipients WHERE id = ? AND owner_id = ? LIMIT 1')
       .bind(recId, userId)
@@ -3231,7 +4029,7 @@ export async function handleDriveProRoutes(
     if (!row) return errorResponse('Partage introuvable.', 404, origin);
 
     if (method === 'DELETE') {
-      await db.prepare('UPDATE dp_share_recipients SET revoked_at = ? WHERE id = ?').bind(Date.now(), recId).run();
+      await db.prepare('UPDATE dp_share_recipients SET revoked_at = ? WHERE id = ? AND owner_id = ?').bind(Date.now(), recId, userId).run();
       await logActivity(db, {
         actorId: userId,
         ownerId: userId,
@@ -3243,23 +4041,42 @@ export async function handleDriveProRoutes(
       return jsonResponse({ success: true, revoked: true }, 200, origin);
     }
 
-    const body: any = await request.json().catch(() => ({}));
-    if (body?.revoke) {
-      await db.prepare('UPDATE dp_share_recipients SET revoked_at = ? WHERE id = ?').bind(Date.now(), recId).run();
-      return jsonResponse({ success: true, revoked: true }, 200, origin);
+    if (row.revoked_at) {
+      return errorResponse('Ce partage a déjà été révoqué.', 400, origin);
     }
+    const body: any = await request.json().catch(() => ({}));
     const nextPerm = body?.permission === 'editor' ? 'editor' : 'viewer';
-    await db.prepare('UPDATE dp_share_recipients SET permission = ? WHERE id = ?').bind(nextPerm, recId).run();
+    await db
+      .prepare('UPDATE dp_share_recipients SET permission = ? WHERE id = ? AND owner_id = ? AND revoked_at IS NULL')
+      .bind(nextPerm, recId, userId)
+      .run();
+    await logActivity(db, {
+      actorId: userId,
+      ownerId: userId,
+      action: 'update_permission',
+      resourceType: row.resource_type,
+      resourceId: row.resource_id,
+      resourceName: String(row.recipient_email || row.resource_id),
+      metadata: { permission: nextPerm },
+    });
     return jsonResponse({ success: true, permission: nextPerm }, 200, origin);
   }
 
-  // 13d. Créer un lien de partage révocable sécurisé
+  // 13d. Créer un lien de partage révocable sécurisé (PBKDF2-SHA256)
   if (path === '/api/drive-pro/shares/link' && method === 'POST') {
     const body: any = await request.json().catch(() => ({}));
     const resourceType = body?.resourceType === 'folder' ? 'folder' : 'file';
     const resourceId = String(body?.resourceId || '').trim();
     const password = String(body?.password || '').trim();
-    const expiresAt = body?.expiresAt ? Number(body.expiresAt) : null;
+    const rawExpires = body?.expiresAt;
+    let expiresAt: number | null = null;
+    if (rawExpires !== undefined && rawExpires !== null && rawExpires !== '') {
+      const parsedExp = Number(rawExpires);
+      if (!Number.isFinite(parsedExp) || parsedExp <= Date.now()) {
+        return errorResponse('Date d’expiration invalide ou déjà passée.', 400, origin);
+      }
+      expiresAt = Math.floor(parsedExp);
+    }
 
     if (!resourceId) return errorResponse('Ressource manquante.', 400, origin);
 
@@ -3267,10 +4084,12 @@ export async function handleDriveProRoutes(
     if (!access.allowed || access.role !== 'owner' || !access.record) {
       return errorResponse('Seul le propriétaire peut créer un lien de partage.', 403, origin);
     }
+    if (access.record.deleted_at) {
+      return errorResponse('Impossible de partager un élément placé dans la corbeille.', 400, origin);
+    }
 
     const shareId = genId('lnk');
     const shareCode = genShareCode();
-    const tokenHash = await sha256HexText(shareCode);
     const passwordHash = password ? await hashSharePassword(password) : null;
     const now = Date.now();
 
@@ -3279,9 +4098,9 @@ export async function handleDriveProRoutes(
         `INSERT INTO dp_shares (
           id, resource_type, resource_id, created_by, share_type, permission, token_hash, share_code,
           expires_at, password_hash, revoked_at, download_count, created_at
-        ) VALUES (?, ?, ?, ?, 'link', 'viewer', ?, ?, ?, ?, NULL, 0, ?)`
+        ) VALUES (?, ?, ?, ?, 'link', 'viewer', '', ?, ?, ?, NULL, 0, ?)`
       )
-      .bind(shareId, resourceType, resourceId, userId, tokenHash, shareCode, expiresAt, passwordHash, now)
+      .bind(shareId, resourceType, resourceId, userId, shareCode, expiresAt, passwordHash, now)
       .run();
 
     const resName = String(resourceType === 'file' ? access.record.original_name : access.record.name);
@@ -3317,7 +4136,8 @@ export async function handleDriveProRoutes(
   // 13e. Révoquer un lien de partage
   const linkDeleteMatch = /^\/api\/drive-pro\/shares\/link\/([^/]+)$/.exec(path);
   if (linkDeleteMatch && method === 'DELETE') {
-    const shareId = decodeURIComponent(linkDeleteMatch[1]);
+    const shareId = safeDecodeUriComponent(linkDeleteMatch[1]);
+    if (!shareId) return errorResponse('Identifiant de lien invalide.', 400, origin);
     const row: any = await db
       .prepare('SELECT * FROM dp_shares WHERE id = ? AND created_by = ? LIMIT 1')
       .bind(shareId, userId)
@@ -3325,7 +4145,7 @@ export async function handleDriveProRoutes(
       .catch(() => null);
     if (!row) return errorResponse('Lien de partage introuvable.', 404, origin);
 
-    await db.prepare('UPDATE dp_shares SET revoked_at = ? WHERE id = ?').bind(Date.now(), shareId).run();
+    await db.prepare('UPDATE dp_shares SET revoked_at = ? WHERE id = ? AND created_by = ?').bind(Date.now(), shareId, userId).run();
     await logActivity(db, {
       actorId: userId,
       ownerId: userId,
@@ -3343,7 +4163,7 @@ export async function handleDriveProRoutes(
   if (path === '/api/drive-pro/activities' && method === 'GET') {
     const actionFilter = (url.searchParams.get('action') || 'all').toLowerCase();
     const period = (url.searchParams.get('period') || 'all').toLowerCase();
-    const limit = Math.min(100, Math.max(10, Number(url.searchParams.get('limit') || 50)));
+    const limit = parseSafeInt(url.searchParams.get('limit'), 50, 10, 100);
 
     let cutoff = 0;
     const now = Date.now();
@@ -3351,27 +4171,43 @@ export async function handleDriveProRoutes(
     else if (period === '7d') cutoff = now - 7 * 24 * 3600 * 1000;
     else if (period === '30d') cutoff = now - 30 * 24 * 3600 * 1000;
 
+    // Filtrage par catégorie d'action directement dans SQL AVANT LIMIT
+    const actionGroupMap: Record<string, string[]> = {
+      upload: ['upload', 'upload_version', 'create_folder', 'copy'],
+      download: ['download', 'preview'],
+      share: ['share_user', 'share_link', 'revoke_share', 'revoke_link', 'update_permission'],
+      rename: ['rename', 'move'],
+      trash: ['trash', 'delete_permanent', 'empty_trash', 'restore', 'restore_version'],
+    };
+
+    const allowedActions = actionGroupMap[actionFilter];
+    let sql = `SELECT a.*, u.name as actor_name, u.email as actor_email
+               FROM dp_activities a
+               LEFT JOIN users u ON u.id = a.actor_id
+               WHERE (a.owner_id = ? OR a.actor_id = ?) AND a.created_at >= ?`;
+    const binds: any[] = [userId, userId, cutoff];
+
+    if (allowedActions && allowedActions.length > 0) {
+      sql += ` AND a.action IN (${allowedActions.map(() => '?').join(', ')})`;
+      binds.push(...allowedActions);
+    } else if (actionFilter !== 'all') {
+      sql += ` AND LOWER(a.action) LIKE ? ESCAPE '\\'`;
+      binds.push(`%${escapeSqlLike(actionFilter)}%`);
+    }
+
+    sql += ' ORDER BY a.created_at DESC LIMIT ?';
+    binds.push(limit);
+
     const { results } = await db
-      .prepare(
-        `SELECT a.*, u.name as actor_name, u.email as actor_email
-         FROM dp_activities a
-         LEFT JOIN users u ON u.id = a.actor_id
-         WHERE (a.owner_id = ? OR a.actor_id = ?) AND a.created_at >= ?
-         ORDER BY a.created_at DESC LIMIT ?`
-      )
-      .bind(userId, userId, cutoff, limit)
+      .prepare(sql)
+      .bind(...binds)
       .all()
       .catch(() => ({ results: [] }));
-
-    const filtered = (results || []).filter((a: any) => {
-      if (actionFilter === 'all') return true;
-      return String(a.action || '').toLowerCase().includes(actionFilter);
-    });
 
     return jsonResponse(
       {
         success: true,
-        activities: filtered.map((a: any) => ({
+        activities: (results || []).map((a: any) => ({
           id: a.id,
           actorId: a.actor_id,
           actorName: String(a.actor_name || a.actor_email || 'Utilisateur'),

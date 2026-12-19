@@ -83,17 +83,23 @@ function createMemoryR2() {
       objects.set(key, { bytes, httpMetadata: opts?.httpMetadata, customMetadata: opts?.customMetadata });
       return { key, size: bytes.byteLength };
     },
-    async get(key: string) {
+    async get(key: string, opts?: { range?: { offset?: number; length?: number } }) {
       const item = objects.get(key);
       if (!item) return null;
+      let slice = item.bytes;
+      if (opts?.range) {
+        const start = Math.max(0, Number(opts.range.offset || 0));
+        const end = opts.range.length !== undefined ? start + Number(opts.range.length) : item.bytes.byteLength;
+        slice = item.bytes.slice(start, end);
+      }
       return {
         key,
         size: item.bytes.byteLength,
-        body: item.bytes,
+        body: slice,
         httpMetadata: item.httpMetadata,
         customMetadata: item.customMetadata,
         async arrayBuffer() {
-          return item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength);
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
         },
       };
     },
@@ -193,7 +199,7 @@ function createDriveProHarness(opts: TestHarnessOptions = {}) {
     content: string | Uint8Array;
     mimeType?: string;
     folderId?: string | null;
-    conflictStrategy?: 'ask' | 'replace' | 'keep_both';
+    conflictStrategy?: 'fail' | 'replace' | 'keep_both';
   }): Promise<Response> {
     const form = new FormData();
     const bytes = typeof params.content === 'string' ? new TextEncoder().encode(params.content) : params.content;
@@ -529,4 +535,351 @@ test('5. Corbeille logique, restauration, purge définitive R2 et comptage stock
   assert.equal(usageAfter.r2FilesCount, 0);
   assert.equal(usageAfter.r2Bytes, 0);
   assert.ok(h.getRecalcCalls() >= 2);
+});
+
+test('6. Anti-XSS strict (SVG/XML), Unicode RFC 5987, HTTP Range 206/416, corbeille /media 404, malware.exe. & 0-byte .gitkeep', async () => {
+  const h = createDriveProHarness();
+
+  // Contournements d'extensions bloqués (point final, scripts, macros Office)
+  for (const badName of ['malware.exe.', 'dropper.js', 'macro.docm', 'shell.sh', 'backdoor.php']) {
+    const r = await h.uploadFile({
+      token: 'token-alice',
+      name: badName,
+      content: 'payload',
+      mimeType: 'application/octet-stream',
+    });
+    assert.equal(r.status, 400, `Devrait bloquer ${badName}`);
+  }
+
+  // Fichier 0 octet autorisé (.gitkeep lors d'un import de dossier)
+  const emptyRes = await h.uploadFile({
+    token: 'token-alice',
+    name: '.gitkeep',
+    content: new Uint8Array(0),
+    mimeType: 'text/plain',
+  });
+  assert.equal(emptyRes.status, 201);
+
+  // SVG & XML forcés en attachment + application/octet-stream + CSP sandbox (anti-XSS)
+  for (const item of [
+    { name: 'logo.svg', mime: 'image/svg+xml', content: '<svg onload="alert(1)"></svg>' },
+    { name: 'feed.xml', mime: 'application/xml', content: '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>' },
+  ]) {
+    const up = await h.uploadFile({ token: 'token-alice', name: item.name, content: item.content, mimeType: item.mime });
+    assert.equal(up.status, 201);
+    const f = (await up.json()).file;
+    const sign = await (await h.callApi(`/api/drive-pro/files/${f.id}/signed-url`, { token: 'token-alice' })).json();
+    const res = await h.callApi(sign.url);
+    assert.equal(res.status, 200);
+    assert.ok((res.headers.get('Content-Disposition') || '').startsWith('attachment;'), `${item.name} doit être en attachment`);
+    assert.equal(res.headers.get('Content-Type'), 'application/octet-stream');
+    assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+    assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer');
+  }
+
+  // Nom Unicode (> Latin-1 : — € ’ é) : ne crash jamais HTTP 500 + RFC 5987 filename* + Range 206/416
+  const uniUp = await h.uploadFile({
+    token: 'token-alice',
+    name: 'Rapport — Budget €’2026.txt',
+    content: '0123456789ABCDEF',
+    mimeType: 'text/plain',
+  });
+  assert.equal(uniUp.status, 201);
+  const uniFile = (await uniUp.json()).file;
+  const uniSign = await (await h.callApi(`/api/drive-pro/files/${uniFile.id}/signed-url`, { token: 'token-alice' })).json();
+
+  const uniRes = await h.callApi(uniSign.url);
+  assert.equal(uniRes.status, 200);
+  const cd = uniRes.headers.get('Content-Disposition') || '';
+  assert.ok(cd.includes("filename*=UTF-8''"), `RFC 5987 attendu dans ${cd}`);
+  assert.equal(uniRes.headers.get('Accept-Ranges'), 'bytes');
+
+  // HTTP Range 206 Partial Content
+  const rangeRes = await h.callApi(uniSign.url, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get('Content-Range'), 'bytes 0-3/16');
+  assert.equal(await rangeRes.text(), '0123');
+
+  // HTTP Range hors limites -> 416
+  const badRangeRes = await h.callApi(uniSign.url, { headers: { Range: 'bytes=999-1000' } });
+  assert.equal(badRangeRes.status, 416);
+
+  // Après mise en corbeille, une URL déjà signée retourne immédiatement 404
+  assert.equal((await h.callApi(`/api/drive-pro/files/${uniFile.id}`, { method: 'DELETE', token: 'token-alice' })).status, 200);
+  assert.equal((await h.callApi(uniSign.url)).status, 404);
+  assert.equal((await h.callApi(`/api/drive-pro/files/${uniFile.id}/signed-url`, { token: 'token-alice' })).status, 404);
+});
+
+test('7. Anti-escalade collaborateur editor, anti-fuite breadcrumbs & copyFile sécurisé', async () => {
+  const h = createDriveProHarness();
+
+  // Alice crée PrivateRoot > SharedSub > DeepChild + SecretSibling
+  const privRes = await h.callApi('/api/drive-pro/folders', { method: 'POST', token: 'token-alice', json: { name: 'Secret_Direction' } });
+  const privRoot = (await privRes.json()).folder;
+  const sharedRes = await h.callApi('/api/drive-pro/folders', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { name: 'Projet_Commun', parentFolderId: privRoot.id },
+  });
+  const sharedFolder = (await sharedRes.json()).folder;
+  const childRes = await h.callApi('/api/drive-pro/folders', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { name: 'Sous_Dossier', parentFolderId: sharedFolder.id },
+  });
+  const childFolder = (await childRes.json()).folder;
+  const secretSibRes = await h.callApi('/api/drive-pro/folders', { method: 'POST', token: 'token-alice', json: { name: 'RH_Prive' } });
+  const secretSibling = (await secretSibRes.json()).folder;
+
+  const docRes = await h.uploadFile({
+    token: 'token-alice',
+    name: 'Plan.txt',
+    content: 'Contenu collaboratif',
+    mimeType: 'text/plain',
+    folderId: childFolder.id,
+  });
+  const sharedFile = (await docRes.json()).file;
+
+  // Alice partage SharedSub à Bob en mode editor
+  const shareFolderRes = await h.callApi('/api/drive-pro/shares/user', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'folder', resourceId: sharedFolder.id, recipient: 'bob@enterprise.test', permission: 'editor' },
+  });
+  assert.equal(shareFolderRes.status, 201);
+
+  // Anti-fuite breadcrumbs : Bob ouvrant DeepChild ne voit PAS Secret_Direction
+  const bobItems = await (await h.callApi(`/api/drive-pro/items?folderId=${childFolder.id}`, { token: 'token-bob' })).json();
+  const crumbNames = (bobItems.breadcrumbs || []).map((b: any) => b.name);
+  assert.deepEqual(crumbNames, ['Projet_Commun', 'Sous_Dossier']);
+  assert.ok(!crumbNames.includes('Secret_Direction'));
+
+  // Anti-fuite locationPath dans details
+  const bobDetails = await (await h.callApi(`/api/drive-pro/files/${sharedFile.id}/details`, { token: 'token-bob' })).json();
+  assert.ok(!String(bobDetails.file.locationPath).includes('Secret_Direction'));
+
+  // Anti-escalade editor : Bob ne peut déplacer ni dossier ni fichier vers la racine d'Alice ou RH_Prive (403)
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/folders/${childFolder.id}`, {
+      method: 'PATCH',
+      token: 'token-bob',
+      json: { parentFolderId: null },
+    })).status,
+    403
+  );
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/folders/${childFolder.id}`, {
+      method: 'PATCH',
+      token: 'token-bob',
+      json: { parentFolderId: secretSibling.id },
+    })).status,
+    403
+  );
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${sharedFile.id}`, {
+      method: 'PATCH',
+      token: 'token-bob',
+      json: { folderId: secretSibling.id },
+    })).status,
+    403
+  );
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${sharedFile.id}`, {
+      method: 'PATCH',
+      token: 'token-bob',
+      json: { folderId: null },
+    })).status,
+    403
+  );
+
+  // Déplacement à l'intérieur du dossier partagé (vers sharedFolder) reste autorisé pour editor (200)
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${sharedFile.id}`, {
+      method: 'PATCH',
+      token: 'token-bob',
+      json: { folderId: sharedFolder.id },
+    })).status,
+    200
+  );
+
+  // copyFile sur fichier partagé : destination explicite vers dossier d'Alice bloquée (403), copie par défaut va à la racine de Bob (folderId = null)
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${sharedFile.id}/copy`, {
+      method: 'POST',
+      token: 'token-bob',
+      json: { folderId: secretSibling.id },
+    })).status,
+    403
+  );
+  const bobCopyRes = await h.callApi(`/api/drive-pro/files/${sharedFile.id}/copy`, {
+    method: 'POST',
+    token: 'token-bob',
+    json: {},
+  });
+  assert.equal(bobCopyRes.status, 201);
+  const bobCopy = (await bobCopyRes.json()).file;
+  assert.equal(bobCopy.folderId, null);
+  assert.equal(bobCopy.name, 'Plan (2).txt');
+
+  // Une seconde copie génère automatiquement Plan (3).txt sans collision
+  const bobCopy2Res = await h.callApi(`/api/drive-pro/files/${sharedFile.id}/copy`, {
+    method: 'POST',
+    token: 'token-bob',
+    json: {},
+  });
+  assert.equal(bobCopy2Res.status, 201);
+  assert.equal((await bobCopy2Res.json()).file.name, 'Plan (3).txt');
+});
+
+test('8. Versioning post-restauration (v3 sans doublon), doublon PATCH 409 et sécurité batch', async () => {
+  const h = createDriveProHarness();
+
+  const v1 = (await (await h.uploadFile({ token: 'token-alice', name: 'Spec.txt', content: 'v1', mimeType: 'text/plain' })).json()).file;
+  const v2 = (await (await h.uploadFile({ token: 'token-alice', name: 'Spec.txt', content: 'v2', mimeType: 'text/plain', conflictStrategy: 'replace' })).json()).file;
+  assert.equal(v2.versionNumber, 2);
+
+  const det1 = await (await h.callApi(`/api/drive-pro/files/${v1.id}/details`, { token: 'token-alice' })).json();
+  const ver1 = det1.versions.find((v: any) => v.versionNumber === 1);
+  assert.equal((await h.callApi(`/api/drive-pro/files/${v1.id}/versions/${ver1.id}/restore`, { method: 'POST', token: 'token-alice' })).status, 200);
+
+  // Remplacer après restauration v1 doit créer v3 (et non un second v2)
+  const v3Res = await h.uploadFile({ token: 'token-alice', name: 'Spec.txt', content: 'v3', mimeType: 'text/plain', conflictStrategy: 'replace' });
+  assert.equal(v3Res.status, 200);
+  const v3 = (await v3Res.json()).file;
+  assert.equal(v3.versionNumber, 3);
+
+  // Doublon lors d'un PATCH renommage -> 409
+  const otherFile = (await (await h.uploadFile({ token: 'token-alice', name: 'Autre.txt', content: 'x', mimeType: 'text/plain' })).json()).file;
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${otherFile.id}`, { method: 'PATCH', token: 'token-alice', json: { name: 'Spec.txt' } })).status,
+    409
+  );
+
+  // Batch favorite cross-tenant bloqué (Bob ne peut pas ajouter le fichier privé d'Alice en favori)
+  const bobBatchFav = await (await h.callApi('/api/drive-pro/batch', {
+    method: 'POST',
+    token: 'token-bob',
+    json: { action: 'favorite', items: [{ type: 'file', id: v1.id }] },
+  })).json();
+  assert.equal(bobBatchFav.affected, 0);
+
+  // Batch trash -> restore -> delete_permanent pour Alice
+  const trashRes = await (await h.callApi('/api/drive-pro/batch', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { action: 'trash', items: [{ type: 'file', id: otherFile.id }] },
+  })).json();
+  assert.equal(trashRes.affected, 1);
+
+  const restoreRes = await (await h.callApi('/api/drive-pro/batch', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { action: 'restore', items: [{ type: 'file', id: otherFile.id }] },
+  })).json();
+  assert.equal(restoreRes.affected, 1);
+
+  const permRes = await (await h.callApi('/api/drive-pro/batch', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { action: 'delete_permanent', items: [{ type: 'file', id: otherFile.id }] },
+  })).json();
+  assert.equal(permRes.affected, 1);
+});
+
+test('9. Liens publics PBKDF2 v2, dossier récursif, sécurité headers/expiration 410, refus corbeille/userId & activities SQL', async () => {
+  const h = createDriveProHarness();
+
+  // Arborescence dossier + sous-dossier + fichier imbriqué
+  const rootDir = (await (await h.callApi('/api/drive-pro/folders', { method: 'POST', token: 'token-alice', json: { name: 'Kit_Client' } })).json()).folder;
+  const subDir = (await (await h.callApi('/api/drive-pro/folders', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { name: 'Maquettes', parentFolderId: rootDir.id },
+  })).json()).folder;
+  await h.uploadFile({ token: 'token-alice', name: 'Brief.txt', content: 'Brief', mimeType: 'text/plain', folderId: rootDir.id });
+  const nestedFile = (await (await h.uploadFile({ token: 'token-alice', name: 'Hero.txt', content: 'Hero', mimeType: 'text/plain', folderId: subDir.id })).json()).file;
+
+  // Refus partage par userId brut (seule une adresse e-mail valide est acceptée)
+  assert.equal(
+    (await h.callApi('/api/drive-pro/shares/user', {
+      method: 'POST',
+      token: 'token-alice',
+      json: { resourceType: 'folder', resourceId: rootDir.id, recipient: 'user_bob', permission: 'viewer' },
+    })).status,
+    400
+  );
+
+  // Refus expiration déjà passée -> 400
+  assert.equal(
+    (await h.callApi('/api/drive-pro/shares/link', {
+      method: 'POST',
+      token: 'token-alice',
+      json: { resourceType: 'folder', resourceId: rootDir.id, expiresAt: Date.now() - 5000 },
+    })).status,
+    400
+  );
+
+  // Lien public protégé par mot de passe sur dossier (vérifie PBKDF2 v2:, masquage titre/email avant unlock, headers sécurité, listing récursif)
+  const linkRes = await h.callApi('/api/drive-pro/shares/link', {
+    method: 'POST',
+    token: 'token-alice',
+    json: { resourceType: 'folder', resourceId: rootDir.id, password: '  ProPass2026!  ' },
+  });
+  assert.equal(linkRes.status, 201);
+  const link = (await linkRes.json()).link;
+
+  // Vérifier en D1 que le hash est bien en PBKDF2 v2:
+  const shareRow: any = await h.db.prepare('SELECT password_hash FROM dp_shares WHERE id = ?').bind(link.id).first();
+  assert.ok(String(shareRow.password_hash).startsWith('v2:'), `Hash PBKDF2 v2 attendu, reçu: ${shareRow.password_hash}`);
+
+  // Avant unlock : pas de fuite du titre confidentiel ni de l'e-mail du propriétaire + headers sécurité stricts
+  const lockedPage = await h.callApi(`/drive-share/${link.shareCode}`);
+  assert.equal(lockedPage.status, 200);
+  assert.equal(lockedPage.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(lockedPage.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.ok((lockedPage.headers.get('Content-Security-Policy') || '').includes("frame-ancestors 'none'"));
+  const lockedHtml = await lockedPage.text();
+  assert.ok(!lockedHtml.includes('Kit_Client'), 'Le titre ne doit pas fuiter avant le mot de passe');
+  assert.ok(!lockedHtml.includes('alice@enterprise.test'), 'L’e-mail du propriétaire ne doit jamais être exposé publiquement');
+
+  // Sous-chemin inconnu -> 404
+  assert.equal((await h.callApi(`/drive-share/${link.shareCode}/anything`)).status, 404);
+
+  // Unlock avec mot de passe -> liste récursivement Brief.txt ET Maquettes/Hero.txt
+  const unlockedRes = await h.callApi(`/drive-share/${link.shareCode}/unlock`, {
+    method: 'POST',
+    json: { password: 'ProPass2026!' },
+  });
+  assert.equal(unlockedRes.status, 200);
+  const unlockedHtml = await unlockedRes.text();
+  assert.ok(unlockedHtml.includes('Kit_Client'));
+  assert.ok(unlockedHtml.includes('Brief.txt'));
+  assert.ok(unlockedHtml.includes('Maquettes/Hero.txt'), 'Le sous-dossier imbriqué doit être listé');
+
+  // Lien expiré -> 410 et sans fuite du titre
+  await h.db.prepare('UPDATE dp_shares SET expires_at = ? WHERE id = ?').bind(Date.now() - 1000, link.id).run();
+  const expiredRes = await h.callApi(`/drive-share/${link.shareCode}`);
+  assert.equal(expiredRes.status, 410);
+  const expiredHtml = await expiredRes.text();
+  assert.ok(!expiredHtml.includes('Kit_Client'));
+
+  // Refus de partager un fichier placé en corbeille -> 400
+  assert.equal((await h.callApi(`/api/drive-pro/files/${nestedFile.id}`, { method: 'DELETE', token: 'token-alice' })).status, 200);
+  assert.equal(
+    (await h.callApi('/api/drive-pro/shares/link', {
+      method: 'POST',
+      token: 'token-alice',
+      json: { resourceType: 'file', resourceId: nestedFile.id },
+    })).status,
+    400
+  );
+
+  // Purge définitive + vérification que GET /activities?action=trash inclut delete_permanent filtré en SQL
+  assert.equal(
+    (await h.callApi(`/api/drive-pro/files/${nestedFile.id}?permanent=1`, { method: 'DELETE', token: 'token-alice' })).status,
+    200
+  );
+  const actsRes = await (await h.callApi('/api/drive-pro/activities?action=trash&limit=10', { token: 'token-alice' })).json();
+  assert.ok(actsRes.activities.some((a: any) => a.action === 'delete_permanent'));
+  assert.ok(actsRes.activities.every((a: any) => ['trash', 'delete_permanent', 'empty_trash', 'restore', 'restore_version'].includes(a.action)));
 });

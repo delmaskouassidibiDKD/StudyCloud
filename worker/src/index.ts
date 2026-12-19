@@ -6762,6 +6762,8 @@ a:hover{transform:translateY(-2px)}
             'SELECT attached_file_r2_key AS k FROM user_ai_workspace WHERE user_id = ? AND attached_file_r2_key IS NOT NULL',
             'SELECT r2_key AS k FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) AND r2_key IS NOT NULL',
             'SELECT r2_key AS k FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) AND r2_key IS NOT NULL',
+            'SELECT storage_key AS k FROM dp_files WHERE owner_id = ? AND storage_key IS NOT NULL',
+            'SELECT storage_key AS k FROM dp_file_versions WHERE owner_id = ? AND storage_key IS NOT NULL',
           ];
 
           const allR2Keys = new Set<string>();
@@ -6800,6 +6802,7 @@ a:hover{transform:translateY(-2px)}
             `downloads/${userId}/`,
             `teacher-student-photos/${sanitizeTeacherSegment(userId)}/`,
             `teacher-school-logos/${sanitizeTeacherSegment(userId)}/`,
+            `drive-pro/${userId}/`,
           ];
 
           for (const b of r2Buckets) {
@@ -6948,7 +6951,7 @@ a:hover{transform:translateY(-2px)}
             try {
               const colsRes = await db.prepare(`PRAGMA table_info(${tName})`).all();
               const colNames = (colsRes?.results || []).map((c: any) => String(c.name || '').toLowerCase());
-              const idCols = ['user_id', 'seller_id', 'author_id', 'owner_id', 'student_id', 'creator_id', 'referrer_id', 'referee_id', 'referred_user_id'];
+              const idCols = ['user_id', 'seller_id', 'author_id', 'owner_id', 'student_id', 'creator_id', 'created_by', 'recipient_user_id', 'actor_id', 'referrer_id', 'referee_id', 'referred_user_id'];
               for (const idCol of idCols) {
                 if (colNames.includes(idCol)) {
                   await db.prepare(`DELETE FROM ${tName} WHERE ${idCol} = ?`).bind(userId).run().catch(() => {});
