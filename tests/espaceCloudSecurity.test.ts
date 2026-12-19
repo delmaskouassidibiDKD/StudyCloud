@@ -16,6 +16,13 @@ import {
   applyHardenedMediaHeaders,
   isSafeRasterImageMime,
 } from '../worker/src/cloudMediaSecurity';
+import {
+  resolveFileExtension,
+  resolveUnifiedMediaKind,
+  getDocumentTheme,
+  CLOUD_GRID,
+  CLOUD_CARD,
+} from '../src/utils/fileTypeTheme';
 
 const TEST_SECRET = 'studycloud-test-hmac-secret-2026-very-strong-key';
 const ROOT = path.resolve(process.cwd());
@@ -207,4 +214,89 @@ test('7. Regression audit Lot 2: 100% D1, zero IndexedDB writes, zero local PIN 
 
   // Zero base64 wallpaper dumps into localStorage
   assert.equal(wallpaperSrc.includes('localStorage.setItem(LS_WALLPAPER_LOCAL_KEY'), false, 'wallpaperHelper.ts must never write base64 wallpaper to localStorage');
+});
+
+test('8. Lot 3 unified theme & compact media grid invariants', () => {
+  // resolveFileExtension: reads .name when .extension is missing, never defaults non-PDFs to PDF
+  assert.equal(resolveFileExtension({ name: 'tableau.csv' }), 'CSV');
+  assert.equal(resolveFileExtension({ name: 'rapport.docx', extension: '' }), 'DOCX');
+  assert.equal(resolveFileExtension({ name: 'notes.txt', extension: 'FICHIER' }), 'TXT');
+  assert.equal(resolveFileExtension({ name: 'SansExtension' }), 'DOC');
+  assert.equal(resolveFileExtension({ name: 'memo', isNotepad: true }), 'TXT');
+
+  // getDocumentTheme: consistent colors across Classeur and all sub-menus
+  const pdfTheme = getDocumentTheme({ name: 'cours.pdf' });
+  assert.equal(pdfTheme.accentHex, '#DC2626');
+  assert.equal(pdfTheme.typeBadge, 'PDF');
+
+  const wordTheme = getDocumentTheme({ name: 'these.docx' });
+  assert.equal(wordTheme.accentHex, '#2563EB');
+  assert.equal(wordTheme.typeBadge, 'DOCX');
+
+  const csvTheme = getDocumentTheme({ name: 'donnees.csv' });
+  assert.equal(csvTheme.accentHex, '#0D9488');
+  assert.equal(csvTheme.typeBadge, 'CSV');
+
+  const pptTheme = getDocumentTheme({ name: 'slides.pptx' });
+  assert.equal(pptTheme.accentHex, '#EA580C');
+  assert.equal(pptTheme.typeBadge, 'PPTX');
+
+  const txtTheme = getDocumentTheme({ name: 'resume.txt' });
+  assert.equal(txtTheme.accentHex, '#D97706');
+  assert.equal(txtTheme.typeBadge, 'TXT');
+
+  // resolveUnifiedMediaKind: detects real media kind even inside Classeur or Trash
+  assert.equal(resolveUnifiedMediaKind({ name: 'photo.jpg', category: 'classeur' }), 'image');
+  assert.equal(resolveUnifiedMediaKind({ name: 'clip.mp4', category: 'trash' }), 'video');
+  assert.equal(resolveUnifiedMediaKind({ name: 'vocal.mp3', category: 'classeur' }), 'audio');
+  assert.equal(resolveUnifiedMediaKind({ name: 'cours.pdf', category: 'classeur' }), 'document');
+
+  // Compact mobile media grid & strict square cards
+  assert.ok(CLOUD_GRID.mediaFull.includes('min-[420px]:grid-cols-4'), 'Mobile mediaFull must pack 4 compact columns on >=420px phones');
+  assert.ok(CLOUD_GRID.mediaFull.includes('xl:grid-cols-6'), 'mediaFull must scale cleanly to 6 columns on xl');
+  assert.ok(CLOUD_CARD.squareRadius.includes('aspect-square'), 'Unified cards must enforce 1:1 square aspect ratio');
+});
+
+test('9. Regression audit Lot 3: zero invalid Tailwind classes, zero non-square ratios, zero duplicate getDocumentTheme, signed video priority', () => {
+  const checkedFiles = [
+    'src/components/Page1FilesMenuView.tsx',
+    'src/components/DocumentsMenuView.tsx',
+    'src/components/ImagesMenuView.tsx',
+    'src/components/VideosMenuView.tsx',
+    'src/components/AudioMenuView.tsx',
+    'src/components/DownloadsMenuView.tsx',
+    'src/components/FavoritesMenuView.tsx',
+    'src/components/SecureFolderMenuView.tsx',
+    'src/components/CloudSpaceMenuView.tsx',
+    'src/components/TrashMenuView.tsx',
+    'src/components/DocumentCardPreview.tsx',
+    'src/components/VideoCardPreview.tsx',
+    'src/components/ImageCardPreview.tsx',
+    'src/components/AudioCardPreview.tsx',
+    'src/components/SkeletonWave.tsx',
+  ];
+
+  const violations: string[] = [];
+  for (const rel of checkedFiles) {
+    const lines = fs.readFileSync(path.join(ROOT, rel), 'utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      const ln = idx + 1;
+      if (line.includes('sm:p-1.2')) violations.push(`${rel}:${ln} -> sm:p-1.2`);
+      if (line.includes('py-0.2')) violations.push(`${rel}:${ln} -> py-0.2`);
+      if (line.includes('aspect-[4/5]')) violations.push(`${rel}:${ln} -> aspect-[4/5]`);
+      if (line.includes('aspect-[3/4]')) violations.push(`${rel}:${ln} -> aspect-[3/4]`);
+      if (/function\s+getDocumentTheme\b|const\s+getDocumentTheme\s*=/.test(line)) violations.push(`${rel}:${ln} -> duplicate getDocumentTheme`);
+      if (/grid\s+\$\{CLOUD_GRID\./.test(line)) violations.push(`${rel}:${ln} -> duplicate grid before CLOUD_GRID`);
+    });
+  }
+  assert.deepEqual(violations, [], `Lot 3 UI regression violations found:\n${violations.join('\n')}`);
+
+  // VideoCardPreview must prioritize signed URLs (vid.videoUrl / vid.url / vid.previewUrl) over unsigned getCleanR2Key fallback
+  const videoPreviewSrc = fs.readFileSync(path.join(ROOT, 'src/components/VideoCardPreview.tsx'), 'utf8');
+  const fnStart = videoPreviewSrc.indexOf('const resolveVideoStreamUrl');
+  assert.ok(fnStart > -1, 'VideoCardPreview must define resolveVideoStreamUrl');
+  const fnBody = videoPreviewSrc.slice(fnStart);
+  const signedCandidateIdx = fnBody.indexOf('[vid.videoUrl, vid.url, vid.previewUrl]');
+  const cleanKeyIdx = fnBody.indexOf('getCleanR2Key()');
+  assert.ok(signedCandidateIdx > -1 && cleanKeyIdx > -1 && signedCandidateIdx < cleanKeyIdx, 'VideoCardPreview must check signed videoUrl/url before unsigned cleanKey fallback');
 });

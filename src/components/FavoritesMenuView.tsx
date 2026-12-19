@@ -51,49 +51,7 @@ import { ModernImageViewer } from './ModernImageViewer';
 import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes } from './HeaderMenuControls';
 
-const getDocumentTheme = (ext: string = 'PDF') => {
-  const upper = (ext || 'PDF').toUpperCase();
-  if (upper === 'PDF') {
-    return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
-      typeBadge: 'PDF'
-    };
-  } else if (['DOC', 'DOCX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
-      typeBadge: 'DOCX'
-    };
-  } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
-      typeBadge: 'XLSX'
-    };
-  } else if (['PPT', 'PPTX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
-      typeBadge: 'PPTX'
-    };
-  }
-  return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
-    typeBadge: upper || 'DOC'
-  };
-};
+import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface FavoritesMenuViewProps {
   onBack: () => void;
@@ -485,7 +443,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE AUDIO CARRÉE IDENTIQUE (AVEC APERÇU ET LOGO MÉLODIE)
+  // CARTE AUDIO CARRÉE UNIFIÉE 1:1
   // =========================================================================
   const renderAudioCard = (file: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -503,33 +461,41 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] rounded-2xl bg-[#0A0D18] border transition-all flex flex-col justify-between shadow-md select-none cursor-pointer ${isMenuOpen
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all shadow-sm select-none cursor-pointer ${isMenuOpen
           ? 'z-[100] relative overflow-visible'
           : isSelected
             ? 'z-20 relative overflow-hidden'
             : 'z-10 relative overflow-hidden'
           } ${isSelected
-            ? 'border-amber-400 ring-2 ring-amber-400/90 shadow-2xl scale-[1.02]'
+            ? 'border-amber-400 ring-2 ring-amber-400/80 shadow-lg scale-[1.01]'
             : isMenuOpen
-              ? 'border-amber-400 ring-2 ring-amber-400/40 shadow-2xl'
-              : 'border-stone-800/80 hover:border-amber-500/50 hover:scale-[1.01]'
+              ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-lg'
+              : 'border-stone-300/80 dark:border-white/10 hover:border-amber-400/70'
           }`}
       >
-        {/* Arrière-plan : aperçu audio haute fidélité */}
-        <div className="absolute inset-0 z-0 overflow-hidden rounded-2xl pointer-events-none">
-          <AudioCardPreview track={file} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/30 pointer-events-none" />
-        </div>
+        <div className={`absolute inset-0 z-0 overflow-hidden ${CLOUD_CARD.innerRadius} pointer-events-none`}>
+          <AudioCardPreview track={file} className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-60 transition-all duration-300" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
 
-        {/* Logo mélodie central en filigrane */}
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-          <div className="w-12 h-12 rounded-full bg-black/40 backdrop-blur-sm border border-amber-400/30 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
-            <Music className="w-6 h-6 text-amber-400/90" />
+          {/* Badge musical ambre unifié */}
+          <div className="absolute inset-0 flex items-center justify-center">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_6px_18px_rgba(245,158,11,0.45)] group-hover:scale-110 transition-transform duration-200 border border-white/30">
+              <Music className="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow-sm" />
+            </div>
+          </div>
+
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/65 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight" title={file.name}>
+              {file.name}
+            </p>
+            <p className="text-[7.5px] sm:text-[9px] text-amber-300/90 font-semibold truncate leading-tight">
+              {file.artist || 'Audio'}
+            </p>
           </div>
         </div>
 
-        {/* Barre supérieure : Bouton 3 traits & Étoile Favori */}
-        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-2 flex items-center justify-between gap-1`}>
+        {/* Haut gauche : Bouton 3 traits */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className={`relative studycloud-fav-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -538,45 +504,35 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 shadow-md ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : 'border-white/20'
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''}`}
               title="Options"
             >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
           </div>
+        </div>
 
+        {/* Haut droit : Étoile Favori */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 flex items-center gap-1">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               handleRemoveFavorite(file);
             }}
-            className="p-1 rounded-md text-amber-400 hover:text-amber-300 hover:bg-black/60 transition-colors"
+            className="p-0.5 sm:p-1 rounded-md bg-black/75 text-amber-400 hover:text-amber-300 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm transition-transform active:scale-90 cursor-pointer"
             title="Retirer des favoris"
           >
-            <Star className="w-4 h-4 fill-amber-400" />
+            <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400" />
           </button>
-        </div>
-
-        {/* Barre inférieure : Titre & Taille (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-        <div className="relative z-10 p-2.5 bg-black/80 backdrop-blur-md border-t border-white/10 flex items-center justify-between gap-2 rounded-b-2xl">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-black text-white truncate group-hover:text-amber-300 transition-colors" title={file.name}>
-              {file.name}
-            </p>
-            <p className="text-[10px] text-slate-400 truncate">
-              {file.artist || file.size || 'Audio'}
-            </p>
-          </div>
         </div>
       </div>
     );
   };
 
   // =========================================================================
-  // CARTE DOSSIER CLASSEUR 3D IDENTIQUE
+  // CARTE DOSSIER CLASSEUR 3D UNIFIÉE 1:1
   // =========================================================================
   const renderClasseurCard = (file: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -608,32 +564,32 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] rounded-2xl bg-[#0E1526]/85 hover:bg-[#141E34] border transition-all flex flex-col justify-between shadow-md select-none cursor-pointer ${isMenuOpen
+        className={`group ${CLOUD_CARD.squareRadius} bg-[#0E1526]/90 hover:bg-[#141E34] border transition-all flex flex-col justify-between shadow-sm select-none cursor-pointer ${isMenuOpen
           ? 'z-[100] relative overflow-visible'
           : isSelected
             ? 'z-20 relative overflow-hidden'
             : 'z-10 relative overflow-hidden'
           } ${isSelected
-            ? 'border-orange-400 ring-2 ring-orange-400/90 shadow-2xl scale-[1.02]'
+            ? 'border-orange-400 ring-2 ring-orange-400/80 shadow-lg scale-[1.01]'
             : isMenuOpen
-              ? 'border-orange-400 ring-2 ring-orange-400/40 shadow-2xl'
-              : 'border-white/10 hover:border-orange-400/50 hover:scale-[1.01]'
+              ? 'border-orange-400 ring-2 ring-orange-400/50 shadow-lg'
+              : 'border-stone-300/60 dark:border-white/10 hover:border-orange-400/60'
           }`}
       >
         {/* Badges Épinglé & Favori */}
-        <div className="absolute top-2 left-2 flex items-center gap-1 z-20 pointer-events-none">
+        <div className="absolute top-1.5 left-1.5 flex items-center gap-1 z-20 pointer-events-none">
           {folderData.isPinned && (
-            <span className="p-1 rounded-md bg-black/80 border border-blue-400/60 shadow-md flex items-center justify-center text-blue-400" title="Épinglé">
-              <Pin className="w-3 h-3 rotate-45" />
+            <span className="p-0.5 sm:p-1 rounded-md bg-black/80 border border-blue-400/60 shadow-sm flex items-center justify-center text-blue-400" title="Épinglé">
+              <Pin className="w-2.5 h-2.5 sm:w-3 sm:h-3 rotate-45" />
             </span>
           )}
-          <span className="p-1 rounded-md bg-black/80 border border-amber-400/60 shadow-md flex items-center justify-center text-amber-400" title="Favori">
-            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+          <span className="p-0.5 sm:p-1 rounded-md bg-black/80 border border-amber-400/60 shadow-sm flex items-center justify-center text-amber-400" title="Favori">
+            <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400" />
           </span>
         </div>
 
         {/* Bouton 3 traits en haut à droite */}
-        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-2 flex items-center justify-end`}>
+        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-1.5 flex items-center justify-end`}>
           <div className={`relative studycloud-fav-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -642,23 +598,23 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border border-white/20 transition-all cursor-pointer active:scale-90 shadow-md"
+              className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90`}
               title="Options"
             >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
           </div>
         </div>
 
         {/* Représentation 3D du dossier */}
-        <div className="pt-2 pb-1 w-full px-2 flex items-center justify-center">
+        <div className="flex-1 w-full px-2 flex items-center justify-center min-h-0">
           <Classeur3DFolderCard folder={folderData as any} />
         </div>
 
-        {/* Nom du dossier en bas (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-        <div className="relative z-10 p-2 bg-black/70 backdrop-blur-md border-t border-white/10 text-center">
-          <p className="text-xs font-bold text-white truncate" title={file.name}>
+        {/* Nom du dossier en bas */}
+        <div className="relative z-10 px-1.5 py-1 bg-black/70 backdrop-blur-md border-t border-white/10 text-center">
+          <p className="text-[9px] sm:text-[10.5px] font-bold text-white truncate" title={file.name}>
             {file.name}
           </p>
         </div>
@@ -667,12 +623,12 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE DOCUMENT IDENTIQUE (AVEC THÈME, CADRE BLANC & BADGE TYPE)
+  // CARTE DOCUMENT UNIFIÉE 1:1 (IDENTIQUE AU CLASSEUR & DOCUMENTS)
   // =========================================================================
   const renderDocumentCard = (file: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
     const isSelected = selectedFile?.id === file.id;
-    const theme = getDocumentTheme(file.extension || (file.name.includes('.') ? file.name.split('.').pop() || 'PDF' : 'PDF'));
+    const theme = getDocumentTheme(file);
 
     return (
       <div
@@ -687,68 +643,67 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] ${theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative select-none cursor-pointer ${isSelected
-          ? 'ring-4 ring-white/90 shadow-2xl scale-[1.02] z-20'
+        className={`group ${CLOUD_CARD.squareRadius} ${isSelected ? '!border-amber-400' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative select-none cursor-pointer ${isSelected
+          ? 'ring-2 ring-amber-400 shadow-lg scale-[1.01] z-20'
           : isMenuOpen
-            ? 'ring-4 ring-amber-400/80 shadow-2xl z-[100] relative overflow-visible'
-            : 'hover:scale-[1.01] shadow-md active:scale-98 z-10 overflow-hidden'
+            ? 'ring-2 ring-amber-400/80 shadow-lg z-[100] relative overflow-visible'
+            : 'hover:brightness-105 active:scale-98 z-10 overflow-hidden'
           }`}
       >
-        {/* Barre supérieure : Bouton 3 traits & Étoile Favori */}
+        {/* Barre supérieure : Bouton 3 traits, Étoile Favori & Taille */}
         <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1`}>
-          <div className={`relative studycloud-fav-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
-            <button
-              type="button"
-              id={`fav-menu-trigger-${file.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveMenuFileId(prev => prev === file.id ? null : file.id);
-              }}
-              className={`p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 shadow-md ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : 'border-white/20'
-                }`}
-              title="Options"
-            >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
-            </button>
-            {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
-          </div>
-
           <div className="flex items-center gap-1">
+            <div className={`relative studycloud-fav-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
+              <button
+                type="button"
+                id={`fav-menu-trigger-${file.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveMenuFileId(prev => prev === file.id ? null : file.id);
+                }}
+                className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90 ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''}`}
+                title="Options"
+              >
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
+              </button>
+              {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
+            </div>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 handleRemoveFavorite(file);
               }}
-              className="p-1 rounded-md text-amber-400 hover:text-amber-300 hover:bg-black/60 transition-colors"
+              className="p-0.5 rounded bg-black/60 text-amber-400 hover:text-amber-300 border border-amber-400/40 transition-colors cursor-pointer"
               title="Retirer des favoris"
             >
-              <Star className="w-4 h-4 fill-amber-400" />
+              <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400" />
             </button>
-            <span className="text-[7.5px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1.5 py-0.5 rounded shadow-sm">
-              {file.size || '0 o'}
-            </span>
           </div>
+
+          <span className={CLOUD_CARD.sizeBadge}>
+            {file.size || 'DOC'}
+          </span>
         </div>
 
         {/* Cadre d'aperçu du document */}
-        <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+        <div className="flex-1 w-full my-1 overflow-hidden rounded-md bg-white relative shadow-inner border border-black/15 flex flex-col justify-between pointer-events-none">
           <DocumentCardPreview doc={file as any} />
         </div>
 
         {/* Titre unique en bas */}
-        <div className="px-0.5 mb-1 relative z-10">
-          <p className="text-[9px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={file.name}>
+        <div className="px-0.5 mb-0.5 relative z-10">
+          <p className="text-[8.5px] sm:text-[10px] font-black text-white truncate drop-shadow-sm leading-tight" title={file.name}>
             {file.name}
           </p>
         </div>
 
         {/* Pied de carte : typeBadge */}
-        <div className="flex items-center justify-between pt-1 border-t border-white/20 gap-1 relative z-10">
-          <span className={`text-[7px] sm:text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+        <div className="flex items-center justify-between pt-0.5 sm:pt-1 border-t border-white/20 gap-1 relative z-10">
+          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border leading-none ${theme.badge}`}>
             {theme.typeBadge}
           </span>
-          <span className="text-[8px] font-bold text-white/80 truncate">
+          <span className="text-[7px] sm:text-[8px] font-bold text-white/80 truncate">
             {file.date || 'Favori'}
           </span>
         </div>
@@ -757,7 +712,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE IMAGE IDENTIQUE (AVEC VIGNETTE DIRECTE & BOUTON 3 TRAITS)
+  // CARTE IMAGE UNIFIÉE 1:1
   // =========================================================================
   const renderImageCard = (file: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -775,28 +730,26 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isSelected
-          ? 'border-emerald-500 ring-4 ring-emerald-500/50 shadow-2xl scale-[1.02]'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isSelected
+          ? 'border-emerald-500 ring-2 ring-emerald-500/70 shadow-lg scale-[1.01]'
           : isMenuOpen
-            ? 'border-amber-400 ring-4 ring-amber-400/40 shadow-2xl'
-            : 'border-white/10 hover:border-emerald-400/50 shadow-md'
+            ? 'border-amber-400 ring-2 ring-amber-400/60 shadow-lg'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-emerald-400/70 shadow-sm'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Conteneur média interne : arrondit l'image sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <ImageCardPreview img={file as any} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/5 transition-colors" />
+          <div className="absolute inset-0 bg-black/15 group-hover:bg-black/5 transition-colors" />
 
-          {/* Titre en bas avec fond gradient sombre identique à ImagesMenuView */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {file.name}
             </p>
           </div>
         </div>
 
-        {/* Haut gauche : Bouton 3 traits */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        {/* Haut gauche : Bouton 3 traits + Étoile Favori */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-fav-menu-trigger">
             <button
               type="button"
@@ -805,30 +758,29 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''}`}
               title="Options (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
           </div>
-        </div>
-
-        {/* Haut droit : Étoile Favori & Badge Taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10 flex items-center gap-1">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               handleRemoveFavorite(file);
             }}
-            className="p-0.5 sm:p-1 rounded-md bg-black/70 text-amber-400 hover:text-amber-300 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm transition-transform active:scale-90 cursor-pointer"
+            className="p-0.5 sm:p-1 rounded-md bg-black/75 text-amber-400 hover:text-amber-300 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm transition-transform active:scale-90 cursor-pointer"
             title="Retirer des favoris"
           >
             <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400" />
           </button>
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        </div>
+
+        {/* Haut droit : Badge Taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
@@ -837,7 +789,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE VIDÉO IDENTIQUE (AVEC VIGNETTE & BOUTON PLAY AU CENTRE)
+  // CARTE VIDÉO UNIFIÉE 1:1 COMPACTE
   // =========================================================================
   const renderVideoCard = (file: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -855,35 +807,33 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isSelected
-          ? 'border-purple-500 ring-4 ring-purple-500/50 shadow-2xl scale-[1.02]'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isSelected
+          ? 'border-purple-500 ring-2 ring-purple-500/70 shadow-lg scale-[1.01]'
           : isMenuOpen
-            ? 'border-amber-400 ring-4 ring-amber-400/40 shadow-2xl'
-            : 'border-white/10 hover:border-purple-400/50 shadow-md'
+            ? 'border-amber-400 ring-2 ring-amber-400/60 shadow-lg'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-purple-400/70 shadow-sm'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Conteneur média interne : arrondit la vignette sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <VideoCardPreview vid={file as any} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors" />
+          <div className="absolute inset-0 bg-black/25 group-hover:bg-black/10 transition-colors" />
 
-          {/* Centre : Bouton Play blanc circulaire avec triangle noir identique à VideosMenuView */}
+          {/* Centre : Bouton Play blanc compact */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-2xl group-hover:scale-115 transition-transform duration-200">
-              <Play className="w-3.5 h-3.5 sm:w-5 sm:h-5 fill-stone-950 translate-x-0.5" />
+            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform duration-200">
+              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-stone-950 translate-x-0.5" />
             </div>
           </div>
 
-          {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {file.name}
             </p>
           </div>
         </div>
 
-        {/* Haut gauche : Bouton 3 traits */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        {/* Haut gauche : Bouton 3 traits + Étoile Favori */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-fav-menu-trigger">
             <button
               type="button"
@@ -892,30 +842,29 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''}`}
               title="Options (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {isMenuOpen && renderOptionsMenu(file, document.getElementById(`fav-menu-trigger-${file.id}`))}
           </div>
-        </div>
-
-        {/* Haut droit : Étoile Favori & Badge Taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10 flex items-center gap-1">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               handleRemoveFavorite(file);
             }}
-            className="p-0.5 sm:p-1 rounded-md bg-black/70 text-amber-400 hover:text-amber-300 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm transition-transform active:scale-90 cursor-pointer"
+            className="p-0.5 sm:p-1 rounded-md bg-black/75 text-amber-400 hover:text-amber-300 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm transition-transform active:scale-90 cursor-pointer"
             title="Retirer des favoris"
           >
             <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400" />
           </button>
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        </div>
+
+        {/* Haut droit : Badge Taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
@@ -1119,9 +1068,9 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
   };
 
   return (
-    <div className={`flex-1 flex flex-col w-full ${selectedFile ? 'h-full flex-1 overflow-hidden max-md:bg-[#04060A] bg-stone-100 dark:bg-[#070A13] overscroll-none' : 'min-h-screen bg-stone-100 dark:bg-[#070A13]'} text-stone-900 dark:text-slate-100 select-none animate-in fade-in duration-150`}>
+    <div className={`flex-1 flex flex-col w-full ${selectedFile ? `h-full flex-1 overflow-hidden max-md:bg-[#04060A] ${CLOUD_CARD.pageSurface} overscroll-none` : `min-h-screen ${CLOUD_CARD.pageSurface}`} text-stone-900 dark:text-slate-100 select-none animate-in fade-in duration-150`}>
       {/* EN-TÊTE FIXE DU MENU FAVORIS */}
-      <header className={`sticky top-0 z-30 w-full bg-stone-100/95 dark:bg-[#070A13]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 border-b border-stone-200 dark:border-white/10 shadow-sm ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
+      <header className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* GAUCHE : Bouton Retour et Titre Favoris */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -1253,36 +1202,28 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="space-y-8">
+            <div className="space-y-7">
               {/* 1. SECTION FICHIERS AUDIO */}
               {(activeFilter === 'all' || activeFilter === 'audio') && categorized.audios.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-amber-600 dark:text-amber-400 border-b border-stone-200 dark:border-white/10 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-amber-600 dark:text-amber-400 ${CLOUD_CARD.sectionDivider}`}>
                     <Music className="w-4 h-4" />
                     <span>Fichiers Audio ({categorized.audios.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.audios.map((file, idx) => renderAudioCard(file, idx))}
                   </div>
                 </section>
               )}
 
-
-
               {/* 3. SECTION DOCUMENTS */}
               {(activeFilter === 'all' || activeFilter === 'documents') && categorized.documents.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-blue-600 dark:text-blue-400 border-b border-stone-200 dark:border-white/10 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-blue-600 dark:text-blue-400 ${CLOUD_CARD.sectionDivider}`}>
                     <FileText className="w-4 h-4" />
                     <span>Documents ({categorized.documents.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.documents.map((file, idx) => renderDocumentCard(file, idx))}
                   </div>
                 </section>
@@ -1290,15 +1231,12 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
 
               {/* 4. SECTION IMAGES */}
               {(activeFilter === 'all' || activeFilter === 'images') && categorized.images.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 border-b border-stone-200 dark:border-white/10 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 ${CLOUD_CARD.sectionDivider}`}>
                     <ImageIcon className="w-4 h-4" />
                     <span>Images ({categorized.images.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
                     {categorized.images.map((file, idx) => renderImageCard(file, idx))}
                   </div>
                 </section>
@@ -1306,15 +1244,12 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
 
               {/* 5. SECTION VIDÉOS */}
               {(activeFilter === 'all' || activeFilter === 'videos') && categorized.videos.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-purple-600 dark:text-purple-400 border-b border-stone-200 dark:border-white/10 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-purple-600 dark:text-purple-400 ${CLOUD_CARD.sectionDivider}`}>
                     <Film className="w-4 h-4" />
                     <span>Vidéos ({categorized.videos.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
                     {categorized.videos.map((file, idx) => renderVideoCard(file, idx))}
                   </div>
                 </section>

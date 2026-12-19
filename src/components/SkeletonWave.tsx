@@ -57,33 +57,27 @@ export const SkeletonAudioList: React.FC<{ count?: number }> = ({ count = 6 }) =
 export const SkeletonCardGrid: React.FC<{
   count?: number;
   aspect?: 'card' | 'video' | 'square';
-}> = ({ count = 8, aspect = 'card' }) => {
+}> = ({ count = 8, aspect = 'square' }) => {
   const items = Array.from({ length: count });
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4 py-2 w-full animate-in fade-in duration-300">
+    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3 py-1 w-full animate-in fade-in duration-300">
       {items.map((_, i) => (
         <div
           key={i}
-          className="flex flex-col p-2 rounded-2xl bg-white/70 dark:bg-stone-900/60 border border-stone-200/60 dark:border-white/5 shadow-sm overflow-hidden"
+          className={`flex flex-col p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/80 dark:bg-stone-900/60 border border-stone-200/80 dark:border-white/10 shadow-xs overflow-hidden ${
+            aspect === 'video' ? 'aspect-video' : 'aspect-square'
+          }`}
         >
           {/* Aperçu média principal */}
-          <SkeletonWaveBox
-            className={`w-full rounded-xl mb-2.5 ${
-              aspect === 'video'
-                ? 'aspect-video'
-                : aspect === 'square'
-                ? 'aspect-square'
-                : 'aspect-[3/4]'
-            }`}
-          />
+          <SkeletonWaveBox className="w-full flex-1 rounded-md mb-1.5" />
 
           {/* Titre et détails */}
-          <div className="space-y-1.5 px-1 pb-1">
-            <SkeletonWaveBox className="h-3.5 w-4/5 rounded-md" />
-            <div className="flex items-center justify-between pt-1">
-              <SkeletonWaveBox className="h-3 w-12 rounded" />
-              <SkeletonWaveBox className="h-3 w-10 rounded" />
+          <div className="space-y-1 px-0.5">
+            <SkeletonWaveBox className="h-2.5 w-4/5 rounded" />
+            <div className="flex items-center justify-between pt-0.5">
+              <SkeletonWaveBox className="h-2 w-10 rounded" />
+              <SkeletonWaveBox className="h-2 w-8 rounded" />
             </div>
           </div>
         </div>

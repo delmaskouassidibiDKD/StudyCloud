@@ -89,50 +89,8 @@ export type CloudTabId =
 
 
 
-// Thème de couleur officiel par extension (PDF rouge, Word bleu, Excel vert, PPT orange, etc.)
-export const getDocumentTheme = (ext: string = 'PDF') => {
-  const upper = ext.toUpperCase();
-  if (upper === 'PDF') {
-    return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
-      typeBadge: 'PDF'
-    };
-  } else if (['DOC', 'DOCX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
-      typeBadge: 'DOCX'
-    };
-  } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
-      typeBadge: 'XLSX'
-    };
-  } else if (['PPT', 'PPTX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
-      typeBadge: 'PPTX'
-    };
-  }
-  return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
-    typeBadge: upper || 'DOC'
-  };
-};
+import { getDocumentTheme, resolveUnifiedMediaKind, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+export { getDocumentTheme };
 
 export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   onBack,
@@ -1251,7 +1209,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE DOSSIER CLASSEUR (REFLET À L'IDENTIQUE DU VRAI MENU CLASSEUR)
+  // CARTE DOSSIER CLASSEUR (UNIFIÉE CARRÉE 1:1)
   // =========================================================================
   const renderClasseurFolderCard = (folder: ClasseurCreatedFolder) => {
     const isFolderMenuOpen = activeMenuFolderId === folder.id;
@@ -1264,22 +1222,22 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           setActiveMenuFileId(null);
           setActiveMenuFolderId(null);
         }}
-        className={`group relative p-2.5 sm:p-3 rounded-2xl bg-[#0E1526]/85 hover:bg-[#141E34] border border-white/10 hover:border-orange-400/50 shadow-lg hover:shadow-2xl hover:-translate-y-1 transition-all select-none cursor-pointer flex flex-col justify-between ${
-          isFolderMenuOpen ? 'overflow-visible z-50 ring-2 ring-orange-400/50' : 'overflow-hidden z-10'
+        className={`group relative ${CLOUD_CARD.squareRadius} p-2 sm:p-2.5 bg-[#0E1526]/90 hover:bg-[#141E34] border border-stone-300/60 dark:border-white/10 hover:border-orange-400/60 shadow-sm hover:shadow-md transition-all select-none cursor-pointer flex flex-col justify-between ${
+          isFolderMenuOpen ? 'overflow-visible z-50 ring-2 ring-orange-400/60' : 'overflow-hidden z-10'
         }`}
         title={folder.name}
       >
-        {/* Haut de carte : Badges (Épinglé, Favori) et Bouton 3 traits */}
-        <div className="flex items-center justify-between w-full mb-1 z-20 relative">
+        {/* Haut de carte : Badges et Bouton 3 traits */}
+        <div className="flex items-center justify-between w-full z-20 relative">
           <div className="flex items-center gap-1">
             {folder.isPinned && (
-              <span className="p-1 rounded-md bg-black/80 border border-blue-400/60 shadow-md flex items-center justify-center text-blue-400 backdrop-blur-sm" title="Épinglé">
-                <Pin className="w-3 h-3 rotate-45" />
+              <span className="p-0.5 sm:p-1 rounded-md bg-black/80 border border-blue-400/60 shadow-sm flex items-center justify-center text-blue-400 backdrop-blur-sm" title="Épinglé">
+                <Pin className="w-2.5 h-2.5 sm:w-3 sm:h-3 rotate-45" />
               </span>
             )}
           </div>
 
-          <div 
+          <div
             className="relative studycloud-menu-trigger"
             onClick={(e) => e.stopPropagation()}
           >
@@ -1290,21 +1248,21 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFolderId(isFolderMenuOpen ? null : folder.id);
               }}
-              className={`p-1 sm:p-1.5 rounded-lg bg-black/75 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 flex items-center justify-center shadow-lg backdrop-blur-sm ${
+              className={`${CLOUD_CARD.menuBtn} ${
                 isFolderMenuOpen
-                  ? 'border-orange-400 ring-2 ring-orange-400/50 opacity-100 bg-black'
-                  : 'border-white/30 opacity-90 group-hover:opacity-100'
+                  ? 'border-orange-400 ring-2 ring-orange-400/50 opacity-100 bg-black cursor-pointer active:scale-90'
+                  : 'opacity-90 group-hover:opacity-100 hover:bg-black cursor-pointer active:scale-90'
               }`}
               title="Options du dossier (3 traits)"
             >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {renderFolder3DOptionsMenu(folder, document.getElementById(`cloud-folder-trigger-${folder.id}`))}
           </div>
         </div>
 
-        {/* Le dossier 3D lui-même : Classeur3DFolderCard (Modèles 1, 2, 3, 4) */}
-        <div className="pt-2 pb-1 w-full">
+        {/* Le dossier 3D lui-même */}
+        <div className="flex-1 flex items-center justify-center w-full min-h-0">
           <Classeur3DFolderCard folder={folder} />
         </div>
       </div>
@@ -1312,28 +1270,23 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE FICHIER DANS UN DOSSIER CLASSEUR (REFLET À L'IDENTIQUE DU CLASSEUR)
+  // CARTE FICHIER DANS UN DOSSIER CLASSEUR (UNIFIÉE VIA resolveUnifiedMediaKind)
   // =========================================================================
   const renderClasseurCard = (file: FileItem, index: number) => {
-    const ext = (file.extension || (file.name.includes('.') ? file.name.split('.').pop() || '' : '')).toLowerCase();
-    const isImage = file.category === 'images' || (file as any).isImage || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico'].includes(ext);
-    const isVideo = !isImage && (file.category === 'videos' || (file as any).isVideo || ['mp4', 'webm', 'mov', 'avi', 'mkv', '3gp'].includes(ext));
-    const isAudio = !isImage && !isVideo && (file.category === 'audio' || (file as any).isAudio || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'wma'].includes(ext));
-
-    if (isImage) return renderImageCard(file, index);
-    if (isVideo) return renderVideoCard(file, index);
-    if (isAudio) return renderAudioCard(file, index);
+    const kind = resolveUnifiedMediaKind(file);
+    if (kind === 'image') return renderImageCard(file, index);
+    if (kind === 'video') return renderVideoCard(file, index);
+    if (kind === 'audio') return renderAudioCard(file, index);
     return renderDocumentCard(file, index);
   };
 
   // =========================================================================
-  // CARTE DOCUMENT STANDARD (IDENTIQUE AU MENU DOCUMENTS)
+  // CARTE DOCUMENT STANDARD (UNIFIÉE CARRÉE 1:1 — IDENTIQUE AU CLASSEUR)
   // =========================================================================
   const renderDocumentCard = (doc: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === doc.id;
     const isSelected = viewerFile?.id === doc.id;
-    const docExt = doc.extension || (doc.name.includes('.') ? doc.name.split('.').pop() || 'PDF' : 'PDF');
-    const theme = getDocumentTheme(docExt);
+    const theme = getDocumentTheme(doc);
 
     return (
       <div
@@ -1345,12 +1298,12 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             setViewerFile(doc);
           }
         }}
-        className={`aspect-[3/4] ${theme.border} rounded-xl sm:rounded-2xl p-1.5 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${
+        className={`${CLOUD_CARD.squareRadius} ${isSelected ? '!border-sky-400' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none cursor-pointer ${
           isMenuOpen
             ? 'overflow-visible z-[100] ring-2 ring-amber-400 border-amber-300'
             : isSelected
-            ? 'z-40 ring-2 ring-sky-400 border-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.5)] scale-[1.02] overflow-hidden'
-            : 'hover:scale-[1.01] shadow-md cursor-pointer active:scale-98 overflow-hidden z-10'
+            ? 'z-40 ring-2 ring-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.45)] scale-[1.01] overflow-hidden'
+            : 'hover:brightness-105 active:scale-98 overflow-hidden z-10'
         }`}
         style={{
           background: theme.bg
@@ -1358,7 +1311,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       >
         {/* Barre supérieure : Bouton 3 traits, Badges & Taille */}
         <div className="flex items-center justify-between gap-1 z-20 relative">
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-1">
             <div className="relative studycloud-menu-trigger">
               <button
                 type="button"
@@ -1367,7 +1320,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   e.stopPropagation();
                   setActiveMenuFileId(prev => (prev === doc.id ? null : doc.id));
                 }}
-                className="p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/40 text-white border border-white/20 transition-all flex items-center justify-center shadow-sm hover:bg-black/70 cursor-pointer active:scale-90"
+                className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90`}
                 title="Options du document (3 traits)"
               >
                 <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1385,26 +1338,26 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
               </span>
             )}
           </div>
-          <span className="text-[7px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1 sm:px-1.5 py-0.5 rounded shadow-sm">
-            {doc.size || 'Document'}
+          <span className={CLOUD_CARD.sizeBadge}>
+            {doc.size || 'DOC'}
           </span>
         </div>
 
         {/* Corps de carte / aperçu réel du document */}
-        <div className="flex-1 w-full my-1 sm:my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+        <div className="flex-1 w-full my-1 overflow-hidden rounded-md bg-white relative shadow-inner border border-black/15 flex flex-col justify-between pointer-events-none">
           <DocumentCardPreview doc={doc} />
         </div>
 
         {/* Titre unique : un seul nom en bas */}
-        <div className="px-0.5 mb-0.5 sm:mb-1">
-          <p className="text-[8px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={doc.name}>
+        <div className="px-0.5 mb-0.5">
+          <p className="text-[8.5px] sm:text-[10px] font-black text-white truncate drop-shadow-sm leading-tight" title={doc.name}>
             {doc.name}
           </p>
         </div>
 
         {/* Pied de carte : typeBadge et bouton télécharger */}
         <div className="flex items-center justify-between pt-0.5 sm:pt-1 border-t border-white/20 gap-1 relative z-10">
-          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border leading-none ${theme.badge}`}>
             {theme.typeBadge}
           </span>
           <button
@@ -1413,7 +1366,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
               e.stopPropagation();
               handleDownloadFile(doc);
             }}
-            className="p-0.5 sm:p-1.2 bg-orange-500 hover:bg-orange-600 text-white rounded border border-stone-900 shadow-[1px_1px_0px_0px_#1c1917] transition-all cursor-pointer active:scale-95"
+            className="p-1 sm:p-1.5 bg-orange-500 hover:bg-orange-600 text-white rounded-md border border-stone-900 shadow-xs transition-all cursor-pointer active:scale-95"
             title="Télécharger"
           >
             <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -1424,7 +1377,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE IMAGE
+  // CARTE IMAGE (UNIFIÉE CARRÉE 1:1)
   // =========================================================================
   const renderImageCard = (img: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === img.id;
@@ -1440,28 +1393,28 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             setViewerFile(img);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${
           isSelected
-            ? 'border-emerald-500 ring-4 ring-emerald-500/50 shadow-2xl scale-[1.02]'
+            ? 'border-emerald-500 ring-2 ring-emerald-500/70 shadow-lg scale-[1.01]'
             : isMenuOpen
-            ? 'border-emerald-400 ring-2 ring-emerald-400/40 shadow-2xl'
-            : 'border-white/10 hover:border-emerald-400/50 shadow-md'
+            ? 'border-emerald-400 ring-2 ring-emerald-400/60 shadow-lg'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-emerald-400/70 shadow-sm'
         } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <ImageCardPreview img={img} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/5 transition-colors" />
+          <div className="absolute inset-0 bg-black/15 group-hover:bg-black/5 transition-colors" />
 
           {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {img.name}
             </p>
           </div>
         </div>
 
         {/* Barre supérieure : 3 traits */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-menu-trigger">
             <button
               type="button"
@@ -1470,7 +1423,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => (prev === img.id ? null : img.id));
               }}
-              className="p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black"
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black`}
               title="Options de l'image (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1480,8 +1433,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
         </div>
 
         {/* Haut droit : taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10">
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
             {img.size || 'HD'}
           </span>
         </div>
@@ -1490,7 +1443,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE VIDÉO IDENTIQUE (AVEC BOUTON PLAY BLANC ET TITRE EN DÉGRADÉ)
+  // CARTE VIDÉO (UNIFIÉE CARRÉE 1:1 COMPACTE)
   // =========================================================================
   const renderVideoCard = (vid: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === vid.id;
@@ -1506,35 +1459,35 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             setViewerFile(vid);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${
           isSelected
-            ? 'border-purple-500 ring-4 ring-purple-500/50 shadow-2xl scale-[1.02]'
+            ? 'border-purple-500 ring-2 ring-purple-500/70 shadow-lg scale-[1.01]'
             : isMenuOpen
-            ? 'border-purple-400 ring-2 ring-purple-400/40 shadow-2xl'
-            : 'border-white/10 hover:border-purple-400/50 shadow-md'
+            ? 'border-purple-400 ring-2 ring-purple-400/60 shadow-lg'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-purple-400/70 shadow-sm'
         } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <VideoCardPreview vid={vid} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors" />
+          <div className="absolute inset-0 bg-black/25 group-hover:bg-black/10 transition-colors" />
 
-          {/* Bouton play blanc circulaire avec triangle noir au centre */}
+          {/* Bouton play blanc compact au centre */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-2xl group-hover:scale-115 transition-transform duration-200">
-              <Play className="w-3.5 h-3.5 sm:w-5 sm:h-5 fill-stone-950 translate-x-0.5" />
+            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform duration-200">
+              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-stone-950 translate-x-0.5" />
             </div>
           </div>
 
           {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {vid.name}
             </p>
           </div>
         </div>
 
         {/* Barre supérieure : 3 traits */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-menu-trigger">
             <button
               type="button"
@@ -1543,7 +1496,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => (prev === vid.id ? null : vid.id));
               }}
-              className="p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black"
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black`}
               title="Options de la vidéo (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1553,8 +1506,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
         </div>
 
         {/* Haut droit : taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10">
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
             {vid.size || 'HD'}
           </span>
         </div>
@@ -1563,13 +1516,12 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE AUDIO AUTHENTIQUE
+  // CARTE AUDIO (UNIFIÉE CARRÉE 1:1 — IDENTIQUE AU CLASSEUR)
   // =========================================================================
   const renderAudioCard = (aud: FileItem, index: number) => {
     const isMenuOpen = activeMenuFileId === aud.id;
     const isSelected = viewerFile?.id === aud.id;
     const isPlaying = playingAudioId === aud.id;
-    const alignRight = (index + 1) % 2 === 0 || (index + 1) % 4 === 0;
 
     return (
       <div
@@ -1583,31 +1535,42 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             setPlayingAudioId(aud.id);
           }
         }}
-        className={`aspect-[3/4] rounded-2xl bg-[#0A0D18] border transition-all flex flex-col justify-between shadow-md relative group select-none cursor-pointer ${
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all shadow-sm select-none cursor-pointer ${
           isMenuOpen
             ? 'overflow-visible z-[100] ring-2 ring-amber-400 border-amber-400'
             : isSelected
-            ? 'z-40 ring-2 ring-sky-400 border-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.5)] scale-[1.02] overflow-hidden'
-            : 'border-white/10 hover:border-amber-400/60 overflow-hidden z-10'
+            ? 'z-40 ring-2 ring-sky-400 border-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.45)] scale-[1.01] overflow-hidden'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-amber-400/70 overflow-hidden z-10'
         }`}
       >
-        <div className="absolute inset-0 z-0 overflow-hidden rounded-2xl pointer-events-none">
-          <AudioCardPreview track={aud} />
-          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-black/70 pointer-events-none" />
-        </div>
+        <div className={`absolute inset-0 z-0 overflow-hidden ${CLOUD_CARD.innerRadius} pointer-events-none`}>
+          <AudioCardPreview track={aud} className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-60 transition-all duration-300" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
 
-        {/* Logo mélodie central en filigrane */}
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-          <div className="w-12 h-12 rounded-full bg-black/50 backdrop-blur-sm border border-amber-400/40 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
-            {isPlaying ? (
-              <Pause className="w-5 h-5 text-amber-400 fill-current" />
-            ) : (
-              <Music className="w-6 h-6 text-amber-400/90" />
-            )}
+          {/* Badge musical ambre unifié */}
+          <div className="absolute inset-0 flex items-center justify-center">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_6px_18px_rgba(245,158,11,0.45)] group-hover:scale-110 transition-transform duration-200 border border-white/30">
+              {isPlaying ? (
+                <Pause className="w-4 h-4 sm:w-5 sm:h-5 text-white fill-current" />
+              ) : (
+                <Music className="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow-sm" />
+              )}
+            </div>
+          </div>
+
+          {/* Titre en bas sur dégradé sombre */}
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/65 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight" title={aud.name}>
+              {aud.name}
+            </p>
+            <p className="text-[7.5px] sm:text-[9px] font-semibold text-amber-300/90 truncate leading-tight">
+              {aud.artist || 'Audio'}
+            </p>
           </div>
         </div>
 
-        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-2 flex items-center justify-between gap-1`}>
+        {/* Haut gauche : 3 traits */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className={`relative studycloud-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -1616,27 +1579,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => (prev === aud.id ? null : aud.id));
               }}
-              className="p-1.5 rounded-lg bg-black/60 hover:bg-black text-white border border-white/20 transition-all cursor-pointer active:scale-90"
+              className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90`}
               title="Options audio (3 traits)"
             >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {renderOptionsMenu(aud, document.getElementById(`cloud-aud-trigger-${aud.id}`))}
           </div>
-
-          <span className="text-[9px] font-bold bg-black/70 text-white px-2 py-0.5 rounded border border-white/20 shadow-sm">
-            {aud.size || 'Audio'}
-          </span>
         </div>
 
-        {/* Pied de carte : Nom de l'audio (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-        <div className="relative z-10 p-2.5 bg-black/80 backdrop-blur-md border-t border-white/10">
-          <p className="text-[10px] sm:text-xs font-black text-white truncate group-hover:text-amber-300 transition-colors" title={aud.name}>
-            {aud.name}
-          </p>
-          <p className="text-[9px] font-semibold text-amber-400/90 truncate uppercase tracking-wider mt-0.5">
-            {aud.artist || 'StudyCloud Audio'}
-          </p>
+        {/* Haut droit : taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
+            {aud.size || 'MP3'}
+          </span>
         </div>
       </div>
     );
@@ -2056,16 +2012,15 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
     );
   };
 
-  const gridColsClass = viewerFile
-    ? 'grid-cols-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3'
-    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
+  const gridColsClass = viewerFile ? CLOUD_GRID.split : CLOUD_GRID.full;
+  const mediaGridColsClass = viewerFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull;
 
   return (
-    <div className="flex-1 flex flex-col w-full min-h-screen bg-stone-100 text-stone-900 select-none animate-in fade-in duration-200">
+    <div className={`flex-1 flex flex-col w-full min-h-screen ${CLOUD_CARD.pageSurface} text-stone-900 dark:text-slate-100 select-none animate-in fade-in duration-200`}>
       {/* =========================================================================
           1. EN-TÊTE FIXE DU MENU ESPACE CLOUD (NE BOUGE PAS LORS DU DÉFILEMENT)
           ========================================================================= */}
-      <header className={`shrink-0 sticky top-0 z-30 w-full bg-stone-100/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-3 border-b border-stone-200 shadow-sm ${(isViewerMaximized && viewerFile) ? 'hidden' : (viewerFile ? 'hidden md:block' : '')}`}>
+      <header className={`shrink-0 sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-3 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized && viewerFile) ? 'hidden' : (viewerFile ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* GAUCHE : Bouton Retour rond, Icône Nuage cyan et Titre Espace Cloud */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -2087,10 +2042,10 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 leading-tight">
+              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 dark:text-white leading-tight">
                 Espace Cloud
               </h1>
-              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 leading-tight">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
                 StudyCloud
               </p>
             </div>
@@ -2139,7 +2094,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       {/* =========================================================================
           2. CARROUSEL HORIZONTAL DES CATÉGORIES & COLLECTIONS
           ========================================================================= */}
-      <section className="shrink-0 w-full bg-stone-100/95 border-b border-stone-200 px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 select-none z-20">
+      <section className={`shrink-0 w-full bg-white/90 dark:bg-[#0B101B]/90 ${CLOUD_CARD.headerBorder} px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 select-none z-20`}>
         <div className="relative flex items-center group">
           {/* Flèche gauche pour défilement rapide sur grand écran */}
           <button
@@ -2255,11 +2210,11 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           ========================================================================= */}
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${viewerFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-140px)]'}`}>
         {/* PANNEAU DE GAUCHE : CONTENU DYNAMIQUE SELON L'ONGLET */}
-        <main className={`overflow-y-auto px-3 sm:px-6 py-5 pb-32 bg-stone-100 ${
+        <main className={`overflow-y-auto px-2.5 sm:px-6 py-4 pb-32 ${CLOUD_CARD.pageSurface} ${
           ((isViewerMaximized || viewerExpandLevel >= 1) && viewerFile)
             ? 'hidden'
             : viewerFile
-              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200'
+              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
               : 'w-full md:px-10 lg:px-12'
         }`}>
           {/* ONGLET 1 : CLASSEUR — miroir fidèle du vrai menu Classeur */}
@@ -2267,7 +2222,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             <div className="space-y-4 animate-in fade-in duration-200">
 
               {/* Fil d'Ariane / breadcrumb quand un dossier est ouvert */}
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className={`flex items-center gap-2 flex-wrap ${CLOUD_CARD.sectionDivider}`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -2277,8 +2232,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   }}
                   className={`text-xs font-bold transition-colors ${
                     openedClasseurFolderId
-                      ? 'text-orange-600 hover:text-orange-700 cursor-pointer'
-                      : 'text-stone-700 cursor-default'
+                      ? 'text-orange-600 dark:text-orange-400 hover:text-orange-700 cursor-pointer'
+                      : 'text-stone-700 dark:text-slate-200 cursor-default'
                   }`}
                 >
                   Classeur
@@ -2293,7 +2248,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                         setViewerFile(null);
                         setIsViewerMaximized(false);
                       }}
-                      className="text-xs font-bold text-orange-600 hover:text-orange-700 cursor-pointer"
+                      className="text-xs font-bold text-orange-600 dark:text-orange-400 hover:text-orange-700 cursor-pointer"
                     >
                       {parentFolder.name}
                     </button>
@@ -2315,7 +2270,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   </>
                 )}
 
-                <span className="ml-auto text-xs font-medium text-stone-500">
+                <span className="ml-auto text-xs font-medium text-stone-500 dark:text-slate-400">
                   {openedClasseurFolderId
                     ? `${classeurFolderFiles.length + classeurSubFolders.length} élément${(classeurFolderFiles.length + classeurSubFolders.length) > 1 ? 's' : ''}`
                     : classeurRootFolders.length > 0
@@ -2328,19 +2283,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
               {/* VUE RACINE : liste des dossiers */}
               {!openedClasseurFolderId && (
                 filteredClasseurFolders.length === 0 ? (
-                  <div className="py-24 text-center text-stone-500 space-y-3">
+                  <div className="py-24 text-center text-stone-500 dark:text-slate-400 space-y-3">
                     <FolderArchive className="w-16 h-16 mx-auto text-stone-400 opacity-60" />
-                    <p className="text-sm font-bold text-stone-800">
+                    <p className="text-sm font-bold text-stone-800 dark:text-white">
                       {searchQuery ? 'Aucun dossier trouvé' : 'Le classeur est vide'}
                     </p>
-                    <p className="text-xs text-stone-500">
+                    <p className="text-xs text-stone-500 dark:text-slate-400">
                       {searchQuery
                         ? `Aucun résultat pour "${searchQuery}"`
                         : 'Créez des dossiers dans le menu Classeur pour les voir ici'}
                     </p>
                   </div>
                 ) : (
-                  <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start transition-all duration-200 w-full`}>
+                  <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
                     {filteredClasseurFolders.map(folder => renderClasseurFolderCard(folder))}
                   </div>
                 )
@@ -2352,8 +2307,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   {/* Sous-dossiers */}
                   {classeurSubFolders.length > 0 && (
                     <div className="space-y-2">
-                      <p className="text-[11px] font-bold text-stone-700 uppercase tracking-wider">Sous-dossiers</p>
-                      <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start transition-all duration-200 w-full`}>
+                      <p className="text-[11px] font-bold text-stone-700 dark:text-slate-300 uppercase tracking-wider">Sous-dossiers</p>
+                      <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
                         {classeurSubFolders.map(f => renderClasseurFolderCard(f))}
                       </div>
                     </div>
@@ -2363,17 +2318,17 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   {classeurFolderFiles.length > 0 ? (
                     <div className="space-y-2">
                       {classeurSubFolders.length > 0 && (
-                        <p className="text-[11px] font-bold text-stone-700 uppercase tracking-wider">Documents</p>
+                        <p className="text-[11px] font-bold text-stone-700 dark:text-slate-300 uppercase tracking-wider">Fichiers</p>
                       )}
-                      <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start transition-all duration-200 w-full`}>
+                      <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
                         {classeurFolderFiles.map((doc, idx) => renderClasseurCard(doc, idx))}
                       </div>
                     </div>
                   ) : classeurSubFolders.length === 0 ? (
-                    <div className="py-20 text-center text-stone-500 space-y-2">
+                    <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                       <FileText className="w-12 h-12 mx-auto text-stone-400" />
-                      <p className="text-sm font-bold text-stone-800">Ce dossier est vide</p>
-                      <p className="text-xs text-stone-500">Déplacez des documents ici depuis le menu Documents</p>
+                      <p className="text-sm font-bold text-stone-800 dark:text-white">Ce dossier est vide</p>
+                      <p className="text-xs text-stone-500 dark:text-slate-400">Déplacez des documents ici depuis le menu Documents</p>
                     </div>
                   ) : null}
                 </div>
@@ -2384,19 +2339,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 2 : TÉLÉCHARGEMENTS */}
           {activeTab === 'downloads' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredDownloads.length} fichier{filteredDownloads.length > 1 ? 's' : ''} téléchargé{filteredDownloads.length > 1 ? 's' : ''}
                 </span>
               </div>
 
               {filteredDownloads.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Download className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucun fichier téléchargé pour le moment</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun fichier téléchargé pour le moment</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
+                <div className={`${gridColsClass} items-start`}>
                   {filteredDownloads.map((doc: any, idx) => renderClasseurCard(doc, idx))}
                 </div>
               )}
@@ -2406,19 +2361,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 3 : IMAGES */}
           {activeTab === 'images' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredImages.length} image{filteredImages.length > 1 ? 's' : ''} dans l'espace cloud
                 </span>
               </div>
 
               {filteredImages.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <ImageIcon className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucune image stockée pour le moment</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune image stockée pour le moment</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
+                <div className={`${mediaGridColsClass} items-start`}>
                   {filteredImages.map((img, idx) => renderImageCard(img, idx))}
                 </div>
               )}
@@ -2428,19 +2383,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 4 : VIDÉOS */}
           {activeTab === 'videos' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredVideos.length} vidéo{filteredVideos.length > 1 ? 's' : ''} dans l'espace cloud
                 </span>
               </div>
 
               {filteredVideos.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Film className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucune vidéo enregistrée pour le moment</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune vidéo enregistrée pour le moment</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
+                <div className={`${mediaGridColsClass} items-start`}>
                   {filteredVideos.map((vid, idx) => renderVideoCard(vid, idx))}
                 </div>
               )}
@@ -2450,19 +2405,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 5 : AUDIO */}
           {activeTab === 'audio' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredAudio.length} piste{filteredAudio.length > 1 ? 's' : ''} audio dans l'espace cloud
                 </span>
               </div>
 
               {filteredAudio.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Music className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucune piste audio enregistrée pour le moment</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune piste audio enregistrée pour le moment</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
+                <div className={`${gridColsClass} items-start`}>
                   {filteredAudio.map((aud, idx) => renderAudioCard(aud, idx))}
                 </div>
               )}
@@ -2472,19 +2427,19 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 6 : DOCUMENTS */}
           {activeTab === 'documents' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredDocuments.length} document{filteredDocuments.length > 1 ? 's' : ''} dans l'espace cloud
                 </span>
               </div>
 
               {filteredDocuments.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <FileText className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucun document publié pour le moment</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun document publié pour le moment</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
+                <div className={`${gridColsClass} items-start`}>
                   {filteredDocuments.map((doc, idx) => renderDocumentCard(doc, idx))}
                 </div>
               )}
@@ -2495,13 +2450,13 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {activeTab === 'apps' && (
             <div className="min-h-[460px] flex flex-col items-center justify-center text-center px-4 py-20 animate-in fade-in duration-200">
               <div className="max-w-lg mx-auto space-y-4">
-                <h3 className="text-lg sm:text-xl font-bold text-stone-900 tracking-tight">
+                <h3 className="text-lg sm:text-xl font-bold text-stone-900 dark:text-white tracking-tight">
                   Ce menu n'est pas disponible pour le moment
                 </h3>
-                <p className="text-xs sm:text-sm text-stone-600 leading-relaxed font-normal">
+                <p className="text-xs sm:text-sm text-stone-600 dark:text-slate-300 leading-relaxed font-normal">
                   L'accès aux applications et aux outils intégrés est temporairement suspendu pour des travaux d'optimisation et de maintenance technique.
                 </p>
-                <p className="text-xs text-stone-500 font-medium">
+                <p className="text-xs text-stone-500 dark:text-slate-400 font-medium">
                   Ce service sera prochainement réactivé. Nous vous remercions pour votre compréhension.
                 </p>
               </div>
@@ -2511,27 +2466,21 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 8 : FAVORIS */}
           {activeTab === 'favorites' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-700">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300">
                   {filteredFavorites.length} fichier{filteredFavorites.length > 1 ? 's' : ''} favori{filteredFavorites.length > 1 ? 's' : ''}
                 </span>
               </div>
 
               {filteredFavorites.length === 0 ? (
-                <div className="py-20 text-center text-stone-500 space-y-2">
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Star className="w-12 h-12 mx-auto text-stone-400" />
-                  <p className="text-sm font-bold text-stone-800">Aucun fichier favori pour le moment</p>
-                  <p className="text-xs text-stone-500">Ajoutez des fichiers en favoris avec le menu 3 traits</p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun fichier favori pour le moment</p>
+                  <p className="text-xs text-stone-500 dark:text-slate-400">Ajoutez des fichiers en favoris avec le menu 3 traits</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
-                  {filteredFavorites.map((file, idx) => {
-                    if (file.category === 'images' || (file as any).isImage) return renderImageCard(file, idx);
-                    if (file.category === 'videos' || (file as any).isVideo) return renderVideoCard(file, idx);
-                    if (file.category === 'audio' || (file as any).isAudio) return renderAudioCard(file, idx);
-                    if (file.category === 'classeur') return renderClasseurCard(file, idx);
-                    return renderDocumentCard(file, idx);
-                  })}
+                <div className={`${gridColsClass} items-start`}>
+                  {filteredFavorites.map((file, idx) => renderClasseurCard(file, idx))}
                 </div>
               )}
             </div>
@@ -2638,7 +2587,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
               ) : (
                 <>
                   {/* Barre supérieure : Filtres de catégorie & Compteur */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-white/10">
+                  <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${CLOUD_CARD.sectionDivider}`}>
                     <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                       {[
                         { id: 'all' as const, label: 'Tous', count: secureCounts.all, icon: Layers },
@@ -2663,7 +2612,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                           >
                             <Icon className="w-3.5 h-3.5" />
                             <span>{cat.label}</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-black leading-none ${
                               isCatSelected ? 'bg-stone-950/20 text-stone-950' : 'bg-black/40 text-stone-400'
                             }`}>
                               {cat.count}
@@ -2672,36 +2621,24 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                         );
                       })}
                     </div>
-                    <span className="text-xs sm:text-sm font-bold text-stone-400 shrink-0">
+                    <span className="text-xs sm:text-sm font-bold text-stone-600 dark:text-slate-400 shrink-0">
                       {displayedSecureFiles.length} fichier{displayedSecureFiles.length > 1 ? 's' : ''} protégé{displayedSecureFiles.length > 1 ? 's' : ''}
                     </span>
                   </div>
 
                   {displayedSecureFiles.length === 0 ? (
-                    <div className="py-20 text-center text-stone-500 space-y-2">
-                      <Lock className="w-12 h-12 mx-auto text-amber-400/40" />
-                      <p className="text-sm font-bold text-stone-300">
+                    <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
+                      <Lock className="w-12 h-12 mx-auto text-amber-400/50" />
+                      <p className="text-sm font-bold text-stone-800 dark:text-white">
                         {secureCategoryFilter === 'all'
                           ? 'Dossier sécurisé vide'
                           : `Aucun fichier ${secureCategoryFilter} dans le dossier sécurisé`}
                       </p>
-                      <p className="text-xs text-stone-500">Déplacez des fichiers confidentiels ici avec le menu 3 traits</p>
+                      <p className="text-xs text-stone-500 dark:text-slate-400">Déplacez des fichiers confidentiels ici avec le menu 3 traits</p>
                     </div>
                   ) : (
-                    <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
-                      {displayedSecureFiles.map((file, idx) => {
-                        const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
-                        const isAudio = file.category === 'audio' || (file as any).isAudio || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'wma'].includes(ext);
-                        const isImage = file.category === 'images' || (file as any).isImage || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
-                        const isVideo = file.category === 'videos' || (file as any).isVideo || ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext);
-                        const isClasseur = file.category === 'classeur' || file.category === 'notes' || (file as any).isFolder;
-
-                        if (isImage) return renderImageCard(file, idx);
-                        if (isVideo) return renderVideoCard(file, idx);
-                        if (isAudio) return renderAudioCard(file, idx);
-                        if (isClasseur) return renderClasseurCard(file, idx);
-                        return renderDocumentCard(file, idx);
-                      })}
+                    <div className={`${gridColsClass} items-start`}>
+                      {displayedSecureFiles.map((file, idx) => renderClasseurCard(file, idx))}
                     </div>
                   )}
                 </>
@@ -2712,26 +2649,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
           {/* ONGLET 10 : CORBEILLE */}
           {activeTab === 'trash' && (
             <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-stone-400">
+              <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+                <span className="text-xs sm:text-sm font-bold text-stone-600 dark:text-slate-400">
                   {filteredTrash.length} élément{filteredTrash.length > 1 ? 's' : ''} dans la corbeille
                 </span>
               </div>
 
               {filteredTrash.length === 0 ? (
-                <div className="py-20 text-center text-slate-400 space-y-2">
-                  <Trash2 className="w-12 h-12 mx-auto text-slate-600" />
-                  <p className="text-sm font-bold">La corbeille est vide</p>
+                <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
+                  <Trash2 className="w-12 h-12 mx-auto text-stone-400 dark:text-slate-600" />
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">La corbeille est vide</p>
                 </div>
               ) : (
-                <div className={`grid ${gridColsClass} gap-2 sm:gap-3.5 items-start`}>
-                  {filteredTrash.map((file, idx) => {
-                    if (file.category === 'images' || (file as any).isImage) return renderImageCard(file, idx);
-                    if (file.category === 'videos' || (file as any).isVideo) return renderVideoCard(file, idx);
-                    if (file.category === 'audio' || (file as any).isAudio) return renderAudioCard(file, idx);
-                    if (file.category === 'classeur') return renderClasseurCard(file, idx);
-                    return renderDocumentCard(file, idx);
-                  })}
+                <div className={`${gridColsClass} items-start`}>
+                  {filteredTrash.map((file, idx) => renderClasseurCard(file, idx))}
                 </div>
               )}
             </div>

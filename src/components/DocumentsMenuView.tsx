@@ -61,6 +61,7 @@ import { ensureFileExtension } from '../utils/fileExtensionHelper';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
+import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface DocumentsMenuViewProps {
   onBack: () => void;
@@ -96,51 +97,6 @@ const computeDuplicateName = (originalName: string, existingNames: string[]): st
     candidate = `${cleanBase} ${counter}${ext}`;
   }
   return candidate;
-};
-
-// Récupération des styles de carte document en fonction de l'extension (Image 1)
-const getDocumentTheme = (ext: string = 'PDF') => {
-  const upper = ext.toUpperCase();
-  if (upper === 'PDF') {
-    return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
-      typeBadge: 'PDF'
-    };
-  } else if (['DOC', 'DOCX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
-      typeBadge: 'DOCX'
-    };
-  } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
-      typeBadge: 'XLSX'
-    };
-  } else if (['PPT', 'PPTX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
-      typeBadge: 'PPTX'
-    };
-  }
-  return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
-    typeBadge: upper
-  };
 };
 
 const isExcludedFromDocuments = (d: any): boolean => {
@@ -1617,7 +1573,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
   // RENDU D'UNE CARTE DOCUMENT (IMAGE 1 & 2 AVEC SUIVI ENREGISTREMENT ET ERREUR)
   // =========================================================================
   const renderDocumentCard = (doc: FileItem, index: number) => {
-    const theme = getDocumentTheme(doc.extension || 'PDF');
+    const theme = getDocumentTheme(doc);
     const isSelected = Boolean(
       selectedDoc && (
         (selectedDoc.id && doc.id && selectedDoc.id === doc.id) ||
@@ -1660,20 +1616,20 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             setSelectedDoc(doc);
           }
         }}
-        className={`aspect-[3/4] ${isSelected ? '!border-amber-400' : theme.border} rounded-xl sm:rounded-2xl p-1.5 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${hasFailed
-          ? 'opacity-60 border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-not-allowed'
+        className={`${CLOUD_CARD.squareRadius} ${isSelected ? '!border-amber-400' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${hasFailed
+          ? 'opacity-60 border-rose-500 ring-2 ring-rose-500/60 shadow-lg bg-rose-950/40 cursor-not-allowed'
           : (isSaving || doc.isUploading)
             ? 'opacity-50 pointer-events-none border-emerald-500/40 cursor-not-allowed'
             : isChecked
-              ? 'ring-4 ring-amber-400 shadow-2xl scale-[1.02] cursor-pointer'
+              ? 'ring-2 ring-amber-400 shadow-lg scale-[1.01] cursor-pointer'
               : isSelected
-                ? 'ring-4 ring-amber-500 dark:ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 shadow-[0_0_25px_rgba(245,158,11,0.7)] scale-[1.03] cursor-pointer z-20'
-                : 'hover:scale-[1.01] shadow-md cursor-pointer active:scale-98'
+                ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-white dark:ring-offset-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.55)] scale-[1.01] cursor-pointer z-20'
+                : 'hover:brightness-105 cursor-pointer active:scale-98'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : isSelected ? 'z-20 relative' : 'z-10 overflow-hidden'}`}
       >
         {/* 1. Trait en haut collé au document qui se remplit pendant l'enregistrement */}
         {isSaving && !hasFailed && (
-          <div className="absolute top-0 inset-x-0 h-1.5 bg-black/40 z-35 overflow-hidden pointer-events-none rounded-t-xl sm:rounded-t-2xl">
+          <div className={`absolute top-0 inset-x-0 h-1.5 bg-black/40 z-35 overflow-hidden pointer-events-none ${CLOUD_CARD.progressRadius}`}>
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
               style={{ width: `${progressVal}%` }}
@@ -1681,12 +1637,12 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
           </div>
         )}
         {hasFailed && (
-          <div className="absolute top-0 inset-x-0 h-1.5 bg-rose-500 z-35 overflow-hidden pointer-events-none rounded-t-xl sm:rounded-t-2xl shadow-[0_0_10px_#f43f5e]" />
+          <div className={`absolute top-0 inset-x-0 h-1.5 bg-rose-500 z-35 overflow-hidden pointer-events-none ${CLOUD_CARD.progressRadius} shadow-[0_0_10px_#f43f5e]`} />
         )}
 
         {/* 2. Overlay d'enregistrement au centre */}
         {isSaving && !hasFailed && (
-          <div className="absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none animate-in fade-in rounded-xl sm:rounded-2xl">
+          <div className={`absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none animate-in fade-in ${CLOUD_CARD.innerRadius}`}>
             <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
             <span className="text-[10px] font-black text-emerald-300 tracking-wider">
               {progressVal}%
@@ -1702,9 +1658,9 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
 
         {/* 3. Overlay d'échec rouge avec bouton croix (X) pour effacer et Réessayer */}
         {hasFailed && (
-          <div className="absolute inset-0 z-30 bg-rose-950/92 backdrop-blur-[3px] border border-rose-500/50 flex flex-col items-center justify-between p-1.5 sm:p-2.5 text-white rounded-xl sm:rounded-2xl animate-in fade-in duration-200">
+          <div className={`absolute inset-0 z-30 bg-rose-950/92 backdrop-blur-[3px] border border-rose-500/50 flex flex-col items-center justify-between p-1.5 sm:p-2 text-white ${CLOUD_CARD.innerRadius} animate-in fade-in duration-200`}>
             <div className="w-full flex justify-between items-center">
-              <span className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-rose-300 bg-rose-900/70 px-1.5 sm:px-2 py-0.5 rounded-full border border-rose-500/40">
+              <span className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-rose-300 bg-rose-900/70 px-1.5 py-0.5 rounded border border-rose-500/40">
                 Non enregistré
               </span>
               <button
@@ -1713,7 +1669,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
                   e.stopPropagation();
                   handleDismissFailedUpload(doc.id);
                 }}
-                className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-transform active:scale-90 cursor-pointer"
+                className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-transform active:scale-90 cursor-pointer"
                 title="Effacer le document non enregistré (Croix)"
               >
                 <X className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
@@ -1721,10 +1677,10 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             </div>
 
             <div className="flex flex-col items-center text-center my-auto px-1">
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 mb-1 shadow-md">
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-md bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 mb-1 shadow-md">
                 <AlertCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </div>
-              <p className="text-[9px] sm:text-[10px] font-black text-rose-200 leading-tight">
+              <p className="text-[8.5px] sm:text-[10px] font-black text-rose-200 leading-tight">
                 Échec d'enregistrement
               </p>
               <p className="text-[7.5px] sm:text-[8.5px] text-rose-300/85 line-clamp-2 mt-0.5 leading-snug">
@@ -1732,14 +1688,14 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
               </p>
             </div>
 
-            <div className="w-full flex items-center gap-1 sm:gap-1.5 pt-1">
+            <div className="w-full flex items-center gap-1 pt-1">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleRetryUpload(doc.id);
                 }}
-                className="flex-1 py-1 px-1 sm:px-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[8.5px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
+                className="flex-1 py-1 px-1 sm:px-1.5 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[8px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                 title="Réessayer l'enregistrement"
               >
                 <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400" />
@@ -1751,7 +1707,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
                   e.stopPropagation();
                   handleDismissFailedUpload(doc.id);
                 }}
-                className="py-1 px-1 sm:px-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[8.5px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
+                className="py-1 px-1 sm:px-1.5 rounded-md bg-rose-600/80 hover:bg-rose-600 text-white text-[8px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                 title="Effacer"
               >
                 <Trash2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -1763,7 +1719,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
 
         {/* Barre supérieure : Bouton 3 traits, Checkbox (en mode sélection) & Taille */}
         <div className="flex items-center justify-between gap-1 z-20 relative">
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-1">
             <div className="relative studycloud-menu-trigger">
               <button
                 type="button"
@@ -1775,9 +1731,9 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
                   if (isSelectionMode || selectedItemIds.length > 0) return;
                   setActiveMenuDocId(isMenuOpen ? null : doc.id);
                 }}
-                className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/40 text-white border border-white/20 transition-all flex items-center justify-center shadow-sm ${isSelectionMode || selectedItemIds.length > 0
+                className={`${CLOUD_CARD.menuBtn} ${isSelectionMode || selectedItemIds.length > 0
                   ? 'opacity-20 cursor-not-allowed pointer-events-none'
-                  : 'hover:bg-black/70 cursor-pointer active:scale-90'
+                  : 'hover:bg-black cursor-pointer active:scale-90'
                   }`}
                 title={isSelectionMode || selectedItemIds.length > 0 ? "Menu désactivé en mode sélection" : "Options du fichier (3 traits)"}
               >
@@ -1820,26 +1776,26 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             )}
           </div>
 
-          <span className="text-[7px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1 sm:px-1.5 py-0.5 rounded shadow-sm">
+          <span className={CLOUD_CARD.sizeBadge}>
             {doc.size}
           </span>
         </div>
 
-        {/* Corps de carte / aperçu réel du document (PDF page 1 ou layout dynamique) */}
-        <div className="flex-1 w-full my-1 sm:my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+        {/* Corps de carte / aperçu réel du document */}
+        <div className="flex-1 w-full my-1 overflow-hidden rounded-md bg-white relative shadow-inner border border-black/15 flex flex-col justify-between pointer-events-none">
           <DocumentCardPreview doc={doc} />
         </div>
 
         {/* Titre unique : un seul nom en bas */}
-        <div className="px-0.5 mb-0.5 sm:mb-1">
-          <p className="text-[8px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={doc.name}>
+        <div className="px-0.5 mb-0.5">
+          <p className="text-[8.5px] sm:text-[10px] font-black text-white truncate drop-shadow-sm leading-tight" title={doc.name}>
             {doc.name}
           </p>
         </div>
 
         {/* Pied de carte : typeBadge et bouton télécharger */}
         <div className="flex items-center justify-between pt-0.5 sm:pt-1 border-t border-white/20 gap-1">
-          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border leading-none ${theme.badge}`}>
             {theme.typeBadge}
           </span>
           <button
@@ -1848,7 +1804,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
               e.stopPropagation();
               handleDownload(doc);
             }}
-            className="p-0.5 sm:p-1.2 bg-orange-500 hover:bg-orange-600 text-white rounded border border-stone-900 shadow-[1px_1px_0px_0px_#1c1917] transition-all cursor-pointer active:scale-95"
+            className="p-1 sm:p-1.5 bg-orange-500 hover:bg-orange-600 text-white rounded-md border border-stone-900 shadow-xs transition-all cursor-pointer active:scale-95"
             title="Télécharger"
           >
             <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -2070,7 +2026,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-stone-50 dark:bg-[#070B14] overflow-hidden select-none">
+    <div className={`w-full h-full flex flex-col ${CLOUD_CARD.pageSurface} overflow-hidden select-none`}>
       {/* Toast */}
       {toastMessage && (
         <div className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 bg-black/90 text-white border border-white/20 rounded-xl shadow-2xl text-xs sm:text-sm font-semibold flex items-center gap-2 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200">
@@ -2090,7 +2046,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
       />
 
       {/* EN-TÊTE FIXE DU MENU DOCUMENTS */}
-      <header className={`sticky top-0 z-30 w-full bg-white backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 border-b border-stone-200 shadow-sm ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedDoc) ? 'hidden' : (selectedDoc ? 'hidden md:block' : '')}`}>
+      <header className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedDoc) ? 'hidden' : (selectedDoc ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* GAUCHE : Retour et Titre */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -2114,10 +2070,10 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 leading-tight">
+              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 dark:text-white leading-tight">
                 Documents
               </h1>
-              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 leading-tight">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
                 {documentsList.length} document{documentsList.length > 1 ? 's' : ''} • {formattedDocsSize}
               </p>
             </div>
@@ -2184,16 +2140,16 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
       {/* DISPOSITION SPLIT (IMAGE 3) */}
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDoc ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
         {/* PANNEAU DE GAUCHE : LISTE DES DOCUMENTS */}
-        <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${isViewerMaximized && selectedDoc
+        <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${isViewerMaximized && selectedDoc
           ? 'hidden'
           : selectedDoc
-            ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-300/80 dark:border-slate-800/80'
-            : 'w-full px-3 sm:px-6 md:px-10 lg:px-12'
+            ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
+            : 'w-full px-2.5 sm:px-6 md:px-10 lg:px-12'
           }`}>
-          <div className="space-y-3 sm:space-y-4">
+          <div className="space-y-2.5 sm:space-y-3.5">
             {/* Ligne d'en-tête de la liste */}
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] sm:text-xs font-bold text-stone-500 dark:text-slate-400">
+            <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
+              <span className="text-[11px] sm:text-xs font-bold text-stone-600 dark:text-slate-400">
                 {filteredDocuments.length} document{filteredDocuments.length > 1 ? 's' : ''} disponible{filteredDocuments.length > 1 ? 's' : ''}
               </span>
             </div>
@@ -2236,11 +2192,8 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
               </div>
             ) : (
               <>
-                {/* GRILLE DES CARTES DE DOCUMENTS (IMAGE 1) */}
-                <div className={`grid gap-2 sm:gap-3.5 ${selectedDoc
-                  ? 'grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3'
-                  : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                  }`}>
+                {/* GRILLE CARRÉE UNIFIÉE DES DOCUMENTS */}
+                <div className={selectedDoc ? CLOUD_GRID.split : CLOUD_GRID.full}>
                   {filteredDocuments.slice(0, visibleCount).map((doc, idx) => renderDocumentCard(doc, idx))}
                 </div>
 

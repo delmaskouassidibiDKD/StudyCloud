@@ -56,6 +56,7 @@ import { handleNativeShare } from '../utils/nativeShare';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
 import { applyDashboardWallpaper } from '../utils/wallpaperHelper';
 import { computeSmartMenuStyle, useSmartContextMenuClose } from '../hooks/useContextMenuPosition';
+import { CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface ImagesMenuViewProps {
   onBack: () => void;
@@ -1629,20 +1630,20 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
             setSelectedImage(img);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${hasFailed
-            ? 'opacity-60 border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-not-allowed'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none ${hasFailed
+            ? 'opacity-60 border-rose-500 ring-2 ring-rose-500/60 shadow-lg bg-rose-950/40 cursor-not-allowed'
             : (isSaving || img.isUploading)
               ? 'opacity-50 pointer-events-none border-emerald-500/40 cursor-not-allowed'
               : isChecked
-                ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02] cursor-pointer'
+                ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg scale-[1.01] cursor-pointer'
                 : isSelected
-                  ? 'border-emerald-500 ring-4 ring-emerald-500/50 shadow-2xl scale-[1.02] cursor-pointer'
-                  : 'border-white/10 hover:border-emerald-400/50 shadow-md cursor-pointer'
+                  ? 'border-emerald-500 ring-2 ring-emerald-500/70 shadow-lg scale-[1.01] cursor-pointer'
+                  : 'border-stone-300/80 dark:border-white/10 hover:border-emerald-400/70 shadow-sm cursor-pointer'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
         {/* 1. LIGNE DU HAUT QUI SE REMPLIT EN TEMPS RÉEL (OU DEVIENT ROUGE EN CAS D'ÉCHEC) */}
         {isSaving && !hasFailed && (
-          <div className="absolute top-0 inset-x-0 h-1.5 bg-black/60 z-35 overflow-hidden pointer-events-none rounded-t-xl sm:rounded-t-2xl">
+          <div className={`absolute top-0 inset-x-0 h-1.5 bg-black/60 z-35 overflow-hidden pointer-events-none ${CLOUD_CARD.progressRadius}`}>
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_10px_#34d399]"
               style={{ width: `${progressVal}%` }}
@@ -1650,12 +1651,12 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
           </div>
         )}
         {hasFailed && (
-          <div className="absolute top-0 inset-x-0 h-1.5 bg-rose-500 z-35 overflow-hidden pointer-events-none rounded-t-xl sm:rounded-t-2xl shadow-[0_0_10px_#f43f5e]" />
+          <div className={`absolute top-0 inset-x-0 h-1.5 bg-rose-500 z-35 overflow-hidden pointer-events-none ${CLOUD_CARD.progressRadius} shadow-[0_0_10px_#f43f5e]`} />
         )}
 
         {/* 2. OVERLAY D'ENREGISTREMENT EN TEMPS RÉEL */}
         {isSaving && !hasFailed && (
-          <div className="absolute inset-0 z-30 bg-black/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 sm:p-3 text-white pointer-events-none rounded-xl sm:rounded-2xl animate-in fade-in duration-200">
+          <div className={`absolute inset-0 z-30 bg-black/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 sm:p-3 text-white pointer-events-none ${CLOUD_CARD.innerRadius} animate-in fade-in duration-200`}>
             <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1 sm:mb-2" />
             <span className="text-[10px] sm:text-xs font-black text-emerald-300 tracking-wider">
               {progressVal}%
@@ -1671,10 +1672,10 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
 
         {/* 3. OVERLAY D'ÉCHEC : DEVIENT ROUGE, SIGNALE QUE C'EST PAS ENREGISTRÉ, AVEC BOUTON CROIX (X) POUR EFFACER */}
         {hasFailed && (
-          <div className="absolute inset-0 z-30 bg-rose-950/92 backdrop-blur-[3px] border border-rose-500/50 flex flex-col items-center justify-between p-1.5 sm:p-3 text-white rounded-xl sm:rounded-2xl animate-in fade-in duration-200">
+          <div className={`absolute inset-0 z-30 bg-rose-950/92 backdrop-blur-[3px] border border-rose-500/50 flex flex-col items-center justify-between p-1.5 sm:p-2.5 text-white ${CLOUD_CARD.innerRadius} animate-in fade-in duration-200`}>
             {/* Haut de la carte d'échec : Badge et Bouton Croix (X) pour effacer */}
             <div className="w-full flex justify-between items-center">
-              <span className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-rose-300 bg-rose-900/70 px-1.5 sm:px-2 py-0.5 rounded-full border border-rose-500/40">
+              <span className="text-[8px] sm:text-[9px] font-black uppercase tracking-wider text-rose-300 bg-rose-900/70 px-1.5 py-0.5 rounded border border-rose-500/40">
                 Non enregistré
               </span>
               <button
@@ -1683,7 +1684,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                   e.stopPropagation();
                   handleDismissFailedUpload(img.id);
                 }}
-                className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-transform active:scale-90 cursor-pointer"
+                className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg transition-transform active:scale-90 cursor-pointer"
                 title="Effacer l'image non enregistrée (Croix)"
               >
                 <X className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
@@ -1692,26 +1693,26 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
 
             {/* Centre : Message d'avertissement */}
             <div className="flex flex-col items-center text-center my-auto px-1">
-              <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 mb-1 sm:mb-1.5 shadow-md">
-                <AlertCircle className="w-4 h-4 sm:w-5 sm:h-5" />
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-md bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 mb-1 shadow-md">
+                <AlertCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </div>
-              <p className="text-[9px] sm:text-[11px] font-black text-rose-200 leading-tight">
+              <p className="text-[8.5px] sm:text-[10px] font-black text-rose-200 leading-tight">
                 Échec d'enregistrement
               </p>
-              <p className="text-[8px] sm:text-[9px] text-rose-300/85 line-clamp-2 mt-0.5 sm:mt-1 leading-snug">
+              <p className="text-[7.5px] sm:text-[8.5px] text-rose-300/85 line-clamp-2 mt-0.5 leading-snug">
                 {saveError || "Fichier non enregistré sur le Cloud"}
               </p>
             </div>
 
             {/* Bas : Boutons Réessayer et Effacer */}
-            <div className="w-full flex items-center gap-1 sm:gap-1.5 pt-1">
+            <div className="w-full flex items-center gap-1 pt-1">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleRetryUpload(img.id);
                 }}
-                className="flex-1 py-1 px-1.5 sm:px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[8.5px] sm:text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
+                className="flex-1 py-1 px-1.5 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[8px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                 title="Réessayer l'enregistrement"
               >
                 <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400" />
@@ -1723,7 +1724,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                   e.stopPropagation();
                   handleDismissFailedUpload(img.id);
                 }}
-                className="py-1 px-1.5 sm:px-2 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[8.5px] sm:text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
+                className="py-1 px-1.5 rounded-md bg-rose-600/80 hover:bg-rose-600 text-white text-[8px] sm:text-[9.5px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                 title="Effacer"
               >
                 <Trash2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -1734,20 +1735,20 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
         )}
 
         {/* Conteneur média interne : arrondit l'image sans couper le menu déroulant (Image 1) */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <ImageCardPreview img={img} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/5 transition-colors" />
+          <div className="absolute inset-0 bg-black/15 group-hover:bg-black/5 transition-colors" />
 
           {/* Titre en bas avec fond gradient sombre (Image 1) */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {img.name}
             </p>
           </div>
         </div>
 
         {/* Haut gauche : Bouton 3 traits & Checkbox & Badges (Image 1 & 2) */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-menu-trigger">
             <button
               type="button"
@@ -1758,7 +1759,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                 if (isSelectionMode || selectedItemIds.length > 0) return;
                 setActiveMenuImageId(isMenuOpen ? null : img.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm ${isSelectionMode || selectedItemIds.length > 0
+              className={`${CLOUD_CARD.menuBtn} ${isSelectionMode || selectedItemIds.length > 0
                   ? 'opacity-20 cursor-not-allowed pointer-events-none'
                   : 'hover:bg-black cursor-pointer active:scale-90'
                 }`}
@@ -1782,7 +1783,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                 setSelectedItemIds(next);
                 if (next.length === 0) setIsSelectionMode(false);
               }}
-              className="p-0.5 sm:p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+              className="p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
               title={isChecked ? 'Décocher' : 'Cocher'}
             >
               {isChecked ? (
@@ -1807,8 +1808,8 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
         </div>
 
         {/* Haut droit : Badge de taille (Image 1) */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10">
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10">
+          <span className={CLOUD_CARD.sizeBadge}>
             {img.size || 'HD'}
           </span>
         </div>
@@ -1926,7 +1927,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-stone-50 dark:bg-[#070B14] overflow-hidden select-none">
+    <div className={`w-full h-full flex flex-col ${CLOUD_CARD.pageSurface} overflow-hidden select-none`}>
       {/* Toast */}
       {toastMessage && (
         <div className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 bg-black/90 text-white border border-white/20 rounded-xl shadow-2xl text-xs sm:text-sm font-semibold flex items-center gap-2 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200">
@@ -1949,8 +1950,8 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
       {renderTransferPromptModal()}
       {renderTransferFolderModal()}
 
-      {/* EN-TÊTE FIXE DU MENU IMAGES (IMAGE 1) */}
-      <header className={`sticky top-0 z-30 w-full bg-white backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 border-b border-stone-200 shadow-sm ${(isViewerMaximized && selectedImage) ? 'hidden' : (selectedImage ? 'hidden md:block' : '')}`}>
+      {/* EN-TÊTE FIXE DU MENU IMAGES */}
+      <header className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized && selectedImage) ? 'hidden' : (selectedImage ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* GAUCHE : Retour et Titre */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -1974,10 +1975,10 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 leading-tight">
+              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 dark:text-white leading-tight">
                 Images
               </h1>
-              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 leading-tight">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
                 {imagesList.length} image{imagesList.length > 1 ? 's' : ''} • {formattedImagesSize}
               </p>
             </div>
@@ -2045,22 +2046,22 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
 
       {/* DISPOSITION SPLIT (IMAGE 5) */}
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedImage ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
-        {/* PANNEAU DE GAUCHE : LISTE DES IMAGES (IMAGE 1) */}
-        <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedImage)
+        {/* PANNEAU DE GAUCHE : LISTE DES IMAGES */}
+        <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedImage)
             ? 'hidden'
             : selectedImage
-              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-300/80 dark:border-slate-800/80'
-              : 'w-full px-3 sm:px-6 md:px-10 lg:px-12'
+              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
+              : 'w-full px-2.5 sm:px-6 md:px-10 lg:px-12'
           }`}>
-          <div className="space-y-3 sm:space-y-4">
+          <div className="space-y-2.5 sm:space-y-3.5">
             {/* SOUS-TITRE : NOMBRE D'IMAGES DISPONIBLES */}
-            <div className="flex items-center justify-between border-b border-stone-200/60 dark:border-white/5 pb-2 mb-1">
+            <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
               <div className="flex items-center gap-2">
-                <span className="text-[11px] sm:text-xs font-bold text-stone-500 dark:text-slate-400">
+                <span className="text-[11px] sm:text-xs font-bold text-stone-600 dark:text-slate-400">
                   {filteredImages.length} image{filteredImages.length > 1 ? 's' : ''} disponible{filteredImages.length > 1 ? 's' : ''}
                 </span>
                 {filteredImages.length > BATCH_SIZE && (
-                  <span className="text-[10px] text-emerald-400 font-semibold">
+                  <span className="text-[10px] text-emerald-500 dark:text-emerald-400 font-semibold">
                     ({displayedImages.length} affichée{displayedImages.length > 1 ? 's' : ''})
                   </span>
                 )}
@@ -2073,7 +2074,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                     setSelectedItemIds([]);
                     setIsSelectionMode(false);
                   }}
-                  className="text-xs text-emerald-400 hover:text-emerald-300 font-bold cursor-pointer"
+                  className="text-xs text-emerald-500 dark:text-emerald-400 hover:text-emerald-300 font-bold cursor-pointer"
                 >
                   Quitter la sélection
                 </button>
@@ -2118,11 +2119,8 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
               </div>
             ) : (
               <>
-                {/* GRILLE DES CARTES IMAGES AVEC DÉFILEMENT INFINI (12 PAR LOT) */}
-                <div className={`grid gap-2 sm:gap-4 ${selectedImage
-                    ? 'grid-cols-3 md:grid-cols-3 xl:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                  }`}>
+                {/* GRILLE COMPACTE ET CARRÉE DES IMAGES */}
+                <div className={selectedImage ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
                   {displayedImages.map((img, idx) => renderImageCard(img, idx))}
                 </div>
 

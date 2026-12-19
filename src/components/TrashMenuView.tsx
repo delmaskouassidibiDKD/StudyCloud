@@ -56,49 +56,7 @@ import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes } from './HeaderMenuControls';
 
-const getDocumentTheme = (ext: string = 'PDF') => {
-  const upper = (ext || 'PDF').toUpperCase();
-  if (upper === 'PDF') {
-    return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
-      typeBadge: 'PDF'
-    };
-  } else if (['DOC', 'DOCX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
-      typeBadge: 'DOCX'
-    };
-  } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
-      typeBadge: 'XLSX'
-    };
-  } else if (['PPT', 'PPTX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
-      typeBadge: 'PPTX'
-    };
-  }
-  return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
-    typeBadge: upper || 'DOC'
-  };
-};
+import { getDocumentTheme, resolveUnifiedMediaKind, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface TrashMenuViewProps {
   onBack: () => void;
@@ -789,7 +747,8 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE AUDIO CARRÉE AVEC APERÇU ET LOGO MÉLODIE
+  // =========================================================================
+  // CARTE AUDIO CARRÉE UNIFIÉE 1:1
   // =========================================================================
   const renderAudioCard = (file: FileItem, index: number) => {
     const isChecked = selectedIds.includes(file.id);
@@ -810,67 +769,82 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-square rounded-2xl bg-[#0A0D18] border transition-all duration-300 flex flex-col justify-between shadow-md select-none cursor-pointer ${isMenuOpen
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 flex flex-col justify-between shadow-sm select-none cursor-pointer ${isMenuOpen
           ? 'z-[100] relative overflow-visible'
           : isSelected
             ? 'z-20 relative overflow-hidden'
             : 'z-10 relative overflow-hidden'
           } ${isChecked
-            ? 'border-amber-400 ring-4 ring-amber-400/40 shadow-xl scale-[1.02]'
+            ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg scale-[1.01]'
             : isSelected
-              ? 'border-amber-400 ring-2 ring-amber-400/90 shadow-2xl scale-[1.02]'
+              ? 'border-amber-400 ring-2 ring-amber-400/80 shadow-lg scale-[1.01]'
               : isMenuOpen
-                ? 'border-rose-500 ring-2 ring-rose-500/40 shadow-2xl'
-                : 'border-stone-800/80 hover:border-amber-500/50 hover:scale-[1.01]'
+                ? 'border-rose-500 ring-2 ring-rose-500/50 shadow-lg'
+                : 'border-stone-300/80 dark:border-white/10 hover:border-amber-400/70'
           }`}
       >
-        {/* Arrière-plan : aperçu audio ou pochette créateur haute fidélité */}
-        <div className="absolute inset-0 z-0 overflow-hidden rounded-2xl pointer-events-none">
-          <AudioCardPreview track={file} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-black/60 pointer-events-none" />
+        <div className={`absolute inset-0 z-0 overflow-hidden ${CLOUD_CARD.innerRadius} pointer-events-none`}>
+          <AudioCardPreview track={file} className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-60 transition-all duration-300" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent pointer-events-none" />
         </div>
 
-        {/* Logo mélodie central en filigrane */}
+        {/* Badge musical ambre unifié */}
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-          <div className="w-12 h-12 rounded-full bg-black/40 backdrop-blur-sm border border-amber-400/30 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
-            <Music className="w-6 h-6 text-amber-400/90" />
+          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_6px_18px_rgba(245,158,11,0.45)] group-hover:scale-110 transition-transform duration-200 border border-white/30">
+            <Music className="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow-sm" />
           </div>
         </div>
 
         {/* Barre supérieure : Bouton 3 traits & badge taille */}
-        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-2 flex items-center justify-between gap-1`}>
-          <div className={`relative studycloud-trash-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
-            <button
-              type="button"
-              id={`trash-menu-trigger-${file.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveMenuFileId(prev => prev === file.id ? null : file.id);
-              }}
-              className={`p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 shadow-md ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : 'border-white/20'
-                }`}
-              title="Options corbeille"
-            >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
-            </button>
-
-            {/* Menu indépendant qui flotte au-dessus sans être confondu */}
-            {isMenuOpen && renderOptionsMenu(file, document.getElementById(`trash-menu-trigger-${file.id}`))}
+        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-1 sm:p-1.5 flex items-center justify-between gap-1`}>
+          <div className="flex items-center gap-1">
+            <div className={`relative studycloud-trash-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
+              <button
+                type="button"
+                id={`trash-menu-trigger-${file.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveMenuFileId(prev => prev === file.id ? null : file.id);
+                }}
+                className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90 ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''}`}
+                title="Options corbeille"
+              >
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
+              </button>
+              {isMenuOpen && renderOptionsMenu(file, document.getElementById(`trash-menu-trigger-${file.id}`))}
+            </div>
+            {isSelectionMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSelect(file.id);
+                }}
+                className="p-0.5 sm:p-1 rounded-md bg-black/65 text-white border border-white/20 cursor-pointer"
+                title={isChecked ? 'Décocher' : 'Cocher'}
+              >
+                {isChecked ? (
+                  <CheckSquare className="w-3.5 h-3.5 fill-amber-400 text-stone-950" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-white" />
+                )}
+              </button>
+            )}
           </div>
 
-          <span className="text-[9px] font-black bg-black/80 text-white px-2 py-0.5 rounded-md border border-white/15 shadow-sm">
-            {file.size || '108 Ko'}
+          <span className={CLOUD_CARD.sizeBadge}>
+            {file.size || 'MP3'}
           </span>
         </div>
 
-        {/* Barre inférieure : Titre, Artiste et bouton restauration directe (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-        <div className="relative z-10 p-2.5 bg-black/75 backdrop-blur-md border-t border-white/10 flex items-center justify-between gap-2 rounded-b-2xl">
+        {/* Barre inférieure alignée sans chevauchement */}
+        <div className="relative z-20 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex items-center justify-between gap-1">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-black text-white truncate group-hover:text-amber-300 transition-colors" title={file.name}>
+            <p className="text-[8.5px] sm:text-[10px] font-bold text-white truncate group-hover:text-amber-300 transition-colors leading-tight" title={file.name}>
               {file.name}
             </p>
-            <p className="text-[10px] font-semibold text-amber-400/90 truncate uppercase tracking-wider">
-              {file.artist || 'CRÉATEUR AUDIO OFFICIEL'}
+            <p className="text-[7px] sm:text-[8.5px] font-semibold text-amber-300/90 truncate leading-tight">
+              {file.artist || 'Audio'}
             </p>
           </div>
 
@@ -880,10 +854,10 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               e.stopPropagation();
               handleRestore(file);
             }}
-            className="p-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer active:scale-95 shrink-0"
+            className="p-1 sm:p-1.5 rounded-md bg-emerald-500/85 hover:bg-emerald-500 text-white border border-emerald-400/50 transition-all cursor-pointer active:scale-95 shrink-0 shadow-sm"
             title="Restaurer immédiatement"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
           </button>
         </div>
       </div>
@@ -891,13 +865,13 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE DOCUMENT (AVEC APERÇU MINIATURE DÉDIÉ ET BOUTON 3 TRAITS)
+  // CARTE DOCUMENT UNIFIÉE 1:1 (IDENTIQUE AU CLASSEUR & DOCUMENTS)
   // =========================================================================
   const renderDocumentCard = (file: FileItem, index: number) => {
     const isChecked = selectedIds.includes(file.id);
     const isMenuOpen = activeMenuFileId === file.id;
     const isSelected = selectedFile?.id === file.id;
-    const theme = getDocumentTheme(file.extension || (file.name.includes('.') ? file.name.split('.').pop() || 'PDF' : 'PDF'));
+    const theme = getDocumentTheme(file);
 
     return (
       <div
@@ -914,56 +888,73 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] ${theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative select-none cursor-pointer ${isChecked
-          ? 'ring-4 ring-amber-400 shadow-2xl scale-[1.02]'
+        className={`group ${CLOUD_CARD.squareRadius} ${isSelected ? '!border-amber-400' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative select-none cursor-pointer ${isChecked
+          ? 'ring-2 ring-amber-400 shadow-lg scale-[1.01]'
           : isSelected
-            ? 'ring-4 ring-white/90 shadow-2xl scale-[1.02] z-20'
+            ? 'ring-2 ring-white/90 shadow-lg scale-[1.01] z-20'
             : isMenuOpen
-              ? 'ring-4 ring-rose-500/80 shadow-2xl z-[100] relative overflow-visible'
-              : 'hover:scale-[1.01] shadow-md active:scale-98 z-10 overflow-hidden'
+              ? 'ring-2 ring-rose-500/80 shadow-lg z-[100] relative overflow-visible'
+              : 'hover:brightness-105 active:scale-98 z-10 overflow-hidden'
           }`}
       >
-        {/* Barre supérieure : Bouton 3 traits & Badge taille */}
+        {/* Barre supérieure : Bouton 3 traits, Checkbox & Badge taille */}
         <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1`}>
-          <div className={`relative studycloud-trash-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
-            <button
-              type="button"
-              id={`trash-menu-trigger-${file.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveMenuFileId(prev => prev === file.id ? null : file.id);
-              }}
-              className={`p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 shadow-md ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : 'border-white/20'
-                }`}
-              title="Options corbeille"
-            >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
-            </button>
+          <div className="flex items-center gap-1">
+            <div className={`relative studycloud-trash-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
+              <button
+                type="button"
+                id={`trash-menu-trigger-${file.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveMenuFileId(prev => prev === file.id ? null : file.id);
+                }}
+                className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90 ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''}`}
+                title="Options corbeille"
+              >
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
+              </button>
+              {isMenuOpen && renderOptionsMenu(file, document.getElementById(`trash-menu-trigger-${file.id}`))}
+            </div>
 
-            {/* Menu indépendant qui flotte au-dessus sans être confondu */}
-            {isMenuOpen && renderOptionsMenu(file, document.getElementById(`trash-menu-trigger-${file.id}`))}
+            {isSelectionMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSelect(file.id);
+                }}
+                className="p-0.5 text-white cursor-pointer"
+                title={isChecked ? 'Décocher' : 'Cocher'}
+              >
+                {isChecked ? (
+                  <CheckSquare className="w-3.5 h-3.5 fill-amber-400 text-stone-950" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-white/90" />
+                )}
+              </button>
+            )}
           </div>
 
-          <span className="text-[7.5px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1.5 py-0.5 rounded shadow-sm">
-            {file.size || '0 o'}
+          <span className={CLOUD_CARD.sizeBadge}>
+            {file.size || 'DOC'}
           </span>
         </div>
 
-        {/* Cadre d'aperçu du document (DocumentCardPreview fidèle dans son feuillet blanc) */}
-        <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+        {/* Cadre d'aperçu du document */}
+        <div className="flex-1 w-full my-1 overflow-hidden rounded-md bg-white relative shadow-inner border border-black/15 flex flex-col justify-between pointer-events-none">
           <DocumentCardPreview doc={file as any} />
         </div>
 
         {/* Titre unique en bas */}
-        <div className="px-0.5 mb-1 relative z-10">
-          <p className="text-[9px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={file.name}>
+        <div className="px-0.5 mb-0.5 relative z-10">
+          <p className="text-[8.5px] sm:text-[10px] font-black text-white truncate drop-shadow-sm leading-tight" title={file.name}>
             {file.name}
           </p>
         </div>
 
         {/* Pied de carte : typeBadge et bouton restauration directe */}
-        <div className="flex items-center justify-between pt-1 border-t border-white/20 gap-1 relative z-10">
-          <span className={`text-[7px] sm:text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+        <div className="flex items-center justify-between pt-0.5 sm:pt-1 border-t border-white/20 gap-1 relative z-10">
+          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border leading-none ${theme.badge}`}>
             {theme.typeBadge}
           </span>
 
@@ -973,7 +964,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               e.stopPropagation();
               handleRestore(file);
             }}
-            className="p-1 sm:p-1.2 bg-emerald-500 hover:bg-emerald-600 text-white rounded border border-stone-900 shadow-[1px_1px_0px_0px_#1c1917] transition-all cursor-pointer active:scale-95"
+            className="p-1 sm:p-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-md border border-stone-900 shadow-xs transition-all cursor-pointer active:scale-95"
             title="Restaurer immédiatement"
           >
             <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -984,7 +975,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE IMAGE IDENTIQUE (AVEC VIGNETTE DIRECTE, TITRE EN DÉGRADÉ & BOUTON 3 TRAITS)
+  // CARTE IMAGE UNIFIÉE 1:1 (RESTAURER ALIGNÉ DANS LE PIED, ZÉRO CHEVAUCHEMENT)
   // =========================================================================
   const renderImageCard = (file: FileItem, index: number) => {
     const isChecked = selectedIds.includes(file.id);
@@ -1005,28 +996,20 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${isChecked
-          ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02] cursor-pointer'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none ${isChecked
+          ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg scale-[1.01] cursor-pointer'
           : isSelected
-            ? 'border-emerald-500 ring-4 ring-emerald-500/50 shadow-2xl scale-[1.02] cursor-pointer'
-            : 'border-white/10 hover:border-emerald-400/50 shadow-md cursor-pointer'
+            ? 'border-emerald-500 ring-2 ring-emerald-500/70 shadow-lg scale-[1.01] cursor-pointer'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-emerald-400/70 shadow-sm cursor-pointer'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Conteneur média interne : arrondit l'image sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <ImageCardPreview img={file as any} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/5 transition-colors" />
-
-          {/* Titre en bas avec fond gradient sombre identique à ImagesMenuView */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
-              {file.name}
-            </p>
-          </div>
+          <div className="absolute inset-0 bg-black/15 group-hover:bg-black/5 transition-colors" />
         </div>
 
         {/* Haut gauche : Bouton 3 traits & Checkbox */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-trash-menu-trigger">
             <button
               type="button"
@@ -1035,8 +1018,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''}`}
               title="Options corbeille (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1052,7 +1034,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 e.stopPropagation();
                 toggleSelect(file.id);
               }}
-              className="p-0.5 sm:p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+              className="p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
               title={isChecked ? 'Décocher' : 'Cocher'}
             >
               {isChecked ? (
@@ -1065,30 +1047,35 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
         </div>
 
         {/* Haut droit : Badge de taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10">
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 pointer-events-none">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
 
-        {/* Bas droit : Bouton Restauration rapide */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleRestore(file);
-          }}
-          className="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 z-20 p-1 sm:p-1.2 rounded-md sm:rounded-lg bg-emerald-500/90 hover:bg-emerald-500 text-white shadow-md active:scale-95 transition-all cursor-pointer"
-          title="Restaurer immédiatement"
-        >
-          <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-        </button>
+        {/* Pied aligné : Titre tronqué + bouton Restaurer sans chevauchement */}
+        <div className={`absolute inset-x-0 bottom-0 z-20 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex items-center justify-between gap-1 rounded-b-lg sm:rounded-b-xl`}>
+          <p className="text-[8.5px] sm:text-[10px] font-bold text-white truncate drop-shadow-sm min-w-0 flex-1 leading-tight" title={file.name}>
+            {file.name}
+          </p>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleRestore(file);
+            }}
+            className="p-1 sm:p-1.5 rounded-md bg-emerald-500/90 hover:bg-emerald-500 text-white shadow-sm active:scale-95 transition-all cursor-pointer shrink-0"
+            title="Restaurer immédiatement"
+          >
+            <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+          </button>
+        </div>
       </div>
     );
   };
 
   // =========================================================================
-  // CARTE VIDÉO IDENTIQUE (AVEC VIGNETTE VIDÉO, BOUTON PLAY BLANC ET 3 TRAITS)
+  // CARTE VIDÉO UNIFIÉE 1:1 COMPACTE (RESTAURER ALIGNÉ SANS CHEVAUCHEMENT)
   // =========================================================================
   const renderVideoCard = (file: FileItem, index: number) => {
     const isChecked = selectedIds.includes(file.id);
@@ -1109,35 +1096,27 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${isChecked
-          ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02] cursor-pointer'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none ${isChecked
+          ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg scale-[1.01] cursor-pointer'
           : isSelected
-            ? 'border-purple-500 ring-4 ring-purple-500/50 shadow-2xl scale-[1.02] cursor-pointer'
-            : 'border-white/10 hover:border-purple-400/50 shadow-md cursor-pointer'
+            ? 'border-purple-500 ring-2 ring-purple-500/70 shadow-lg scale-[1.01] cursor-pointer'
+            : 'border-stone-300/80 dark:border-white/10 hover:border-purple-400/70 shadow-sm cursor-pointer'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Conteneur média interne : arrondit la vignette sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <VideoCardPreview vid={file as any} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors" />
+          <div className="absolute inset-0 bg-black/25 group-hover:bg-black/10 transition-colors" />
 
-          {/* Centre : Bouton Play blanc circulaire avec triangle noir identique à VideosMenuView */}
+          {/* Centre : Bouton Play blanc compact */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-2xl group-hover:scale-115 transition-transform duration-200">
-              <Play className="w-3.5 h-3.5 sm:w-5 sm:h-5 fill-stone-950 translate-x-0.5" />
+            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform duration-200">
+              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-stone-950 translate-x-0.5" />
             </div>
-          </div>
-
-          {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
-              {file.name}
-            </p>
           </div>
         </div>
 
         {/* Haut gauche : Bouton 3 traits & Checkbox */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className="relative studycloud-trash-menu-trigger">
             <button
               type="button"
@@ -1146,8 +1125,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 e.stopPropagation();
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''}`}
               title="Options corbeille (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1163,7 +1141,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 e.stopPropagation();
                 toggleSelect(file.id);
               }}
-              className="p-0.5 sm:p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+              className="p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
               title={isChecked ? 'Décocher' : 'Cocher'}
             >
               {isChecked ? (
@@ -1176,30 +1154,35 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
         </div>
 
         {/* Haut droit : Badge de taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10">
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 pointer-events-none">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
 
-        {/* Bas droit : Bouton Restauration rapide */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleRestore(file);
-          }}
-          className="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 z-20 p-1 sm:p-1.2 rounded-md sm:rounded-lg bg-emerald-500/90 hover:bg-emerald-500 text-white shadow-md active:scale-95 transition-all cursor-pointer"
-          title="Restaurer immédiatement"
-        >
-          <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-        </button>
+        {/* Pied aligné : Titre tronqué + bouton Restaurer sans chevauchement */}
+        <div className={`absolute inset-x-0 bottom-0 z-20 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex items-center justify-between gap-1 rounded-b-lg sm:rounded-b-xl`}>
+          <p className="text-[8.5px] sm:text-[10px] font-bold text-white truncate drop-shadow-sm min-w-0 flex-1 leading-tight" title={file.name}>
+            {file.name}
+          </p>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleRestore(file);
+            }}
+            className="p-1 sm:p-1.5 rounded-md bg-emerald-500/90 hover:bg-emerald-500 text-white shadow-sm active:scale-95 transition-all cursor-pointer shrink-0"
+            title="Restaurer immédiatement"
+          >
+            <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+          </button>
+        </div>
       </div>
     );
   };
 
   // =========================================================================
-  // CARTE CLASSEUR / DOSSIER / NOTE
+  // CARTE CLASSEUR / DOSSIER / FICHIER (DISPATCH UNIFIÉ PAR TYPE RÉEL)
   // =========================================================================
   const renderClasseurCard = (file: FileItem, index: number) => {
     const isChecked = selectedIds.includes(file.id);
@@ -1207,9 +1190,8 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
     const isMenuOpen = activeMenuFileId === file.id;
     const srcCat = (file.sourceCategory || file.originalCategory || file.category || '').toLowerCase();
     const isFolder = Boolean(srcCat === 'classeur_folder' || file.category === 'folder' || (file as any).isFolder || (file as any).isClasseurFolder || (file.metadata && (file.metadata.model_id || file.metadata.modelId)));
-    const isNote = Boolean(file.isNotepad || file.category === 'notes' || file.name.endsWith('.txt') || file.extension === 'txt' || (file.metadata && file.metadata.isNotepad));
 
-    // 1. Rendu authentique du Dossier 3D du Classeur
+    // 1. Rendu authentique du Dossier 3D du Classeur (carré 1:1)
     if (isFolder) {
       const folderData = {
         id: file.id,
@@ -1235,17 +1217,17 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               setSelectedFile(file);
             }
           }}
-          className={`group relative aspect-[3/4] rounded-2xl transition-all duration-200 flex flex-col justify-between shadow-lg select-none cursor-pointer bg-[#0A0D18] border p-2 sm:p-2.5 ${isChecked
-            ? 'border-amber-400 ring-4 ring-amber-400/40 shadow-2xl'
+          className={`group relative ${CLOUD_CARD.squareRadius} transition-all duration-200 flex flex-col justify-between shadow-sm select-none cursor-pointer bg-[#0E1526]/90 border p-1.5 sm:p-2 ${isChecked
+            ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg'
             : isSelected
-              ? 'border-orange-400 ring-2 ring-orange-400/90 shadow-2xl scale-[1.02] z-20'
+              ? 'border-orange-400 ring-2 ring-orange-400/80 shadow-lg scale-[1.01] z-20'
               : isMenuOpen
-                ? 'border-rose-500 ring-2 ring-rose-500/50 shadow-2xl z-[100] relative overflow-visible'
-                : 'border-stone-800/80 hover:border-orange-500/50 z-10 overflow-hidden'
+                ? 'border-rose-500 ring-2 ring-rose-500/50 shadow-lg z-[100] relative overflow-visible'
+                : 'border-stone-300/60 dark:border-white/10 hover:border-orange-500/60 z-10 overflow-hidden'
             }`}
         >
-          {/* Barre haute : Bouton 3 traits & Badge Dossier 3D */}
-          <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1 mb-1`}>
+          {/* Barre haute : Bouton 3 traits & Badge Dossier */}
+          <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1`}>
             <div className={`relative studycloud-trash-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
               <button
                 type="button"
@@ -1254,35 +1236,31 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                   e.stopPropagation();
                   setActiveMenuFileId(prev => prev === file.id ? null : file.id);
                 }}
-                className={`p-1.5 rounded-lg bg-black/80 hover:bg-black text-white border transition-all cursor-pointer active:scale-90 shadow-md ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : 'border-white/20'
-                  }`}
+                className={`${CLOUD_CARD.menuBtn} hover:bg-black cursor-pointer active:scale-90 ${isMenuOpen ? 'border-rose-400 ring-2 ring-rose-400/50 bg-black' : ''}`}
                 title="Options corbeille"
               >
-                <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
               </button>
               {isMenuOpen && renderOptionsMenu(file, document.getElementById(`trash-menu-trigger-${file.id}`))}
             </div>
 
-            <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded bg-orange-500/20 text-orange-400 border border-orange-500/30">
-              Dossier 3D
+            <span className="text-[7px] sm:text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400 border border-orange-500/30 leading-none">
+              Dossier
             </span>
           </div>
 
-          {/* Rendu 3D conforme et interactif du dossier */}
-          <div className="w-full flex-1 flex items-center justify-center py-1 pointer-events-none min-h-0 overflow-hidden">
-            <div className="w-20 sm:w-24 drop-shadow-lg group-hover:scale-105 transition-transform duration-200">
+          {/* Rendu 3D conforme du dossier */}
+          <div className="w-full flex-1 flex items-center justify-center py-0.5 pointer-events-none min-h-0 overflow-hidden">
+            <div className="w-16 sm:w-20 drop-shadow-md group-hover:scale-105 transition-transform duration-200">
               <Classeur3DFolderCard folder={folderData as any} />
             </div>
           </div>
 
-          {/* Barre basse : Nom & Bouton restaurer (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-          <div className="relative z-10 p-1.5 bg-black/75 backdrop-blur-md border border-white/10 rounded-xl flex items-center justify-between gap-2 mt-1">
+          {/* Barre basse : Nom & Bouton restaurer */}
+          <div className="relative z-10 px-1.5 py-1 bg-black/75 backdrop-blur-md border border-white/10 rounded-md flex items-center justify-between gap-1">
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-black text-white truncate group-hover:text-orange-300 transition-colors" title={file.name}>
+              <p className="text-[8.5px] sm:text-[10px] font-bold text-white truncate group-hover:text-orange-300 transition-colors leading-tight" title={file.name}>
                 {file.name}
-              </p>
-              <p className="text-[9px] text-slate-400">
-                {file.size || (folderData.itemCount > 0 ? `${folderData.itemCount} élément${folderData.itemCount > 1 ? 's' : ''}` : 'Dossier corbeille')}
               </p>
             </div>
 
@@ -1292,17 +1270,21 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 e.stopPropagation();
                 handleRestore(file);
               }}
-              className="p-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer active:scale-95 shrink-0"
+              className="p-1 rounded-md bg-emerald-500/85 hover:bg-emerald-500 text-white transition-all cursor-pointer active:scale-95 shrink-0"
               title="Restaurer immédiatement"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
             </button>
           </div>
         </div>
       );
     }
 
-    // 2. Documents & Notes importés ou créés dans le classeur (rendu conforme à l'original avec aspect-[3/4])
+    // 2. Fichiers issus du Classeur : dispatch selon leur type média réel (image / vidéo / audio / document)
+    const kind = resolveUnifiedMediaKind(file);
+    if (kind === 'image') return renderImageCard(file, index);
+    if (kind === 'video') return renderVideoCard(file, index);
+    if (kind === 'audio') return renderAudioCard(file, index);
     return renderDocumentCard(file, index);
   };
 
@@ -1355,7 +1337,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-semibold truncate">
                 <span>{file.size || '0 o'}</span>
                 <span>•</span>
-                <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 font-bold uppercase text-[9px] border border-rose-500/30">
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold uppercase text-[9px] border border-rose-500/30 leading-none">
                   Corbeille
                 </span>
               </div>
@@ -1552,9 +1534,9 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
   };
 
   return (
-    <div ref={containerRef} className={`w-full h-full flex flex-col ${selectedFile ? 'max-md:bg-[#04060A] bg-white' : 'bg-white'} text-stone-900 select-none overflow-hidden animate-in fade-in duration-200`}>
+    <div ref={containerRef} className={`w-full h-full flex flex-col ${selectedFile ? `max-md:bg-[#04060A] ${CLOUD_CARD.pageSurface}` : CLOUD_CARD.pageSurface} text-stone-900 dark:text-slate-100 select-none overflow-hidden animate-in fade-in duration-200`}>
       {/* EN-TÊTE FIXE DU MENU CORBEILLE (TOUJOURS ANCRÉ EN HAUT, NE BOUGE PAS AU DÉFILEMENT) */}
-      <header className={`shrink-0 z-30 w-full bg-stone-100/95 backdrop-blur-md px-1.5 sm:px-6 md:px-10 lg:px-12 py-1.5 sm:py-3 border-b border-stone-200 shadow-sm ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
+      <header className={`shrink-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-1.5 sm:px-6 md:px-10 lg:px-12 py-1.5 sm:py-3 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1 sm:gap-4">
           {/* GAUCHE : Bouton Retour rond, Icône Corbeille rouge et Titre StudyCloud */}
           <div className="flex items-center gap-1 sm:gap-3 shrink-0">
@@ -1576,10 +1558,10 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-sm sm:text-base md:text-lg font-black text-stone-900 leading-tight">
+              <h1 className="text-sm sm:text-base md:text-lg font-black text-stone-900 dark:text-white leading-tight">
                 Corbeille
               </h1>
-              <p className="text-[11px] font-semibold text-stone-500 leading-tight">
+              <p className="text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
                 {trashList.length} élément{trashList.length > 1 ? 's' : ''} • {formattedTrashSize}
               </p>
             </div>
@@ -1732,32 +1714,32 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
       {/* CONTENU PRINCIPAL DE LA CORBEILLE AVEC MODE SPLIT-SCREEN LORSQU'UN FICHIER EST SÉLECTIONNÉ */}
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedFile ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
         <main
-          className={`overflow-y-auto bg-white py-5 pb-64 sm:pb-80 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile)
+          className={`overflow-y-auto ${CLOUD_CARD.pageSurface} py-4 pb-64 sm:pb-80 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile)
             ? 'hidden'
             : selectedFile
-              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200 px-3 sm:px-4'
-              : 'flex-1 w-full px-3 sm:px-6 md:px-10 lg:px-12'
+              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10 px-2.5 sm:px-4'
+              : 'flex-1 w-full px-2.5 sm:px-6 md:px-10 lg:px-12'
             }`}
         >
           {loading ? (
             <SkeletonCardGrid count={8} aspect="card" />
           ) : filteredTrash.length === 0 ? (
             <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
-              <div className="w-20 h-20 rounded-3xl bg-rose-50 border border-rose-200 flex items-center justify-center mb-4 shadow-sm">
+              <div className="w-20 h-20 rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center mb-4 shadow-sm">
                 {sortOption === 'duplicates' ? (
                   <Copy className="w-10 h-10 text-rose-500 opacity-60 stroke-[1.5]" />
                 ) : (
                   <Trash2 className="w-10 h-10 text-rose-500 opacity-60 stroke-[1.5]" />
                 )}
               </div>
-              <h3 className="text-lg font-black text-stone-800 mb-1.5">
+              <h3 className="text-lg font-black text-stone-800 dark:text-white mb-1.5">
                 {sortOption === 'duplicates'
                   ? 'Aucun résultat pour les doublons'
                   : searchQuery
                     ? 'Aucun élément trouvé'
                     : 'La corbeille est vide'}
               </h3>
-              <p className="text-xs sm:text-sm text-stone-500 leading-relaxed">
+              <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 leading-relaxed">
                 {sortOption === 'duplicates'
                   ? 'Aucun fichier doublon dans la corbeille. Tous les éléments sont uniques.'
                   : searchQuery
@@ -1775,18 +1757,15 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="space-y-8">
-              {/* 1. SECTION FICHIERS AUDIO (CARRÉS AVEC LOGO MÉLODIE ET APERÇU) */}
+            <div className="space-y-7">
+              {/* 1. SECTION FICHIERS AUDIO */}
               {categorized.audios.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-amber-600 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-amber-600 dark:text-amber-400 ${CLOUD_CARD.sectionDivider}`}>
                     <Music className="w-4 h-4" />
                     <span>Fichiers Audio ({categorized.audios.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.audios.map((file, idx) => renderAudioCard(file, idx))}
                   </div>
                 </section>
@@ -1794,15 +1773,12 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
               {/* 2. SECTION CLASSEUR & DOSSIERS 3D */}
               {categorized.classeur.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-orange-600 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-orange-600 dark:text-orange-400 ${CLOUD_CARD.sectionDivider}`}>
                     <FolderArchive className="w-4 h-4" />
                     <span>Classeur & Dossiers ({categorized.classeur.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.classeur.map((file, idx) => renderClasseurCard(file, idx))}
                   </div>
                 </section>
@@ -1810,15 +1786,12 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
               {/* 3. SECTION DOCUMENTS */}
               {categorized.documents.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-blue-600 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-blue-600 dark:text-blue-400 ${CLOUD_CARD.sectionDivider}`}>
                     <FileText className="w-4 h-4" />
                     <span>Documents ({categorized.documents.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.documents.map((file, idx) => renderDocumentCard(file, idx))}
                   </div>
                 </section>
@@ -1826,15 +1799,12 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
               {/* 4. SECTION IMAGES */}
               {categorized.images.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-emerald-600 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 ${CLOUD_CARD.sectionDivider}`}>
                     <ImageIcon className="w-4 h-4" />
                     <span>Images ({categorized.images.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
                     {categorized.images.map((file, idx) => renderImageCard(file, idx))}
                   </div>
                 </section>
@@ -1842,15 +1812,12 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
               {/* 5. SECTION VIDÉOS */}
               {categorized.videos.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-purple-600 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-purple-600 dark:text-purple-400 ${CLOUD_CARD.sectionDivider}`}>
                     <Film className="w-4 h-4" />
                     <span>Vidéos ({categorized.videos.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
                     {categorized.videos.map((file, idx) => renderVideoCard(file, idx))}
                   </div>
                 </section>
@@ -1858,15 +1825,12 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
               {/* 6. AUTRES FICHIERS */}
               {categorized.others.length > 0 && (
-                <section className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm sm:text-base font-black text-stone-700 border-b border-stone-200 pb-2">
+                <section className="space-y-2.5">
+                  <div className={`flex items-center gap-2 text-sm sm:text-base font-black text-stone-700 dark:text-slate-300 ${CLOUD_CARD.sectionDivider}`}>
                     <FileText className="w-4 h-4" />
                     <span>Autres Fichiers ({categorized.others.length})</span>
                   </div>
-                  <div className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}>
+                  <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                     {categorized.others.map((file, idx) => renderDocumentCard(file, idx))}
                   </div>
                 </section>

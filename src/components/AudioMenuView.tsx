@@ -35,7 +35,9 @@ import {
   Copy,
   Pin,
   Pencil,
-  FolderArchive
+  FolderArchive,
+  LayoutGrid,
+  List
 } from 'lucide-react';
 import { CloudStorageAPI } from '../services/cloudStorageService';
 import { CloudDataStore, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
@@ -62,6 +64,7 @@ import { useGlobalAudio } from '../context/GlobalAudioContext';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
+import { CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface AudioMenuViewProps {
   onBack: () => void;
@@ -158,6 +161,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
   // Pagination / Chargement par lots (30 sons à la fois pour un DOM ultra-léger et zéro OOM)
   const BATCH_SIZE = 30;
   const [visibleCount, setVisibleCount] = useState<number>(BATCH_SIZE);
+  const [audioViewMode, setAudioViewMode] = useState<'list' | 'grid'>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
   const {
@@ -1964,7 +1968,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
   );
 
   return (
-    <div className="w-full h-full flex flex-col bg-stone-50 dark:bg-[#070B14] overflow-hidden select-none">
+    <div className={`w-full h-full flex flex-col ${CLOUD_CARD.pageSurface} overflow-hidden select-none`}>
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 bg-black/90 text-white border border-white/20 rounded-xl shadow-2xl text-xs sm:text-sm font-semibold flex items-center gap-2 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200">
@@ -1984,7 +1988,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
       />
 
       {/* EN-TÊTE FIXE DU MENU AUDIO */}
-      <header className={`sticky top-0 z-30 w-full bg-white backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 border-b border-stone-200 shadow-sm ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedTrack) ? 'hidden' : ((selectedTrack && isMobilePlayerOpen) ? 'hidden md:block' : '')}`}>
+      <header className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedTrack) ? 'hidden' : ((selectedTrack && isMobilePlayerOpen) ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* GAUCHE : Bouton Retour et Titre Audio */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -2008,10 +2012,10 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 leading-tight">
+              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 dark:text-white leading-tight">
                 Audio
               </h1>
-              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 leading-tight">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
                 {audioList.length} piste{audioList.length > 1 ? 's' : ''} • {formattedAudioSize}
               </p>
             </div>
@@ -2075,28 +2079,43 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
         </div>
       </header>
 
-      {/* DISPOSITION SPLIT EN DEUX COLONNES (IMAGES 1 & 2) */}
+      {/* DISPOSITION SPLIT EN DEUX COLONNES */}
       <div className="flex-1 flex flex-col md:flex-row w-full overflow-hidden relative min-h-0 h-full">
-        {/* PANNEAU DE GAUCHE : LISTE DES SONS */}
-        <div className={`overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 pb-24 ${
+        {/* PANNEAU DE GAUCHE : LISTE OU GRILLE CARRÉE DES SONS */}
+        <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-24 ${
           (isViewerMaximized || viewerExpandLevel >= 1) && selectedTrack && isMobilePlayerOpen
             ? 'hidden'
             : (selectedTrack && isMobilePlayerOpen)
-              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-300/80 dark:border-slate-800/80'
-              : 'w-full md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-300/80 dark:border-slate-800/80'
+              ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
+              : 'w-full md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
         }`}>
           <div className="w-full space-y-3">
-            {/* En-tête de la liste */}
-            <div className="flex items-center justify-between px-1 py-0.5">
+            {/* En-tête de la liste avec bascule Liste / Grille carrée unifiée */}
+            <div className={`flex items-center justify-between px-0.5 ${CLOUD_CARD.sectionDivider}`}>
               <div className="flex items-center gap-2">
                 <Music className="w-4 h-4 text-amber-500 dark:text-amber-400 stroke-[2.2]" />
                 <span className="text-xs sm:text-sm font-bold text-stone-900 dark:text-white tracking-wide">
                   Les sons ({filteredAudio.length})
                 </span>
               </div>
-              <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold uppercase tracking-wider">
-                STUDYCLOUD AUDIO
-              </span>
+              <div className="flex items-center gap-1 bg-stone-200/80 dark:bg-slate-900 border border-stone-300/80 dark:border-white/10 p-0.5 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setAudioViewMode('list')}
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${audioViewMode === 'list' ? 'bg-amber-500 text-stone-950 shadow-xs' : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'}`}
+                  title="Vue liste"
+                >
+                  <List className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAudioViewMode('grid')}
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${audioViewMode === 'grid' ? 'bg-amber-500 text-stone-950 shadow-xs' : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'}`}
+                  title="Vue grille carrée unifiée"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Pistes audio */}
@@ -2136,8 +2155,109 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                   </button>
                 )}
               </div>
+            ) : audioViewMode === 'grid' ? (
+              <>
+                <div className={CLOUD_GRID.split}>
+                  {filteredAudio.slice(0, visibleCount).map((track) => {
+                    const isSelected = selectedTrack?.id === track.id;
+                    const isMenuOpen = activeMenuTrackId === track.id;
+                    const isChecked = selectedItemIds.includes(track.id);
+                    const isSaving = savingProgress[track.id] !== undefined;
+                    const saveError = savingErrors[track.id];
+                    const hasFailed = Boolean(saveError);
+
+                    return (
+                      <div
+                        key={track.id}
+                        onClick={() => {
+                          if (isSelectionMode) {
+                            setActiveMenuTrackId(null);
+                            handleMenuAction('check', track);
+                            return;
+                          }
+                          if (hasFailed || isSaving || track.isUploading) return;
+                          if (isSelected) {
+                            setIsMobilePlayerOpen(true);
+                            if (!isAudioPlaying) playAudio();
+                            return;
+                          }
+                          globalPlayTrack(track, filteredAudio);
+                          setIsMobilePlayerOpen(true);
+                        }}
+                        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none ${
+                          hasFailed
+                            ? 'opacity-60 border-rose-500 ring-2 ring-rose-500/60 cursor-not-allowed'
+                            : (isSaving || track.isUploading)
+                              ? 'opacity-50 pointer-events-none border-amber-400/40 cursor-not-allowed'
+                              : isChecked || isSelected
+                                ? 'border-amber-400 ring-2 ring-amber-400/75 shadow-lg scale-[1.01] cursor-pointer'
+                                : 'border-stone-300/80 dark:border-white/10 hover:border-amber-400/70 shadow-sm cursor-pointer'
+                        } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
+                      >
+                        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
+                          <AudioCardPreview track={track} className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-60 transition-all duration-300" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
+                          <div className="absolute inset-0 flex items-center justify-center">
+                            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_6px_18px_rgba(245,158,11,0.45)] group-hover:scale-110 transition-transform duration-200 border border-white/30">
+                              {isSelected && isAudioPlaying ? (
+                                <Pause className="w-4 h-4 sm:w-5 sm:h-5 text-white fill-current" />
+                              ) : (
+                                <Music className="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow-sm" />
+                              )}
+                            </div>
+                          </div>
+                          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/65 to-transparent">
+                            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight" title={track.name}>{track.name}</p>
+                            <p className="text-[7.5px] sm:text-[9px] text-amber-300/90 font-semibold truncate leading-tight">{track.artist || 'Audio'}</p>
+                          </div>
+                        </div>
+
+                        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
+                          <div className="relative">
+                            <button
+                              type="button"
+                              id={`audio-menu-trigger-${track.id}`}
+                              disabled={isSelectionMode || selectedItemIds.length > 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isSelectionMode || selectedItemIds.length > 0) return;
+                                setActiveMenuTrackId(isMenuOpen ? null : track.id);
+                              }}
+                              className={`studycloud-menu-trigger ${CLOUD_CARD.menuBtn} ${isSelectionMode || selectedItemIds.length > 0 ? 'opacity-20 cursor-not-allowed pointer-events-none' : 'hover:bg-black cursor-pointer active:scale-90'}`}
+                              title="Options"
+                            >
+                              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
+                            </button>
+                            {isMenuOpen && !isSelectionMode && selectedItemIds.length === 0 && renderAudioOptionsMenu(track, document.getElementById(`audio-menu-trigger-${track.id}`))}
+                          </div>
+                          {track.isFavorite && (
+                            <span className="p-0.5 sm:p-1 rounded-md bg-black/75 text-amber-400 border border-amber-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm">
+                              <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400" />
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 pointer-events-none">
+                          <span className={CLOUD_CARD.sizeBadge}>{track.size || 'MP3'}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {visibleCount < filteredAudio.length && (
+                  <div className="pt-4 pb-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount(c => c + 30)}
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer active:scale-95"
+                    >
+                      Afficher plus ({filteredAudio.length - visibleCount} restants)
+                    </button>
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {filteredAudio.slice(0, visibleCount).map((track) => {
                   const isSelected = selectedTrack?.id === track.id;
                   const isMenuOpen = activeMenuTrackId === track.id;
@@ -2175,16 +2295,16 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                         // Clic sur la carte/le son : ouvre le lecteur complet
                         setIsMobilePlayerOpen(true);
                       }}
-                      className={`group flex items-center justify-between gap-3 p-3 rounded-2xl transition-all select-none border relative overflow-hidden ${isMenuOpen ? 'z-50 overflow-visible' : 'z-10'
+                      className={`group flex items-center justify-between gap-2.5 p-2.5 rounded-lg sm:rounded-xl transition-all select-none border relative overflow-hidden ${isMenuOpen ? 'z-50 overflow-visible' : 'z-10'
                         } ${hasFailed
-                          ? 'opacity-60 border-rose-500 bg-rose-950/20 shadow-md ring-1 ring-rose-500/40 cursor-not-allowed'
+                          ? 'opacity-60 border-rose-500 bg-rose-950/20 shadow-sm ring-1 ring-rose-500/40 cursor-not-allowed'
                           : (isSaving || track.isUploading)
                             ? 'opacity-50 pointer-events-none border-amber-400/40 bg-amber-500/5 cursor-not-allowed'
                             : isChecked
-                              ? 'bg-amber-500/15 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500 shadow-sm ring-1 ring-amber-400/40 cursor-pointer'
+                              ? 'bg-amber-500/15 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500 shadow-xs ring-1 ring-amber-400/40 cursor-pointer'
                               : isSelected
-                                ? 'bg-amber-500/10 dark:bg-amber-950/30 border-amber-400 dark:border-amber-500 shadow-sm ring-1 ring-amber-400/30 cursor-pointer'
-                                : 'bg-white dark:bg-slate-900/80 border-stone-200/90 dark:border-slate-800 hover:border-amber-400/60 hover:shadow-md cursor-pointer'
+                                ? 'bg-amber-500/10 dark:bg-amber-950/30 border-amber-400 dark:border-amber-500 shadow-xs ring-1 ring-amber-400/30 cursor-pointer'
+                                : 'bg-white dark:bg-slate-900/80 border-stone-200/90 dark:border-white/10 hover:border-amber-400/70 hover:shadow-sm cursor-pointer'
                         }`}
                     >
                       {/* Ligne de progression en temps réel collée en haut qui se remplit (comme dans Mes fichiers) */}

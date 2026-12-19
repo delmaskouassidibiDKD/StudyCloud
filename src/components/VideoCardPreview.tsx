@@ -79,10 +79,7 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
   };
 
   const resolveVideoStreamUrl = (): string => {
-    const cleanKey = getCleanR2Key();
-    if (cleanKey) {
-      return `${baseUrl}/api/cloud/file/videos/${encodeURIComponent(cleanKey)}`;
-    }
+    // 1. Priorité absolue aux URLs déjà signées (?st=) fournies par Cloudflare D1 (Lot 1)
     const candidates = [vid.videoUrl, vid.url, vid.previewUrl];
     for (const c of candidates) {
       if (!c) continue;
@@ -91,12 +88,14 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
         (trimmed.startsWith('http') || trimmed.startsWith('blob:')) &&
         !trimmed.includes('localhost') &&
         !trimmed.includes('127.0.0.1') &&
-        !trimmed.includes('/api/cloud/file/secure/') &&
-        !trimmed.includes('/api/cloud/file/trash/') &&
         !trimmed.includes('/api/cloud/thumbnail')
       ) {
         return trimmed.replace(/%252F/gi, '%2F');
       }
+    }
+    const cleanKey = getCleanR2Key();
+    if (cleanKey) {
+      return `${baseUrl}/api/cloud/file/videos/${encodeURIComponent(cleanKey)}`;
     }
     if (vid.id) {
       return `${baseUrl}/api/cloud/stream/${encodeURIComponent(vid.id)}`;

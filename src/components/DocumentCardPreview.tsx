@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { FileText, FileSpreadsheet, Presentation, FileCode, AlignLeft } from 'lucide-react';
 import { FileItem } from './Page1FilesMenuView';
 import { getWorkerApiUrl } from '../services/api';
+import { resolveFileExtension } from '../utils/fileTypeTheme';
 
 interface DocumentCardPreviewProps {
   doc: FileItem;
@@ -16,7 +17,7 @@ function isImageThumbnailUrl(url?: string | null): boolean {
 }
 
 export const DocumentCardPreview: React.FC<DocumentCardPreviewProps> = ({ doc }) => {
-  const ext = (doc.extension || (doc.name.includes('.') ? doc.name.split('.').pop() || 'PDF' : 'PDF')).toLowerCase();
+  const ext = resolveFileExtension(doc).toLowerCase();
   const isTxtNote = Boolean(
     doc.isNotepad ||
     (doc as any).is_notepad ||
@@ -73,7 +74,7 @@ export const DocumentCardPreview: React.FC<DocumentCardPreviewProps> = ({ doc })
               Bloc-notes
             </span>
           </div>
-          <span className="text-[6.5px] font-black bg-amber-600 text-white px-1 py-0.2 rounded shrink-0">
+          <span className="text-[6.5px] font-black bg-amber-600 text-white px-1 py-0.5 rounded-xs shrink-0 leading-none">
             TXT
           </span>
         </div>
@@ -144,11 +145,13 @@ export const DocumentCardPreview: React.FC<DocumentCardPreviewProps> = ({ doc })
       <div className="flex items-center justify-between border-b border-stone-200 pb-1 shrink-0">
         <div className="flex items-center gap-1 min-w-0">
           {isExcel ? (
-            <FileSpreadsheet className="w-3 h-3 text-emerald-600 shrink-0" />
+            <FileSpreadsheet className="w-3 h-3 text-teal-600 shrink-0" />
           ) : isPpt ? (
             <Presentation className="w-3 h-3 text-orange-600 shrink-0" />
           ) : isCode ? (
-            <FileCode className="w-3 h-3 text-purple-600 shrink-0" />
+            <FileCode className="w-3 h-3 text-sky-600 shrink-0" />
+          ) : isPdf ? (
+            <FileText className="w-3 h-3 text-red-600 shrink-0" />
           ) : (
             <FileText className="w-3 h-3 text-blue-600 shrink-0" />
           )}
@@ -156,7 +159,7 @@ export const DocumentCardPreview: React.FC<DocumentCardPreviewProps> = ({ doc })
             {categoryLabel}
           </span>
         </div>
-        <span className="text-[6.5px] font-black bg-stone-900 text-white px-1 py-0.2 rounded shrink-0">
+        <span className="text-[6.5px] font-black bg-stone-900 text-white px-1 py-0.5 rounded-xs shrink-0 leading-none">
           StudyCloud
         </span>
       </div>

@@ -62,49 +62,7 @@ import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFo
 import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
 import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 
-const getDocumentTheme = (ext: string = 'PDF') => {
-  const upper = (ext || 'PDF').toUpperCase();
-  if (upper === 'PDF') {
-    return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
-      typeBadge: 'PDF'
-    };
-  } else if (['DOC', 'DOCX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
-      typeBadge: 'DOCX'
-    };
-  } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
-      typeBadge: 'XLSX'
-    };
-  } else if (['PPT', 'PPTX'].includes(upper)) {
-    return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
-      typeBadge: 'PPTX'
-    };
-  }
-  return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
-    typeBadge: upper || 'DOC'
-  };
-};
+import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface SecureFolderMenuViewProps {
   onBack: () => void;
@@ -1126,7 +1084,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-semibold truncate">
                 <span>{file.size || '0 o'}</span>
                 <span>•</span>
-                <span className="px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 font-bold uppercase text-[9px] border border-blue-500/30 flex items-center gap-0.5">
+                <span className="px-1.5 py-0.5 leading-none rounded bg-blue-500/20 text-blue-300 font-bold uppercase text-[9px] border border-blue-500/30 flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" /> Dossier Sécurisé
                 </span>
               </div>
@@ -1317,7 +1275,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE AUDIO AUTHENTIQUE (aspect-[3/4] comme les documents, AudioCardPreview, logo mélodie)
+  // CARTE AUDIO UNIFIÉE 1:1
   // =========================================================================
   const renderAudioCard = (file: FileItem, index?: number) => {
     const isChecked = selectedIds.has(file.id);
@@ -1338,53 +1296,38 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-2xl bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none shadow-md ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
-          ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02]'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none shadow-sm ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
+          ? 'border-amber-400 ring-2 ring-amber-400/70 shadow-lg scale-[1.01]'
           : isCurrentViewer
-            ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
+            ? 'border-blue-500 ring-2 ring-blue-500/70 shadow-lg scale-[1.01]'
             : isMenuOpen
-              ? 'border-amber-400 ring-2 ring-amber-400/40 shadow-2xl'
-              : 'border-white/10 hover:border-amber-400/50 hover:scale-[1.01]'
+              ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-lg'
+              : 'border-stone-300/80 dark:border-white/10 hover:border-amber-400/70'
           } ${isMenuOpen ? 'z-[100] relative overflow-visible' : isChecked ? 'z-20 relative overflow-hidden' : 'z-10 overflow-hidden'}`}
       >
         <UploadLockOverlay lock={uploadLock} />
-        {/* Arrière-plan : aperçu audio haute fidélité */}
-        <div className="absolute inset-0 rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <AudioCardPreview
             track={file}
-            className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-65 transition-all duration-300"
+            className="w-full h-full object-cover opacity-45 group-hover:scale-105 group-hover:opacity-60 transition-all duration-300"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
 
-          {/* AU MILIEU : LE LOGO DE MUSIQUE / MÉLODIE DÉTAILLÉ & NET */}
+          {/* Badge musical ambre unifié */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_8px_25px_rgba(245,158,11,0.55)] group-hover:scale-110 transition-all duration-300 border-2 border-white/30 ring-2 ring-black/40 relative">
-              <div className="absolute inset-1.5 rounded-full border border-white/20 pointer-events-none" />
-              <svg
-                className="w-6 h-6 sm:w-7 sm:h-7 text-white filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)] relative z-10"
-                viewBox="0 0 24 24"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path d="M2.5 10.5C2.5 7.8 4.2 5.5 6.5 4.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.8" />
-                <path d="M21.5 10.5C21.5 7.8 19.8 5.5 17.5 4.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.8" />
-                <path d="M9 16.5V5.5L20 3.5V14.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M9 9.5L20 7.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                <ellipse cx="6" cy="16.5" rx="3" ry="2.2" fill="#FFFFFF" stroke="currentColor" strokeWidth="1.8" transform="rotate(-15 6 16.5)" />
-                <ellipse cx="17" cy="14.5" rx="3" ry="2.2" fill="#FFFFFF" stroke="currentColor" strokeWidth="1.8" transform="rotate(-15 17 14.5)" />
-              </svg>
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center shadow-[0_6px_18px_rgba(245,158,11,0.45)] group-hover:scale-110 transition-transform duration-200 border border-white/30">
+              <Music className="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow-sm" />
             </div>
           </div>
 
-          {/* Titre et Artiste en bas sur dégradé sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-2 sm:p-2.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
-            <p className="text-[10px] sm:text-xs font-bold text-white truncate drop-shadow-sm">{file.name}</p>
-            <p className="text-[9px] text-amber-300/90 font-semibold truncate">{file.artist || file.source || 'Fichier Audio'}</p>
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/65 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">{file.name}</p>
+            <p className="text-[7.5px] sm:text-[9px] text-amber-300/90 font-semibold truncate leading-tight">{file.artist || 'Audio'}</p>
           </div>
         </div>
 
-        {/* Barre supérieure : Bouton 3 traits, Checkbox & Badge Sécurisé */}
-        <div className={`absolute top-1.5 sm:top-2 left-1.5 sm:left-2 flex items-center gap-1.5 ${isMenuOpen ? 'z-[80]' : 'z-20'}`}>
+        {/* Haut gauche : Bouton 3 traits & Checkbox contextuelle */}
+        <div className={`absolute top-1 sm:top-1.5 left-1 sm:left-1.5 flex items-center gap-1 ${isMenuOpen ? 'z-[80]' : 'z-20'}`}>
           <div className={`relative studycloud-sec-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -1395,14 +1338,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                 if (selectedIds.size > 0) return;
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-1 sm:p-1.2 rounded-lg bg-black/75 text-white border transition-all flex items-center justify-center shadow-lg backdrop-blur-sm ${selectedIds.size > 0
+              className={`${CLOUD_CARD.menuBtn} ${selectedIds.size > 0
                 ? 'opacity-20 cursor-not-allowed pointer-events-none'
                 : 'hover:bg-black cursor-pointer active:scale-90'
-                } ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : 'border-white/30'
-                }`}
+                } ${isMenuOpen ? 'border-amber-400 ring-2 ring-amber-400/50 bg-black' : ''}`}
               title={selectedIds.size > 0 ? "Menu désactivé en mode sélection" : "Options (3 traits)"}
             >
-              <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+              <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
             </button>
             {isMenuOpen && selectedIds.size === 0 && renderOptionsMenu(file, document.getElementById(`sec-menu-trigger-${file.id}`))}
           </div>
@@ -1410,25 +1352,26 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           <button
             type="button"
             onClick={(e) => toggleSelect(file.id, e)}
-            className="p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+            className={`p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-all cursor-pointer backdrop-blur-sm border border-white/20 ${
+              selectedIds.size > 0 || isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            }`}
             title={isChecked ? "Désélectionner" : "Sélectionner"}
           >
             {isChecked ? (
-              <CheckSquare className="w-4 h-4 fill-amber-400 text-stone-950" />
+              <CheckSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-amber-400 text-stone-950" />
             ) : (
-              <Square className="w-4 h-4 text-white" />
+              <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
             )}
           </button>
-
-          <span className="p-1 rounded-md bg-black/75 text-emerald-400 border border-emerald-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
-            <Lock className="w-3 h-3 text-blue-400" />
-          </span>
         </div>
 
-        {/* Haut droit : Taille */}
-        <div className="absolute top-1.5 sm:top-2 right-1.5 sm:right-2 z-10">
-          <span className="text-[10px] sm:text-xs font-black text-white bg-black/70 px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
-            {file.size || 'Audio'}
+        {/* Haut droit : Cadenas + Taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 flex items-center gap-1">
+          <span className="p-0.5 rounded bg-black/75 text-blue-400 border border-blue-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
+            <Lock className="w-2.5 h-2.5" />
+          </span>
+          <span className={CLOUD_CARD.sizeBadge}>
+            {file.size || 'MP3'}
           </span>
         </div>
       </div>
@@ -1436,9 +1379,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE IMAGE AUTHENTIQUE (aspect-[3/4] comme les documents, vignette réelle, bouton 3 traits)
-  // =========================================================================
-  // CARTE IMAGE SÉCURISÉE (aspect-[4/5], ImageCardPreview & Titre en dégradé)
+  // CARTE IMAGE SÉCURISÉE UNIFIÉE 1:1
   // =========================================================================
   const renderImageCard = (file: FileItem, index?: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -1459,31 +1400,29 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
-          ? 'border-emerald-400 ring-4 ring-emerald-400/90 shadow-2xl scale-[1.02]'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
+          ? 'border-emerald-400 ring-2 ring-emerald-400/80 shadow-lg scale-[1.01]'
           : isCurrentViewer
-            ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
+            ? 'border-blue-500 ring-2 ring-blue-500/70 shadow-lg scale-[1.01]'
             : isMenuOpen
-              ? 'border-blue-400 ring-2 ring-blue-400/40 shadow-2xl'
-              : 'border-white/10 hover:border-emerald-500/50 shadow-md'
+              ? 'border-blue-400 ring-2 ring-blue-400/50 shadow-lg'
+              : 'border-stone-300/80 dark:border-white/10 hover:border-emerald-400/70 shadow-sm'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
         <UploadLockOverlay lock={uploadLock} />
-        {/* Conteneur média interne : arrondit l'image sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <ImageCardPreview img={file as any} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/5 transition-colors" />
+          <div className="absolute inset-0 bg-black/15 group-hover:bg-black/5 transition-colors" />
 
-          {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {file.name}
             </p>
           </div>
         </div>
 
-        {/* Barre supérieure : Bouton 3 traits, Checkbox */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        {/* Haut gauche : Bouton 3 traits & Checkbox contextuelle */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className={`relative studycloud-sec-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -1494,8 +1433,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                 if (selectedIds.size > 0) return;
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : ''}`}
               title="Options (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1506,7 +1444,9 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           <button
             type="button"
             onClick={(e) => toggleSelect(file.id, e)}
-            className="p-0.5 sm:p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+            className={`p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-all cursor-pointer backdrop-blur-sm border border-white/20 ${
+              selectedIds.size > 0 || isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            }`}
             title={isChecked ? "Désélectionner" : "Sélectionner"}
           >
             {isChecked ? (
@@ -1517,12 +1457,12 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           </button>
         </div>
 
-        {/* Haut droit : Badge Sécurisé / Taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10 flex items-center gap-1">
-          <span className="p-0.5 sm:p-1 rounded-md bg-black/75 text-emerald-400 border border-emerald-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
-            <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-blue-400" />
+        {/* Haut droit : Cadenas + Taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 flex items-center gap-1">
+          <span className="p-0.5 rounded bg-black/75 text-blue-400 border border-blue-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
+            <Lock className="w-2.5 h-2.5" />
           </span>
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
@@ -1531,7 +1471,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE VIDÉO AUTHENTIQUE (aspect-[4/5], VideoCardPreview, bouton play central)
+  // CARTE VIDÉO SÉCURISÉE UNIFIÉE 1:1 COMPACTE
   // =========================================================================
   const renderVideoCard = (file: FileItem, index?: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -1552,38 +1492,36 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
-          ? 'border-purple-400 ring-4 ring-purple-400/90 shadow-2xl scale-[1.02]'
+        className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
+          ? 'border-purple-400 ring-2 ring-purple-400/80 shadow-lg scale-[1.01]'
           : isCurrentViewer
-            ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
+            ? 'border-blue-500 ring-2 ring-blue-500/70 shadow-lg scale-[1.01]'
             : isMenuOpen
-              ? 'border-blue-400 ring-2 ring-blue-400/40 shadow-2xl'
-              : 'border-white/10 hover:border-purple-500/50 shadow-md'
+              ? 'border-blue-400 ring-2 ring-blue-400/50 shadow-lg'
+              : 'border-stone-300/80 dark:border-white/10 hover:border-purple-400/70 shadow-sm'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
         <UploadLockOverlay lock={uploadLock} />
-        {/* Conteneur média interne : arrondit la vignette sans couper le menu déroulant */}
-        <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
+        <div className={`absolute inset-0 ${CLOUD_CARD.innerRadius} overflow-hidden pointer-events-none`}>
           <VideoCardPreview vid={file} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors" />
+          <div className="absolute inset-0 bg-black/25 group-hover:bg-black/10 transition-colors" />
 
-          {/* Bouton play blanc circulaire avec triangle noir au centre */}
+          {/* Bouton play blanc compact au centre */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-2xl group-hover:scale-115 transition-transform duration-200">
-              <Play className="w-3.5 h-3.5 sm:w-5 sm:h-5 fill-stone-950 translate-x-0.5" />
+            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/95 text-stone-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform duration-200">
+              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-stone-950 translate-x-0.5" />
             </div>
           </div>
 
-          {/* Titre en bas avec fond gradient sombre */}
-          <div className="absolute inset-x-0 bottom-0 p-1 sm:p-2 bg-gradient-to-t from-black/95 via-black/50 to-transparent">
-            <p className="text-[8.5px] sm:text-[11px] font-bold text-white truncate drop-shadow-sm">
+          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 sm:px-2 sm:py-1.5 bg-gradient-to-t from-black/95 via-black/60 to-transparent">
+            <p className="text-[8.5px] sm:text-[10.5px] font-bold text-white truncate drop-shadow-sm leading-tight">
               {file.name}
             </p>
           </div>
         </div>
 
-        {/* Barre supérieure : Bouton 3 traits, Checkbox */}
-        <div className="absolute top-1 sm:top-2 left-1 sm:left-2 z-20 flex items-center gap-1 sm:gap-1.5">
+        {/* Haut gauche : Bouton 3 traits & Checkbox contextuelle */}
+        <div className="absolute top-1 sm:top-1.5 left-1 sm:left-1.5 z-20 flex items-center gap-1">
           <div className={`relative studycloud-sec-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
             <button
               type="button"
@@ -1594,8 +1532,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                 if (selectedIds.size > 0) return;
                 setActiveMenuFileId(prev => prev === file.id ? null : file.id);
               }}
-              className={`p-0.5 sm:p-1.2 rounded-md sm:rounded-lg bg-black/75 text-white border border-white/30 transition-all flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : ''
-                }`}
+              className={`${CLOUD_CARD.menuBtn} cursor-pointer active:scale-90 hover:bg-black ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : ''}`}
               title="Options (3 traits)"
             >
               <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
@@ -1606,7 +1543,9 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           <button
             type="button"
             onClick={(e) => toggleSelect(file.id, e)}
-            className="p-0.5 sm:p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+            className={`p-0.5 sm:p-1 rounded-md bg-black/65 text-white hover:scale-110 transition-all cursor-pointer backdrop-blur-sm border border-white/20 ${
+              selectedIds.size > 0 || isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            }`}
             title={isChecked ? "Désélectionner" : "Sélectionner"}
           >
             {isChecked ? (
@@ -1617,12 +1556,12 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           </button>
         </div>
 
-        {/* Haut droit : Badge Sécurisé / Taille */}
-        <div className="absolute top-1 sm:top-2 right-1 sm:right-2 z-10 flex items-center gap-1">
-          <span className="p-0.5 sm:p-1 rounded-md bg-black/75 text-emerald-400 border border-emerald-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
-            <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-blue-400" />
+        {/* Haut droit : Cadenas + Taille */}
+        <div className="absolute top-1 sm:top-1.5 right-1 sm:right-1.5 z-10 flex items-center gap-1">
+          <span className="p-0.5 rounded bg-black/75 text-blue-400 border border-blue-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
+            <Lock className="w-2.5 h-2.5" />
           </span>
-          <span className="text-[8px] sm:text-xs font-black text-white bg-black/60 px-1 sm:px-1.5 py-0.5 rounded border border-white/20 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] tracking-tight">
+          <span className={CLOUD_CARD.sizeBadge}>
             {file.size || 'HD'}
           </span>
         </div>
@@ -1631,14 +1570,14 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE DOCUMENT AUTHENTIQUE (aspect-[3/4], thème couleur, DocumentCardPreview)
+  // CARTE DOCUMENT SÉCURISÉE UNIFIÉE 1:1
   // =========================================================================
   const renderDocumentCard = (file: FileItem, index?: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
     const isChecked = selectedIds.has(file.id);
     const isCurrentViewer = selectedFile?.id === file.id;
     const uploadLock = getLockInfo(file);
-    const theme = getDocumentTheme(file.extension || (file.name.includes('.') ? file.name.split('.').pop() || 'PDF' : 'PDF'));
+    const theme = getDocumentTheme(file);
 
     return (
       <div
@@ -1654,17 +1593,17 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] ${theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
-          ? 'ring-4 ring-white/90 shadow-2xl scale-[1.02] z-20'
+        className={`group ${CLOUD_CARD.squareRadius} ${isCurrentViewer ? '!border-blue-400' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
+          ? 'ring-2 ring-white/90 shadow-lg scale-[1.01] z-20'
           : isCurrentViewer
-            ? 'ring-4 ring-blue-400 shadow-2xl scale-[1.02] z-20'
+            ? 'ring-2 ring-blue-400 shadow-lg scale-[1.01] z-20'
             : isMenuOpen
-              ? 'ring-4 ring-blue-400/80 shadow-2xl z-[100] relative overflow-visible'
-              : 'hover:scale-[1.01] shadow-md active:scale-98 z-10 overflow-hidden'
+              ? 'ring-2 ring-blue-400/80 shadow-lg z-[100] relative overflow-visible'
+              : 'hover:brightness-105 active:scale-98 z-10 overflow-hidden'
           }`}
       >
         <UploadLockOverlay lock={uploadLock} />
-        {/* Barre supérieure : Bouton 3 traits, Checkbox & Badge Sécurisé / Taille */}
+        {/* Barre supérieure : Bouton 3 traits, Checkbox contextuelle & Cadenas/Taille */}
         <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1`}>
           <div className="flex items-center gap-1">
             <div className={`relative studycloud-sec-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
@@ -1677,14 +1616,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                   if (selectedIds.size > 0) return;
                   setActiveMenuFileId(prev => prev === file.id ? null : file.id);
                 }}
-                className={`p-1.5 rounded-lg bg-black/80 text-white border transition-all shadow-md ${selectedIds.size > 0
+                className={`${CLOUD_CARD.menuBtn} ${selectedIds.size > 0
                   ? 'opacity-20 cursor-not-allowed pointer-events-none'
                   : 'hover:bg-black cursor-pointer active:scale-90'
-                  } ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : 'border-white/20'
-                  }`}
+                  } ${isMenuOpen ? 'border-blue-400 ring-2 ring-blue-400/50 bg-black' : ''}`}
                 title={selectedIds.size > 0 ? "Menu désactivé en mode sélection" : "Options"}
               >
-                <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
               </button>
               {isMenuOpen && selectedIds.size === 0 && renderOptionsMenu(file, document.getElementById(`sec-menu-trigger-${file.id}`))}
             </div>
@@ -1692,13 +1630,15 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <button
               type="button"
               onClick={(e) => toggleSelect(file.id, e)}
-              className="p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+              className={`p-0.5 rounded-md bg-black/60 text-white hover:scale-110 transition-all cursor-pointer backdrop-blur-sm border border-white/20 ${
+                selectedIds.size > 0 || isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
               title={isChecked ? "Désélectionner" : "Sélectionner"}
             >
               {isChecked ? (
-                <CheckSquare className="w-4 h-4 fill-white text-stone-950" />
+                <CheckSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white text-stone-950" />
               ) : (
-                <Square className="w-4 h-4 text-white" />
+                <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
               )}
             </button>
           </div>
@@ -1707,27 +1647,27 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <span className="p-0.5 rounded bg-black/60 text-blue-300 border border-blue-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
               <Lock className="w-2.5 h-2.5 text-blue-300" />
             </span>
-            <span className="text-[7.5px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1.5 py-0.5 rounded shadow-sm">
-              {file.size || '0 o'}
+            <span className={CLOUD_CARD.sizeBadge}>
+              {file.size || 'DOC'}
             </span>
           </div>
         </div>
 
         {/* Cadre d'aperçu du document */}
-        <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+        <div className="flex-1 w-full my-1 overflow-hidden rounded-md bg-white relative shadow-inner border border-black/15 flex flex-col justify-between pointer-events-none">
           <DocumentCardPreview doc={file as any} />
         </div>
 
         {/* Titre unique en bas */}
-        <div className="px-0.5 mb-1 relative z-10">
-          <p className="text-[9px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={file.name}>
+        <div className="px-0.5 mb-0.5 relative z-10">
+          <p className="text-[8.5px] sm:text-[10px] font-black text-white truncate drop-shadow-sm leading-tight" title={file.name}>
             {file.name}
           </p>
         </div>
 
-        {/* Pied de carte : typeBadge et bouton de déverrouillage / téléchargement */}
-        <div className="flex items-center justify-between pt-1 border-t border-white/20 gap-1 relative z-10">
-          <span className={`text-[7px] sm:text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+        {/* Pied de carte : typeBadge et actions rapides */}
+        <div className="flex items-center justify-between pt-0.5 sm:pt-1 border-t border-white/20 gap-1 relative z-10">
+          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0 border leading-none ${theme.badge}`}>
             {theme.typeBadge}
           </span>
           <div className="flex items-center gap-1">
@@ -1760,7 +1700,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   // =========================================================================
-  // CARTE DOSSIER / CLASSEUR 3D AUTHENTIQUE (aspect-[3/4] comme les documents, Classeur3DFolderCard)
+  // CARTE DOSSIER / CLASSEUR 3D UNIFIÉE 1:1
   // =========================================================================
   const renderClasseurCard = (file: FileItem, index?: number) => {
     const isMenuOpen = activeMenuFileId === file.id;
@@ -1793,23 +1733,23 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] rounded-2xl bg-[#0A0D18] border transition-all flex flex-col justify-between shadow-md select-none cursor-pointer ${isMenuOpen
+        className={`group ${CLOUD_CARD.squareRadius} bg-[#0E1526]/90 border transition-all flex flex-col justify-between shadow-sm select-none cursor-pointer ${isMenuOpen
           ? 'z-[100] relative overflow-visible'
           : isChecked
             ? 'z-20 relative overflow-hidden'
             : 'z-10 relative overflow-hidden'
           } ${isChecked
-            ? 'border-orange-400 ring-4 ring-orange-400/90 shadow-2xl scale-[1.02]'
+            ? 'border-orange-400 ring-2 ring-orange-400/80 shadow-lg scale-[1.01]'
             : isCurrentViewer
-              ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
+              ? 'border-blue-500 ring-2 ring-blue-500/70 shadow-lg scale-[1.01]'
               : isMenuOpen
-                ? 'border-blue-400 ring-2 ring-blue-400/40 shadow-2xl'
-                : 'border-white/10 hover:border-orange-400/50 hover:scale-[1.01]'
+                ? 'border-blue-400 ring-2 ring-blue-400/50 shadow-lg'
+                : 'border-stone-300/60 dark:border-white/10 hover:border-orange-400/60'
           }`}
       >
-        {/* Barre supérieure : Bouton 3 traits, Checkbox & Badge Sécurisé */}
-        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-2 flex items-center justify-between gap-1`}>
-          <div className="flex items-center gap-1.5">
+        {/* Barre supérieure : Bouton 3 traits, Checkbox contextuelle & Badge Sécurisé */}
+        <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} p-1.5 flex items-center justify-between gap-1`}>
+          <div className="flex items-center gap-1">
             <div className={`relative studycloud-sec-menu-trigger ${isMenuOpen ? 'z-[90]' : 'z-10'}`}>
               <button
                 type="button"
@@ -1820,14 +1760,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                   if (selectedIds.size > 0) return;
                   setActiveMenuFileId(prev => prev === file.id ? null : file.id);
                 }}
-                className={`p-1.5 rounded-lg bg-black/80 text-white border transition-all shadow-md ${selectedIds.size > 0
+                className={`${CLOUD_CARD.menuBtn} ${selectedIds.size > 0
                   ? 'opacity-20 cursor-not-allowed pointer-events-none'
                   : 'hover:bg-black cursor-pointer active:scale-90'
-                  } ${isMenuOpen ? 'border-orange-400 ring-2 ring-orange-400/50 bg-black' : 'border-white/20'
-                  }`}
+                  } ${isMenuOpen ? 'border-orange-400 ring-2 ring-orange-400/50 bg-black' : ''}`}
                 title={selectedIds.size > 0 ? "Menu désactivé en mode sélection" : "Options"}
               >
-                <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+                <Menu className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.2]" />
               </button>
               {isMenuOpen && selectedIds.size === 0 && renderOptionsMenu(file, document.getElementById(`sec-menu-trigger-${file.id}`))}
             </div>
@@ -1835,36 +1774,35 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <button
               type="button"
               onClick={(e) => toggleSelect(file.id, e)}
-              className="p-1 rounded-md bg-black/60 text-white hover:scale-110 transition-transform cursor-pointer backdrop-blur-sm border border-white/20"
+              className={`p-0.5 rounded-md bg-black/65 text-white hover:scale-110 transition-all cursor-pointer backdrop-blur-sm border border-white/20 ${
+                selectedIds.size > 0 || isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
               title={isChecked ? "Désélectionner" : "Sélectionner"}
             >
               {isChecked ? (
-                <CheckSquare className="w-4 h-4 fill-orange-400 text-stone-950" />
+                <CheckSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-orange-400 text-stone-950" />
               ) : (
-                <Square className="w-4 h-4 text-white" />
+                <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
               )}
             </button>
           </div>
 
-          <span className="p-1 rounded-md bg-black/75 text-emerald-400 border border-emerald-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
-            <Lock className="w-3 h-3 text-blue-400" />
+          <span className="p-0.5 rounded bg-black/75 text-blue-400 border border-blue-400/40 shadow-sm flex items-center justify-center backdrop-blur-sm" title="Protégé">
+            <Lock className="w-2.5 h-2.5" />
           </span>
         </div>
 
         {/* Représentation 3D du dossier */}
-        <div className="w-full flex-1 flex items-center justify-center py-1 pointer-events-none min-h-0 overflow-hidden">
-          <div className="w-20 sm:w-24 drop-shadow-lg group-hover:scale-105 transition-transform duration-200">
+        <div className="w-full flex-1 flex items-center justify-center py-0.5 pointer-events-none min-h-0 overflow-hidden">
+          <div className="w-16 sm:w-20 drop-shadow-md group-hover:scale-105 transition-transform duration-200">
             <Classeur3DFolderCard folder={folderData as any} />
           </div>
         </div>
 
-        {/* Nom du dossier en bas (z-10 pour ne JAMAIS chevaucher le menu déroulant z-[150]) */}
-        <div className="relative z-10 p-1.5 bg-black/70 backdrop-blur-md border-t border-white/10 text-center">
-          <p className="text-xs font-bold text-white truncate" title={file.name}>
+        {/* Nom du dossier en bas */}
+        <div className="relative z-10 px-1.5 py-1 bg-black/70 backdrop-blur-md border-t border-white/10 text-center">
+          <p className="text-[9px] sm:text-[10.5px] font-bold text-white truncate" title={file.name}>
             {file.name}
-          </p>
-          <p className="text-[9px] text-slate-400">
-            {file.size || (folderData.itemCount > 0 ? `${folderData.itemCount} élément${folderData.itemCount > 1 ? 's' : ''}` : 'Dossier sécurisé')}
           </p>
         </div>
       </div>
@@ -1886,7 +1824,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   };
 
   return (
-    <div className={`flex-1 flex flex-col w-full ${selectedFile ? 'h-full min-h-full flex-1 overflow-hidden max-md:bg-[#04060A] bg-stone-100 overscroll-none' : 'min-h-screen bg-stone-100'} text-stone-900 select-none animate-in fade-in duration-200`}>
+    <div className={`flex-1 flex flex-col w-full ${selectedFile ? `h-full min-h-full flex-1 overflow-hidden max-md:bg-[#04060A] ${CLOUD_CARD.pageSurface} overscroll-none` : `min-h-screen ${CLOUD_CARD.pageSurface}`} text-stone-900 dark:text-slate-100 select-none animate-in fade-in duration-200`}>
       <input
         type="file"
         ref={fileInputRef}
@@ -1896,7 +1834,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
       />
 
       {/* EN-TÊTE FIXE DU DOSSIER SÉCURISÉ */}
-      <header className={`sticky top-0 z-30 w-full bg-stone-100/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 border-b border-stone-200 shadow-sm ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
+      <header className={`sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md px-2 sm:px-6 md:px-10 lg:px-12 py-2 sm:py-2.5 ${CLOUD_CARD.headerBorder} shadow-xs ${(isViewerMaximized && selectedFile) ? 'hidden' : (selectedFile ? 'hidden md:block' : '')}`}>
         <div className="w-full flex items-center justify-between gap-1.5 sm:gap-4">
           {/* Bloc Gauche : Retour et Titre */}
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
@@ -1919,10 +1857,10 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             </button>
 
             <div className="hidden sm:block">
-              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 leading-tight">
+              <h1 className="text-xs sm:text-sm md:text-base font-black text-stone-900 dark:text-white leading-tight">
                 Dossier sécurisé
               </h1>
-              <p className={`text-[10px] sm:text-[11px] font-semibold leading-tight ${isUnlocked ? 'text-emerald-600' : 'text-blue-600'}`}>
+              <p className={`text-[10px] sm:text-[11px] font-semibold leading-tight ${isUnlocked ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'}`}>
                 {isUnlocked ? `${secureFiles.length} fichier(s) protégé(s) • ${formattedSecureSize}` : 'Coffre-fort verrouillé'}
               </p>
             </div>
@@ -1931,19 +1869,19 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           {/* Bloc Milieu : Barre de Recherche (visible quand déverrouillé) */}
           {isUnlocked && (
             <div className="flex-1 min-w-0 max-w-xs sm:max-w-sm md:max-w-md mx-auto relative flex items-center px-0.5 sm:px-2">
-              <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-stone-400 absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Rechercher un fichier protégé..."
-                className="w-full min-w-0 bg-white border border-stone-300 focus:border-blue-500 rounded-full pl-7 sm:pl-9 pr-6 sm:pr-8 py-1 sm:py-1.5 text-[11px] sm:text-xs text-stone-800 placeholder:text-stone-400 focus:outline-none shadow-sm transition-all"
+                className="w-full min-w-0 bg-[#04060A] border border-white/15 focus:border-blue-500 rounded-full pl-7 sm:pl-9 pr-6 sm:pr-8 py-1 sm:py-1.5 text-[11px] sm:text-xs text-white placeholder:text-slate-400 focus:outline-none shadow-inner transition-all"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2 sm:right-3.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                  className="absolute right-2 sm:right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                 >
                   <X className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                 </button>
@@ -2206,23 +2144,23 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
         /* VUE DES FICHIERS PROTÉGÉS AVEC MODE SPLIT-SCREEN LATÉRAL (COMME DANS LA CORBEILLE) */
         <div className={`flex-1 flex flex-col md:flex-row w-full ${selectedFile ? 'h-full min-h-full flex-1 overflow-hidden max-md:bg-[#04060A]' : 'overflow-hidden flex-1'} relative`}>
           <main
-            className={`overflow-y-auto bg-stone-100 py-4 pb-36 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile)
+            className={`overflow-y-auto ${CLOUD_CARD.pageSurface} py-4 pb-36 ${((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile)
                 ? 'hidden'
                 : selectedFile
-                  ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200 px-3 sm:px-4'
-                  : 'flex-1 w-full px-3 sm:px-6 md:px-10 lg:px-12'
+                  ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10 px-2.5 sm:px-4'
+                  : 'flex-1 w-full px-2.5 sm:px-6 md:px-10 lg:px-12'
               }`}
           >
             {/* Filtres par catégorie et sélection */}
             {secureFiles.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className={`flex flex-wrap items-center justify-between gap-3 ${CLOUD_CARD.sectionDivider} mb-4`}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCategoryFilter('all')}
                     className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${categoryFilter === 'all'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'bg-stone-200/80 hover:bg-stone-300 text-stone-700'
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'bg-stone-200/80 dark:bg-slate-800/80 hover:bg-stone-300 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200'
                       }`}
                   >
                     Tout ({categoryCounts.all})
@@ -2232,8 +2170,8 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                       type="button"
                       onClick={() => setCategoryFilter('audio')}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${categoryFilter === 'audio'
-                        ? 'bg-amber-500 text-black shadow-md'
-                        : 'bg-stone-200/80 hover:bg-stone-300 text-stone-700'
+                        ? 'bg-amber-500 text-black shadow-sm'
+                        : 'bg-stone-200/80 dark:bg-slate-800/80 hover:bg-stone-300 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200'
                         }`}
                     >
                       <Music className="w-3.5 h-3.5" />
@@ -2245,8 +2183,8 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                       type="button"
                       onClick={() => setCategoryFilter('documents')}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${categoryFilter === 'documents'
-                        ? 'bg-blue-500 text-white shadow-md'
-                        : 'bg-stone-200/80 hover:bg-stone-300 text-stone-700'
+                        ? 'bg-blue-500 text-white shadow-sm'
+                        : 'bg-stone-200/80 dark:bg-slate-800/80 hover:bg-stone-300 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200'
                         }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
@@ -2258,8 +2196,8 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                       type="button"
                       onClick={() => setCategoryFilter('images')}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${categoryFilter === 'images'
-                        ? 'bg-emerald-600 text-white shadow-md'
-                        : 'bg-stone-200/80 hover:bg-stone-300 text-stone-700'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-stone-200/80 dark:bg-slate-800/80 hover:bg-stone-300 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200'
                         }`}
                     >
                       <ImageIcon className="w-3.5 h-3.5" />
@@ -2271,8 +2209,8 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                       type="button"
                       onClick={() => setCategoryFilter('videos')}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${categoryFilter === 'videos'
-                        ? 'bg-purple-600 text-white shadow-md'
-                        : 'bg-stone-200/80 hover:bg-stone-300 text-stone-700'
+                        ? 'bg-purple-600 text-white shadow-sm'
+                        : 'bg-stone-200/80 dark:bg-slate-800/80 hover:bg-stone-300 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200'
                         }`}
                     >
                       <Film className="w-3.5 h-3.5" />
@@ -2285,10 +2223,10 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                   <button
                     type="button"
                     onClick={selectAll}
-                    className="flex items-center gap-1.5 text-xs font-bold text-stone-600 hover:text-stone-900 px-2.5 py-1 rounded-lg hover:bg-stone-200 transition-colors"
+                    className="flex items-center gap-1.5 text-xs font-bold text-stone-600 dark:text-slate-300 hover:text-stone-900 dark:hover:text-white px-2.5 py-1 rounded-lg hover:bg-stone-200 dark:hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     {selectedIds.size === displayedFiles.length && displayedFiles.length > 0 ? (
-                      <CheckSquare className="w-4 h-4 text-blue-600" />
+                      <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                     ) : (
                       <Square className="w-4 h-4 text-stone-400" />
                     )}
@@ -2302,13 +2240,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               <SkeletonCardGrid count={6} aspect="card" />
             ) : displayedFiles.length === 0 ? (
               <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
-                <div className="w-20 h-20 rounded-3xl bg-white border border-stone-200 flex items-center justify-center mb-4 shadow-sm">
+                <div className="w-20 h-20 rounded-3xl bg-white dark:bg-[#111827] border border-stone-200 dark:border-white/10 flex items-center justify-center mb-4 shadow-sm">
                   <ShieldCheck className="w-10 h-10 text-blue-500 opacity-60 stroke-[1.5]" />
                 </div>
-                <h3 className="text-lg font-black text-stone-800 mb-1.5">
+                <h3 className="text-lg font-black text-stone-800 dark:text-white mb-1.5">
                   {searchQuery ? 'Aucun résultat trouvé' : 'Aucun fichier protégé dans cette catégorie'}
                 </h3>
-                <p className="text-xs sm:text-sm text-stone-500 mb-6 leading-relaxed">
+                <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 mb-6 leading-relaxed">
                   {searchQuery
                     ? `Aucun fichier ne correspond à votre recherche "${searchQuery}".`
                     : 'Déplacez vos documents confidentiels, photos, vidéos ou notes secrètes ici depuis vos menus.'}
@@ -2316,12 +2254,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               </div>
             ) : (
               <>
-                <div
-                  className={`grid gap-2 sm:gap-4 ${selectedFile
-                    ? 'grid-cols-3 lg:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                    }`}
-                >
+                <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                   {displayedFiles.slice(0, visibleCount).map((file, idx) => {
                     const fType = getFileType(file);
                     if (fType === 'audio') return renderAudioCard(file, idx);
