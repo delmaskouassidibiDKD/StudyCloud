@@ -47,6 +47,10 @@ interface DriveProFilesSectionProps {
   totalCount: number;
   scope: 'files' | 'favorites' | 'trash';
   category: DriveProCategory;
+  currentFolderRole: 'owner' | 'editor' | 'viewer';
+  canWrite: boolean;
+  canBatchShare: boolean;
+  canBatchModify: boolean;
   breadcrumbs: DriveProBreadcrumb[];
   folders: DriveProFolder[];
   files: DriveProFile[];
@@ -69,6 +73,7 @@ interface DriveProFilesSectionProps {
   onToggleSelect: (type: 'file' | 'folder', id: string) => void;
   onSelectAll: () => void;
   onClearSelection: () => void;
+  onResetToRoot: () => void;
   onOpenFolder: (folderId: string | null) => void;
   onPreviewFile: (file: DriveProFile) => void;
   onDownloadFile: (file: DriveProFile) => void;
@@ -85,6 +90,8 @@ interface DriveProFilesSectionProps {
   onBatchShare: () => void;
   onBatchFavorite: () => void;
   onBatchTrash: () => void;
+  onBatchRestore: () => void;
+  onBatchPermanentDelete: () => void;
   onNewFolder: () => void;
   onUploadClick: () => void;
   onLoadMore: () => void;
@@ -124,6 +131,11 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
   title,
   totalCount,
   scope,
+  category,
+  currentFolderRole,
+  canWrite,
+  canBatchShare,
+  canBatchModify,
   breadcrumbs,
   folders,
   files,
@@ -146,6 +158,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
   onToggleSelect,
   onSelectAll,
   onClearSelection,
+  onResetToRoot,
   onOpenFolder,
   onPreviewFile,
   onDownloadFile,
@@ -159,6 +172,8 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
   onBatchShare,
   onBatchFavorite,
   onBatchTrash,
+  onBatchRestore,
+  onBatchPermanentDelete,
   onNewFolder,
   onUploadClick,
   onLoadMore,
@@ -172,6 +187,11 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
 
   const dateMenuRef = useRef<HTMLDivElement>(null);
   const sortMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCustomFrom(dateRange.from);
+    setCustomTo(dateRange.to);
+  }, [dateRange.from, dateRange.to]);
 
   useEffect(() => {
     const onDocClick = (ev: MouseEvent) => {
@@ -212,74 +232,76 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
       {/* ================================================================= */}
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
-          <div className="flex items-baseline gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[22px] font-semibold tracking-tight text-[#E7EDF2] leading-tight">
               {title}
             </h1>
             <span className="text-[15px] font-normal text-[#7E94A6]">({totalCount})</span>
+            {scope === 'files' && currentFolderRole !== 'owner' && (
+              <span
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                  currentFolderRole === 'editor'
+                    ? 'bg-[#18C76A]/15 border-[#18C76A]/30 text-[#18C76A]'
+                    : 'bg-[#29B8D7]/15 border-[#29B8D7]/30 text-[#29B8D7]'
+                }`}
+              >
+                {currentFolderRole === 'editor' ? 'Partagé · Éditeur' : 'Partagé · Lecture seule'}
+              </span>
+            )}
           </div>
 
-          {/* Fil d'Ariane cliquable (Accueil > File Manager > Dossier courant) */}
+          {/* Fil d'Ariane cliquable sans doublon */}
           <nav aria-label="Fil d'Ariane" className="flex items-center flex-wrap gap-1.5 mt-1.5 text-[12px] text-[#7E94A6]">
             <button
               type="button"
-              onClick={() => onOpenFolder(null)}
+              onClick={onResetToRoot}
               className="inline-flex items-center gap-1 hover:text-[#E7EDF2] transition-colors cursor-pointer"
-              title={lang === 'fr' ? 'Racine' : 'Home'}
+              title="Racine Mes fichiers"
             >
               <Home className="w-3.5 h-3.5" />
             </button>
             <ChevronRight className="w-3 h-3 text-[#526778]" />
             <button
               type="button"
-              onClick={() => onOpenFolder(null)}
+              onClick={onResetToRoot}
               className={`transition-colors cursor-pointer ${
-                breadcrumbs.length === 0 ? 'text-[#C6D4DF] font-medium' : 'hover:text-[#E7EDF2]'
+                scope === 'files' && breadcrumbs.length === 0 && category === 'files'
+                  ? 'text-[#E7EDF2] font-medium'
+                  : 'hover:text-[#E7EDF2]'
               }`}
             >
               {scope === 'trash'
-                ? lang === 'fr'
-                  ? 'Corbeille'
-                  : 'Trash'
+                ? 'Corbeille'
                 : scope === 'favorites'
-                ? lang === 'fr'
-                  ? 'Favoris'
-                  : 'Favorites'
-                : lang === 'fr' ? 'Espace Cloud Pro' : 'File Manager'}
+                ? 'Favoris'
+                : 'Mes fichiers'}
             </button>
-            {scope === 'files' && (
+            {scope === 'files' && breadcrumbs.length === 0 && category !== 'files' && (
               <>
                 <ChevronRight className="w-3 h-3 text-[#526778]" />
-                <button
-                  type="button"
-                  onClick={() => onOpenFolder(null)}
-                  className={`transition-colors cursor-pointer ${
-                    breadcrumbs.length === 0 ? 'text-[#E7EDF2] font-medium' : 'hover:text-[#E7EDF2]'
-                  }`}
-                >
-                  {title}
-                </button>
+                <span className="text-[#E7EDF2] font-medium">{title}</span>
               </>
             )}
-            {breadcrumbs.map((crumb, idx) => {
-              const isLast = idx === breadcrumbs.length - 1;
-              return (
-                <React.Fragment key={crumb.id}>
-                  <ChevronRight className="w-3 h-3 text-[#526778]" />
-                  <button
-                    type="button"
-                    onClick={() => !isLast && onOpenFolder(crumb.id)}
-                    className={`truncate max-w-[180px] transition-colors ${
-                      isLast
-                        ? 'text-[#E7EDF2] font-medium cursor-default'
-                        : 'hover:text-[#E7EDF2] cursor-pointer'
-                    }`}
-                  >
-                    {crumb.name}
-                  </button>
-                </React.Fragment>
-              );
-            })}
+            {scope === 'files' &&
+              breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                return (
+                  <React.Fragment key={crumb.id}>
+                    <ChevronRight className="w-3 h-3 text-[#526778]" />
+                    <button
+                      type="button"
+                      onClick={() => !isLast && onOpenFolder(crumb.id)}
+                      className={`truncate max-w-[180px] transition-colors ${
+                        isLast
+                          ? 'text-[#E7EDF2] font-medium cursor-default'
+                          : 'hover:text-[#E7EDF2] cursor-pointer'
+                      }`}
+                    >
+                      {crumb.name}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
           </nav>
         </div>
 
@@ -292,17 +314,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#E85E55]/15 hover:bg-[#E85E55]/25 border border-[#E85E55]/40 text-[#FCA5A5] text-[12px] font-medium transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{lang === 'fr' ? 'Vider la corbeille' : 'Empty trash'}</span>
+              <span>Vider la corbeille</span>
             </button>
           )}
-          {scope === 'files' && (
+          {scope === 'files' && canWrite && (
             <button
               type="button"
               onClick={onNewFolder}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#1F2C39] hover:bg-[#2A3B49] border border-[#293746] text-[#E7EDF2] text-[12px] font-medium transition-colors cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[#F4B94F]" />
-              <span className="hidden sm:inline">{lang === 'fr' ? 'Nouveau dossier' : 'New Folder'}</span>
+              <span className="hidden sm:inline">Nouveau dossier</span>
             </button>
           )}
 
@@ -485,7 +507,21 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       }`}
                     >
                       <span>{lbl}</span>
-                      {active && <span className="text-[11px] text-[#29B8D7]">{sortDir === 'asc' ? 'A→Z' : 'Z→A'}</span>}
+                      {active && (
+                        <span className="text-[11px] text-[#29B8D7]">
+                          {col === 'size'
+                            ? sortDir === 'asc'
+                              ? '↑ Petit'
+                              : '↓ Grand'
+                            : col === 'updated_at'
+                            ? sortDir === 'asc'
+                              ? '↑ Ancien'
+                              : '↓ Récent'
+                            : sortDir === 'asc'
+                            ? 'A→Z'
+                            : 'Z→A'}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -545,48 +581,73 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {scope !== 'trash' && (
+            {scope === 'trash' ? (
               <>
                 <button
                   type="button"
-                  onClick={onBatchMove}
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
+                  onClick={onBatchRestore}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#29B8D7] cursor-pointer"
                 >
-                  <FolderInput className="w-3.5 h-3.5 text-[#9AAAB6]" />
-                  <span>{lang === 'fr' ? 'Déplacer' : 'Move'}</span>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restaurer</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={onBatchPermanentDelete}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#E85E55]/15 hover:bg-[#E85E55]/25 border border-[#E85E55]/35 text-[12px] text-[#FCA5A5] cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Supprimer définitivement</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {canBatchModify && (
+                  <button
+                    type="button"
+                    onClick={onBatchMove}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
+                  >
+                    <FolderInput className="w-3.5 h-3.5 text-[#9AAAB6]" />
+                    <span>Déplacer</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onBatchDownload}
                   className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 text-[#29B8D7]" />
-                  <span>{lang === 'fr' ? 'Télécharger' : 'Download'}</span>
+                  <span>Télécharger</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={onBatchShare}
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5 text-[#18C76A]" />
-                  <span>{lang === 'fr' ? 'Partager' : 'Share'}</span>
-                </button>
+                {canBatchShare && (
+                  <button
+                    type="button"
+                    onClick={onBatchShare}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-[#18C76A]" />
+                    <span>Partager</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onBatchFavorite}
                   className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#1F2C39] hover:bg-[#2B3B4B] border border-[#293746] text-[12px] text-[#E7EDF2] cursor-pointer"
                 >
                   <Star className="w-3.5 h-3.5 text-[#F4B94F]" />
-                  <span>{lang === 'fr' ? 'Favoris' : 'Favorite'}</span>
+                  <span>{scope === 'favorites' ? 'Retirer des favoris' : 'Favoris'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={onBatchTrash}
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#E85E55]/15 hover:bg-[#E85E55]/25 border border-[#E85E55]/35 text-[12px] text-[#FCA5A5] cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{lang === 'fr' ? 'Supprimer' : 'Delete'}</span>
-                </button>
+                {canBatchModify && (
+                  <button
+                    type="button"
+                    onClick={onBatchTrash}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded bg-[#E85E55]/15 hover:bg-[#E85E55]/25 border border-[#E85E55]/35 text-[12px] text-[#FCA5A5] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Supprimer</span>
+                  </button>
+                )}
               </>
             )}
             <button
@@ -669,7 +730,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                 : 'Drag and drop files here or click Upload File to get started.'
               : ''}
           </p>
-          {scope === 'files' && !localSearch && typeFilter === 'all' && dateRange.preset === 'all' && (
+          {scope === 'files' && canWrite && !localSearch && typeFilter === 'all' && dateRange.preset === 'all' && (
             <div className="flex items-center justify-center gap-2.5 mt-5">
               <button
                 type="button"
@@ -677,7 +738,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[12.5px] font-medium transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{lang === 'fr' ? 'Importer un fichier' : 'Upload File'}</span>
+                <span>Importer un fichier</span>
               </button>
               <button
                 type="button"
@@ -685,7 +746,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#1F2C39] hover:bg-[#2B3D4B] border border-[#293746] text-[#E7EDF2] text-[12.5px] font-medium transition-colors cursor-pointer"
               >
                 <FolderPlus className="w-3.5 h-3.5 text-[#F4B94F]" />
-                <span>{lang === 'fr' ? 'Nouveau dossier' : 'New Folder'}</span>
+                <span>Nouveau dossier</span>
               </button>
             </div>
           )}
@@ -708,6 +769,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       key={folder.id}
                       onClick={() => scope !== 'trash' && onOpenFolder(folder.id)}
                       onContextMenu={(e) => {
+                        if (scope === 'trash') return;
                         e.preventDefault();
                         onOpenContextMenu(e, { type: 'folder', data: folder });
                       }}
@@ -743,23 +805,25 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                                 e.stopPropagation();
                                 onToggleFavorite('folder', folder.id);
                               }}
-                              title={lang === 'fr' ? 'Retirer des favoris' : 'Remove favorite'}
+                              title="Retirer des favoris"
                               className="p-0.5 text-[#F4B94F] cursor-pointer"
                             >
                               <Star className="w-3.5 h-3.5 fill-[#F4B94F]" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenContextMenu(e, { type: 'folder', data: folder });
-                            }}
-                            aria-label={`Options pour ${folder.name}`}
-                            className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
-                          >
-                            <MoreVertical className="w-3.5 h-3.5" />
-                          </button>
+                          {scope !== 'trash' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenContextMenu(e, { type: 'folder', data: folder });
+                              }}
+                              aria-label={`Options pour ${folder.name}`}
+                              className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -829,6 +893,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       key={file.id}
                       onClick={() => scope !== 'trash' && onPreviewFile(file)}
                       onContextMenu={(e) => {
+                        if (scope === 'trash') return;
                         e.preventDefault();
                         onOpenContextMenu(e, { type: 'file', data: file });
                       }}
@@ -863,23 +928,25 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                                 e.stopPropagation();
                                 onToggleFavorite('file', file.id);
                               }}
-                              title={lang === 'fr' ? 'Retirer des favoris' : 'Remove favorite'}
+                              title="Retirer des favoris"
                               className="p-0.5 text-[#F4B94F] cursor-pointer"
                             >
                               <Star className="w-3.5 h-3.5 fill-[#F4B94F]" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenContextMenu(e, { type: 'file', data: file });
-                            }}
-                            aria-label={`Options pour ${file.name}`}
-                            className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
-                          >
-                            <MoreVertical className="w-3.5 h-3.5" />
-                          </button>
+                          {scope !== 'trash' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenContextMenu(e, { type: 'file', data: file });
+                              }}
+                              aria-label={`Options pour ${file.name}`}
+                              className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 

@@ -100,11 +100,14 @@ export const DriveProPreviewPanel: React.FC<{
   const [imgRotation, setImgRotation] = useState(0);
   const [textContent, setTextContent] = useState('');
   const [copiedText, setCopiedText] = useState(false);
+  const [docxBuffer, setDocxBuffer] = useState<ArrayBuffer | null>(null);
   const [xlsxSheets, setXlsxSheets] = useState<Record<string, any[][]>>({});
   const [activeSheet, setActiveSheet] = useState('');
   const [pptxSlides, setPptxSlides] = useState<Array<{ num: number; texts: string[] }>>([]);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [restoringVersionId, setRestoringVersionId] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const docxHostRef = useRef<HTMLDivElement>(null);
 
@@ -133,6 +136,26 @@ export const DriveProPreviewPanel: React.FC<{
     }
   };
 
+  // Rendu déterministe DOCX une fois le conteneur DOM monté
+  useEffect(() => {
+    if (!docxBuffer || !docxHostRef.current) return;
+    let cancelled = false;
+    const host = docxHostRef.current;
+    host.innerHTML = '';
+    renderAsync(docxBuffer, host, undefined, {
+      inWrapper: true,
+      ignoreWidth: false,
+      ignoreHeight: false,
+    }).catch(() => {
+      if (!cancelled) {
+        setPreviewError('Aperçu Word indisponible pour ce document. Téléchargez-le pour l’ouvrir.');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [docxBuffer]);
+
   useEffect(() => {
     if (!file) return;
     let cancelled = false;
@@ -141,7 +164,9 @@ export const DriveProPreviewPanel: React.FC<{
     setSignedUrl(null);
     setBlobUrl(null);
     setPreviewError(null);
+    setRestoreError(null);
     setTextContent('');
+    setDocxBuffer(null);
     setXlsxSheets({});
     setActiveSheet('');
     setPptxSlides([]);
@@ -152,6 +177,9 @@ export const DriveProPreviewPanel: React.FC<{
     void loadDetails(file.id);
 
     const kind = detectPreviewKind(file.extension, file.mimeType);
+    const isSvg =
+      String(file.extension || '').toLowerCase() === 'svg' ||
+      String(file.mimeType || '').toLowerCase().includes('svg');
     if (kind === 'unsupported') {
       setLoadingPreview(false);
       return;
@@ -164,7 +192,7 @@ export const DriveProPreviewPanel: React.FC<{
         if (cancelled) return;
         setSignedUrl(signed.url);
 
-        if (kind === 'image' || kind === 'audio' || kind === 'video') {
+        if ((kind === 'image' && !isSvg) || kind === 'audio' || kind === 'video') {
           setLoadingPreview(false);
           return;
         }
@@ -174,7 +202,12 @@ export const DriveProPreviewPanel: React.FC<{
         const buf = await resp.arrayBuffer();
         if (cancelled) return;
 
-        if (kind === 'pdf') {
+        if (kind === 'image' && isSvg) {
+          // SVG chargé en Blob dans <img> (le navigateur désactive strictement tout script dans <img>)
+          const blob = new Blob([buf], { type: 'image/svg+xml' });
+          createdBlobUrl = URL.createObjectURL(blob);
+          setBlobUrl(createdBlobUrl);
+        } else if (kind === 'pdf') {
           const blob = new Blob([buf], { type: 'application/pdf' });
           createdBlobUrl = URL.createObjectURL(blob);
           setBlobUrl(createdBlobUrl);
@@ -182,21 +215,7 @@ export const DriveProPreviewPanel: React.FC<{
           const decoded = new TextDecoder('utf-8', { fatal: false }).decode(buf);
           setTextContent(decoded.slice(0, 400_000));
         } else if (kind === 'docx') {
-          setLoadingPreview(false);
-          requestAnimationFrame(async () => {
-            if (cancelled || !docxHostRef.current) return;
-            try {
-              docxHostRef.current.innerHTML = '';
-              await renderAsync(buf, docxHostRef.current, undefined, {
-                inWrapper: true,
-                ignoreWidth: false,
-                ignoreHeight: false,
-              });
-            } catch {
-              if (!cancelled) setPreviewError('Aperçu Word indisponible pour ce document. Téléchargez-le pour l’ouvrir.');
-            }
-          });
-          return;
+          setDocxBuffer(buf);
         } else if (kind === 'xlsx') {
           const wb = XLSX.read(buf, { type: 'array' });
           const sheetsMap: Record<string, any[][]> = {};
@@ -246,19 +265,26 @@ export const DriveProPreviewPanel: React.FC<{
       cancelled = true;
       if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
-  }, [file?.id, file?.versionId]);
+  }, [file?.id, file?.versionId, reloadNonce]);
 
   if (!file) return null;
 
   const kind = detectPreviewKind(file.extension, file.mimeType);
-  const canRestore = details?.file.role === 'owner' || details?.file.role === 'editor';
+  const effectiveRole = details?.file.role || file.role;
+  const canRestore = effectiveRole === 'owner' || effectiveRole === 'editor';
+  const activeVersionNumber = details?.file.versionNumber || file.versionNumber || 1;
+  const imageDisplaySrc = blobUrl || signedUrl;
 
   const handleRestoreVersion = async (versionId: string) => {
     setRestoringVersionId(versionId);
+    setRestoreError(null);
     try {
       await DriveProAPI.restoreFileVersion(file.id, versionId);
       await loadDetails(file.id);
+      setReloadNonce((n) => n + 1);
       onVersionRestored();
+    } catch (err: any) {
+      setRestoreError(err?.message || 'Impossible de restaurer cette version.');
     } finally {
       setRestoringVersionId(null);
     }
@@ -273,7 +299,7 @@ export const DriveProPreviewPanel: React.FC<{
           <div className="min-w-0">
             <h2 className="text-[14px] font-semibold text-[#E7EDF2] truncate">{file.name}</h2>
             <p className="text-[11px] text-[#7E94A6] truncate">
-              {formatDriveBytes(file.sizeBytes)} · v{file.versionNumber || 1} · {formatDriveDateTime(file.updatedAt)} · Lecture seule
+              {formatDriveBytes(details?.file.sizeBytes ?? file.sizeBytes)} · v{activeVersionNumber} · {formatDriveDateTime(details?.file.updatedAt ?? file.updatedAt)} · Lecture seule
             </p>
           </div>
         </div>
@@ -287,7 +313,7 @@ export const DriveProPreviewPanel: React.FC<{
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Télécharger</span>
           </button>
-          {file.role === 'owner' && (
+          {effectiveRole === 'owner' && (
             <button
               type="button"
               onClick={() => onShare(file)}
@@ -319,13 +345,10 @@ export const DriveProPreviewPanel: React.FC<{
             <Info className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Détails</span>
           </button>
-          {file.role === 'owner' && (
+          {effectiveRole === 'owner' && (
             <button
               type="button"
-              onClick={() => {
-                onDelete(file);
-                onClose();
-              }}
+              onClick={() => onDelete(file)}
               className="p-2 rounded-md bg-[#1F2C39] hover:bg-[#E85E55]/20 border border-[#293746] text-[#FCA5A5] cursor-pointer"
               title="Mettre à la corbeille"
             >
@@ -344,7 +367,7 @@ export const DriveProPreviewPanel: React.FC<{
       </header>
 
       {/* Corps : Aperçu + Tiroir Détails & Versions */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
         <div className="flex-1 min-w-0 bg-[#141E27] flex flex-col overflow-hidden relative">
           {loadingPreview ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#9AAAB6]">
@@ -365,12 +388,25 @@ export const DriveProPreviewPanel: React.FC<{
               </button>
             </div>
           ) : kind === 'pdf' && blobUrl ? (
-            <iframe
-              src={blobUrl}
-              title={file.name}
-              className="w-full h-full border-0 bg-[#0F1B23]"
-            />
-          ) : kind === 'image' && signedUrl ? (
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="md:hidden flex items-center justify-between px-3 py-2 bg-[#18222D] border-b border-[#293746] text-[12px]">
+                <span className="text-[#9AAAB6]">Aperçu PDF</span>
+                <a
+                  href={blobUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#29B8D7] font-medium hover:underline"
+                >
+                  Ouvrir en plein écran
+                </a>
+              </div>
+              <iframe
+                src={blobUrl}
+                title={file.name}
+                className="flex-1 w-full h-full border-0 bg-[#0F1B23]"
+              />
+            </div>
+          ) : kind === 'image' && imageDisplaySrc ? (
             <div className="flex-1 flex flex-col overflow-hidden">
               <div className="flex items-center justify-center gap-2 py-2 bg-[#18222D] border-b border-[#293746]">
                 <button type="button" onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))} className="p-1.5 rounded bg-[#1F2C39] text-[#E7EDF2] hover:bg-[#293746] cursor-pointer" title="Zoom -">
@@ -386,7 +422,7 @@ export const DriveProPreviewPanel: React.FC<{
               </div>
               <div className="flex-1 overflow-auto flex items-center justify-center p-6">
                 <img
-                  src={signedUrl}
+                  src={imageDisplaySrc}
                   alt={file.name}
                   style={{ transform: `scale(${imgZoom}) rotate(${imgRotation}deg)` }}
                   className="max-w-full max-h-full object-contain transition-transform duration-150 rounded shadow-2xl"
@@ -568,33 +604,43 @@ export const DriveProPreviewPanel: React.FC<{
           )}
         </div>
 
-        {/* Tiroir droit : Détails complets & Historique des versions */}
+        {/* Tiroir droit : Détails complets & Historique des versions (overlay responsive sur mobile) */}
         {showInspector && (
-          <aside className="w-80 max-w-[90vw] bg-[#1B2632] border-l border-[#293746] flex flex-col shrink-0">
-            <div className="flex border-b border-[#293746] px-4 pt-2 gap-4 bg-[#18222D]">
+          <aside className="w-80 max-w-[90vw] bg-[#1B2632] border-l border-[#293746] flex flex-col shrink-0 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-20 max-md:shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#293746] px-4 pt-2 bg-[#18222D]">
+              <div className="flex gap-4">
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('details')}
+                  className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
+                    inspectorTab === 'details'
+                      ? 'border-[#E37835] text-[#E7EDF2]'
+                      : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
+                  }`}
+                >
+                  <Info className="w-3.5 h-3.5" />
+                  <span>Détails</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('versions')}
+                  className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
+                    inspectorTab === 'versions'
+                      ? 'border-[#E37835] text-[#E7EDF2]'
+                      : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Versions ({details?.versions.length || activeVersionNumber})</span>
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => setInspectorTab('details')}
-                className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
-                  inspectorTab === 'details'
-                    ? 'border-[#E37835] text-[#E7EDF2]'
-                    : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
-                }`}
+                onClick={() => setShowInspector(false)}
+                aria-label="Fermer le panneau détails"
+                className="md:hidden pb-2 text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer"
               >
-                <Info className="w-3.5 h-3.5" />
-                <span>Détails</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setInspectorTab('versions')}
-                className={`pb-2.5 text-[12px] font-medium border-b-2 cursor-pointer inline-flex items-center gap-1.5 ${
-                  inspectorTab === 'versions'
-                    ? 'border-[#E37835] text-[#E7EDF2]'
-                    : 'border-transparent text-[#7E94A6] hover:text-[#E7EDF2]'
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Versions ({details?.versions.length || file.versionNumber || 1})</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -607,7 +653,7 @@ export const DriveProPreviewPanel: React.FC<{
                 <dl className="space-y-3">
                   <div>
                     <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Emplacement</dt>
-                    <dd className="text-[#E7EDF2] mt-0.5 break-words">{details?.file.locationPath || 'Files'}</dd>
+                    <dd className="text-[#E7EDF2] mt-0.5 break-words">{details?.file.locationPath || 'Mes fichiers'}</dd>
                   </div>
                   <div>
                     <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Type MIME / Extension</dt>
@@ -618,7 +664,7 @@ export const DriveProPreviewPanel: React.FC<{
                   <div>
                     <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Taille exacte</dt>
                     <dd className="text-[#E7EDF2] mt-0.5">
-                      {formatDriveBytes(file.sizeBytes)} ({file.sizeBytes.toLocaleString('fr-FR')} octets)
+                      {formatDriveBytes(details?.file.sizeBytes ?? file.sizeBytes)} ({(details?.file.sizeBytes ?? file.sizeBytes).toLocaleString('fr-FR')} octets)
                     </dd>
                   </div>
                   <div>
@@ -626,7 +672,7 @@ export const DriveProPreviewPanel: React.FC<{
                     <dd className="text-[#E7EDF2] mt-0.5">
                       {details?.file.owner.name || file.ownerName} ·{' '}
                       <span className="text-[#29B8D7]">
-                        {file.role === 'owner' ? 'Propriétaire' : file.role === 'editor' ? 'Éditeur' : 'Lecteur'}
+                        {effectiveRole === 'owner' ? 'Propriétaire' : effectiveRole === 'editor' ? 'Éditeur' : 'Lecteur'}
                       </span>
                     </dd>
                   </div>
@@ -636,11 +682,11 @@ export const DriveProPreviewPanel: React.FC<{
                   </div>
                   <div>
                     <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Dernière modification</dt>
-                    <dd className="text-[#C6D4DF] mt-0.5">{formatDriveDateTime(file.updatedAt)}</dd>
+                    <dd className="text-[#C6D4DF] mt-0.5">{formatDriveDateTime(details?.file.updatedAt ?? file.updatedAt)}</dd>
                   </div>
                   <div>
                     <dt className="text-[11px] text-[#7E94A6] uppercase tracking-wider">Version active</dt>
-                    <dd className="text-[#E7EDF2] mt-0.5">Version {details?.file.versionNumber || file.versionNumber || 1}</dd>
+                    <dd className="text-[#E7EDF2] mt-0.5">Version {activeVersionNumber}</dd>
                   </div>
                   {(details?.file.checksum || file.checksum) && (
                     <div>
@@ -653,6 +699,11 @@ export const DriveProPreviewPanel: React.FC<{
                 </dl>
               ) : (
                 <div className="space-y-2.5">
+                  {restoreError && (
+                    <div className="p-2.5 rounded bg-[#E85E55]/15 border border-[#E85E55]/35 text-[12px] text-[#FCA5A5]">
+                      {restoreError}
+                    </div>
+                  )}
                   {(details?.versions || []).length === 0 ? (
                     <p className="text-[#7E94A6]">Une seule version enregistrée.</p>
                   ) : (

@@ -147,8 +147,8 @@ export const DriveProAPI = {
 
   globalSearch(q: string): Promise<{
     success: boolean;
-    folders: Array<{ id: string; name: string; parentFolderId: string | null; categoryTag: string; updatedAt: number; shared: boolean }>;
-    files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; categoryTag: string; updatedAt: number; shared: boolean }>;
+    folders: Array<{ id: string; name: string; parentFolderId: string | null; categoryTag: string; updatedAt: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
+    files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; categoryTag: string; updatedAt: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
   }> {
     return dpRequest(`/api/drive-pro/search?q=${encodeURIComponent(q)}`);
   },

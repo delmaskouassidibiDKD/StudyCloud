@@ -8,23 +8,17 @@ import {
   Folder,
   FolderPlus,
   FolderUp,
-  Globe,
-  HardDrive,
-  HelpCircle,
   LayoutDashboard,
   Loader2,
   Lock,
   LogOut,
-  Mail,
   Menu,
   Search,
   Settings,
   Share2,
-  Shield,
   Star,
   Trash2,
   Upload,
-  User,
   Users,
   X,
 } from 'lucide-react';
@@ -60,11 +54,10 @@ import {
   DriveProFolder,
   DriveProPreferences,
   DriveProSection,
-  DriveProSortBy,
-  DriveProSortDir,
   DriveProTypeFilter,
   DriveProUploadTask,
   DriveProViewMode,
+  formatDriveActionLabel,
   formatDriveBytes,
 } from './types';
 
@@ -126,6 +119,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   const [activeSection, setActiveSection] = useState<DriveProSection>('files');
   const [activeCategory, setActiveCategory] = useState<DriveProCategory>('files');
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [currentFolderRole, setCurrentFolderRole] = useState<'owner' | 'editor' | 'viewer'>('owner');
   const [breadcrumbs, setBreadcrumbs] = useState<DriveProBreadcrumb[]>([]);
 
   // Panneaux responsive
@@ -160,15 +154,14 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearching, setGlobalSearching] = useState(false);
   const [globalResults, setGlobalResults] = useState<{
-    folders: Array<{ id: string; name: string; parentFolderId: string | null; shared: boolean }>;
-    files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; shared: boolean }>;
+    folders: Array<{ id: string; name: string; parentFolderId: string | null; shared: boolean; permission?: 'viewer' | 'editor' }>;
+    files: Array<{ id: string; name: string; folderId: string | null; extension: string; mimeType: string; sizeBytes: number; updatedAt?: number; shared: boolean; permission?: 'viewer' | 'editor' }>;
   }>({ folders: [], files: [] });
 
-  // Menus TopBar (Profil, Notifications, Upload dropdown, Aide)
+  // Menus TopBar (Profil, Notifications, Upload dropdown)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
-  const [helpModalOpen, setHelpModalOpen] = useState(false);
 
   // Sélection multiple
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -212,8 +205,14 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   const notifRef = useRef<HTMLDivElement>(null);
   const uploadMenuRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
+  const cancelledTaskIdsRef = useRef<Set<string>>(new Set());
 
-  const lang = preferences.language;
+  const lang: 'fr' = 'fr';
+  const canWriteInCurrentFolder = useMemo(() => {
+    if (activeSection === 'trash') return false;
+    if (activeSection === 'files' && currentFolderId && currentFolderRole === 'viewer') return false;
+    return true;
+  }, [activeSection, currentFolderId, currentFolderRole]);
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ type, text });
@@ -319,6 +318,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
           offset: reqOffset,
         });
         setAuthRequired(false);
+        setCurrentFolderRole(res.role || 'owner');
         setBreadcrumbs(res.breadcrumbs || []);
         setTotalCount(Number(res.totalCount || 0));
         setHasMore(Boolean(res.hasMore));
@@ -402,7 +402,13 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   // ============================================================================
 
   const runSingleUploadTask = useCallback(
-    async (task: DriveProUploadTask) => {
+    async (task: DriveProUploadTask, skipRefresh = false): Promise<boolean> => {
+      if (cancelledTaskIdsRef.current.has(task.id)) {
+        setUploadTasks((prev) =>
+          prev.map((t) => (t.id === task.id ? { ...t, status: 'cancelled', xhr: undefined } : t))
+        );
+        return false;
+      }
       setUploadTasks((prev) =>
         prev.map((t) => (t.id === task.id ? { ...t, status: 'uploading', progress: 2, error: undefined } : t))
       );
@@ -411,8 +417,13 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
           file: task.file,
           name: task.name,
           folderId: task.folderId,
+          categoryTag: task.categoryTag,
           collision: task.collision,
           onXhrReady: (xhr) => {
+            if (cancelledTaskIdsRef.current.has(task.id)) {
+              xhr.abort();
+              return;
+            }
             setUploadTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, xhr } : t)));
           },
           onProgress: ({ loaded, percent, speedBps }) => {
@@ -435,9 +446,12 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         setUploadTasks((prev) =>
           prev.map((t) => (t.id === task.id ? { ...t, status: 'done', progress: 100, xhr: undefined } : t))
         );
-        await refreshAll();
+        if (!skipRefresh) {
+          await refreshAll();
+        }
+        return true;
       } catch (err: any) {
-        const isAbort = err?.code === 'ABORTED';
+        const isAbort = err?.code === 'ABORTED' || cancelledTaskIdsRef.current.has(task.id);
         setUploadTasks((prev) =>
           prev.map((t) =>
             t.id === task.id
@@ -453,14 +467,25 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         if (!isAbort) {
           showToast(err?.message || `Échec d'import pour ${task.name}`, 'err');
         }
+        return false;
       }
     },
     [refreshAll, showToast]
   );
 
   const enqueueFilesForUpload = useCallback(
-    async (rawFiles: File[], targetFolderId: string | null, skipCollisionCheck = false, collisionMode: 'replace' | 'keep_both' = 'keep_both') => {
+    async (
+      rawFiles: File[],
+      targetFolderId: string | null,
+      skipCollisionCheck = false,
+      collisionMode: 'replace' | 'keep_both' = 'keep_both',
+      skipFinalRefresh = false
+    ) => {
       if (rawFiles.length === 0) return;
+      if (activeSection === 'files' && targetFolderId && currentFolderId === targetFolderId && currentFolderRole === 'viewer') {
+        showToast('Ce dossier partagé est en lecture seule. Import impossible ici.', 'err');
+        return;
+      }
 
       if (!skipCollisionCheck) {
         try {
@@ -481,12 +506,19 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         }
       }
 
+      // Associer la catégorie courante si l'utilisateur importe depuis une vue filtrée (Images, Documents, Projets, Design, Autres)
+      const explicitCategory =
+        activeSection === 'files' && !targetFolderId && activeCategory !== 'files'
+          ? activeCategory
+          : undefined;
+
       const newTasks: DriveProUploadTask[] = rawFiles.map((file) => ({
         id: makeTaskId(),
         file,
         name: file.name,
         sizeBytes: file.size,
         folderId: targetFolderId,
+        categoryTag: explicitCategory,
         collision: collisionMode,
         status: 'queued',
         progress: 0,
@@ -496,18 +528,27 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
       setUploadTasks((prev) => [...newTasks, ...prev]);
 
-      // Exécuter séquentiellement par lots de 2 pour garder la stabilité réseau et le quota exact
+      let anyUploaded = false;
       for (const task of newTasks) {
-        await runSingleUploadTask(task);
+        if (cancelledTaskIdsRef.current.has(task.id)) continue;
+        const ok = await runSingleUploadTask(task, true);
+        if (ok) anyUploaded = true;
+      }
+      if (anyUploaded && !skipFinalRefresh) {
+        await refreshAll();
       }
     },
-    [runSingleUploadTask]
+    [activeSection, activeCategory, currentFolderId, currentFolderRole, refreshAll, runSingleUploadTask, showToast]
   );
 
   // Import d'un dossier complet avec sa hiérarchie réelle (`webkitRelativePath`)
   const handleFolderUploadSelected = useCallback(
     async (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
+      if (!canWriteInCurrentFolder) {
+        showToast('Ce dossier partagé est en lecture seule.', 'err');
+        return;
+      }
       const allFiles = Array.from(fileList);
       const baseFolderId = activeSection === 'files' ? currentFolderId : null;
       const folderCache = new Map<string, string | null>();
@@ -543,20 +584,21 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         return parentId;
       };
 
-      showToast(`Préparation de l'import du dossier (${allFiles.length} fichier(s))…`);
+      showToast(`Préparation de l’import du dossier (${allFiles.length} fichier(s))…`);
       for (const file of allFiles) {
         const rel = String((file as any).webkitRelativePath || '');
         const lastSlash = rel.lastIndexOf('/');
         const dirPart = lastSlash > 0 ? rel.slice(0, lastSlash) : '';
         try {
           const destId = await ensureFolderPath(dirPart);
-          await enqueueFilesForUpload([file], destId, true, 'keep_both');
+          await enqueueFilesForUpload([file], destId, true, 'keep_both', true);
         } catch (err: any) {
           showToast(err?.message || `Erreur sur ${file.name}`, 'err');
         }
       }
+      await refreshAll();
     },
-    [activeSection, currentFolderId, enqueueFilesForUpload, showToast]
+    [activeSection, canWriteInCurrentFolder, currentFolderId, enqueueFilesForUpload, refreshAll, showToast]
   );
 
   // ============================================================================
@@ -677,7 +719,19 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     async (type: 'file' | 'folder', id: string) => {
       try {
         const res = await DriveProAPI.toggleFavorite(type, id);
-        if (type === 'folder') {
+        if (activeSection === 'favorites' && !res.isFavorite) {
+          if (type === 'folder') {
+            setFolders((prev) => prev.filter((f) => f.id !== id));
+          } else {
+            setFiles((prev) => prev.filter((f) => f.id !== id));
+          }
+          setTotalCount((c) => Math.max(0, c - 1));
+          setSelectedKeys((prev) => {
+            const next = new Set(prev);
+            next.delete(`${type}:${id}`);
+            return next;
+          });
+        } else if (type === 'folder') {
           setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, isFavorite: res.isFavorite } : f)));
         } else {
           setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, isFavorite: res.isFavorite } : f)));
@@ -693,7 +747,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         showToast(err?.message || 'Action favoris impossible.', 'err');
       }
     },
-    [loadBootstrap, showToast]
+    [activeSection, loadBootstrap, showToast]
   );
 
   const handleContextAction = useCallback(
@@ -735,7 +789,8 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         case 'copy':
           if (!isFolder) {
             try {
-              await DriveProAPI.copyFile(id, target.data.folderId);
+              const targetFolder = target.data.role === 'owner' ? target.data.folderId : undefined;
+              await DriveProAPI.copyFile(id, targetFolder);
               showToast(`Copie créée pour « ${name} ».`);
               await refreshAll();
             } catch (err: any) {
@@ -766,18 +821,18 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
   // Titre courant de la vue Files / Favorites / Trash
   const currentViewTitle = useMemo(() => {
-    if (activeSection === 'favorites') return lang === 'fr' ? 'Favoris' : 'Favorites';
-    if (activeSection === 'trash') return lang === 'fr' ? 'Corbeille' : 'Trash';
+    if (activeSection === 'favorites') return 'Favoris';
+    if (activeSection === 'trash') return 'Corbeille';
     if (currentFolderId && breadcrumbs.length > 0) {
       return breadcrumbs[breadcrumbs.length - 1].name;
     }
     const cat = SIDEBAR_CATEGORIES.find((c) => c.id === activeCategory);
-    return cat ? (lang === 'fr' ? cat.labelFr : cat.labelEn) : 'Files';
-  }, [activeSection, activeCategory, currentFolderId, breadcrumbs, lang]);
+    return cat ? cat.labelFr : 'Fichiers';
+  }, [activeSection, activeCategory, currentFolderId, breadcrumbs]);
 
-  // Drag & Drop sur toute la zone de travail
+  // Drag & Drop sur toute la zone de travail (bloqué en corbeille et en dossier partagé lecture seule)
   const handleDragEnter = (e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('Files')) return;
+    if (!canWriteInCurrentFolder || !e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     setIsDragOver(true);
@@ -795,6 +850,10 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
+    if (!canWriteInCurrentFolder) {
+      showToast('Import non autorisé dans cet espace.', 'err');
+      return;
+    }
     const dropped = Array.from(e.dataTransfer.files || []);
     if (dropped.length > 0) {
       void enqueueFilesForUpload(dropped, activeSection === 'files' ? currentFolderId : null);
@@ -812,31 +871,51 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   const storageBarColor =
     storagePercent >= 95 ? '#E85E55' : storagePercent >= 80 ? '#F4B94F' : '#E37835';
 
+  // Mes fichiers en position 1, suivi des sections métiers
   const railItems: Array<{
     id: DriveProSection;
     label: string;
     icon: React.ReactNode;
     badge?: number;
   }> = [
-    { id: 'dashboard', label: lang === 'fr' ? 'Tableau de bord' : 'Dashboard', icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
-    { id: 'recent', label: lang === 'fr' ? 'Activité / Récents' : 'Recent Activity', icon: <Clock className="w-[18px] h-[18px]" /> },
-    { id: 'favorites', label: lang === 'fr' ? 'Favoris' : 'Favorites', icon: <Star className="w-[18px] h-[18px]" /> },
+    { id: 'files', label: 'Mes fichiers', icon: <Folder className="w-[18px] h-[18px]" /> },
+    { id: 'dashboard', label: 'Tableau de bord', icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+    { id: 'recent', label: 'Activité & Récents', icon: <Clock className="w-[18px] h-[18px]" /> },
+    { id: 'favorites', label: 'Favoris', icon: <Star className="w-[18px] h-[18px]" /> },
     {
       id: 'shared_with_me',
-      label: lang === 'fr' ? 'Partagés avec moi' : 'Shared with me',
+      label: 'Partagés avec moi',
       icon: <Users className="w-[18px] h-[18px]" />,
       badge: bootstrap?.stats.sharedWithMeCount || 0,
     },
-    { id: 'shared_by_me', label: lang === 'fr' ? 'Partagés par moi' : 'Shared by me', icon: <Share2 className="w-[18px] h-[18px]" /> },
+    { id: 'shared_by_me', label: 'Partagés par moi', icon: <Share2 className="w-[18px] h-[18px]" /> },
     {
       id: 'trash',
-      label: lang === 'fr' ? 'Corbeille' : 'Trash',
+      label: 'Corbeille',
       icon: <Trash2 className="w-[18px] h-[18px]" />,
       badge: bootstrap?.stats.trashedItems || 0,
     },
-    { id: 'files', label: lang === 'fr' ? 'Gestionnaire de fichiers' : 'File Manager', icon: <Folder className="w-[18px] h-[18px]" /> },
-    { id: 'settings', label: lang === 'fr' ? 'Paramètres' : 'Settings', icon: <Settings className="w-[18px] h-[18px]" /> },
+    { id: 'settings', label: 'Paramètres', icon: <Settings className="w-[18px] h-[18px]" /> },
   ];
+
+  // Droits dérivés sur la sélection multiple courante
+  const selectionCapabilities = useMemo(() => {
+    const items = parseSelectedItems();
+    let ownerCount = 0;
+    for (const it of items) {
+      if (it.type === 'folder') {
+        const found = folders.find((f) => f.id === it.id);
+        if (found?.role === 'owner') ownerCount++;
+      } else {
+        const found = files.find((f) => f.id === it.id);
+        if (found?.role === 'owner') ownerCount++;
+      }
+    }
+    return {
+      canShare: items.length === 1 && ownerCount === 1,
+      canModifyOwn: ownerCount > 0,
+    };
+  }, [parseSelectedItems, folders, files]);
 
   const selectSection = (sec: DriveProSection) => {
     setActiveSection(sec);
@@ -1038,10 +1117,10 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                                   versionNumber: 1,
                                   isFavorite: false,
                                   ownerId: bootstrap?.user.id || '',
-                                  ownerName: displayName,
-                                  role: fi.shared ? 'viewer' : 'owner',
-                                  createdAt: Date.now(),
-                                  updatedAt: Date.now(),
+                                  ownerName: fi.shared ? 'Partagé' : displayName,
+                                  role: fi.shared ? (fi.permission === 'editor' ? 'editor' : 'viewer') : 'owner',
+                                  createdAt: fi.updatedAt || Date.now(),
+                                  updatedAt: fi.updatedAt || Date.now(),
                                   deletedAt: null,
                                 },
                                 showDetails: false,
@@ -1065,7 +1144,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
           </div>
         </div>
 
-        {/* Droite : Retour StudyCloud + Agrandir + Langue + Activité + Notifications + Profil */}
+        {/* Droite : Retour StudyCloud + Agrandir + Notifications + Profil */}
         <div className="flex items-center gap-1 sm:gap-2 pr-2.5 sm:pr-4 shrink-0">
           <button
             type="button"
@@ -1084,33 +1163,12 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             />
           </div>
 
-          {/* Langue / Région */}
-          <button
-            type="button"
-            onClick={() => void updatePreferences({ language: lang === 'fr' ? 'en' : 'fr' })}
-            title={lang === 'fr' ? 'Langue : Français (cliquer pour EN)' : 'Language: English (click for FR)'}
-            className="hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] text-[12px] transition-colors cursor-pointer"
-          >
-            <Globe className="w-4 h-4" />
-            <span className="uppercase text-[11px] font-medium">{lang}</span>
-          </button>
-
-          {/* Activité / Messages */}
-          <button
-            type="button"
-            onClick={() => selectSection('recent')}
-            title={lang === 'fr' ? 'Journal d’activité' : 'Activity log'}
-            className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] transition-colors cursor-pointer"
-          >
-            <Mail className="w-4 h-4" />
-          </button>
-
           {/* Notifications / Partages entrants */}
           <div ref={notifRef} className="relative">
             <button
               type="button"
               onClick={() => setNotifPopoverOpen((v) => !v)}
-              title={lang === 'fr' ? 'Notifications' : 'Notifications'}
+              title="Notifications"
               className="relative inline-flex items-center justify-center w-8 h-8 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4" />
@@ -1152,7 +1210,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                   {(bootstrap?.recentActivities || []).slice(0, 4).map((a) => (
                     <div key={a.id} className="p-2 rounded bg-[#18222D] text-[12px]">
                       <div className="text-[#E7EDF2] truncate">{a.resourceName}</div>
-                      <div className="text-[11px] text-[#7E94A6]">{a.action}</div>
+                      <div className="text-[11px] text-[#7E94A6]">{formatDriveActionLabel(a.action)}</div>
                     </div>
                   ))}
                   {(!bootstrap?.recentActivities || bootstrap.recentActivities.length === 0) &&
@@ -1164,7 +1222,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             )}
           </div>
 
-          {/* Profil utilisateur avec menu déroulant */}
+          {/* Profil utilisateur épuré */}
           <div ref={profileRef} className="relative pl-1 sm:pl-2 border-l border-[#293746]">
             <button
               type="button"
@@ -1202,78 +1260,25 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#D6E1EA] hover:bg-[#263744] cursor-pointer"
                 >
-                  <User className="w-3.5 h-3.5 text-[#8FA3B3]" />
-                  <span>Mon profil</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    selectSection('settings');
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#D6E1EA] hover:bg-[#263744] cursor-pointer"
-                >
                   <Settings className="w-3.5 h-3.5 text-[#8FA3B3]" />
                   <span>Paramètres</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    handleOpenUpgrade();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#D6E1EA] hover:bg-[#263744] cursor-pointer"
-                >
-                  <HardDrive className="w-3.5 h-3.5 text-[#29B8D7]" />
-                  <span>Stockage & Forfaits</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    setHelpModalOpen(true);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#D6E1EA] hover:bg-[#263744] cursor-pointer"
-                >
-                  <HelpCircle className="w-3.5 h-3.5 text-[#8FA3B3]" />
-                  <span>Aide et support</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    selectSection('settings');
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#D6E1EA] hover:bg-[#263744] cursor-pointer"
-                >
-                  <Shield className="w-3.5 h-3.5 text-[#18C76A]" />
-                  <span>Politique de confidentialité</span>
-                </button>
-                <div className="my-1 border-t border-[#293746]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    onBack();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#C6D4DF] hover:bg-[#263744] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5 text-[#8FA3B3]" />
-                  <span>Retour à StudyCloud</span>
-                </button>
                 {auth.logout && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileMenuOpen(false);
-                      resetViewerExpand();
-                      auth.logout();
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#FCA5A5] hover:bg-[#E85E55]/15 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-[#E85E55]" />
-                    <span>Déconnexion</span>
-                  </button>
+                  <>
+                    <div className="my-1 border-t border-[#293746]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        resetViewerExpand();
+                        auth.logout();
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[#FCA5A5] hover:bg-[#E85E55]/15 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-[#E85E55]" />
+                      <span>Déconnexion</span>
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -1324,25 +1329,28 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             className="hidden lg:flex w-[236px] bg-[#1B2632] border-r border-[#293746] flex-col justify-between p-4 shrink-0 overflow-y-auto"
           >
             <div>
-              {/* Bouton principal bleu Upload File + sous-actions (Upload Folder / New Folder) */}
+              {/* Bouton principal Importer un fichier + sous-actions */}
               <div ref={uploadMenuRef} className="relative mb-6 flex items-stretch">
                 <button
                   type="button"
+                  disabled={!canWriteInCurrentFolder}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 h-10 px-3 rounded-l-md bg-[#D96B27] hover:bg-[#E37835] text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  title={!canWriteInCurrentFolder ? 'Import indisponible dans cette vue' : 'Importer un fichier'}
+                  className="flex-1 h-10 px-3 rounded-l-md bg-[#D96B27] hover:bg-[#E37835] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Upload className="w-4 h-4" />
-                  <span>{lang === 'fr' ? 'Importer un fichier' : 'Upload File'}</span>
+                  <span>Importer un fichier</span>
                 </button>
                 <button
                   type="button"
+                  disabled={!canWriteInCurrentFolder}
                   onClick={() => setUploadMenuOpen((v) => !v)}
                   aria-label="Plus d'options d'import"
-                  className="w-8 h-10 rounded-r-md bg-[#C25C1D] hover:bg-[#E37835] border-l border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-10 rounded-r-md bg-[#C25C1D] hover:bg-[#E37835] disabled:opacity-45 disabled:cursor-not-allowed border-l border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
-                {uploadMenuOpen && (
+                {uploadMenuOpen && canWriteInCurrentFolder && (
                   <div className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-lg bg-[#1F2C39] border border-[#293746] shadow-xl py-1 text-[12.5px]">
                     <button
                       type="button"
@@ -1381,19 +1389,11 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 )}
               </div>
 
-              {/* Section FOLDERS (vues filtrées fidèles à la capture) */}
+              {/* Section DOSSIERS (vues filtrées par catégorie) */}
               <div className="flex items-center justify-between px-2 mb-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#7E94A6]">
-                  {lang === 'fr' ? 'DOSSIERS' : 'FOLDERS'}
+                  DOSSIERS
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setNewFolderOpen(true)}
-                  title="Créer un dossier"
-                  className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                </button>
               </div>
 
               <nav className="space-y-0.5">
@@ -1473,22 +1473,24 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={!canWriteInCurrentFolder}
                     onClick={() => {
                       setMobileDrawerOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="flex-1 h-9 rounded-md bg-[#D96B27] text-white text-[12.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="flex-1 h-9 rounded-md bg-[#D96B27] disabled:opacity-45 text-white text-[12.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{lang === 'fr' ? 'Importer un fichier' : 'Upload File'}</span>
+                    <span>Importer un fichier</span>
                   </button>
                   <button
                     type="button"
+                    disabled={!canWriteInCurrentFolder}
                     onClick={() => {
                       setMobileDrawerOpen(false);
                       setNewFolderOpen(true);
                     }}
-                    className="h-9 px-3 rounded-md bg-[#1F2C39] border border-[#293746] text-[#F4B94F] cursor-pointer"
+                    className="h-9 px-3 rounded-md bg-[#1F2C39] border border-[#293746] disabled:opacity-45 text-[#F4B94F] cursor-pointer"
                     title="Nouveau dossier"
                   >
                     <FolderPlus className="w-4 h-4" />
@@ -1584,6 +1586,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 onNewFolder={() => setNewFolderOpen(true)}
                 onOpenFiles={() => selectSection('files')}
                 onOpenShares={() => selectSection('shared_by_me')}
+                onOpenFavorites={() => selectSection('favorites')}
                 onOpenRecent={() => selectSection('recent')}
                 onOpenUpgrade={handleOpenUpgrade}
                 onPreviewRecentFile={(f) => setPreviewTarget({ file: f, showDetails: false })}
@@ -1617,6 +1620,10 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 totalCount={totalCount}
                 scope={activeSection}
                 category={activeCategory}
+                currentFolderRole={currentFolderRole}
+                canWrite={canWriteInCurrentFolder}
+                canBatchShare={selectionCapabilities.canShare}
+                canBatchModify={selectionCapabilities.canModifyOwn}
                 breadcrumbs={breadcrumbs}
                 folders={folders}
                 files={files}
@@ -1652,14 +1659,19 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                   setSelectedKeys(all);
                 }}
                 onClearSelection={() => setSelectedKeys(new Set())}
+                onResetToRoot={() => {
+                  setActiveSection('files');
+                  setActiveCategory('files');
+                  setCurrentFolderId(null);
+                }}
                 onOpenFolder={(fid) => {
                   setActiveSection('files');
-                  if (!fid) setActiveCategory(activeCategory);
                   setCurrentFolderId(fid);
                 }}
                 onPreviewFile={(f) => setPreviewTarget({ file: f, showDetails: false })}
                 onDownloadFile={(f) => void handleDownloadFile(f)}
                 onOpenContextMenu={(e, target) => {
+                  if (activeSection === 'trash') return;
                   setContextMenu({ x: e.clientX, y: e.clientY, target });
                 }}
                 onToggleFavorite={(type, id) => void handleToggleFavorite(type, id)}
@@ -1698,30 +1710,88 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                     },
                   });
                 }}
-                onBatchMove={() => setMoveTargets(parseSelectedItems())}
+                onBatchMove={() => {
+                  const ownItems = parseSelectedItems().filter((it) => {
+                    const found =
+                      it.type === 'folder'
+                        ? folders.find((f) => f.id === it.id)
+                        : files.find((f) => f.id === it.id);
+                    return found?.role === 'owner';
+                  });
+                  if (ownItems.length === 0) {
+                    showToast('Seuls vos propres éléments peuvent être déplacés.', 'err');
+                    return;
+                  }
+                  setMoveTargets(ownItems);
+                }}
                 onBatchDownload={() => void handleBatchDownload()}
                 onBatchShare={() => {
-                  const first = parseSelectedItems()[0];
-                  if (!first) return;
-                  const foundName =
+                  const items = parseSelectedItems();
+                  if (items.length !== 1) return;
+                  const first = items[0];
+                  const found =
                     first.type === 'folder'
-                      ? folders.find((f) => f.id === first.id)?.name || 'Dossier'
-                      : files.find((f) => f.id === first.id)?.name || 'Fichier';
-                  setShareTarget({ type: first.type, id: first.id, name: foundName });
+                      ? folders.find((f) => f.id === first.id)
+                      : files.find((f) => f.id === first.id);
+                  if (!found || found.role !== 'owner') {
+                    showToast('Seul le propriétaire peut partager cet élément.', 'err');
+                    return;
+                  }
+                  setShareTarget({ type: first.type, id: first.id, name: found.name });
                 }}
                 onBatchFavorite={async () => {
                   const items = parseSelectedItems();
-                  await DriveProAPI.batchAction({ action: 'favorite', items });
-                  setSelectedKeys(new Set());
-                  showToast(`${items.length} élément(s) ajouté(s) aux favoris.`);
-                  await refreshAll();
+                  try {
+                    if (activeSection === 'favorites') {
+                      const res = await DriveProAPI.batchAction({ action: 'unfavorite', items });
+                      setSelectedKeys(new Set());
+                      showToast(`${res.affected} élément(s) retiré(s) des favoris.`);
+                    } else {
+                      const res = await DriveProAPI.batchAction({ action: 'favorite', items });
+                      setSelectedKeys(new Set());
+                      showToast(`${res.affected} élément(s) ajouté(s) aux favoris.`);
+                    }
+                    await refreshAll();
+                  } catch (err: any) {
+                    showToast(err?.message || 'Action favoris impossible.', 'err');
+                  }
                 }}
                 onBatchTrash={async () => {
                   const items = parseSelectedItems();
-                  await DriveProAPI.batchAction({ action: 'trash', items });
-                  setSelectedKeys(new Set());
-                  showToast(`${items.length} élément(s) déplacé(s) dans la corbeille.`);
-                  await refreshAll();
+                  try {
+                    const res = await DriveProAPI.batchAction({ action: 'trash', items });
+                    setSelectedKeys(new Set());
+                    showToast(`${res.affected} élément(s) déplacé(s) dans la corbeille.`);
+                    await refreshAll();
+                  } catch (err: any) {
+                    showToast(err?.message || 'Suppression impossible.', 'err');
+                  }
+                }}
+                onBatchRestore={async () => {
+                  const items = parseSelectedItems();
+                  try {
+                    const res = await DriveProAPI.batchAction({ action: 'restore', items });
+                    setSelectedKeys(new Set());
+                    showToast(`${res.affected} élément(s) restauré(s).`);
+                    await refreshAll();
+                  } catch (err: any) {
+                    showToast(err?.message || 'Restauration impossible.', 'err');
+                  }
+                }}
+                onBatchPermanentDelete={() => {
+                  const items = parseSelectedItems();
+                  if (items.length === 0) return;
+                  setConfirmState({
+                    title: `Supprimer définitivement ${items.length} élément(s) ?`,
+                    description: 'Cette action est irréversible. Les fichiers, dossiers et versions sélectionnés seront purgés et l’espace libéré.',
+                    confirmLabel: 'Supprimer définitivement',
+                    onConfirm: async () => {
+                      const res = await DriveProAPI.batchAction({ action: 'delete_permanent', items });
+                      setSelectedKeys(new Set());
+                      showToast(`${res.affected} élément(s) supprimé(s) définitivement.`);
+                      await refreshAll();
+                    },
+                  });
                 }}
                 onNewFolder={() => setNewFolderOpen(true)}
                 onUploadClick={() => fileInputRef.current?.click()}
@@ -1836,9 +1906,14 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         onShare={(f) => setShareTarget({ type: 'file', id: f.id, name: f.name })}
         onToggleFavorite={(f) => void handleToggleFavorite('file', f.id)}
         onDelete={async (f) => {
-          await DriveProAPI.deleteFile(f.id, false);
-          showToast(`« ${f.name} » déplacé dans la corbeille.`);
-          await refreshAll();
+          try {
+            await DriveProAPI.deleteFile(f.id, false);
+            setPreviewTarget(null);
+            showToast(`« ${f.name} » déplacé dans la corbeille.`);
+            await refreshAll();
+          } catch (err: any) {
+            showToast(err?.message || 'Suppression impossible.', 'err');
+          }
         }}
         onVersionRestored={() => {
           showToast('Version restaurée.');
@@ -1869,49 +1944,25 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         }}
       />
 
-      {/* Modale Aide et support */}
-      {helpModalOpen && (
-        <div className="fixed inset-0 z-[96] bg-black/65 flex items-center justify-center p-4" onClick={() => setHelpModalOpen(false)}>
-          <div className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] p-5 space-y-3 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-[#E7EDF2]">Aide — Espace Cloud Pro</h3>
-              <button type="button" onClick={() => setHelpModalOpen(false)} className="text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <ul className="text-[12.5px] text-[#9AAAB6] space-y-2 list-disc pl-5">
-              <li>Glissez-déposez vos fichiers directement dans la fenêtre pour les importer instantanément.</li>
-              <li>Remplacer un fichier portant le même nom conserve automatiquement la version précédente dans <strong className="text-[#E7EDF2]">Détails → Versions</strong>.</li>
-              <li>Les catégories latérales (Images, Documents, Projets, Design, Autres) filtrent votre espace sans dupliquer les fichiers.</li>
-              <li>Tous les fichiers sont stockés en privé sur Cloudflare R2 et reliés à votre quota StudyCloud.</li>
-            </ul>
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setHelpModalOpen(false)}
-                className="h-8 px-4 rounded-md bg-[#D96B27] text-white text-[12.5px] font-medium cursor-pointer"
-              >
-                Compris
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Gestionnaire d'uploads en direct */}
       <DriveProUploadManager
         tasks={uploadTasks}
         onCancelTask={(id) => {
+          cancelledTaskIdsRef.current.add(id);
           const found = uploadTasks.find((t) => t.id === id);
           if (found?.xhr) found.xhr.abort();
           setUploadTasks((prev) => prev.map((t) => (t.id === id ? { ...t, status: 'cancelled', xhr: undefined } : t)));
         }}
         onRetryTask={(id) => {
+          cancelledTaskIdsRef.current.delete(id);
           const found = uploadTasks.find((t) => t.id === id);
-          if (found) void runSingleUploadTask({ ...found, status: 'queued', progress: 0, error: undefined });
+          if (found) void runSingleUploadTask({ ...found, status: 'queued', progress: 0, error: undefined }, false);
         }}
         onDismissCompleted={() => setUploadTasks((prev) => prev.filter((t) => t.status !== 'done'))}
-        onCloseAll={() => setUploadTasks([])}
+        onCloseAll={() => {
+          cancelledTaskIdsRef.current.clear();
+          setUploadTasks([]);
+        }}
       />
 
       {/* Toast discret bas gauche */}

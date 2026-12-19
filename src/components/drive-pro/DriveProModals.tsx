@@ -8,14 +8,12 @@ import {
   Eye,
   FolderInput,
   FolderOpen,
-  History,
   Info,
   Link2,
   Loader2,
   Lock,
   Share2,
   Star,
-  Tag,
   Trash2,
   UserPlus,
   X,
@@ -79,9 +77,8 @@ export const DriveProContextMenu: React.FC<{
     ? [
         { key: 'open', label: lang === 'fr' ? 'Ouvrir' : 'Open', icon: <FolderOpen className="w-3.5 h-3.5" />, show: true },
         { key: 'download', label: lang === 'fr' ? 'Télécharger (.zip)' : 'Download (.zip)', icon: <Download className="w-3.5 h-3.5" />, show: true },
-        { key: 'rename', label: lang === 'fr' ? 'Renommer' : 'Rename', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'rename', label: lang === 'fr' ? 'Renommer / Catégorie' : 'Rename / Category', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
         { key: 'move', label: lang === 'fr' ? 'Déplacer' : 'Move', icon: <FolderInput className="w-3.5 h-3.5" />, show: isOwner },
-        { key: 'tag', label: lang === 'fr' ? 'Catégorie / Étiquette' : 'Category tag', icon: <Tag className="w-3.5 h-3.5" />, show: canEdit },
         { key: 'share', label: lang === 'fr' ? 'Partager' : 'Share', icon: <Share2 className="w-3.5 h-3.5" />, show: isOwner },
         { key: 'favorite', label: isFav ? (lang === 'fr' ? 'Retirer des favoris' : 'Unfavorite') : (lang === 'fr' ? 'Ajouter aux favoris' : 'Add to favorites'), icon: <Star className="w-3.5 h-3.5 text-[#F4B94F]" />, show: true },
         { key: 'delete', label: lang === 'fr' ? 'Mettre à la corbeille' : 'Move to trash', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, show: isOwner },
@@ -89,10 +86,9 @@ export const DriveProContextMenu: React.FC<{
     : [
         { key: 'preview', label: lang === 'fr' ? 'Aperçu' : 'Preview', icon: <Eye className="w-3.5 h-3.5" />, show: true },
         { key: 'download', label: lang === 'fr' ? 'Télécharger' : 'Download', icon: <Download className="w-3.5 h-3.5" />, show: true },
-        { key: 'rename', label: lang === 'fr' ? 'Renommer' : 'Rename', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
+        { key: 'rename', label: lang === 'fr' ? 'Renommer / Catégorie' : 'Rename / Category', icon: <Edit3 className="w-3.5 h-3.5" />, show: canEdit },
         { key: 'move', label: lang === 'fr' ? 'Déplacer' : 'Move', icon: <FolderInput className="w-3.5 h-3.5" />, show: isOwner },
         { key: 'copy', label: lang === 'fr' ? 'Copier' : 'Duplicate', icon: <Copy className="w-3.5 h-3.5" />, show: true },
-        { key: 'tag', label: lang === 'fr' ? 'Catégorie / Étiquette' : 'Category tag', icon: <Tag className="w-3.5 h-3.5" />, show: canEdit },
         { key: 'share', label: lang === 'fr' ? 'Partager' : 'Share', icon: <Share2 className="w-3.5 h-3.5" />, show: isOwner },
         { key: 'favorite', label: isFav ? (lang === 'fr' ? 'Retirer des favoris' : 'Unfavorite') : (lang === 'fr' ? 'Ajouter aux favoris' : 'Add to favorites'), icon: <Star className="w-3.5 h-3.5 text-[#F4B94F]" />, show: true },
         { key: 'details', label: lang === 'fr' ? 'Détails & Versions' : 'Details & Versions', icon: <Info className="w-3.5 h-3.5" />, show: true },
@@ -580,10 +576,10 @@ export const DriveProShareModal: React.FC<{
               <form onSubmit={handleAddUser} className="space-y-3">
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
-                    type="text"
+                    type="email"
                     value={recipient}
                     onChange={(e) => setRecipient(e.target.value)}
-                    placeholder="Adresse e-mail ou ID utilisateur StudyCloud"
+                    placeholder="Adresse e-mail StudyCloud"
                     className="flex-1 h-9 px-3 rounded-md bg-[#141E27] border border-[#293746] focus:border-[#E37835] text-[13px] text-[#E7EDF2] outline-none"
                   />
                   <select
@@ -639,17 +635,27 @@ export const DriveProShareModal: React.FC<{
                         <div className="text-[11px] text-[#7E94A6] truncate">
                           {rec.recipientEmail}
                           {rec.expiresAt ? ` · Expire le ${formatDriveDate(rec.expiresAt)}` : ''}
+                          {rec.isExpired && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#E85E55]/20 text-[#FCA5A5] text-[10px]">
+                              Expiré
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <select
                           value={rec.permission}
                           onChange={async (e) => {
-                            await DriveProAPI.updateUserShare(rec.id, {
-                              permission: e.target.value as 'viewer' | 'editor',
-                            });
-                            await loadExistingShares();
-                            onChanged();
+                            setErr('');
+                            try {
+                              await DriveProAPI.updateUserShare(rec.id, {
+                                permission: e.target.value as 'viewer' | 'editor',
+                              });
+                              await loadExistingShares();
+                              onChanged();
+                            } catch (error: any) {
+                              setErr(error?.message || 'Impossible de modifier la permission.');
+                            }
                           }}
                           className="h-7 px-2 rounded bg-[#141E27] border border-[#293746] text-[11.5px] text-[#E7EDF2]"
                         >
@@ -659,9 +665,14 @@ export const DriveProShareModal: React.FC<{
                         <button
                           type="button"
                           onClick={async () => {
-                            await DriveProAPI.revokeUserShare(rec.id);
-                            await loadExistingShares();
-                            onChanged();
+                            setErr('');
+                            try {
+                              await DriveProAPI.revokeUserShare(rec.id);
+                              await loadExistingShares();
+                              onChanged();
+                            } catch (error: any) {
+                              setErr(error?.message || 'Impossible de révoquer ce partage.');
+                            }
                           }}
                           className="px-2 py-1 rounded text-[11.5px] text-[#FCA5A5] hover:bg-[#E85E55]/20 cursor-pointer"
                         >
@@ -734,7 +745,7 @@ export const DriveProShareModal: React.FC<{
                         </button>
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-[#7E94A6]">
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <span>Lecture seule</span>
                           {lnk.hasPassword && (
                             <span className="inline-flex items-center gap-1 text-[#F4B94F]">
@@ -742,14 +753,24 @@ export const DriveProShareModal: React.FC<{
                             </span>
                           )}
                           {lnk.expiresAt && <span>Expire le {formatDriveDate(lnk.expiresAt)}</span>}
+                          {lnk.isExpired && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#E85E55]/20 text-[#FCA5A5] text-[10px]">
+                              Expiré
+                            </span>
+                          )}
                           <span>{lnk.downloadCount} accès</span>
                         </div>
                         <button
                           type="button"
                           onClick={async () => {
-                            await DriveProAPI.revokeShareLink(lnk.id);
-                            await loadExistingShares();
-                            onChanged();
+                            setErr('');
+                            try {
+                              await DriveProAPI.revokeShareLink(lnk.id);
+                              await loadExistingShares();
+                              onChanged();
+                            } catch (error: any) {
+                              setErr(error?.message || 'Impossible de révoquer ce lien.');
+                            }
                           }}
                           className="text-[#FCA5A5] hover:underline cursor-pointer"
                         >
@@ -781,21 +802,35 @@ export const DriveProConfirmModal: React.FC<{
   onConfirm: () => Promise<void>;
 }> = ({ open, title, description, confirmLabel, onClose, onConfirm }) => {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setErr('');
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
   const run = async () => {
     setBusy(true);
+    setErr('');
     try {
       await onConfirm();
       onClose();
+    } catch (error: any) {
+      setErr(error?.message || 'Opération impossible.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-4" onClick={() => !busy && onClose()}>
       <div
         className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-5"
         onClick={(e) => e.stopPropagation()}
@@ -809,11 +844,17 @@ export const DriveProConfirmModal: React.FC<{
             <p className="text-[12.5px] text-[#9AAAB6] mt-1 leading-relaxed">{description}</p>
           </div>
         </div>
+        {err && (
+          <p className="mt-3 text-[12px] text-[#FCA5A5] bg-[#E85E55]/15 border border-[#E85E55]/35 rounded px-3 py-2">
+            {err}
+          </p>
+        )}
         <div className="flex items-center justify-end gap-2 mt-5">
           <button
             type="button"
+            disabled={busy}
             onClick={onClose}
-            className="h-9 px-4 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#C6D4DF] cursor-pointer"
+            className="h-9 px-4 rounded-md bg-[#18222D] border border-[#293746] text-[12.5px] text-[#C6D4DF] disabled:opacity-50 cursor-pointer"
           >
             Annuler
           </button>

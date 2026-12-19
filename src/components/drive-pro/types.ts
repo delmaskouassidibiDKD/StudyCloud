@@ -132,6 +132,7 @@ export interface DriveProUserShare {
   recipientName?: string;
   permission: 'viewer' | 'editor';
   expiresAt: number | null;
+  isExpired?: boolean;
   createdAt: number;
 }
 
@@ -147,6 +148,7 @@ export interface DriveProLinkShare {
   permission: string;
   hasPassword: boolean;
   expiresAt: number | null;
+  isExpired?: boolean;
   downloadCount: number;
   createdAt: number;
 }
@@ -244,6 +246,7 @@ export interface DriveProUploadTask {
   name: string;
   sizeBytes: number;
   folderId: string | null;
+  categoryTag?: string;
   relativeFolderPath?: string;
   collision: 'replace' | 'keep_both' | 'fail';
   status: DriveProUploadStatus;
@@ -252,6 +255,30 @@ export interface DriveProUploadTask {
   speedBps: number;
   error?: string;
   xhr?: XMLHttpRequest;
+}
+
+export function formatDriveActionLabel(action: string): string {
+  const map: Record<string, string> = {
+    upload: 'Fichier importé',
+    upload_version: 'Nouvelle version importée',
+    create_folder: 'Dossier créé',
+    download: 'Fichier téléchargé',
+    preview: 'Fichier consulté',
+    rename: 'Élément renommé',
+    move: 'Élément déplacé',
+    copy: 'Fichier dupliqué',
+    share_user: 'Partagé avec un utilisateur',
+    update_permission: 'Permission modifiée',
+    share_link: 'Lien sécurisé créé',
+    revoke_share: 'Partage révoqué',
+    revoke_link: 'Lien révoqué',
+    trash: 'Déplacé dans la corbeille',
+    restore: 'Restauré depuis la corbeille',
+    restore_version: 'Version restaurée',
+    delete_permanent: 'Supprimé définitivement',
+    empty_trash: 'Corbeille vidée',
+  };
+  return map[action] || action;
 }
 
 export function formatDriveBytes(bytes: number): string {
