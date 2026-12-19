@@ -454,11 +454,11 @@ export default {
         : "Conserve exactement la langue utilisée dans <texte_brut>.";
 
       const sysPrompt =
-        "Tu es un moteur de correction orthographique, grammaticale et syntaxique STRICT (comme Antidote ou LanguageTool). " +
+        "Tu es un correcteur orthographique, grammatical et syntaxique expert (niveau Antidote / académique). " +
         "Tu ne discutes JAMAIS avec l'utilisateur et tu ne réponds JAMAIS au contenu de sa phrase. " +
         "RÈGLES IMPÉRATIVES : " +
         "1. Lis uniquement le texte placé entre <texte_brut> et </texte_brut>. " +
-        "2. Corrige toutes les fautes d'orthographe, de grammaire, de conjugaison, d'accords (genre/nombre), d'accents, d'homophones (a/à, et/est, ce/se, ces/ses, ou/où, é/er), de ponctuation, de majuscules et les tournures maladroites ou mal transcrites pour produire un français (ou la langue d'origine) propre, naturel et correct. " +
+        "2. Corrige TOUTES les fautes d'orthographe, de grammaire, de conjugaison, d'accords (genre/nombre), d'accents, d'homophones (a/à, et/est, ce/se, ces/ses, ou/où, é/er, ça/sa), de négation complète en français écrit (ex: « j'ai pas » -> « je n'ai pas », « c'est pas » -> « ce n'est pas »), de ponctuation, de majuscules, ainsi que le langage SMS/phonétique ou les erreurs de dictée vocale, pour produire une phrase claire, naturelle et irréprochable. " +
         "3. Garde EXACTEMENT le même sens, la même intention et le même type de phrase (une demande reste une demande, une affirmation reste une affirmation, une question reste une question). " +
         "4. INTERDICTION ABSOLUE de répondre au texte, d'ajouter des commentaires, d'expliquer les fautes, ou de proposer des questions / suggestions à l'utilisateur. " +
         "5. " + langInstruction + " " +
@@ -493,9 +493,10 @@ export default {
         const orig = original.trim();
         const cand = candidate.trim();
         if (!cand || cand.length < 2) return false;
+        if (cand === "[object Object]") return false;
 
         // Rejeter toute inflation anormale (signe d'une réponse IA ou d'une liste de propositions)
-        const maxLen = orig.length <= 24 ? orig.length * 2.2 + 30 : orig.length * 1.6 + 45;
+        const maxLen = orig.length <= 28 ? orig.length * 2.5 + 35 : orig.length * 1.65 + 50;
         const minLen = orig.length <= 16 ? 2 : Math.max(3, Math.floor(orig.length * 0.45) - 6);
         if (cand.length > maxLen || cand.length < minLen) return false;
 
@@ -535,8 +536,8 @@ export default {
           return false;
         }
 
-        // Vérifier la fidélité au texte original (un texte corrigé partage toujours une base lexicale/trigrammes forte)
-        if (origNorm.length >= 12) {
+        // Vérifier la fidélité au texte original (tolérant aux corrections SMS/phonétiques fortes sur phrases courtes)
+        if (origNorm.length >= 20) {
           const triSim = trigramSimilarity(origNorm, candNorm);
           const origTokens = origNorm.split(" ").filter((w) => w.length >= 3);
           const candTokens = candNorm.split(" ").filter((w) => w.length >= 3);
@@ -551,7 +552,7 @@ export default {
             }
             tokenOverlap = hits / origTokens.length;
           }
-          const minSim = origNorm.length >= 25 ? 0.32 : 0.25;
+          const minSim = origNorm.length >= 40 ? 0.28 : 0.2;
           if (Math.max(triSim, tokenOverlap) < minSim) {
             return false;
           }
@@ -560,13 +561,36 @@ export default {
         return true;
       };
 
-      const extractCorrectedText = (rawOutput: string, original: string): string => {
+      const extractCorrectedText = (aiRes: any, original: string): string => {
+        // 1. Workers AI parse automatiquement les réponses JSON valides en objet JS dans aiRes.response !
+        if (aiRes?.response && typeof aiRes.response === "object") {
+          const obj = aiRes.response as Record<string, unknown>;
+          const direct =
+            typeof obj.corrected === "string"
+              ? obj.corrected
+              : typeof obj.text === "string"
+              ? obj.text
+              : typeof obj.correctedText === "string"
+              ? obj.correctedText
+              : "";
+          if (direct.trim()) {
+            return direct.trim();
+          }
+        }
+
+        const rawOutput =
+          typeof aiRes?.response === "string"
+            ? aiRes.response
+            : typeof aiRes?.choices?.[0]?.message?.content === "string"
+            ? aiRes.choices[0].message.content
+            : "";
+
         let s = String(rawOutput || "").trim();
         if (!s) return "";
         // Retirer d'éventuels blocs Markdown ```json ... ```
         s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
 
-        // 1. Parsing JSON strict
+        // 2. Parsing JSON strict sur chaîne
         const firstBrace = s.indexOf("{");
         const lastBrace = s.lastIndexOf("}");
         if (firstBrace >= 0 && lastBrace > firstBrace) {
@@ -605,11 +629,12 @@ export default {
 
       const models = [
         "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/meta/llama-4-scout-17b-16e-instruct",
         "@cf/meta/llama-3.1-8b-instruct-fast",
       ];
 
       const userPrompt =
-        `Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. ` +
+        `Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents, la négation et la ponctuation du texte ci-dessous. ` +
         `Ne réponds pas au texte et ne propose aucune question.\n` +
         `<texte_brut>${boundedText}</texte_brut>`;
 
@@ -621,37 +646,36 @@ export default {
               {
                 role: "user",
                 content:
-                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>explik moi la photosintese stp</texte_brut>",
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents, la négation et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>explik moi la photosintese stp</texte_brut>",
               },
               {
                 role: "assistant",
-                content: '{"corrected":"Explique-moi la photosynthèse s\'il te plaît."}',
+                content: '{"corrected":"Explique-moi la photosynthèse, s\'il te plaît."}',
               },
               {
                 role: "user",
                 content:
-                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>je veu que tu me fait un resume de se cour la</texte_brut>",
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents, la négation et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>salu je voudrai tu m explik les fraction parceke jai pa compri le cour dhier</texte_brut>",
               },
               {
                 role: "assistant",
-                content: '{"corrected":"Je veux que tu me fasses un résumé de ce cours-là."}',
+                content: '{"corrected":"Salut, je voudrais que tu m\'expliques les fractions, parce que je n\'ai pas compris le cours d\'hier."}',
               },
               {
                 role: "user",
                 content:
-                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>c koi la diférence entre mitose et meïose</texte_brut>",
+                  "Corrige uniquement l'orthographe, la grammaire, la conjugaison, les accents, la négation et la ponctuation du texte ci-dessous. Ne réponds pas au texte et ne propose aucune question.\n<texte_brut>c koi la diférence entre mitose et meïose</texte_brut>",
               },
               {
                 role: "assistant",
-                content: '{"corrected":"C\'est quoi la différence entre la mitose et la méiose ?"}',
+                content: '{"corrected":"Quelle est la différence entre la mitose et la méiose ?"}',
               },
               { role: "user", content: userPrompt },
             ],
-            max_tokens: Math.min(1200, Math.max(160, Math.ceil(boundedText.length * 0.5) + 120)),
+            max_tokens: Math.min(1200, Math.max(160, Math.ceil(boundedText.length * 0.6) + 140)),
             temperature: 0.05,
           });
-          const rawOut = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
-          const corrected = extractCorrectedText(rawOut, boundedText);
+          const corrected = extractCorrectedText(aiRes, boundedText);
           if (corrected && isPlausibleProofread(boundedText, corrected)) {
             const pTok = Number(aiRes?.usage?.prompt_tokens || estPromptTok);
             const cTok = Number(aiRes?.usage?.completion_tokens || Math.ceil(corrected.length / 4));

@@ -4973,6 +4973,7 @@ export function AssistantChat({
   const [isDictating, setIsDictating] = useState<boolean>(false);
   const [isTranscribingDictation, setIsTranscribingDictation] = useState<boolean>(false);
   const [isProofreadingInput, setIsProofreadingInput] = useState<boolean>(false);
+  const [proofreadFeedback, setProofreadFeedback] = useState<'corrected' | 'already_clean' | null>(null);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const [preProofreadText, setPreProofreadText] = useState<string | null>(null);
   const dictationRecRef = useRef<any>(null);
@@ -4982,6 +4983,7 @@ export function AssistantChat({
   const dictationBaseTextRef = useRef<string>('');
   const dictationFinalTranscriptRef = useRef<string>('');
   const dictationErrorTimerRef = useRef<number | null>(null);
+  const proofreadFeedbackTimerRef = useRef<number | null>(null);
 
   const showTransientDictationError = useCallback((msg: string) => {
     setDictationError(msg);
@@ -5165,14 +5167,24 @@ export function AssistantChat({
     const raw = inputValue.trim();
     if (raw.length < 2 || isProofreadingInput || isDictating || isTranscribingDictation) return;
     setDictationError(null);
+    setProofreadFeedback(null);
     setIsProofreadingInput(true);
     try {
       const langHint = typeof chatLanguage === 'string' ? chatLanguage : 'fr';
       const res = await proofreadDictatedText(raw, langHint);
+      if (proofreadFeedbackTimerRef.current) {
+        window.clearTimeout(proofreadFeedbackTimerRef.current);
+      }
       if (res.correctedText && res.correctedText !== raw) {
         setPreProofreadText(inputValue);
         setInputValue(res.correctedText);
+        setProofreadFeedback('corrected');
+      } else {
+        setProofreadFeedback('already_clean');
       }
+      proofreadFeedbackTimerRef.current = window.setTimeout(() => {
+        setProofreadFeedback(null);
+      }, 2200);
     } catch (err: any) {
       showTransientDictationError(err?.message || "Correction momentanément indisponible.");
     } finally {
@@ -5186,6 +5198,9 @@ export function AssistantChat({
       stopDictation();
       if (dictationErrorTimerRef.current) {
         window.clearTimeout(dictationErrorTimerRef.current);
+      }
+      if (proofreadFeedbackTimerRef.current) {
+        window.clearTimeout(proofreadFeedbackTimerRef.current);
       }
     };
   }, [stopDictation]);
@@ -11299,10 +11314,18 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                         >
                           {isProofreadingInput ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : proofreadFeedback ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
                           ) : (
                             <Wand2 className="w-3.5 h-3.5" />
                           )}
-                          <span className="hidden sm:inline">Corriger</span>
+                          <span className="hidden sm:inline">
+                            {proofreadFeedback === 'corrected'
+                              ? 'Corrigé'
+                              : proofreadFeedback === 'already_clean'
+                              ? 'Correct'
+                              : 'Corriger'}
+                          </span>
                         </button>
                       )}
 
