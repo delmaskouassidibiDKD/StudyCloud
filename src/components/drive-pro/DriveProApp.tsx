@@ -29,6 +29,8 @@ import { resetViewerExpand, setViewerExpandLevel, useViewerExpandLevel } from '.
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import { useAuth } from '../../context/AuthContext';
 import { getWorkerApiUrl } from '../../services/api';
+import studentLogo from '../../assets/student-logo.jpg';
+import proLogo from '../../assets/pro-logo.jpg';
 import { DriveProAPI, DriveProApiError } from '../../services/driveProApi';
 import { DriveProTopLogo } from './DriveProAppIcon';
 import { DriveProFileIcon, DriveProFolderIcon, DriveProMiniFolderIcon } from './DriveProFileIcons';
@@ -85,6 +87,7 @@ const SIDEBAR_CATEGORIES: Array<{
 ];
 
 const VIEW_MODE_STORAGE_KEY = 'studycloud_drive_pro_view_mode';
+const CARD_SCALE_STORAGE_KEY = 'studycloud_drive_pro_card_scale';
 
 function makeTaskId(): string {
   return `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -142,10 +145,22 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   // Préférences, filtres et recherche locale
   const [preferences, setPreferences] = useState<DriveProPreferences>(() => {
     let savedMode: DriveProViewMode = 'grid';
+    let savedScale = 100;
     try {
       if (localStorage.getItem(VIEW_MODE_STORAGE_KEY) === 'list') savedMode = 'list';
+      const rawScale = Number(localStorage.getItem(CARD_SCALE_STORAGE_KEY));
+      if (Number.isFinite(rawScale) && rawScale >= 50 && rawScale <= 100) {
+        savedScale = Math.round(rawScale);
+      }
     } catch {}
-    return { viewMode: savedMode, language: 'fr', sortBy: 'updated_at', sortDir: 'desc', notificationsEnabled: true };
+    return {
+      viewMode: savedMode,
+      language: 'fr',
+      sortBy: 'updated_at',
+      sortDir: 'desc',
+      notificationsEnabled: true,
+      cardScale: savedScale,
+    };
   });
   const [activitiesVersion, setActivitiesVersion] = useState(0);
   const [avatarTick, setAvatarTick] = useState(0);
@@ -279,10 +294,21 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
       setBootstrap(res);
       setAuthRequired(false);
       if (res.preferences) {
-        setPreferences((prev) => ({
-          ...prev,
-          ...res.preferences,
-        }));
+        setPreferences((prev) => {
+          const next = {
+            ...prev,
+            ...res.preferences,
+            cardScale: Math.min(
+              100,
+              Math.max(50, Math.round(Number(res.preferences.cardScale ?? prev.cardScale ?? 100)))
+            ),
+          };
+          try {
+            localStorage.setItem(VIEW_MODE_STORAGE_KEY, next.viewMode);
+            localStorage.setItem(CARD_SCALE_STORAGE_KEY, String(next.cardScale));
+          } catch {}
+          return next;
+        });
       }
     } catch (err) {
       if (err instanceof DriveProApiError && err.isAuthError) {
@@ -384,9 +410,17 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
   const updatePreferences = useCallback(async (patch: Partial<DriveProPreferences>) => {
     setPreferences((prev) => {
-      const next = { ...prev, ...patch };
+      const next: DriveProPreferences = {
+        ...prev,
+        ...patch,
+        cardScale: Math.min(
+          100,
+          Math.max(50, Math.round(Number(patch.cardScale ?? prev.cardScale ?? 100)))
+        ),
+      };
       try {
         localStorage.setItem(VIEW_MODE_STORAGE_KEY, next.viewMode);
+        localStorage.setItem(CARD_SCALE_STORAGE_KEY, String(next.cardScale));
       } catch {}
       DriveProAPI.savePreferences(next).catch(() => {});
       return next;
@@ -867,20 +901,37 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
   };
 
   const displayName = bootstrap?.user.name || user?.name || auth.user?.name || 'Utilisateur';
-  const initials = displayName
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() || '')
-    .join('') || 'SC';
 
-  // Écouter les mises à jour de photo de profil StudyCloud
+  // Écouter les mises à jour de photo/logo de profil StudyCloud
   useEffect(() => {
     const onAvatarUpdate = () => setAvatarTick((n) => n + 1);
     window.addEventListener('studycloud_avatar_updated', onAvatarUpdate);
-    return () => window.removeEventListener('studycloud_avatar_updated', onAvatarUpdate);
+    window.addEventListener('storage', onAvatarUpdate);
+    return () => {
+      window.removeEventListener('studycloud_avatar_updated', onAvatarUpdate);
+      window.removeEventListener('storage', onAvatarUpdate);
+    };
   }, []);
 
-  // Résolution de la vraie photo de profil StudyCloud (BDD users -> AuthContext -> prop -> localStorage)
+  // Logo par défaut StudyCloud (identique à SettingsView : studentLogo ou proLogo, jamais un rond vide avec une lettre)
+  const defaultProfileLogo = useMemo(() => {
+    const u = auth.user as any;
+    const lsStudent = typeof window !== 'undefined' ? localStorage.getItem('unifolder_is_student') : null;
+    const isStudent =
+      u?.is_student === 1 ||
+      (u?.is_student !== 0 && lsStudent === 'true') ||
+      Boolean(
+        u?.school &&
+          u.school !== 'Particulier / Professionnel' &&
+          u.school !== 'Professionnel / Particulier' &&
+          u.school !== u.filiere &&
+          u.level !== 'Professionnel'
+      );
+    return !isStudent ? proLogo : studentLogo;
+  }, [auth.user, avatarTick]);
+
+  // Résolution de la vraie photo/logo choisie dans StudyCloud (BDD users -> AuthContext -> prop -> localStorage)
+  // Ignore les SVG générés par initiale (`data:image/svg+xml`) et les fonds d'écran pollués
   const resolvedAvatarUrl = useMemo(() => {
     const lsRaw = typeof window !== 'undefined' ? localStorage.getItem('unifolder_user_avatar') || '' : '';
     const candidates = [
@@ -891,7 +942,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     ];
     for (const raw of candidates) {
       const val = String(raw || '').trim();
-      if (!val || isWallpaperAvatarPollution(val)) continue;
+      if (!val || val.startsWith('data:image/svg+xml') || isWallpaperAvatarPollution(val)) continue;
       if (val.startsWith('/api/')) {
         return `${getWorkerApiUrl().replace(/\/+$/, '')}${val}`;
       }
@@ -899,6 +950,8 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
     }
     return null;
   }, [bootstrap?.user.avatarUrl, auth.user?.avatar_url, user?.avatar_url, avatarTick]);
+
+  const effectiveAvatarSrc = resolvedAvatarUrl && !avatarLoadError ? resolvedAvatarUrl : defaultProfileLogo;
 
   useEffect(() => {
     setAvatarLoadError(false);
@@ -1072,9 +1125,9 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             type="button"
             onClick={() => selectSection('files')}
             title="Espace Cloud Pro — Accueil Files"
-            className="w-14 sm:w-16 h-16 flex items-center justify-center border-r border-[#293746]/80 shrink-0 hover:bg-[#253543] transition-colors cursor-pointer"
+            className="w-11 sm:w-16 h-16 flex items-center justify-center border-r border-[#293746]/80 shrink-0 hover:bg-[#253543] transition-colors cursor-pointer"
           >
-            <DriveProTopLogo size={26} />
+            <DriveProTopLogo size={24} />
           </button>
 
           {/* Bouton Menu (replie sidebar sur desktop/tablette, ouvre tiroir sur mobile) */}
@@ -1085,14 +1138,14 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
               else setSidebarOpenDesktop((v) => !v);
             }}
             aria-label="Afficher ou masquer la navigation"
-            className="ml-2.5 sm:ml-4 p-2 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] transition-colors cursor-pointer shrink-0"
+            className="ml-1.5 sm:ml-4 p-2 rounded-md text-[#9AAAB6] hover:text-[#E7EDF2] hover:bg-[#263744] transition-colors cursor-pointer shrink-0"
           >
             <Menu className="w-[18px] h-[18px]" />
           </button>
 
           {/* Recherche globale multi-espaces */}
-          <div ref={globalSearchRef} className="relative ml-2 sm:ml-3 flex-1 max-w-md min-w-0">
-            <Search className="w-4 h-4 text-[#7E94A6] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div ref={globalSearchRef} className="relative ml-1.5 sm:ml-3 flex-1 max-w-md min-w-0">
+            <Search className="w-4 h-4 text-[#7E94A6] absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={globalSearch}
@@ -1103,13 +1156,13 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
               }}
               placeholder={lang === 'fr' ? 'Rechercher...' : 'Search...'}
               aria-label="Recherche globale dans Espace Cloud Pro"
-              className="w-full h-9 pl-9 pr-8 rounded-md bg-[#16202A] border border-transparent focus:border-[#E37835] text-[13px] text-[#E7EDF2] placeholder-[#6C8090] outline-none transition-colors"
+              className="w-full h-9 pl-8 sm:pl-9 pr-7 sm:pr-8 rounded-md bg-[#16202A] border border-transparent focus:border-[#E37835] text-[13px] text-[#E7EDF2] placeholder-[#6C8090] outline-none transition-colors"
             />
             {globalSearch && (
               <button
                 type="button"
                 onClick={() => setGlobalSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer"
+                className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-[#7E94A6] hover:text-[#E7EDF2] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1117,7 +1170,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
 
             {/* Dropdown résultats groupés (Dossiers & Fichiers) */}
             {globalSearchOpen && globalSearch.trim().length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl max-h-96 overflow-y-auto p-2 text-[12.5px]">
+              <div className="fixed sm:absolute left-2 right-2 sm:left-0 sm:right-0 top-[68px] sm:top-full sm:mt-1.5 z-50 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl max-h-[60dvh] sm:max-h-96 overflow-y-auto p-2 text-[12.5px]">
                 {globalSearching ? (
                   <div className="py-6 flex justify-center">
                     <Loader2 className="w-4 h-4 animate-spin text-[#29B8D7]" />
@@ -1241,7 +1294,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
               )}
             </button>
             {notifPopoverOpen && (
-              <div className="absolute right-0 top-full mt-2 z-50 w-80 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-3 text-[12.5px]">
+              <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[68px] sm:top-full sm:mt-2 z-50 sm:w-80 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-3 text-[12.5px]">
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#293746]">
                   <span className="font-semibold text-[#E7EDF2]">Notifications</span>
                   <div className="flex items-center gap-2">
@@ -1321,25 +1374,25 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             )}
           </div>
 
-          {/* Profil utilisateur épuré avec la photo de profil choisie dans StudyCloud */}
+          {/* Profil utilisateur épuré avec le logo / photo de profil choisi dans StudyCloud */}
           <div ref={profileRef} className="relative pl-1 sm:pl-2 border-l border-[#293746]">
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
-              className="flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-[#263744] transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 sm:gap-2 py-1 px-1 sm:px-1.5 rounded-md hover:bg-[#263744] transition-colors cursor-pointer"
             >
-              {resolvedAvatarUrl && !avatarLoadError ? (
-                <img
-                  src={resolvedAvatarUrl}
-                  alt={displayName}
-                  onError={() => setAvatarLoadError(true)}
-                  className="w-7 h-7 rounded-full object-cover border border-[#364B5A] bg-[#141E27]"
-                />
-              ) : (
-                <div className="w-7 h-7 rounded-full bg-[#D96B27] text-white text-[11px] font-semibold flex items-center justify-center">
-                  {initials}
-                </div>
-              )}
+              <img
+                src={effectiveAvatarSrc}
+                alt={displayName}
+                onError={(e) => {
+                  if (resolvedAvatarUrl && !avatarLoadError) {
+                    setAvatarLoadError(true);
+                  } else if (e.currentTarget.src !== defaultProfileLogo) {
+                    e.currentTarget.src = defaultProfileLogo;
+                  }
+                }}
+                className="w-7 h-7 rounded-full object-cover border border-[#E37835]/70 bg-white shrink-0"
+              />
               <span className="hidden lg:inline text-[12.5px] font-medium text-[#E7EDF2] max-w-[130px] truncate">
                 {displayName}
               </span>
@@ -1349,18 +1402,18 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
             {profileMenuOpen && (
               <div className="absolute right-0 top-full mt-2 z-50 w-56 rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl py-1.5 text-[12.5px]">
                 <div className="px-3.5 py-2.5 border-b border-[#293746] flex items-center gap-2.5">
-                  {resolvedAvatarUrl && !avatarLoadError ? (
-                    <img
-                      src={resolvedAvatarUrl}
-                      alt={displayName}
-                      onError={() => setAvatarLoadError(true)}
-                      className="w-8 h-8 rounded-full object-cover border border-[#364B5A] bg-[#141E27] shrink-0"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-[#D96B27] text-white text-[11.5px] font-semibold flex items-center justify-center shrink-0">
-                      {initials}
-                    </div>
-                  )}
+                  <img
+                    src={effectiveAvatarSrc}
+                    alt={displayName}
+                    onError={(e) => {
+                      if (resolvedAvatarUrl && !avatarLoadError) {
+                        setAvatarLoadError(true);
+                      } else if (e.currentTarget.src !== defaultProfileLogo) {
+                        e.currentTarget.src = defaultProfileLogo;
+                      }
+                    }}
+                    className="w-8 h-8 rounded-full object-cover border border-[#E37835]/70 bg-white shrink-0"
+                  />
                   <div className="min-w-0">
                     <div className="font-semibold text-[#E7EDF2] truncate">{displayName}</div>
                     <div className="text-[11px] text-[#7E94A6] truncate">{bootstrap?.user.email || user?.email || ''}</div>
@@ -1564,11 +1617,11 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
           </aside>
         )}
 
-        {/* TIROIR MOBILE / TABLETTE (Combine Rail + Catégories + Storage) */}
+        {/* TIROIR MOBILE / TABLETTE (Combine Rail + Catégories + Storage — dégagé au-dessus de la barre basse StudyCloud) */}
         {mobileDrawerOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className={`fixed inset-x-0 top-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} z-50 lg:hidden flex`}>
             <div className="absolute inset-0 bg-black/65" onClick={() => setMobileDrawerOpen(false)} />
-            <div className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#1B2632] border-r border-[#293746] flex flex-col justify-between p-4 overflow-y-auto shadow-2xl">
+            <div className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#1B2632] border-r border-[#293746] flex flex-col justify-between p-4 pb-5 overflow-y-auto shadow-2xl">
               <div className="space-y-5">
                 <div className="flex items-center justify-between pb-3 border-b border-[#293746]">
                   <div className="flex items-center gap-2.5">
@@ -1670,16 +1723,21 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                   <span className="text-[#9AAAB6]">{lang === 'fr' ? 'Stockage' : 'Storage'}</span>
                   <span className="text-[#E7EDF2] font-semibold">{storagePercent}%</span>
                 </div>
-                <div className="h-1.5 w-full rounded-full bg-[#141E27] overflow-hidden mb-3">
+                <div className="h-1.5 w-full rounded-full bg-[#141E27] overflow-hidden mb-1.5">
                   <div className="h-full" style={{ width: `${Math.min(100, storagePercent)}%`, backgroundColor: storageBarColor }} />
                 </div>
+                {bootstrap && (
+                  <div className="text-[11px] text-[#6C8090] mb-3">
+                    {formatDriveBytes(bootstrap.storage.totalUsedBytes)} / {formatDriveBytes(bootstrap.storage.totalAllowedBytes)}
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setMobileDrawerOpen(false);
                     handleOpenUpgrade();
                   }}
-                  className="w-full h-9 rounded-md bg-[#18222D] border border-[#354857] text-[#E7EDF2] text-[12.5px] font-medium cursor-pointer"
+                  className="w-full h-9 rounded-md bg-[#18222D] hover:bg-[#263744] border border-[#354857] text-[#E7EDF2] text-[12.5px] font-medium cursor-pointer"
                 >
                   {lang === 'fr' ? 'Augmenter' : 'Upgrade'}
                 </button>
@@ -1691,7 +1749,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         {/* ================================================================= */}
         {/* ZONE DE TRAVAIL PRINCIPALE                                        */}
         {/* ================================================================= */}
-        <main className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-7">
+        <main className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-6 lg:p-7 pb-6 sm:pb-7">
           <div className="max-w-[1440px] mx-auto w-full">
             {activeSection === 'dashboard' ? (
               <DriveProDashboardView
@@ -1731,6 +1789,8 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
               <DriveProSettingsView
                 bootstrap={bootstrap}
                 preferences={preferences}
+                avatarSrc={effectiveAvatarSrc}
+                defaultAvatarSrc={defaultProfileLogo}
                 onUpdatePreferences={updatePreferences}
                 onOpenUpgrade={handleOpenUpgrade}
               />
@@ -1752,6 +1812,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
                 hasMore={hasMore}
                 errorMsg={itemsError}
                 viewMode={preferences.viewMode}
+                cardScale={preferences.cardScale}
                 onChangeViewMode={(m) => void updatePreferences({ viewMode: m })}
                 typeFilter={typeFilter}
                 onChangeTypeFilter={setTypeFilter}
@@ -2085,11 +2146,11 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
         }}
       />
 
-      {/* Toast discret bas gauche */}
+      {/* Toast discret bas gauche (dégagé au-dessus de la barre basse StudyCloud sur mobile) */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-4 left-4 z-[99] max-w-sm px-3.5 py-2.5 rounded-lg border shadow-xl text-[12.5px] font-medium flex items-center gap-2 ${
+          className={`fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] md:bottom-4 left-3 right-3 sm:right-auto sm:left-4 z-[99] sm:max-w-sm px-3.5 py-2.5 rounded-lg border shadow-xl text-[12.5px] font-medium flex items-center gap-2 ${
             toast.type === 'err'
               ? 'bg-[#2A1F24] border-[#E85E55]/50 text-[#FCA5A5]'
               : 'bg-[#1B2632] border-[#293746] text-[#E7EDF2]'

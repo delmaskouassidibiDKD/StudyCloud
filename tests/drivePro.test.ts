@@ -935,15 +935,24 @@ test('10. Double vérification partage (e-mail + nom anti-énumération), avatar
   assert.equal(okShare.status, 201);
   assert.ok(h.getRecalcCalls() > recalcBeforeShare);
 
-  // 4) Désactivation persistante des notifications en D1
+  // 4) Désactivation persistante des notifications + échelle de cartes bornée [50..100] en D1
   const prefRes = await h.callApi('/api/drive-pro/preferences', {
     method: 'PUT',
     token: 'token-alice',
-    json: { notificationsEnabled: false },
+    json: { notificationsEnabled: false, cardScale: 20 },
   });
   assert.equal(prefRes.status, 200);
+  const prefJson = await prefRes.json();
+  assert.equal(prefJson.preferences.cardScale, 50);
+  const prefRes2 = await h.callApi('/api/drive-pro/preferences', {
+    method: 'PUT',
+    token: 'token-alice',
+    json: { cardScale: 75 },
+  });
+  assert.equal(prefRes2.status, 200);
   const boot2 = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
   assert.equal(boot2.preferences.notificationsEnabled, false);
+  assert.equal(boot2.preferences.cardScale, 75);
 
   // 5) Vider toutes les activités / notifications -> purge D1 réelle + baisse du stockage comptabilisé + recalcul quota
   const usageBeforeClear = await computeDriveProStorageUsage(h.db, 'user_alice');

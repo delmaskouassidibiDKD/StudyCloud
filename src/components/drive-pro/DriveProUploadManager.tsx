@@ -37,7 +37,7 @@ export const DriveProUploadManager: React.FC<{
       : `${doneCount} fichier(s) enregistré(s) sur le cloud`;
 
   return (
-    <div className="fixed bottom-4 right-4 z-[85] w-[min(390px,calc(100vw-2rem))] rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden">
+    <div className="fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] md:bottom-4 right-3 sm:right-4 z-[85] w-[min(390px,calc(100vw-1.5rem))] rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden">
       <div className="flex items-center justify-between px-3.5 py-2.5 bg-[#18222D] border-b border-[#293746]">
         <div className="flex items-center gap-2 min-w-0">
           {activeCount > 0 ? (
@@ -160,7 +160,7 @@ export const DriveProCollisionModal: React.FC<{
   if (collisions.length === 0) return null;
 
   return (
-    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4">
       <div className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-5">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-[#F4B94F]/15 border border-[#F4B94F]/35 flex items-center justify-center shrink-0">

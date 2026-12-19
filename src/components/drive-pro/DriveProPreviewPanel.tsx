@@ -291,9 +291,9 @@ export const DriveProPreviewPanel: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[92] bg-black/80 flex flex-col">
+    <div className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-[92] bg-black/80 flex flex-col">
       {/* Barre supérieure du panneau de prévisualisation */}
-      <header className="h-14 px-4 bg-[#1B2632] border-b border-[#293746] flex items-center justify-between gap-3 shrink-0">
+      <header className="h-14 px-2.5 sm:px-4 bg-[#1B2632] border-b border-[#293746] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={28} className="shrink-0" />
           <div className="min-w-0">

@@ -286,6 +286,7 @@ async function ensureDriveProTables(db: any): Promise<void> {
       sort_dir TEXT NOT NULL DEFAULT 'desc',
       notifications_enabled INTEGER NOT NULL DEFAULT 1,
       activities_cleared_before INTEGER NOT NULL DEFAULT 0,
+      card_scale INTEGER NOT NULL DEFAULT 100,
       updated_at INTEGER NOT NULL
     )`,
 
@@ -297,13 +298,17 @@ async function ensureDriveProTables(db: any): Promise<void> {
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
-  // Migrations douces pour les bases déjà créées avant l'ajout de notifications_enabled / activities_cleared_before
+  // Migrations douces pour les bases déjà créées avant l'ajout de notifications_enabled / activities_cleared_before / card_scale
   await db
     .prepare('ALTER TABLE dp_user_preferences ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1')
     .run()
     .catch(() => {});
   await db
     .prepare('ALTER TABLE dp_user_preferences ADD COLUMN activities_cleared_before INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
+  await db
+    .prepare('ALTER TABLE dp_user_preferences ADD COLUMN card_scale INTEGER NOT NULL DEFAULT 100')
     .run()
     .catch(() => {});
   initializedDriveProDbs.add(db);
@@ -1671,7 +1676,7 @@ export async function handleDriveProRoutes(
           .first()
           .catch(() => null),
         db
-          .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+          .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before, card_scale FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
           .bind(userId)
           .first()
           .catch(() => null),
@@ -1806,6 +1811,7 @@ export async function handleDriveProRoutes(
           sortBy: String(prefsRow?.sort_by || 'updated_at'),
           sortDir: prefsRow?.sort_dir === 'asc' ? 'asc' : 'desc',
           notificationsEnabled: prefsRow?.notifications_enabled !== 0,
+          cardScale: Math.min(100, Math.max(50, Number.isFinite(Number(prefsRow?.card_scale)) ? Math.round(Number(prefsRow.card_scale)) : 100)),
         },
         stats: {
           activeFiles: Number(countsRow?.activeFiles || 0),
@@ -4329,7 +4335,7 @@ export async function handleDriveProRoutes(
   if (path === '/api/drive-pro/preferences' && method === 'PUT') {
     const body: any = await request.json().catch(() => ({}));
     const existingPref: any = await db
-      .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+      .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
       .bind(userId)
       .first()
       .catch(() => null);
@@ -4354,21 +4360,29 @@ export async function handleDriveProRoutes(
       body?.notificationsEnabled !== undefined
         ? Boolean(body.notificationsEnabled)
         : existingPref?.notifications_enabled !== 0;
+    const rawCardScale =
+      body?.cardScale !== undefined
+        ? Number(body.cardScale)
+        : Number(existingPref?.card_scale ?? 100);
+    const cardScale = Number.isFinite(rawCardScale)
+      ? Math.min(100, Math.max(50, Math.round(rawCardScale)))
+      : 100;
     const now = Date.now();
 
     await db
       .prepare(
-        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            view_mode = excluded.view_mode,
            language = excluded.language,
            sort_by = excluded.sort_by,
            sort_dir = excluded.sort_dir,
            notifications_enabled = excluded.notifications_enabled,
+           card_scale = excluded.card_scale,
            updated_at = excluded.updated_at`
       )
-      .bind(userId, viewMode, language, sortBy, sortDir, notificationsEnabled ? 1 : 0, now)
+      .bind(userId, viewMode, language, sortBy, sortDir, notificationsEnabled ? 1 : 0, cardScale, now)
       .run();
 
     if (deps.recalculateUserStorage) {
@@ -4376,7 +4390,7 @@ export async function handleDriveProRoutes(
     }
 
     return jsonResponse(
-      { success: true, preferences: { viewMode, language, sortBy, sortDir, notificationsEnabled } },
+      { success: true, preferences: { viewMode, language, sortBy, sortDir, notificationsEnabled, cardScale } },
       200,
       origin
     );

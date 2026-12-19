@@ -70,8 +70,10 @@ export const DriveProContextMenu: React.FC<{
   const canEdit = menu.target.data.role === 'owner' || menu.target.data.role === 'editor';
   const isOwner = menu.target.data.role === 'owner';
 
+  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+  const bottomSafeMargin = isMobileViewport ? 410 : 340;
   const left = Math.min(window.innerWidth - 224, Math.max(8, menu.x));
-  const top = Math.min(window.innerHeight - 340, Math.max(8, menu.y));
+  const top = Math.min(Math.max(12, window.innerHeight - bottomSafeMargin), Math.max(8, menu.y));
 
   const items: Array<{ key: string; label: string; icon: React.ReactNode; danger?: boolean; show?: boolean }> = isFolder
     ? [
@@ -189,7 +191,7 @@ export const DriveProNameModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={onClose}>
       <div
         className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -340,7 +342,7 @@ export const DriveProMoveModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={onClose}>
       <div
         className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -523,7 +525,7 @@ export const DriveProShareModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[95] bg-black/65 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={onClose}>
       <div
         className="w-full max-w-lg rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -855,7 +857,7 @@ export const DriveProConfirmModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-4" onClick={() => !busy && onClose()}>
+    <div className="fixed inset-0 z-[98] bg-black/70 flex items-center justify-center p-3 sm:p-4 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4" onClick={() => !busy && onClose()}>
       <div
         className="w-full max-w-md rounded-lg bg-[#1B2632] border border-[#293746] shadow-2xl p-5"
         onClick={(e) => e.stopPropagation()}

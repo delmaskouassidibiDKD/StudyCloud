@@ -59,6 +59,7 @@ interface DriveProFilesSectionProps {
   hasMore: boolean;
   errorMsg: string | null;
   viewMode: DriveProViewMode;
+  cardScale?: number;
   onChangeViewMode: (m: DriveProViewMode) => void;
   typeFilter: DriveProTypeFilter;
   onChangeTypeFilter: (t: DriveProTypeFilter) => void;
@@ -144,6 +145,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
   hasMore,
   errorMsg,
   viewMode,
+  cardScale = 100,
   onChangeViewMode,
   typeFilter,
   onChangeTypeFilter,
@@ -208,6 +210,45 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
 
   const selectedCount = selectedKeys.size;
   const totalVisibleItems = folders.length + files.length;
+
+  // Échelle d'affichage des cartes bornée [50% .. 100%] (desktop & mobile)
+  const clampedScale = Math.min(100, Math.max(50, Math.round(Number(cardScale) || 100)));
+  const scaleRatio = clampedScale / 100;
+  const gridIconSize = Math.round(24 + (scaleRatio - 0.5) * 44); // 24px à 50% -> 46px à 100%
+  const listIconSize = Math.round(18 + (scaleRatio - 0.5) * 12); // 18px à 50% -> 24px à 100%
+  const isCompactCard = clampedScale <= 65;
+  const isMediumCard = clampedScale > 65 && clampedScale < 85;
+  // Sur téléphone : toujours 2 fichiers/dossiers côte à côte (et 3 en mode très compact <= 60%)
+  const gridColsClass =
+    clampedScale <= 60
+      ? 'grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-2 sm:gap-2.5'
+      : clampedScale <= 75
+      ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-2.5 sm:gap-3'
+      : clampedScale <= 88
+      ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5'
+      : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4';
+  const cardTopBarClass = isCompactCard
+    ? 'flex items-center justify-between px-2 pt-1.5'
+    : isMediumCard
+    ? 'flex items-center justify-between px-2.5 pt-2'
+    : 'flex items-center justify-between px-2.5 sm:px-3 pt-2 sm:pt-2.5';
+  const cardBodyClass = isCompactCard
+    ? 'flex flex-col items-center px-2 pt-1 pb-2 min-w-0'
+    : isMediumCard
+    ? 'flex flex-col items-center px-2.5 pt-1.5 pb-2.5 min-w-0'
+    : 'flex flex-col items-center px-2.5 sm:px-3 pt-1.5 pb-3 sm:pb-3.5 min-w-0';
+  const cardIconMarginClass = isCompactCard ? 'mb-1.5' : isMediumCard ? 'mb-2' : 'mb-2.5 sm:mb-3';
+  const cardTitleClass = isCompactCard
+    ? 'text-[10.5px] sm:text-[11px] font-medium text-[#E7EDF2] text-center truncate whitespace-nowrap w-full block leading-tight'
+    : isMediumCard
+    ? 'text-[11.5px] sm:text-[12px] font-medium text-[#E7EDF2] text-center truncate whitespace-nowrap w-full block leading-tight'
+    : 'text-[12px] sm:text-[12.5px] font-medium text-[#E7EDF2] text-center truncate whitespace-nowrap w-full block leading-tight';
+  const cardFooterClass = isCompactCard
+    ? 'flex items-center justify-between gap-1 px-2 py-1.5 border-t border-[#293746]/80 text-[9.5px] text-[#7E94A6]'
+    : isMediumCard
+    ? 'flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[#293746]/80 text-[10px] sm:text-[10.5px] text-[#7E94A6]'
+    : 'flex items-center justify-between gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border-t border-[#293746]/80 text-[10px] sm:text-[11px] text-[#7E94A6]';
+  const listCellPadClass = isCompactCard ? 'py-1.5' : isMediumCard ? 'py-2' : 'py-2.5';
 
   const isSelected = (type: 'file' | 'folder', id: string) => selectedKeys.has(`${type}:${id}`);
 
@@ -382,7 +423,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
             </button>
 
             {dateMenuOpen && (
-              <div className="absolute left-0 top-full mt-1.5 z-40 w-64 rounded-lg bg-[#1B2632] border border-[#293746] shadow-xl p-2.5 text-[12.5px]">
+              <div className="absolute left-0 top-full mt-1.5 z-40 w-64 max-w-[calc(100vw-24px)] rounded-lg bg-[#1B2632] border border-[#293746] shadow-xl p-2.5 text-[12.5px]">
                 <div className="grid grid-cols-2 gap-1 mb-2.5">
                   {(
                     [
@@ -484,7 +525,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
               </span>
             </button>
             {sortMenuOpen && (
-              <div className="absolute left-0 top-full mt-1.5 z-40 w-44 rounded-lg bg-[#1B2632] border border-[#293746] shadow-xl py-1 text-[12.5px]">
+              <div className="absolute right-0 sm:left-0 sm:right-auto top-full mt-1.5 z-40 w-44 rounded-lg bg-[#1B2632] border border-[#293746] shadow-xl py-1 text-[12.5px]">
                 {(
                   [
                     ['updated_at', lang === 'fr' ? 'Dernière modification' : 'Last modified'],
@@ -682,17 +723,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
         <div className="space-y-6">
           <div>
             <div className="h-4 w-20 rounded bg-[#1F2C39] animate-pulse mb-3" />
-            <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="h-[158px] rounded-lg bg-[#1F2C39]/70 border border-[#293746] animate-pulse" />
+            <div className={`grid ${gridColsClass}`}>
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="h-[132px] sm:h-[158px] rounded-lg bg-[#1F2C39]/70 border border-[#293746] animate-pulse" />
               ))}
             </div>
           </div>
           <div>
             <div className="h-4 w-16 rounded bg-[#1F2C39] animate-pulse mb-3" />
-            <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="h-[164px] rounded-lg bg-[#1F2C39]/70 border border-[#293746] animate-pulse" />
+            <div className={`grid ${gridColsClass}`}>
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="h-[136px] sm:h-[164px] rounded-lg bg-[#1F2C39]/70 border border-[#293746] animate-pulse" />
               ))}
             </div>
           </div>
@@ -755,13 +796,13 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
         /* ================================================================= */
         /* VUE GRILLE — FIDÈLE À LA CAPTURE (Folders puis Files)             */
         /* ================================================================= */
-        <div className="space-y-7">
+        <div className="space-y-6 sm:space-y-7">
           {folders.length > 0 && (
             <section aria-label="Folders">
-              <h2 className="text-[13.5px] font-medium text-[#9AAAB6] mb-3.5">
+              <h2 className="text-[13.5px] font-medium text-[#9AAAB6] mb-3">
                 {lang === 'fr' ? 'Dossiers' : 'Folders'}
               </h2>
-              <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              <div className={`grid ${gridColsClass}`}>
                 {folders.map((folder) => {
                   const sel = isSelected('folder', folder.id);
                   return (
@@ -773,14 +814,14 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                         e.preventDefault();
                         onOpenContextMenu(e, { type: 'folder', data: folder });
                       }}
-                      className={`group relative rounded-lg bg-[#1F2C39] border transition-all duration-150 select-none ${
+                      className={`group relative min-w-0 rounded-lg bg-[#1F2C39] border transition-all duration-150 select-none ${
                         sel
                           ? 'border-[#E37835] ring-1 ring-[#E37835]/40 bg-[#253644]'
                           : 'border-[#293746] hover:border-[#3A4F60] hover:bg-[#253542]'
                       } ${scope !== 'trash' ? 'cursor-pointer' : ''}`}
                     >
                       {/* Ligne supérieure : Case de sélection + Favori + Menu ⋮ */}
-                      <div className="flex items-center justify-between px-3 pt-2.5">
+                      <div className={cardTopBarClass}>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -788,16 +829,16 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                             onToggleSelect('folder', folder.id);
                           }}
                           aria-label={`Sélectionner ${folder.name}`}
-                          className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer ${
+                          className={`${isCompactCard ? 'w-3.5 h-3.5' : 'w-4 h-4'} rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                             sel
                               ? 'bg-[#D96B27] border-[#E37835] text-white'
                               : 'border-[#3A4D5D] bg-[#1C2A35] group-hover:border-[#556E82]'
                           }`}
                         >
-                          {sel && <Check className="w-3 h-3 stroke-[2.8]" />}
+                          {sel && <Check className="w-2.5 h-2.5 stroke-[2.8]" />}
                         </button>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                           {folder.isFavorite && scope !== 'trash' && (
                             <button
                               type="button"
@@ -808,7 +849,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               title="Retirer des favoris"
                               className="p-0.5 text-[#F4B94F] cursor-pointer"
                             >
-                              <Star className="w-3.5 h-3.5 fill-[#F4B94F]" />
+                              <Star className={`${isCompactCard ? 'w-3 h-3' : 'w-3.5 h-3.5'} fill-[#F4B94F]`} />
                             </button>
                           )}
                           {scope !== 'trash' && (
@@ -821,17 +862,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               aria-label={`Options pour ${folder.name}`}
                               className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
                             >
-                              <MoreVertical className="w-3.5 h-3.5" />
+                              <MoreVertical className={isCompactCard ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Centre : Grande icône dossier jaune doré + Nom centré */}
-                      <div className="flex flex-col items-center px-3 pt-2 pb-3.5">
-                        <DriveProFolderIcon size={46} color={folder.color || '#F4B94F'} className="mb-3" />
+                      {/* Centre : Grande icône dossier jaune doré + Nom sur une seule ligne */}
+                      <div className={cardBodyClass}>
+                        <DriveProFolderIcon size={gridIconSize} color={folder.color || '#F4B94F'} className={cardIconMarginClass} />
                         <span
-                          className="text-[12.5px] font-medium text-[#E7EDF2] text-center truncate w-full"
+                          className={cardTitleClass}
                           title={folder.name}
                         >
                           {folder.name}
@@ -840,17 +881,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
 
                       {/* Pied de carte : Taille à gauche, Date à droite (ou actions corbeille) */}
                       {scope === 'trash' ? (
-                        <div className="flex items-center justify-between gap-1 px-2.5 py-2 border-t border-[#293746] text-[11px]">
+                        <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-t border-[#293746] text-[10px] sm:text-[11px]">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               onRestoreItem('folder', folder.id);
                             }}
-                            className="inline-flex items-center gap-1 text-[#29B8D7] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[#29B8D7] hover:underline cursor-pointer truncate"
                           >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>{lang === 'fr' ? 'Restaurer' : 'Restore'}</span>
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{lang === 'fr' ? 'Restaurer' : 'Restore'}</span>
                           </button>
                           <button
                             type="button"
@@ -858,19 +899,21 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               e.stopPropagation();
                               onPermanentDeleteItem('folder', folder.id, folder.name);
                             }}
-                            className="text-[#E85E55] hover:underline cursor-pointer"
+                            className="text-[#E85E55] hover:underline cursor-pointer shrink-0"
                           >
                             {lang === 'fr' ? 'Purger' : 'Delete'}
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-between px-3 py-2 border-t border-[#293746]/80 text-[11px] text-[#7E94A6]">
-                          <span className="truncate">
+                        <div className={cardFooterClass}>
+                          <span className="truncate min-w-0">
                             {folder.sizeBytes > 0
                               ? formatDriveBytes(folder.sizeBytes)
                               : `${folder.itemsCount} ${lang === 'fr' ? 'élém.' : 'items'}`}
                           </span>
-                          <span className="shrink-0">{formatDriveDate(folder.updatedAt)}</span>
+                          <span className={`shrink-0 ${isCompactCard ? 'hidden sm:inline' : ''}`}>
+                            {formatDriveDate(folder.updatedAt)}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -882,10 +925,10 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
 
           {files.length > 0 && (
             <section aria-label="Files">
-              <h2 className="text-[13.5px] font-medium text-[#9AAAB6] mb-3.5">
+              <h2 className="text-[13.5px] font-medium text-[#9AAAB6] mb-3">
                 {lang === 'fr' ? 'Fichiers' : 'Files'}
               </h2>
-              <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              <div className={`grid ${gridColsClass}`}>
                 {files.map((file) => {
                   const sel = isSelected('file', file.id);
                   return (
@@ -897,13 +940,13 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                         e.preventDefault();
                         onOpenContextMenu(e, { type: 'file', data: file });
                       }}
-                      className={`group relative rounded-lg bg-[#1F2C39] border transition-all duration-150 select-none ${
+                      className={`group relative min-w-0 rounded-lg bg-[#1F2C39] border transition-all duration-150 select-none ${
                         sel
                           ? 'border-[#E37835] ring-1 ring-[#E37835]/40 bg-[#253644]'
                           : 'border-[#293746] hover:border-[#3A4F60] hover:bg-[#253542]'
                       } ${scope !== 'trash' ? 'cursor-pointer' : ''}`}
                     >
-                      <div className="flex items-center justify-between px-3 pt-2.5">
+                      <div className={cardTopBarClass}>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -911,16 +954,16 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                             onToggleSelect('file', file.id);
                           }}
                           aria-label={`Sélectionner ${file.name}`}
-                          className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer ${
+                          className={`${isCompactCard ? 'w-3.5 h-3.5' : 'w-4 h-4'} rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                             sel
                               ? 'bg-[#D96B27] border-[#E37835] text-white'
                               : 'border-[#3A4D5D] bg-[#1C2A35] group-hover:border-[#556E82]'
                           }`}
                         >
-                          {sel && <Check className="w-3 h-3 stroke-[2.8]" />}
+                          {sel && <Check className="w-2.5 h-2.5 stroke-[2.8]" />}
                         </button>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                           {file.isFavorite && scope !== 'trash' && (
                             <button
                               type="button"
@@ -931,7 +974,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               title="Retirer des favoris"
                               className="p-0.5 text-[#F4B94F] cursor-pointer"
                             >
-                              <Star className="w-3.5 h-3.5 fill-[#F4B94F]" />
+                              <Star className={`${isCompactCard ? 'w-3 h-3' : 'w-3.5 h-3.5'} fill-[#F4B94F]`} />
                             </button>
                           )}
                           {scope !== 'trash' && (
@@ -944,17 +987,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               aria-label={`Options pour ${file.name}`}
                               className="p-1 -mr-1 rounded text-[#7E94A6] hover:text-[#E7EDF2] hover:bg-[#293746] transition-colors cursor-pointer"
                             >
-                              <MoreVertical className="w-3.5 h-3.5" />
+                              <MoreVertical className={isCompactCard ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Centre : Icône colorée DOC/XLS/PDF + Nom centré */}
-                      <div className="flex flex-col items-center px-3 pt-1.5 pb-3.5">
-                        <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={46} className="mb-3" />
+                      {/* Centre : Icône colorée DOC/XLS/PDF + Nom sur une seule ligne */}
+                      <div className={cardBodyClass}>
+                        <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={gridIconSize} className={cardIconMarginClass} />
                         <span
-                          className="text-[12.5px] font-medium text-[#E7EDF2] text-center truncate w-full"
+                          className={cardTitleClass}
                           title={file.name}
                         >
                           {file.name}
@@ -962,17 +1005,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       </div>
 
                       {scope === 'trash' ? (
-                        <div className="flex items-center justify-between gap-1 px-2.5 py-2 border-t border-[#293746] text-[11px]">
+                        <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-t border-[#293746] text-[10px] sm:text-[11px]">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               onRestoreItem('file', file.id);
                             }}
-                            className="inline-flex items-center gap-1 text-[#29B8D7] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[#29B8D7] hover:underline cursor-pointer truncate"
                           >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>{lang === 'fr' ? 'Restaurer' : 'Restore'}</span>
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{lang === 'fr' ? 'Restaurer' : 'Restore'}</span>
                           </button>
                           <button
                             type="button"
@@ -980,15 +1023,17 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                               e.stopPropagation();
                               onPermanentDeleteItem('file', file.id, file.name);
                             }}
-                            className="text-[#E85E55] hover:underline cursor-pointer"
+                            className="text-[#E85E55] hover:underline cursor-pointer shrink-0"
                           >
                             {lang === 'fr' ? 'Purger' : 'Delete'}
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-between px-3 py-2 border-t border-[#293746]/80 text-[11px] text-[#7E94A6]">
-                          <span>{formatDriveBytes(file.sizeBytes)}</span>
-                          <span>{formatDriveDate(file.updatedAt)}</span>
+                        <div className={cardFooterClass}>
+                          <span className="truncate min-w-0">{formatDriveBytes(file.sizeBytes)}</span>
+                          <span className={`shrink-0 ${isCompactCard ? 'hidden sm:inline' : ''}`}>
+                            {formatDriveDate(file.updatedAt)}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -1039,7 +1084,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       sel ? 'bg-[#D96B27]/12' : 'hover:bg-[#1F2C39]'
                     } ${scope !== 'trash' ? 'cursor-pointer' : ''}`}
                   >
-                    <td className="py-2.5 pl-3.5 pr-2" onClick={(e) => e.stopPropagation()}>
+                    <td className={`${listCellPadClass} pl-3.5 pr-2`} onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={() => onToggleSelect('folder', folder.id)}
@@ -1050,22 +1095,22 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                         {sel && <Check className="w-3 h-3" />}
                       </button>
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className={`${listCellPadClass} px-3`}>
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <DriveProFolderIcon size={22} color={folder.color || '#F4B94F'} className="shrink-0" />
-                        <span className="text-[#E7EDF2] font-medium truncate">{folder.name}</span>
+                        <DriveProFolderIcon size={listIconSize} color={folder.color || '#F4B94F'} className="shrink-0" />
+                        <span className="text-[#E7EDF2] font-medium truncate whitespace-nowrap">{folder.name}</span>
                         {folder.isFavorite && <Star className="w-3.5 h-3.5 text-[#F4B94F] fill-[#F4B94F] shrink-0" />}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">{lang === 'fr' ? 'Dossier' : 'Folder'}</td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6]`}>{lang === 'fr' ? 'Dossier' : 'Folder'}</td>
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6]`}>
                       {folder.sizeBytes > 0 ? formatDriveBytes(folder.sizeBytes) : `${folder.itemsCount} élém.`}
                     </td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6]`}>
                       {formatDriveDate(scope === 'trash' ? folder.deletedAt : folder.updatedAt)}
                     </td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6] truncate max-w-[140px]">{folder.ownerName}</td>
-                    <td className="py-2.5 pl-3 pr-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6] truncate max-w-[140px]`}>{folder.ownerName}</td>
+                    <td className={`${listCellPadClass} pl-3 pr-3.5 text-right`} onClick={(e) => e.stopPropagation()}>
                       {scope === 'trash' ? (
                         <div className="inline-flex items-center gap-2 text-[12px]">
                           <button type="button" onClick={() => onRestoreItem('folder', folder.id)} className="text-[#29B8D7] hover:underline cursor-pointer">
@@ -1099,7 +1144,7 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                       sel ? 'bg-[#D96B27]/12' : 'hover:bg-[#1F2C39]'
                     } ${scope !== 'trash' ? 'cursor-pointer' : ''}`}
                   >
-                    <td className="py-2.5 pl-3.5 pr-2" onClick={(e) => e.stopPropagation()}>
+                    <td className={`${listCellPadClass} pl-3.5 pr-2`} onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={() => onToggleSelect('file', file.id)}
@@ -1110,20 +1155,20 @@ export const DriveProFilesSection: React.FC<DriveProFilesSectionProps> = ({
                         {sel && <Check className="w-3 h-3" />}
                       </button>
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className={`${listCellPadClass} px-3`}>
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={24} className="shrink-0" />
-                        <span className="text-[#E7EDF2] font-medium truncate">{file.name}</span>
+                        <DriveProFileIcon extension={file.extension} mimeType={file.mimeType} size={listIconSize} className="shrink-0" />
+                        <span className="text-[#E7EDF2] font-medium truncate whitespace-nowrap">{file.name}</span>
                         {file.isFavorite && <Star className="w-3.5 h-3.5 text-[#F4B94F] fill-[#F4B94F] shrink-0" />}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6] uppercase">{file.extension || 'FILE'}</td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">{formatDriveBytes(file.sizeBytes)}</td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6]">
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6] uppercase`}>{file.extension || 'FILE'}</td>
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6]`}>{formatDriveBytes(file.sizeBytes)}</td>
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6]`}>
                       {formatDriveDate(scope === 'trash' ? file.deletedAt : file.updatedAt)}
                     </td>
-                    <td className="py-2.5 px-3 text-[12px] text-[#9AAAB6] truncate max-w-[140px]">{file.ownerName}</td>
-                    <td className="py-2.5 pl-3 pr-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    <td className={`${listCellPadClass} px-3 text-[12px] text-[#9AAAB6] truncate max-w-[140px]`}>{file.ownerName}</td>
+                    <td className={`${listCellPadClass} pl-3 pr-3.5 text-right`} onClick={(e) => e.stopPropagation()}>
                       {scope === 'trash' ? (
                         <div className="inline-flex items-center gap-2 text-[12px]">
                           <button type="button" onClick={() => onRestoreItem('file', file.id)} className="text-[#29B8D7] hover:underline cursor-pointer">

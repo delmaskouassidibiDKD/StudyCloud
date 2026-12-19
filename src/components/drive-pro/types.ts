@@ -55,6 +55,7 @@ export interface DriveProPreferences {
   sortBy: DriveProSortBy;
   sortDir: DriveProSortDir;
   notificationsEnabled?: boolean;
+  cardScale?: number;
 }
 
 export interface DriveProFolder {
