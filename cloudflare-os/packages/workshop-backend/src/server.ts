@@ -1239,62 +1239,63 @@ export default {
     }
 
     async function ensureAiBillingTables(db: D1Database | null) {
-      if (!db || _ensuredAiBillingDbs.has(db as unknown as object)) return;
+      if (!db || (globalThis as any).__wbAiBillingSchemaReady || _ensuredAiBillingDbs.has(db as unknown as object)) return;
       _ensuredAiBillingDbs.add(db as unknown as object);
       try {
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS ai_billing_config (
-            id TEXT PRIMARY KEY DEFAULT 'default',
-            tokens_per_credit INTEGER DEFAULT 1000,
-            welcome_credits REAL DEFAULT 50.0,
-            daily_free_credits REAL DEFAULT 0.0,
-            is_daily_renewal_active INTEGER DEFAULT 0,
-            min_deduction_credit REAL DEFAULT 0.01,
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run().catch(() => { });
-
-        await db.prepare(`
-          INSERT OR IGNORE INTO ai_billing_config (id, tokens_per_credit, welcome_credits, daily_free_credits, is_daily_renewal_active)
-          VALUES ('default', 1000, 50.0, 0.0, 0)
-        `).run().catch(() => { });
-
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS user_ai_credits (
-            user_id TEXT PRIMARY KEY,
-            credits_balance REAL DEFAULT 50.0,
-            reference_credits REAL DEFAULT 50.0,
-            total_tokens_consumed INTEGER DEFAULT 0,
-            total_credits_purchased REAL DEFAULT 0.0,
-            total_credits_consumed REAL DEFAULT 0.0,
-            plan_tier TEXT DEFAULT 'gratuit',
-            is_blocked INTEGER DEFAULT 0,
-            last_daily_grant_date TEXT DEFAULT '',
-            last_usage_at TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run().catch(() => { });
+        await db.batch([
+          db.prepare(`
+            CREATE TABLE IF NOT EXISTS ai_billing_config (
+              id TEXT PRIMARY KEY DEFAULT 'default',
+              tokens_per_credit INTEGER DEFAULT 1000,
+              welcome_credits REAL DEFAULT 50.0,
+              daily_free_credits REAL DEFAULT 0.0,
+              is_daily_renewal_active INTEGER DEFAULT 0,
+              min_deduction_credit REAL DEFAULT 0.01,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `),
+          db.prepare(`
+            INSERT OR IGNORE INTO ai_billing_config (id, tokens_per_credit, welcome_credits, daily_free_credits, is_daily_renewal_active)
+            VALUES ('default', 1000, 50.0, 0.0, 0)
+          `),
+          db.prepare(`
+            CREATE TABLE IF NOT EXISTS user_ai_credits (
+              user_id TEXT PRIMARY KEY,
+              credits_balance REAL DEFAULT 50.0,
+              reference_credits REAL DEFAULT 50.0,
+              total_tokens_consumed INTEGER DEFAULT 0,
+              total_credits_purchased REAL DEFAULT 0.0,
+              total_credits_consumed REAL DEFAULT 0.0,
+              plan_tier TEXT DEFAULT 'gratuit',
+              is_blocked INTEGER DEFAULT 0,
+              last_daily_grant_date TEXT DEFAULT '',
+              last_usage_at TEXT,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `),
+          db.prepare(`
+            CREATE TABLE IF NOT EXISTS ai_usage_logs (
+              id TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL,
+              action_type TEXT NOT NULL,
+              prompt_tokens INTEGER DEFAULT 0,
+              completion_tokens INTEGER DEFAULT 0,
+              total_tokens INTEGER DEFAULT 0,
+              credits_deducted REAL DEFAULT 0.0,
+              balance_after REAL DEFAULT 0.0,
+              model_used TEXT DEFAULT '',
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `),
+          db.prepare("CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_user_created ON ai_usage_logs(user_id, created_at DESC)"),
+        ]).catch(() => {});
 
         await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN reference_credits REAL DEFAULT 50.0").run().catch(() => { });
         await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN gift_remaining REAL DEFAULT 50.0").run().catch(() => { });
         await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN purchased_remaining REAL DEFAULT 0.0").run().catch(() => { });
         await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN remaining_credits REAL DEFAULT 50.0").run().catch(() => { });
-
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS ai_usage_logs (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            action_type TEXT NOT NULL,
-            prompt_tokens INTEGER DEFAULT 0,
-            completion_tokens INTEGER DEFAULT 0,
-            total_tokens INTEGER DEFAULT 0,
-            credits_deducted REAL DEFAULT 0.0,
-            balance_after REAL DEFAULT 0.0,
-            model_used TEXT DEFAULT '',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run().catch(() => { });
+        (globalThis as any).__wbAiBillingSchemaReady = true;
       } catch (e) {
         logger.warn("Erreur création tables facturation IA D1", { event: "ai.billing.tables_error", error: e });
       }
@@ -1768,42 +1769,48 @@ export default {
     };
 
     const ensureConversationsSchema = async (db: D1Database | null) => {
-      if (!db || _ensuredConversationsDbs.has(db as unknown as object)) return;
+      if (!db || (globalThis as any).__wbConversationsSchemaReady || _ensuredConversationsDbs.has(db as unknown as object)) return;
       _ensuredConversationsDbs.add(db as unknown as object);
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS conversations (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          title TEXT NOT NULL,
-          is_pinned INTEGER DEFAULT 0,
-          pinned_at TEXT,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run().catch(() => { });
+      await db.batch([
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            is_pinned INTEGER DEFAULT 0,
+            pinned_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            metadata TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS ai_creations (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            message_id TEXT,
+            type TEXT NOT NULL,
+            title TEXT,
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_conversations_user_order ON conversations(user_id, is_pinned DESC, updated_at DESC)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_ai_creations_conv ON ai_creations(conversation_id, created_at DESC)"),
+      ]).catch(() => { });
       await db.prepare("ALTER TABLE conversations ADD COLUMN is_pinned INTEGER DEFAULT 0").run().catch(() => { });
       await db.prepare("ALTER TABLE conversations ADD COLUMN pinned_at TEXT").run().catch(() => { });
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS messages (
-          id TEXT PRIMARY KEY,
-          conversation_id TEXT NOT NULL,
-          role TEXT NOT NULL,
-          content TEXT NOT NULL,
-          metadata TEXT,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run().catch(() => { });
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS ai_creations (
-          id TEXT PRIMARY KEY,
-          conversation_id TEXT NOT NULL,
-          message_id TEXT,
-          type TEXT NOT NULL,
-          title TEXT,
-          content TEXT NOT NULL,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run().catch(() => { });
+      (globalThis as any).__wbConversationsSchemaReady = true;
     };
 
     // 1. Ancien SSO Cloudflare OS désactivé définitivement (remplacé par DKD Studio natif dans StudyCloud)
@@ -1844,15 +1851,46 @@ export default {
         const authCheck = await requireVerifiedAiUser(req, db, body.userId);
         if (!authCheck.ok) return authCheck.response;
         const userId = authCheck.userId;
-        const conversationId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
-        const fileId = String(body.fileId || body.id || body.fileName || "").trim();
-        const fileName = String(body.fileName || body.name || "Document d'étude").trim();
+        const conversationId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim().slice(0, 128);
+        const fileId = String(body.fileId || body.id || body.fileName || "").trim().slice(0, 160);
+        const fileName = String(body.fileName || body.name || "Document d'étude").replace(/[\r\n\0]/g, "").trim().slice(0, 220);
+        const rawR2Key = String(body.r2Key || body.r2_key || "").trim();
         if (!conversationId || !fileId) {
           return new Response(
             JSON.stringify({ success: false, error: "conversationId et fileId sont requis." }),
             { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
           );
         }
+        if (rawR2Key && (rawR2Key.includes("..") || rawR2Key.startsWith("/") || rawR2Key.length > 512)) {
+          return new Response(
+            JSON.stringify({ success: false, error: "Clé de fichier invalide." }),
+            { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+        // Vérifier que la conversation existante appartient bien à l'utilisateur authentifié
+        if (db) {
+          const existingConv: any = await db
+            .prepare(`SELECT user_id FROM conversations WHERE id = ? LIMIT 1`)
+            .bind(conversationId)
+            .first()
+            .catch(() => null);
+          if (existingConv && existingConv.user_id && String(existingConv.user_id) !== String(userId)) {
+            return new Response(
+              JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }),
+              { status: 403, headers: { "Content-Type": "application/json", ...corsHeaders } }
+            );
+          }
+        }
+        const safeExtractedText = String(body.extractedText || body.text || body.attachedFileContent || "").slice(0, 600_000);
+        const safeImageBase64 = String(body.imageBase64 || "");
+        const safeAudioBase64 = String(body.audioBase64 || "");
+        if (safeImageBase64.length > 12_000_000 || safeAudioBase64.length > 15_000_000) {
+          return new Response(
+            JSON.stringify({ success: false, error: "Le média envoyé dépasse la taille maximale autorisée." }),
+            { status: 413, headers: { "Content-Type": "application/json", ...corsHeaders } }
+          );
+        }
+        const safeDocumentImages = Array.isArray(body.documentImages) ? body.documentImages.slice(0, 20) : [];
         const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
         const cfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
         const result = await ingestSessionDocument({
@@ -1864,14 +1902,14 @@ export default {
           conversationId,
           fileId,
           fileName,
-          mimeType: String(body.mimeType || "").trim(),
-          r2Key: String(body.r2Key || body.r2_key || "").trim(),
-          extractedText: String(body.extractedText || body.text || body.attachedFileContent || ""),
-          imageBase64: String(body.imageBase64 || ""),
-          documentImages: Array.isArray(body.documentImages) ? body.documentImages : [],
-          audioBase64: String(body.audioBase64 || ""),
-          audioMimeType: String(body.audioMimeType || ""),
-          pageCount: Number(body.pageCount || 0),
+          mimeType: String(body.mimeType || "").trim().slice(0, 120),
+          r2Key: rawR2Key,
+          extractedText: safeExtractedText,
+          imageBase64: safeImageBase64,
+          documentImages: safeDocumentImages,
+          audioBase64: safeAudioBase64,
+          audioMimeType: String(body.audioMimeType || "").trim().slice(0, 120),
+          pageCount: Math.max(0, Math.min(Number(body.pageCount || 0) || 0, 2000)),
           isSelected: body.isSelected !== false,
         });
         const allDocs = await listSessionDocuments(db, conversationId, userId);
@@ -2101,7 +2139,10 @@ export default {
         let docName = String(body.attachedFileName || body.file_name || body.fileName || body.docName || "").trim();
         const primaryFileId = String(body.primaryFileId || body.attachedFileId || "").trim();
         const primaryFileName = String(body.primaryFileName || docName || "").trim();
-        const preferPrimaryOnly = Boolean(body.preferPrimaryOnly || isAgentCreationTask);
+        const preferPrimaryOnly =
+          typeof body.preferPrimaryOnly === "boolean"
+            ? body.preferPrimaryOnly
+            : Boolean(isAgentCreationTask);
         let imageBase64 = String(body.imageBase64 || "").trim();
         const mimeType = String(body.mimeType || "").trim();
         const audioBase64 = String(body.audioBase64 || "").trim();
@@ -4824,17 +4865,21 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
 
         const { results } = await db.prepare(
           `SELECT c.id, c.user_id, c.title, COALESCE(c.is_pinned, 0) AS is_pinned, c.pinned_at, c.created_at, c.updated_at,
-                  (SELECT COUNT(1) FROM messages m WHERE m.conversation_id = c.id AND m.id NOT LIKE 'ai-bg-%' AND m.id NOT LIKE 'agent-%') AS message_count
+                  mc.message_count
            FROM conversations c
+           INNER JOIN (
+             SELECT m.conversation_id, COUNT(1) AS message_count
+             FROM messages m
+             INNER JOIN conversations c2 ON c2.id = m.conversation_id
+             WHERE c2.user_id = ?
+               AND m.id NOT LIKE 'ai-bg-%'
+               AND m.id NOT LIKE 'agent-%'
+             GROUP BY m.conversation_id
+           ) mc ON mc.conversation_id = c.id
            WHERE c.user_id = ?
-             AND EXISTS (
-               SELECT 1 FROM messages m
-               WHERE m.conversation_id = c.id
-                 AND m.id NOT LIKE 'ai-bg-%'
-                 AND m.id NOT LIKE 'agent-%'
-             )
-           ORDER BY COALESCE(c.is_pinned, 0) DESC, COALESCE(c.pinned_at, '') DESC, c.updated_at DESC, c.created_at DESC`
-        ).bind(userId).all();
+           ORDER BY COALESCE(c.is_pinned, 0) DESC, COALESCE(c.pinned_at, '') DESC, c.updated_at DESC, c.created_at DESC
+           LIMIT 100`
+        ).bind(userId, userId).all();
 
         return new Response(JSON.stringify({
           success: true,
@@ -5112,24 +5157,27 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               headers: { "Content-Type": "application/json", ...corsHeaders },
             });
           }
+          const writeBatch: D1PreparedStatement[] = [];
           if (!ownerRow) {
             const autoTitle = (content || "Nouvelle discussion").replace(/\s+/g, " ").trim().slice(0, 80) || "Nouvelle discussion";
-            await db.prepare(`
-              INSERT OR IGNORE INTO conversations (id, user_id, title, created_at, updated_at)
-              VALUES (?, ?, ?, datetime('now'), datetime('now'))
-            `).bind(conversationId, userId, autoTitle).run().catch(() => {});
+            writeBatch.push(
+              db.prepare(`
+                INSERT OR IGNORE INTO conversations (id, user_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, datetime('now'), datetime('now'))
+              `).bind(conversationId, userId, autoTitle)
+            );
           }
-
-          await db.prepare(`
-            INSERT INTO messages (id, conversation_id, role, content, metadata, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata
-          `).bind(id, conversationId, role, content, metadata, createdAt).run();
-
-          // Met à jour l'horodatage de la conversation parente et le compteur stockage D1
-          await db.prepare(
-            "UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?"
-          ).bind(conversationId, userId).run().catch(() => { });
+          writeBatch.push(
+            db.prepare(`
+              INSERT INTO messages (id, conversation_id, role, content, metadata, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata
+            `).bind(id, conversationId, role, content, metadata, createdAt),
+            db.prepare(
+              "UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+            ).bind(conversationId, userId)
+          );
+          await db.batch(writeBatch);
           await bumpUserD1StorageDelta(db, userId, incomingBytes);
         }
 

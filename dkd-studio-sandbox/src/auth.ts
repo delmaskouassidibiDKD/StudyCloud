@@ -39,6 +39,122 @@ export function checkRateLimit(
   return { allowed: true, remaining: Math.max(0, maxRequests - existing.length), retryAfterSec: 0 };
 }
 
+let _rateLimitTableReady = false;
+let _rateLimitCleanupTick = 0;
+
+/**
+ * Rate-limiter distribué multi-instances (Cloudflare D1 partagé + filtre RAM instantané).
+ * Protège les quotas globaux Workers AI / OpenAI / OpenRouter même avec des milliers
+ * d'étudiants répartis sur des dizaines d'isolates Cloudflare simultanés.
+ */
+export async function checkDistributedRateLimit(
+  db: D1Database | undefined,
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<{ allowed: boolean; remaining: number; retryAfterSec: number }> {
+  // 1. Filtre RAM instantané (<0.1ms) : stoppe les rafales locales sans solliciter D1
+  const localCheck = checkRateLimit(bucketKey, maxRequests, windowMs);
+  if (!localCheck.allowed) {
+    return localCheck;
+  }
+  if (!db) {
+    return localCheck;
+  }
+
+  const now = Date.now();
+  const windowBucket = Math.floor(now / windowMs) * windowMs;
+  const expiresAt = windowBucket + windowMs + 60_000;
+
+  try {
+    if (!_rateLimitTableReady) {
+      await db.batch([
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS ai_rate_limit_buckets (
+            bucket_key TEXT PRIMARY KEY,
+            window_start INTEGER NOT NULL,
+            request_count INTEGER NOT NULL DEFAULT 1,
+            expires_at INTEGER NOT NULL
+          )
+        `),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_ai_rate_limit_buckets_exp ON ai_rate_limit_buckets(expires_at)"),
+      ]);
+      _rateLimitTableReady = true;
+    }
+
+    const row: any = await db
+      .prepare(`
+        INSERT INTO ai_rate_limit_buckets (bucket_key, window_start, request_count, expires_at)
+        VALUES (?, ?, 1, ?)
+        ON CONFLICT(bucket_key) DO UPDATE SET
+          request_count = CASE WHEN ai_rate_limit_buckets.window_start < excluded.window_start THEN 1 ELSE ai_rate_limit_buckets.request_count + 1 END,
+          window_start = CASE WHEN ai_rate_limit_buckets.window_start < excluded.window_start THEN excluded.window_start ELSE ai_rate_limit_buckets.window_start END,
+          expires_at = excluded.expires_at
+        RETURNING request_count, window_start
+      `)
+      .bind(bucketKey, windowBucket, expiresAt)
+      .first();
+
+    // Purge opportuniste légère (1 requête sur 100) pour garder la table minuscule
+    _rateLimitCleanupTick = (_rateLimitCleanupTick + 1) % 100;
+    if (_rateLimitCleanupTick === 0) {
+      db.prepare("DELETE FROM ai_rate_limit_buckets WHERE expires_at < ?").bind(now).run().catch(() => {});
+    }
+
+    const count = Number(row?.request_count || 1);
+    const activeStart = Number(row?.window_start || windowBucket);
+    if (count > maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((activeStart + windowMs - now) / 1000));
+      return { allowed: false, remaining: 0, retryAfterSec };
+    }
+    return { allowed: true, remaining: Math.max(0, maxRequests - count), retryAfterSec: 0 };
+  } catch {
+    // Repli gracieux sur le limiteur local en cas de latence transitoire D1
+    return localCheck;
+  }
+}
+
+/**
+ * Exécute un appel IA avec backoff exponentiel + jitter et bascule automatique
+ * sur des modèles de secours en cas de pic de concurrence (429 / 503 / 529 / quota temporaire).
+ */
+export async function runAiWithConcurrencyBackoff<T>(
+  candidates: Array<{ label: string; run: () => Promise<T> }>,
+  maxRetriesPerCandidate = 2
+): Promise<{ result: T; usedLabel: string }> {
+  let lastError: any = null;
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const candidate = candidates[cIdx];
+    for (let attempt = 0; attempt <= maxRetriesPerCandidate; attempt++) {
+      try {
+        const result = await candidate.run();
+        return { result, usedLabel: candidate.label };
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err || "").toLowerCase();
+        const status = Number(err?.status || err?.statusCode || 0);
+        const isTransient =
+          status === 429 ||
+          status === 503 ||
+          status === 529 ||
+          msg.includes("429") ||
+          msg.includes("rate limit") ||
+          msg.includes("too many requests") ||
+          msg.includes("capacity") ||
+          msg.includes("overloaded") ||
+          msg.includes("temporarily unavailable") ||
+          msg.includes("timeout");
+        if (!isTransient) break;
+        if (attempt < maxRetriesPerCandidate) {
+          const delayMs = 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+    }
+  }
+  throw lastError || new Error("Tous les modèles IA sont temporairement saturés.");
+}
+
 // Clé éphémère en mémoire (jamais de secret codé en dur) si aucune variable d'env n'est encore définie en dev
 let _ephemeralPreviewSecret: string | null = null;
 function getEphemeralSecret(): string {

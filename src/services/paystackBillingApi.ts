@@ -7,6 +7,7 @@
  */
 
 import { getWorkerApiUrl } from './api';
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 
 export type ClientBillingMode = 'auto' | 'manual' | 'infinite';
 export type PaymentProductType = 'storage' | 'ai' | 'app';
@@ -549,26 +550,28 @@ export function consumePendingPaystackReturnContext(): PendingPaystackReturnCont
 // APPELS RÉSEAU AUTHENTIFIÉS VERS STUDYCLOUD-WORKER
 // ============================================================================
 
-function getAuthHeaders(): Record<string, string> {
+function getAuthHeaders(tokenOverride?: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  try {
-    const token =
-      localStorage.getItem('sc_auth_token') ||
-      localStorage.getItem('unifolder_auth_token') ||
-      localStorage.getItem('auth_token');
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-  } catch {
-    // Ignore
+  const token = tokenOverride || getUnifiedAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }
 
-function billingFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(url, { credentials: 'include', ...init });
+async function billingFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  let res = await fetch(url, { credentials: 'include', ...init });
+  if (res.status === 401) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken) {
+      const nextHeaders = new Headers(init.headers || {});
+      nextHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+      res = await fetch(url, { credentials: 'include', ...init, headers: nextHeaders });
+    }
+  }
+  return res;
 }
 
 function getBaseApi(): string {

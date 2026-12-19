@@ -44,6 +44,11 @@ export interface StudioModelConfig {
   contextWindow: number;
   outputLimit: number;
   tokensPerCredit: number;
+  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call";
+  fixedCreditsPerCall?: number;
+  minCreditsPerCall?: number;
+  inputTokenWeight?: number;
+  outputTokenWeight?: number;
   isDefault?: boolean;
   badge?: string;
   description?: string;

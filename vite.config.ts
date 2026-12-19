@@ -11,6 +11,7 @@ function swVersionPlugin(currentBuildId: string) {
       // 1. Extraire automatiquement les assets critiques (JS/CSS/polices) de dist/index.html
       // pour que le Service Worker les pré-cache DÈS l'installation -> ouverture 100 % hors-ligne garantie !
       const distDir = path.resolve(__dirname, 'dist');
+      if (!fs.existsSync(distDir)) return;
       const indexHtmlPath = path.resolve(distDir, 'index.html');
       const precacheBundleAssets = new Set<string>();
 
@@ -125,7 +126,13 @@ export default defineConfig(({ command }) => {
       },
     },
     optimizeDeps: {
-      noDiscovery: true,
+      entries: [],
+      holdUntilCrawlEnd: false,
+      exclude: [
+        '@ricky0123/vad-web',
+        'onnxruntime-web',
+        '@mintplex-labs/piper-tts-web',
+      ],
       include: [
         'react',
         'react-dom',
@@ -135,42 +142,21 @@ export default defineConfig(({ command }) => {
         'motion/react',
         'lucide-react',
         '@tanstack/react-query',
-        'recharts',
-        '@fullcalendar/react',
-        '@fullcalendar/daygrid',
-        '@fullcalendar/timegrid',
-        '@fullcalendar/interaction',
-        '@fullcalendar/core/locales/fr',
-        'katex',
-        'mathjs',
-        'jszip',
-        'qrcode',
-        'html2canvas',
-        'mammoth',
-        'docx-preview',
-        'pdf-lib',
-        'pdfjs-dist',
-        'xlsx',
-        '@codemirror/lang-css',
-        '@codemirror/lang-html',
-        '@codemirror/lang-javascript',
-        '@codemirror/lang-json',
-        '@codemirror/lang-python',
-        '@codemirror/lang-sql',
-        '@codemirror/theme-one-dark',
-        '@replit/codemirror-indentation-markers',
-        '@uiw/react-codemirror',
-        '@xterm/addon-fit',
-        '@xterm/xterm',
       ],
+    },
+    esbuild: {
+      legalComments: 'none',
     },
     build: {
       chunkSizeWarningLimit: 1000,
       outDir: 'dist',
       assetsDir: 'assets',
       sourcemap: false,
+      reportCompressedSize: false,
       emptyOutDir: true,
       rollupOptions: {
+        cache: false,
+        maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
             if (id.includes('node_modules/pdfjs-dist') || id.includes('node_modules/pdf-lib')) {
@@ -228,7 +214,19 @@ export default defineConfig(({ command }) => {
       port: 3000,
       allowedHosts: true,
       hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      watch: process.env.DISABLE_HMR === 'true'
+        ? null
+        : {
+            ignored: [
+              '**/worker/**',
+              '**/dkd-studio-sandbox/**',
+              '**/cloudflare-os/**',
+              '**/studycloud-agent/**',
+              '**/dkd-legal-worker/**',
+              '**/workers agent ia/**',
+              '**/dist/**',
+            ],
+          },
     },
   };
 });

@@ -29,11 +29,202 @@ export interface SettleResult {
   actualCredits: number;
 }
 
+export interface ModelBillingRule {
+  modelId: string;
+  appId: string;
+  enabled: boolean;
+  billingMode: "fixed_per_call" | "sum_tokens" | "weighted_tokens";
+  fixedCreditsPerCall: number;
+  tokensPerCredit: number;
+  minCreditsPerCall: number;
+  inputWeight: number;
+  outputWeight: number;
+}
+
 let _resvTableReady = false;
 const _lastReconcileByUser = new Map<string, number>();
 
 function round2(n: number): number {
   return Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+}
+
+/**
+ * Résout dynamiquement la règle de consommation en crédits d'un modèle pour une application donnée
+ * depuis D1 (`ai_app_model_assignments` prioritaire -> `robot_rouge_models` -> `ai_billing_config` -> défaut sûr).
+ * Respecte aussi la désactivation explicite d'un modèle dans le Tableau de Bord ("Applications IA").
+ */
+export async function resolveModelBillingRule(
+  db: D1Database | undefined,
+  params: {
+    appId: string;
+    modelId: string;
+    fallbackAppId?: string;
+    defaultBillingMode?: "fixed_per_call" | "sum_tokens" | "weighted_tokens";
+    defaultFixedCredits?: number;
+    defaultTokensPerCredit?: number;
+    defaultMinCredits?: number;
+  }
+): Promise<ModelBillingRule> {
+  const {
+    appId,
+    modelId,
+    fallbackAppId,
+    defaultBillingMode = "fixed_per_call",
+    defaultFixedCredits = 0.5,
+    defaultTokensPerCredit = 1000,
+    defaultMinCredits = 0.05,
+  } = params;
+
+  const baseRule: ModelBillingRule = {
+    modelId,
+    appId,
+    enabled: true,
+    billingMode: defaultBillingMode,
+    fixedCreditsPerCall: round2(defaultFixedCredits),
+    tokensPerCredit: Math.max(100, Math.round(defaultTokensPerCredit)),
+    minCreditsPerCall: round2(Math.max(0.01, defaultMinCredits)),
+    inputWeight: 1.0,
+    outputWeight: 1.0,
+  };
+
+  if (!db || typeof db.prepare !== "function") {
+    return baseRule;
+  }
+
+  try {
+    const [assignRow, fallbackAssignRow, modelRow, orModelRow, globalCfg]: any[] = await Promise.all([
+      db
+        .prepare(
+          `SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+           FROM ai_app_model_assignments
+           WHERE app_id = ? AND model_id = ?
+           LIMIT 1`
+        )
+        .bind(appId, modelId)
+        .first()
+        .catch(() => null),
+      fallbackAppId
+        ? db
+            .prepare(
+              `SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits
+               FROM ai_app_model_assignments
+               WHERE app_id = ? AND model_id = ?
+               LIMIT 1`
+            )
+            .bind(fallbackAppId, modelId)
+            .first()
+            .catch(() => null)
+        : Promise.resolve(null),
+      db
+        .prepare(
+          `SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight
+           FROM robot_rouge_models
+           WHERE model_id = ? OR id = ?
+           LIMIT 1`
+        )
+        .bind(modelId, modelId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT is_enabled AS is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight
+           FROM openrouter_models_config
+           WHERE model_id = ?
+           LIMIT 1`
+        )
+        .bind(modelId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT tokens_per_credit, min_deduction_credit
+           FROM ai_billing_config
+           WHERE id IN ('default', 'global')
+           ORDER BY CASE id WHEN 'default' THEN 0 ELSE 1 END
+           LIMIT 1`
+        )
+        .first()
+        .catch(() => null),
+    ]);
+
+    const effectiveAssign = assignRow || fallbackAssignRow || null;
+    const effectiveModel = modelRow || orModelRow || null;
+
+    if (effectiveModel && Number(effectiveModel.is_active) === 0) {
+      baseRule.enabled = false;
+    }
+    if (effectiveAssign && Number(effectiveAssign.is_enabled) === 0) {
+      baseRule.enabled = false;
+    }
+
+    if (globalCfg && Number(globalCfg.tokens_per_credit) >= 1) {
+      baseRule.tokensPerCredit = Math.round(Number(globalCfg.tokens_per_credit));
+    }
+
+    if (effectiveModel) {
+      const mMode = String(effectiveModel.billing_mode || "").trim();
+      if (mMode === "fixed_per_call" || mMode === "sum_tokens" || mMode === "weighted_tokens") {
+        baseRule.billingMode = mMode;
+      }
+      if (Number(effectiveModel.tokens_per_credit) >= 1) {
+        baseRule.tokensPerCredit = Math.round(Number(effectiveModel.tokens_per_credit));
+      }
+      if (Number(effectiveModel.min_credits_per_call) > 0) {
+        baseRule.minCreditsPerCall = round2(Number(effectiveModel.min_credits_per_call));
+      }
+      if (Number(effectiveModel.fixed_credits_per_call) > 0) {
+        baseRule.fixedCreditsPerCall = round2(Number(effectiveModel.fixed_credits_per_call));
+      }
+      if (Number(effectiveModel.input_token_weight) > 0) {
+        baseRule.inputWeight = Number(effectiveModel.input_token_weight);
+      }
+      if (Number(effectiveModel.output_token_weight) > 0) {
+        baseRule.outputWeight = Number(effectiveModel.output_token_weight);
+      }
+    }
+
+    if (effectiveAssign) {
+      const aMode = String(effectiveAssign.custom_billing_mode || "").trim();
+      if (aMode === "fixed_per_call" || aMode === "sum_tokens" || aMode === "weighted_tokens") {
+        baseRule.billingMode = aMode;
+      }
+      if (Number(effectiveAssign.custom_tokens_per_credit) >= 1) {
+        baseRule.tokensPerCredit = Math.round(Number(effectiveAssign.custom_tokens_per_credit));
+      }
+      if (Number(effectiveAssign.custom_min_credits) > 0) {
+        baseRule.minCreditsPerCall = round2(Number(effectiveAssign.custom_min_credits));
+      }
+      if (Number(effectiveAssign.custom_fixed_credits) > 0) {
+        baseRule.fixedCreditsPerCall = round2(Number(effectiveAssign.custom_fixed_credits));
+      }
+    }
+  } catch {
+    // Repli sur la règle par défaut sûre
+  }
+
+  return baseRule;
+}
+
+/**
+ * Calcule le coût exact en crédits IA d'un appel selon la règle résolue du Tableau de Bord.
+ */
+export function computeCreditsFromRule(
+  rule: ModelBillingRule,
+  usage?: { promptTokens?: number; completionTokens?: number }
+): number {
+  const minFloor = round2(Math.max(0.01, Number(rule.minCreditsPerCall || 0.01)));
+  if (rule.billingMode === "fixed_per_call") {
+    const fixed = round2(Number(rule.fixedCreditsPerCall || 0));
+    return round2(Math.max(minFloor, fixed > 0 ? fixed : minFloor));
+  }
+  const pTok = Math.max(0, Number(usage?.promptTokens || 0));
+  const cTok = Math.max(0, Number(usage?.completionTokens || 0));
+  const tpc = Math.max(1, Number(rule.tokensPerCredit || 1000));
+  if (rule.billingMode === "weighted_tokens") {
+    const weighted = pTok * (rule.inputWeight || 1) + cTok * (rule.outputWeight || 1);
+    return round2(Math.max(minFloor, weighted / tpc));
+  }
+  return round2(Math.max(minFloor, (pTok + cTok) / tpc));
 }
 
 /**
@@ -70,34 +261,40 @@ export async function reconcileExpiredCreditReservations(
   const expiredBeforeMs = nowMs - maxAgeMs;
   const activeJobCutoffIso = new Date(nowMs - activeJobWindowMs).toISOString();
 
+  const shortActionCutoffMs = nowMs - Math.min(maxAgeMs, 3 * 60_000);
+
   let staleRows: any[] = [];
   try {
     const stmt = scopeProjectId
       ? db
           .prepare(`
-            SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
+            SELECT reservation_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased
             FROM ai_credit_reservations
             WHERE user_id = ?
               AND creation_id = ?
-              AND action_type = 'dkd_studio_agent'
               AND status = 'held'
-              AND created_at < ?
+              AND (
+                (action_type = 'dkd_studio_agent' AND created_at < ?)
+                OR (action_type != 'dkd_studio_agent' AND created_at < ?)
+              )
             ORDER BY created_at ASC
             LIMIT 20
           `)
-          .bind(userId, scopeProjectId, expiredBeforeMs)
+          .bind(userId, scopeProjectId, expiredBeforeMs, force ? expiredBeforeMs : shortActionCutoffMs)
       : db
           .prepare(`
-            SELECT reservation_id, creation_id, held_credits, held_from_gift, held_from_purchased
+            SELECT reservation_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased
             FROM ai_credit_reservations
             WHERE user_id = ?
-              AND action_type = 'dkd_studio_agent'
               AND status = 'held'
-              AND created_at < ?
+              AND (
+                (action_type = 'dkd_studio_agent' AND created_at < ?)
+                OR (action_type != 'dkd_studio_agent' AND created_at < ?)
+              )
             ORDER BY created_at ASC
             LIMIT 20
           `)
-          .bind(userId, expiredBeforeMs);
+          .bind(userId, expiredBeforeMs, shortActionCutoffMs);
     const res = await stmt.all();
     staleRows = Array.isArray(res?.results) ? res.results : [];
   } catch {
@@ -114,10 +311,11 @@ export async function reconcileExpiredCreditReservations(
   for (const row of staleRows) {
     const reservationId = String(row.reservation_id || "");
     const projectId = row.creation_id ? String(row.creation_id) : null;
+    const rowActionType = String(row.action_type || "");
     if (!reservationId) continue;
 
-    // Vérifier qu'aucun job n'est encore activement en cours sur ce projet
-    if (projectId) {
+    // Vérifier qu'aucun job correspondant n'est encore activement en cours avant de rembourser
+    if (projectId && rowActionType === "dkd_studio_agent") {
       const activeJob: any = await db
         .prepare(`
           SELECT id FROM dkd_studio_agent_jobs
@@ -128,6 +326,19 @@ export async function reconcileExpiredCreditReservations(
         .first()
         .catch(() => null);
       if (activeJob?.id) {
+        continue;
+      }
+    } else if (projectId && (rowActionType === "creation_agent" || rowActionType === "study_creation")) {
+      const activeRun: any = await db
+        .prepare(`
+          SELECT id FROM ai_creation_runs
+          WHERE creation_id = ? AND user_id = ? AND status IN ('running', 'generating') AND updated_at > ?
+          LIMIT 1
+        `)
+        .bind(projectId, userId, activeJobCutoffIso)
+        .first()
+        .catch(() => null);
+      if (activeRun?.id) {
         continue;
       }
     }
@@ -242,10 +453,19 @@ export async function reserveCreditsAtomically(params: {
   db: D1Database;
   userId: string;
   projectId?: string | null;
+  actionType?: string;
   targetHold?: number;
   minRequiredBalance?: number;
 }): Promise<ReserveResult> {
-  const { db, userId, projectId = null, targetHold = 1.2, minRequiredBalance = 0.25 } = params;
+  const {
+    db,
+    userId,
+    projectId = null,
+    actionType = "dkd_studio_agent",
+    targetHold = 1.2,
+    minRequiredBalance = 0.25,
+  } = params;
+  const safeActionType = String(actionType || "dkd_studio_agent").trim().slice(0, 64) || "dkd_studio_agent";
   if (!db || !userId || userId === "default-user") {
     return { ok: false, reason: "DB_UNAVAILABLE" };
   }
@@ -338,14 +558,14 @@ export async function reserveCreditsAtomically(params: {
       .catch(() => null);
 
     if (Number(upd?.meta?.changes || 0) > 0) {
-      const reservationId = `studio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const reservationId = `${safeActionType.slice(0, 16)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const ins = await db
         .prepare(`
           INSERT INTO ai_credit_reservations (
             reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at
-          ) VALUES (?, ?, ?, 'dkd_studio_agent', ?, ?, ?, 'held', ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)
         `)
-        .bind(reservationId, userId, projectId, actualHold, holdFromGift, holdFromPurchased, Date.now())
+        .bind(reservationId, userId, projectId, safeActionType, actualHold, holdFromGift, holdFromPurchased, Date.now())
         .run()
         .catch(() => null);
 
@@ -375,7 +595,7 @@ export async function reserveCreditsAtomically(params: {
           reservationId,
           userId,
           projectId,
-          actionType: "dkd_studio_agent",
+          actionType: safeActionType,
           heldCredits: actualHold,
           heldFromGift: holdFromGift,
           heldFromPurchased: holdFromPurchased,
@@ -525,25 +745,28 @@ export async function settleCreditReservation(params: {
       .catch(() => {});
   }
 
+  const after = await getUserCreditsSnapshot(db, reservation.userId);
+
   await db
     .prepare(`
       INSERT INTO ai_usage_logs (
-        id, user_id, model_id, prompt_tokens, completion_tokens, total_tokens, credits_cost, action_type, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'dkd_studio_agent', datetime('now'))
+        id, user_id, action_type, prompt_tokens, completion_tokens, total_tokens, credits_deducted, balance_after, model_used, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `)
     .bind(
       `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       reservation.userId,
-      modelLabel,
+      reservation.actionType || "dkd_studio_agent",
       promptTokens,
       completionTokens,
       totalTokens,
-      effectiveConsumed
+      effectiveConsumed,
+      after.balance,
+      modelLabel
     )
     .run()
     .catch(() => {});
 
-  const after = await getUserCreditsSnapshot(db, reservation.userId);
   return {
     settled: true,
     remainingCredits: after.balance,

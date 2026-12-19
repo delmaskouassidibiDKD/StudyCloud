@@ -1432,7 +1432,18 @@ async function fetchServerNeuralTtsBlob(
       }),
       signal,
     });
+    if (res.status === 402 || res.status === 403) {
+      serverTtsFallbackLangs.set(lang, Date.now());
+      return null;
+    }
     if (!res.ok) return null;
+    const remHdr = res.headers.get('X-Credits-Remaining');
+    if (remHdr && typeof window !== 'undefined') {
+      const remNum = Number(remHdr);
+      if (Number.isFinite(remNum)) {
+        window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: remNum } }));
+      }
+    }
     const ct = String(res.headers.get('Content-Type') || '').toLowerCase();
     if (ct.includes('application/json')) {
       const data = await res.json().catch(() => null);
@@ -2109,7 +2120,13 @@ export async function transcribeAudioBlobWithCloudflare(
         body: buildForm(),
       });
       const data = await res.json().catch(() => null);
+      if (res.status === 402 || res.status === 403) {
+        throw new Error(data?.error || 'Crédits IA insuffisants pour la transcription vocale.');
+      }
       if (res.ok && data?.success && typeof data?.text === 'string' && data.text.trim()) {
+        if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+        }
         const rawLang = typeof data.detectedLanguage === 'string' && data.detectedLanguage.trim()
           ? normalizeVoiceLanguageCode(data.detectedLanguage)
           : null;
@@ -2119,8 +2136,12 @@ export async function transcribeAudioBlobWithCloudflare(
           model: data.model,
         };
       }
-    } catch {
-      // Bascule transparente sur le worker StudyCloud principal
+    } catch (err: any) {
+      // Ne jamais contourner un refus de crédits ou de compte bloqué
+      if (err?.message && /crédits ia insuffisants|désactivée|bloqué/i.test(String(err.message))) {
+        throw err;
+      }
+      // Bascule transparente sur le worker StudyCloud principal uniquement en cas de panne réseau
     }
   }
 
@@ -2180,6 +2201,9 @@ export async function proofreadDictatedText(
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || typeof data?.correctedText !== 'string') {
     throw new Error(data?.error || 'Correction indisponible pour le moment.');
+  }
+  if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
   }
 
   return {
@@ -2408,6 +2432,9 @@ export async function generateStudyImage(options: {
   if (!res.ok || !data?.url) {
     throw new Error(data?.error || `Erreur génération d'image (${res.status}).`);
   }
+  if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+  }
   return `${SANDBOX_WORKER_URL}${data.url}?token=${encodeURIComponent(sessionToken)}`;
 }
 
@@ -2449,6 +2476,9 @@ export async function generateStudyInfographicPoster(options: {
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.url) {
     throw new Error(data?.error || `Erreur génération de l'infographie (${res.status}).`);
+  }
+  if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
   }
 
   return {

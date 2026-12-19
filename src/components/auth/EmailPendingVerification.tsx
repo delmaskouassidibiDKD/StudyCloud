@@ -178,7 +178,9 @@ export function EmailPendingVerification({
               onEmailVerified(res.token, res.user);
             } else {
               localStorage.setItem('sc_auth_token', res.token);
-              localStorage.setItem('sc_user', JSON.stringify(res.user));
+              localStorage.setItem('sc_auth_user', JSON.stringify(res.user));
+              if (res.user?.id) localStorage.setItem('unifolder_user_id', String(res.user.id));
+              localStorage.setItem('sc_last_active_at', String(Date.now()));
               window.location.reload();
             }
           }, 400);

@@ -514,6 +514,7 @@ async function startServer() {
     }
   });
 
+  let viteInstance: any = null;
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -536,6 +537,7 @@ async function startServer() {
     let viteMiddleware: any = null;
     viteReadyPromise
       .then((vite) => {
+        viteInstance = vite;
         viteMiddleware = vite.middlewares;
       })
       .catch((err) => {
@@ -546,6 +548,7 @@ async function startServer() {
       try {
         if (!viteMiddleware) {
           const vite = await viteReadyPromise;
+          viteInstance = vite;
           viteMiddleware = vite.middlewares;
         }
         viteMiddleware(req, res, next);
@@ -562,6 +565,17 @@ async function startServer() {
   httpServer.on('error', (err) => {
     console.error('[StudyCloud Server] HTTP server error:', err);
   });
+
+  const shutdown = () => {
+    Promise.resolve(viteInstance?.close?.())
+      .catch(() => {})
+      .finally(() => {
+        httpServer.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 1500).unref();
+      });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 process.on('unhandledRejection', (reason) => {

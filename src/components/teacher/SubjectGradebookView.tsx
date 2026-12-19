@@ -111,6 +111,7 @@ import {
   compressImageToUpload,
   generateTeacherEntityId,
   getTeacherAuthToken,
+  ensureTeacherAuthToken,
   readUserGradebookCache,
   writeUserGradebookCache,
   isOfflineOrNetworkError,
@@ -807,7 +808,8 @@ export const SubjectGradebookView: React.FC<SubjectGradebookViewProps> = ({
       setCloudSaveError(offlineMsg);
       return { ok: false, status: 'offline', error: offlineMsg };
     }
-    if (!getTeacherAuthToken()) {
+    const activeToken = await ensureTeacherAuthToken();
+    if (!activeToken) {
       hasPendingCloudChangesRef.current = false;
       setIsSaved(false);
       setCloudSaveStatus('error');

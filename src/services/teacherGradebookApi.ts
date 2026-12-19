@@ -7,6 +7,7 @@
  */
 
 import { getWorkerApiUrl } from './api';
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
   SchoolYearItem,
   SchoolItem,
@@ -167,15 +168,14 @@ export interface ServerTransferRequest {
 // ============================================================================
 
 export function getTeacherAuthToken(): string | null {
-  try {
-    return (
-      localStorage.getItem('sc_auth_token') ||
-      localStorage.getItem('unifolder_auth_token') ||
-      localStorage.getItem('auth_token')
-    );
-  } catch {
-    return null;
-  }
+  const token = getUnifiedAuthToken();
+  return token || null;
+}
+
+export async function ensureTeacherAuthToken(): Promise<string | null> {
+  const existing = getTeacherAuthToken();
+  if (existing) return existing;
+  return await refreshStudyCloudSession(true);
 }
 
 export function generateTeacherEntityId(prefix: string): string {
@@ -261,29 +261,44 @@ async function teacherFetchJson<T>(
     signal?: AbortSignal;
   } = {}
 ): Promise<T> {
-  const token = getTeacherAuthToken();
+  let token = getTeacherAuthToken();
+  if (!token) {
+    token = await refreshStudyCloudSession(true);
+  }
   if (!token) {
     throw new Error('Session non connectée (jeton manquant).');
   }
 
   const method = options.method || 'GET';
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
   let bodyPayload: BodyInit | undefined;
   if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
     bodyPayload = JSON.stringify(options.body);
   }
 
-  const res = await fetch(`${getBaseUrl()}${path}`, {
-    method,
-    credentials: 'include',
-    headers,
-    body: bodyPayload,
-    keepalive: options.keepalive,
-    signal: options.signal,
-  });
+  const sendOnce = (activeToken: string) => {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${activeToken}`,
+    };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return fetch(`${getBaseUrl()}${path}`, {
+      method,
+      credentials: 'include',
+      headers,
+      body: bodyPayload,
+      keepalive: options.keepalive,
+      signal: options.signal,
+    });
+  };
+
+  let res = await sendOnce(token);
+  if (res.status === 401) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken) {
+      res = await sendOnce(refreshedToken);
+    }
+  }
 
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -919,24 +934,41 @@ export const TeacherGradebookAPI = {
     blob: Blob;
     originalSizeBytes?: number;
   }): Promise<{ success: boolean; photoR2Key: string; photoUrl: string; photoSizeBytes?: number }> => {
-    const token = getTeacherAuthToken();
-    if (!token) throw new Error('Session non connectée.');
-    const form = new FormData();
-    form.append('subjectId', params.subjectId);
-    form.append('termId', params.termId);
-    form.append('studentId', params.studentId);
-    if (params.originalSizeBytes && params.originalSizeBytes > 0) {
-      form.append('originalSizeBytes', String(Math.floor(params.originalSizeBytes)));
+    let token = getTeacherAuthToken();
+    if (!token) {
+      token = await refreshStudyCloudSession(true);
     }
-    const ext = params.blob.type === 'image/png' ? 'png' : params.blob.type === 'image/jpeg' ? 'jpg' : 'webp';
-    form.append('file', params.blob, `student.${ext}`);
+    if (!token) throw new Error('Session non connectée.');
+    const buildForm = () => {
+      const form = new FormData();
+      form.append('subjectId', params.subjectId);
+      form.append('termId', params.termId);
+      form.append('studentId', params.studentId);
+      if (params.originalSizeBytes && params.originalSizeBytes > 0) {
+        form.append('originalSizeBytes', String(Math.floor(params.originalSizeBytes)));
+      }
+      const ext = params.blob.type === 'image/png' ? 'png' : params.blob.type === 'image/jpeg' ? 'jpg' : 'webp';
+      form.append('file', params.blob, `student.${ext}`);
+      return form;
+    };
 
-    const res = await fetch(`${getBaseUrl()}/api/teacher/photos/student`, {
+    let res = await fetch(`${getBaseUrl()}/api/teacher/photos/student`, {
       method: 'POST',
       credentials: 'include',
       headers: { Authorization: `Bearer ${token}` },
-      body: form,
+      body: buildForm(),
     });
+    if (res.status === 401) {
+      const refreshedToken = await refreshStudyCloudSession(true);
+      if (refreshedToken) {
+        res = await fetch(`${getBaseUrl()}/api/teacher/photos/student`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${refreshedToken}` },
+          body: buildForm(),
+        });
+      }
+    }
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (isStorageLimitErrorResponse(res.status, data)) {
@@ -1202,33 +1234,50 @@ export const TeacherGradebookAPI = {
   ): Promise<{ success: boolean; file: TeacherDelmasFileRecord }> => {
     const path = `/api/teacher/delmas/conversations/${encodeURIComponent(conversationId)}/files`;
     if (input.fileBlob) {
-      const token = getTeacherAuthToken();
+      let token = getTeacherAuthToken();
+      if (!token) {
+        token = await refreshStudyCloudSession(true);
+      }
       if (!token) {
         throw new Error('Session non connectée (jeton manquant).');
       }
-      const form = new FormData();
-      form.append('file', input.fileBlob, input.fileName || 'fichier');
-      if (input.id) form.append('id', input.id);
-      form.append('fileName', input.fileName || 'fichier');
-      form.append('mimeType', input.mimeType || 'application/octet-stream');
-      form.append('fileType', input.fileType || 'document');
-      if (input.extractedText) form.append('extractedText', input.extractedText);
-      if (input.previewDataUrl) form.append('previewDataUrl', input.previewDataUrl);
-      if (input.originalSizeBytes !== undefined) {
-        form.append('originalSizeBytes', String(input.originalSizeBytes));
-      }
-      if (input.sizeBytes !== undefined) {
-        form.append('sizeBytes', String(input.sizeBytes));
-      }
-      if (input.conversationTitle) form.append('conversationTitle', input.conversationTitle);
-      if (input.language) form.append('language', input.language);
+      const buildForm = () => {
+        const form = new FormData();
+        form.append('file', input.fileBlob!, input.fileName || 'fichier');
+        if (input.id) form.append('id', input.id);
+        form.append('fileName', input.fileName || 'fichier');
+        form.append('mimeType', input.mimeType || 'application/octet-stream');
+        form.append('fileType', input.fileType || 'document');
+        if (input.extractedText) form.append('extractedText', input.extractedText);
+        if (input.previewDataUrl) form.append('previewDataUrl', input.previewDataUrl);
+        if (input.originalSizeBytes !== undefined) {
+          form.append('originalSizeBytes', String(input.originalSizeBytes));
+        }
+        if (input.sizeBytes !== undefined) {
+          form.append('sizeBytes', String(input.sizeBytes));
+        }
+        if (input.conversationTitle) form.append('conversationTitle', input.conversationTitle);
+        if (input.language) form.append('language', input.language);
+        return form;
+      };
 
-      const res = await fetch(`${getBaseUrl()}${path}`, {
+      let res = await fetch(`${getBaseUrl()}${path}`, {
         method: 'POST',
         credentials: 'include',
         headers: { Authorization: `Bearer ${token}` },
-        body: form,
+        body: buildForm(),
       });
+      if (res.status === 401) {
+        const refreshedToken = await refreshStudyCloudSession(true);
+        if (refreshedToken) {
+          res = await fetch(`${getBaseUrl()}${path}`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { Authorization: `Bearer ${refreshedToken}` },
+            body: buildForm(),
+          });
+        }
+      }
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (isStorageLimitErrorResponse(res.status, data)) {

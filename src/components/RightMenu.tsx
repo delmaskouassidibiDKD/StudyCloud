@@ -9,6 +9,7 @@ import { VisualCreationVerifyModal, type VisualToolType, type VisualVerifyConfir
 import { downloadStudyCreation } from '../utils/creationDownloader';
 import DotField from './DotField';
 import MagicRings from './MagicRings';
+import { SkeletonWaveBox } from './SkeletonWave';
 import { getCurrentUserId } from '../services/userSync';
 import { StudyCloudAPI, formatConsumedCreditsDisplay, convertTokensToCredits, getActiveTokensPerCredit, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
@@ -19,6 +20,12 @@ import {
   type SessionDocumentsSnapshot,
 } from '../services/sessionDocumentService';
 import { useStudyLanguage, getLocalizedCreationCardTitle } from '../utils/studyTranslations';
+import {
+  persistCreationsHybrid,
+  persistActiveCreationSafe,
+  getCreationFromIdb,
+  deleteCreationFromIdb,
+} from '../services/creationsLocalStore';
 
 export type CreationPhase = 'idle' | 'thinking' | 'creating';
 
@@ -156,11 +163,7 @@ const getStoredCreations = (): any[] => {
 const persistCreationsLocally = (items: any[]) => {
   try {
     const activeUid = getActiveAccountUserId();
-    const trimmed = (Array.isArray(items) ? items.slice(0, 50) : []).map((it) =>
-      activeUid && it && !it.userId ? { ...it, userId: activeUid } : it
-    );
-    localStorage.setItem(CREATIONS_CACHE_KEY, JSON.stringify(trimmed));
-    localStorage.setItem('unifolder_ai_history', JSON.stringify(trimmed));
+    persistCreationsHybrid(CREATIONS_CACHE_KEY, items, activeUid);
     window.dispatchEvent(new Event('studycloud_creations_updated'));
   } catch (err) {
     console.warn('[RightMenu] Erreur persistance locale créations:', err);
@@ -180,20 +183,48 @@ export function RightMenu({
   const [activeCreation, setActiveCreation] = useState<any>(() => {
     try {
       const saved = localStorage.getItem('studycloud_active_creation');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const activeUid = getActiveAccountUserId();
+        const ownerUid = parsed?.userId || parsed?.user_id;
+        if (!ownerUid || !activeUid || String(ownerUid) === String(activeUid)) {
+          return parsed;
+        }
+      }
     } catch {}
     return null;
   });
 
   useEffect(() => {
-    try {
-      if (activeCreation) {
-        localStorage.setItem('studycloud_active_creation', JSON.stringify(activeCreation));
-      } else {
-        localStorage.removeItem('studycloud_active_creation');
-      }
-    } catch {}
+    persistActiveCreationSafe(activeCreation);
   }, [activeCreation]);
+
+  // Si la création active restaurée au démarrage provenait d'un résumé léger localStorage,
+  // hydrater son contenu complet depuis IndexedDB (vérifié par userId) ou D1 par ID unique.
+  useEffect(() => {
+    if (!activeCreation?.id) return;
+    const isReadyWithoutContent =
+      activeCreation.status === 'ready' && !activeCreation.content && !activeCreation.data;
+    if (!isReadyWithoutContent) return;
+    let cancelled = false;
+    (async () => {
+      const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
+      const cached = await getCreationFromIdb(activeCreation.id, uid);
+      if (!cancelled && cached && (cached.content || cached.data)) {
+        setActiveCreation((prev: any) => (prev && prev.id === activeCreation.id ? { ...prev, ...cached } : prev));
+        return;
+      }
+      if (!uid || uid === 'default-user') return;
+      const single = await StudyCloudAPI.getAiContentById(uid, activeCreation.id).catch(() => null);
+      const item = single?.item || (Array.isArray(single?.data) ? single.data[0] : null);
+      if (!cancelled && item && item.content) {
+        setActiveCreation((prev: any) => (prev && prev.id === activeCreation.id ? { ...prev, ...item, data: item.content } : prev));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCreation?.id]);
 
   const [creationPhase, setCreationPhase] = useState<CreationPhase>('idle');
   const isGenerating = creationPhase === 'creating';
@@ -202,8 +233,9 @@ export function RightMenu({
   const [liveStage, setLiveStage] = useState<number>(1);
   const [livePercent, setLivePercent] = useState<number>(18);
   const [isRightDrawerOpen, setIsRightDrawerOpen] = useState<boolean>(false);
-  const [savedCreations, setSavedCreations] = useState<any[]>(() => getStoredCreations());
-  const [isLoadingCreations, setIsLoadingCreations] = useState<boolean>(false);
+  const [savedCreations, setSavedCreations] = useState<any[]>([]);
+  const [isLoadingCreations, setIsLoadingCreations] = useState<boolean>(true);
+  const [isDrawerSkeletonVisible, setIsDrawerSkeletonVisible] = useState<boolean>(true);
   const [creationSearch, setCreationSearch] = useState<string>('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -343,19 +375,36 @@ export function RightMenu({
     return formatConsumedCreditsDisplay(rawTokens, tokensPerCredit, studyLang);
   };
 
-  const fetchUserCreations = async () => {
-    // 1. Toujours synchroniser avec le cache local pour un affichage immédiat
-    const initialLocalItems = getStoredCreations();
-    if (initialLocalItems.length > 0) {
-      setSavedCreations(initialLocalItems);
-    }
+  const fetchCreationsInFlightRef = useRef(false);
+  const lastFetchCreationsAtRef = useRef(0);
+
+  const fetchUserCreations = async (opts?: { force?: boolean; showSkeleton?: boolean } | any) => {
+    const force = Boolean(
+      (opts && typeof opts === 'object' && opts.force === true) ||
+      (opts && typeof opts === 'object' && opts.type === 'click')
+    );
+    const showSkeleton = Boolean(
+      (opts && typeof opts === 'object' && opts.showSkeleton === true) ||
+      (opts && typeof opts === 'object' && opts.type === 'click')
+    );
+    const nowTs = Date.now();
+    if (fetchCreationsInFlightRef.current) return;
+    if (!force && nowTs - lastFetchCreationsAtRef.current < 2000) return;
 
     const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
     if (!uid || uid === 'default-user') {
+      setSavedCreations([]);
+      setIsLoadingCreations(false);
+      setIsDrawerSkeletonVisible(false);
       return;
     }
+    fetchCreationsInFlightRef.current = true;
+    lastFetchCreationsAtRef.current = nowTs;
     try {
       setIsLoadingCreations(true);
+      if (showSkeleton) {
+        setIsDrawerSkeletonVisible(true);
+      }
       const res = await StudyCloudAPI.getAiContents(uid);
       if (res && res.success && Array.isArray(res.data)) {
         // Relire le cache local et les tâches actives APRES la réponse réseau pour éviter d'écraser les tâches lancées entre-temps
@@ -573,74 +622,89 @@ export function RightMenu({
     } catch (err) {
       console.warn('[RightMenu] Erreur synchronisation créations D1:', err);
     } finally {
+      fetchCreationsInFlightRef.current = false;
       setIsLoadingCreations(false);
+      setIsDrawerSkeletonVisible(false);
     }
   };
 
+  // Synchronisation initiale + réveil unique (focus, retour sur l'onglet, reconnexion réseau)
+  // Un seul écouteur protégé par anti-doublon (cooldown 2s + in-flight guard) évite les rafales D1
   useEffect(() => {
-    fetchUserCreations();
+    fetchUserCreations({ force: true, showSkeleton: true });
 
-    // Synchronisation automatique quand l'onglet ou l'écran du mobile redevient actif
-    const handleSyncEvent = () => fetchUserCreations();
-    window.addEventListener('focus', handleSyncEvent);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') fetchUserCreations();
+    const handleWakeSync = () => {
+      // Si aiBackgroundManager suit déjà activement des tâches en cours, il pousse déjà les événements à RightMenu
+      if (aiBackgroundManager.getRunningCount() > 0) return;
+      fetchUserCreations();
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') handleWakeSync();
+    };
+
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      window.removeEventListener('focus', handleSyncEvent);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
   useEffect(() => {
     if (isRightDrawerOpen) {
-      fetchUserCreations();
+      fetchUserCreations({ force: true, showSkeleton: true });
     }
   }, [isRightDrawerOpen]);
 
-  // OPTION 2 : Écouteur de réveil du smartphone (déverrouillage d'écran, changement d'onglet, reconnexion)
-  useEffect(() => {
-    const handleWake = () => {
-      fetchUserCreations();
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') handleWake();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', handleWake);
-    window.addEventListener('online', handleWake);
+  // Polling de secours UNIQUEMENT si une création est en cours dans D1 sans que aiBackgroundManager ne la suive déjà
+  // (ex. lancée depuis un autre appareil). Dépendance booléenne stable pour ne jamais recréer l'intervalle en boucle.
+  const hasGeneratingCreations = useMemo(
+    () =>
+      savedCreations.some(
+        c =>
+          c.status === 'generating' ||
+          c.status === 'queued' ||
+          (c.content && (c.content.status === 'generating' || c.content.status === 'queued'))
+      ),
+    [savedCreations]
+  );
 
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', handleWake);
-      window.removeEventListener('online', handleWake);
-    };
-  }, []);
-
-  // Polling automatique pendant qu'au moins une création est au statut 'generating' ou 'queued'
   useEffect(() => {
-    const hasGenerating = savedCreations.some(c =>
-      c.status === 'generating' ||
-      c.status === 'queued' ||
-      (c.content && (c.content.status === 'generating' || c.content.status === 'queued'))
-    );
-    if (!hasGenerating) return;
+    if (!hasGeneratingCreations) return;
 
     const interval = setInterval(() => {
+      // Éviter tout doublon D1 lorsque le poller central aiBackgroundManager est déjà actif
+      if (aiBackgroundManager.getRunningCount() > 0) return;
       fetchUserCreations();
-    }, 3500);
+    }, 6000);
 
     return () => clearInterval(interval);
-  }, [savedCreations]);
+  }, [hasGeneratingCreations]);
 
   useEffect(() => {
     const handleCreationsUpdated = () => {
       setSavedCreations(getStoredCreations());
     };
+    const handleAccountRestored = () => {
+      const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
+      if (!uid || uid === 'default-user') {
+        setSavedCreations([]);
+        setActiveCreation(null);
+        return;
+      }
+      setSavedCreations([]);
+      setIsDrawerSkeletonVisible(true);
+      fetchUserCreations({ force: true, showSkeleton: true });
+    };
     window.addEventListener('studycloud_creations_updated', handleCreationsUpdated);
-    return () => window.removeEventListener('studycloud_creations_updated', handleCreationsUpdated);
+    window.addEventListener('unifolder_data_restored', handleAccountRestored);
+    return () => {
+      window.removeEventListener('studycloud_creations_updated', handleCreationsUpdated);
+      window.removeEventListener('unifolder_data_restored', handleAccountRestored);
+    };
   }, []);
 
   useEffect(() => {
@@ -653,7 +717,7 @@ export function RightMenu({
           return updated;
         });
       }
-      fetchUserCreations();
+      fetchUserCreations({ force: true });
     };
     window.addEventListener('studycloud-creation-saved', handleSaved);
     return () => window.removeEventListener('studycloud-creation-saved', handleSaved);
@@ -662,7 +726,7 @@ export function RightMenu({
   useEffect(() => {
     const handleRestored = () => {
       setSavedCreations(getStoredCreations());
-      fetchUserCreations();
+      fetchUserCreations({ force: true });
     };
     window.addEventListener('unifolder_data_restored', handleRestored);
     return () => window.removeEventListener('unifolder_data_restored', handleRestored);
@@ -1292,7 +1356,8 @@ export function RightMenu({
       setLiveStatusText('');
     }
 
-    // 3. Suppression immédiate du state et du cache local
+    // 3. Suppression immédiate du state, du cache local et d'IndexedDB
+    void deleteCreationFromIdb(creationId);
     setSavedCreations(prev => {
       const updated = prev.filter(c => c.id !== creationId);
       persistCreationsLocally(updated);
@@ -1370,11 +1435,45 @@ export function RightMenu({
   const handleOpenSavedCreation = (item: any) => {
     setIsRightDrawerOpen(false);
 
+    const hasInlinePayload = Boolean(item.content || item.data || item.contentJson || item.content_json);
+
+    // Si la création est marquée prête mais provient du résumé léger localStorage (contenu stocké dans IndexedDB/D1),
+    // hydrater le contenu complet sans afficher l'écran de génération !
+    const isSummaryReadyWithoutPayload =
+      !hasInlinePayload &&
+      item.status !== 'generating' &&
+      item.status !== 'queued' &&
+      item.status !== 'error' &&
+      item.status !== 'failed';
+
+    if (isSummaryReadyWithoutPayload && item.id) {
+      setActiveCreation(item);
+      setCreationPhase('idle');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 2 } }));
+      }
+      void (async () => {
+        const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
+        const cached = await getCreationFromIdb(item.id, uid);
+        if (cached && (cached.content || cached.data)) {
+          handleOpenSavedCreation({ ...item, ...cached });
+          return;
+        }
+        if (!uid || uid === 'default-user') return;
+        const single = await StudyCloudAPI.getAiContentById(uid, item.id).catch(() => null);
+        const full = single?.item || (Array.isArray(single?.data) ? single.data[0] : null);
+        if (full && full.content) {
+          handleOpenSavedCreation({ ...item, ...full, data: full.content });
+        }
+      })();
+      return;
+    }
+
     // Si la création est encore en cours de génération ou en attente dans la file
     const isStillGenerating =
       item.status === 'generating' ||
       item.status === 'queued' ||
-      !item.content ||
+      !hasInlinePayload ||
       item.content?.status === 'generating' ||
       item.content?.status === 'queued';
 
@@ -2278,7 +2377,7 @@ export function RightMenu({
             {/* Bouton rafraîchir la liste depuis la base D1 */}
             <button
               type="button"
-              onClick={fetchUserCreations}
+              onClick={() => fetchUserCreations({ force: true, showSkeleton: true })}
               disabled={isLoadingCreations}
               className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700/60 transition-all cursor-pointer flex items-center justify-center active:scale-95 shadow-xs disabled:opacity-50"
               title="Actualiser les créations depuis la base de données"
@@ -2326,11 +2425,32 @@ export function RightMenu({
 
         {/* Corps défilable : Liste des créations de l'utilisateur enregistrées en BDD */}
         <div className="flex-1 overflow-y-auto p-3.5 space-y-2 custom-scrollbar text-xs">
-          {/* État de chargement */}
-          {isLoadingCreations && savedCreations.length === 0 ? (
-            <div className="py-12 flex flex-col items-center justify-center text-center space-y-3 text-zinc-400">
-              <Loader2 className="w-6 h-6 animate-spin text-orange-400" />
-              <p className="text-xs">{tStudy("loading_creations", "Chargement de vos créations...")}</p>
+          {/* État de chargement — squelettes animés sombres style Study Market */}
+          {(isLoadingCreations && savedCreations.length === 0) || isDrawerSkeletonVisible ? (
+            <div className="skeleton-wave-dark space-y-2.5 py-1" aria-busy="true" aria-label="Chargement des créations">
+              <SkeletonWaveBox className="h-2.5 w-32 rounded-md ml-1 mb-2" />
+              {[
+                { w1: 'w-4/5', w2: 'w-2/5', w3: 'w-16' },
+                { w1: 'w-3/4', w2: 'w-1/2', w3: 'w-14' },
+                { w1: 'w-5/6', w2: 'w-1/3', w3: 'w-16' },
+                { w1: 'w-2/3', w2: 'w-2/5', w3: 'w-12' },
+                { w1: 'w-4/5', w2: 'w-1/2', w3: 'w-14' },
+                { w1: 'w-3/5', w2: 'w-1/3', w3: 'w-16' },
+              ].map((card, idx) => (
+                <div
+                  key={idx}
+                  className="p-2.5 rounded-xl bg-[#202024] border border-zinc-800/90 flex items-start gap-2.5"
+                >
+                  <SkeletonWaveBox className="w-8 h-8 rounded-lg shrink-0 mt-0.5" />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <SkeletonWaveBox className={`h-3.5 ${card.w1} rounded-md`} />
+                    <div className="flex items-center gap-2">
+                      <SkeletonWaveBox className={`h-2.5 ${card.w2} rounded-md opacity-80`} />
+                      <SkeletonWaveBox className={`h-2.5 ${card.w3} rounded-md opacity-60`} />
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           ) : savedCreations.length === 0 ? (
             /* État vide si aucune création n'est enregistrée - Éléments entourés en rouge retirés ! */

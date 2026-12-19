@@ -9,6 +9,7 @@
  */
 
 import { getWorkerApiUrl } from './api';
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
   BillingDocument,
   MaintAsset,
@@ -49,16 +50,8 @@ export class MaintProApiError extends Error {
 }
 
 export function getMaintProAuthToken(): string | null {
-  try {
-    return (
-      localStorage.getItem('sc_auth_token') ||
-      localStorage.getItem('unifolder_auth_token') ||
-      localStorage.getItem('auth_token') ||
-      localStorage.getItem('studycloud_token')
-    );
-  } catch {
-    return null;
-  }
+  const t = getUnifiedAuthToken();
+  return t || null;
 }
 
 function getBaseUrl(): string {
@@ -88,22 +81,31 @@ async function mpRequest<T = any>(
     immediateStorage?: boolean;
   } = {}
 ): Promise<T> {
-  const token = getMaintProAuthToken();
   const method = options.method || 'GET';
-  const headers: Record<string, string> = {};
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
+  const sendOnce = async (tokenOverride?: string | null): Promise<Response> => {
+    const token = tokenOverride !== undefined ? tokenOverride : getMaintProAuthToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return fetch(`${getBaseUrl()}${path}`, {
+      method,
+      credentials: 'include',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  };
 
-  const res = await fetch(`${getBaseUrl()}${path}`, {
-    method,
-    credentials: 'include',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res = await sendOnce();
+  if (res.status === 401) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken) {
+      res = await sendOnce(refreshedToken);
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

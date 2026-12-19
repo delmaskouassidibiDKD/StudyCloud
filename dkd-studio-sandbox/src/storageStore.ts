@@ -102,16 +102,39 @@ export async function checkUserStudyCloudStorageQuota(
     return { allowed: true, usedBytes: 0, limitBytes: 0 };
   }
   try {
-    const userRow: any = await db
-      .prepare("SELECT storage_used_bytes, storage_limit_bytes, plan, role FROM users WHERE id = ? LIMIT 1")
-      .bind(userId)
-      .first()
-      .catch(() => null);
-    if (!userRow) return { allowed: true, usedBytes: 0, limitBytes: 0 };
+    const [userRow, quotaRow, usageRow]: any[] = await Promise.all([
+      db
+        .prepare("SELECT storage_used_bytes, storage_limit_bytes, plan, role FROM users WHERE id = ? LIMIT 1")
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare("SELECT welcome_total_mb, paid_total_mb, bonus_total_mb, is_infinite FROM user_storage_quotas WHERE user_id = ? LIMIT 1")
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare("SELECT (COALESCE(total_r2_compressed_bytes, 0) + COALESCE(total_d1_database_bytes, 0)) AS totalBytes FROM user_storage_usage WHERE user_id = ? LIMIT 1")
+        .bind(userId)
+        .first()
+        .catch(() => null),
+    ]);
 
-    const usedBytes = Number(userRow.storage_used_bytes || 0);
-    // Par défaut 200 Mo si aucune limite spécifique n'est renseignée sur l'utilisateur
-    const limitBytes = Number(userRow.storage_limit_bytes || 200 * 1024 * 1024);
+    if (quotaRow && Number(quotaRow.is_infinite || 0) === 1) {
+      return { allowed: true, usedBytes: 0, limitBytes: 0 };
+    }
+
+    const usedFromUsers = Number(userRow?.storage_used_bytes || 0);
+    const usedFromUsage = Number(usageRow?.totalBytes || 0);
+    const usedBytes = Math.max(usedFromUsers, usedFromUsage);
+
+    const quotaMb = quotaRow
+      ? Number(quotaRow.welcome_total_mb || 0) + Number(quotaRow.paid_total_mb || 0) + Number(quotaRow.bonus_total_mb || 0)
+      : 0;
+    const limitFromQuota = quotaMb > 0 ? Math.round(quotaMb * 1024 * 1024) : 0;
+    const limitFromUsers = Number(userRow?.storage_limit_bytes || 0);
+    // Par défaut 100 Mo si aucune limite explicite n'est renseignée
+    const limitBytes = Math.max(limitFromQuota, limitFromUsers) || 100 * 1024 * 1024;
     if (limitBytes <= 0) return { allowed: true, usedBytes, limitBytes };
 
     if (usedBytes + incomingDeltaBytes > limitBytes) {
@@ -120,13 +143,45 @@ export async function checkUserStudyCloudStorageQuota(
         allowed: false,
         usedBytes,
         limitBytes,
-        error: `Espace de stockage StudyCloud insuffisant (reste ${remainingMb} Mo). Augmentez votre stockage dans Mon stockage pour sauvegarder ce projet.`,
+        error: `Espace de stockage StudyCloud insuffisant (reste ${remainingMb} Mo). Augmentez votre stockage dans Mon stockage pour continuer.`,
       };
     }
     return { allowed: true, usedBytes, limitBytes };
   } catch {
     return { allowed: true, usedBytes: 0, limitBytes: 0 };
   }
+}
+
+/**
+ * Comptabilise immédiatement un nouvel objet binaire R2 (image / infographie IA)
+ * dans `users.storage_used_bytes` et `user_storage_usage.total_r2_compressed_bytes`.
+ */
+export async function recordUserR2StorageDelta(
+  db: D1Database | undefined,
+  userId: string,
+  addedBytes: number
+): Promise<void> {
+  if (!db || !userId || !Number.isFinite(addedBytes) || addedBytes <= 0) return;
+  const delta = Math.round(addedBytes);
+  await Promise.all([
+    db
+      .prepare("UPDATE users SET storage_used_bytes = COALESCE(storage_used_bytes, 0) + ? WHERE id = ?")
+      .bind(delta, userId)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare(`
+        INSERT INTO user_storage_usage (user_id, total_r2_compressed_bytes, total_r2_raw_bytes, updated_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET
+          total_r2_compressed_bytes = COALESCE(user_storage_usage.total_r2_compressed_bytes, 0) + excluded.total_r2_compressed_bytes,
+          total_r2_raw_bytes = COALESCE(user_storage_usage.total_r2_raw_bytes, 0) + excluded.total_r2_raw_bytes,
+          updated_at = CURRENT_TIMESTAMP
+      `)
+      .bind(userId, delta, delta)
+      .run()
+      .catch(() => {}),
+  ]);
 }
 
 /**

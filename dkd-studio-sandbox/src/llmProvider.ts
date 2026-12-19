@@ -279,11 +279,32 @@ async function loadStudioCatalogFromD1(
       return null;
     }
 
+    const isNonChatSpecializedModel = (mid: string): boolean => {
+      const id = String(mid || "").toLowerCase();
+      return (
+        id.includes("whisper") ||
+        id.includes("melotts") ||
+        id.includes("aura-2") ||
+        id.includes("tts") ||
+        id.includes("flux") ||
+        id.includes("stable-diffusion") ||
+        id.includes("lucid-origin") ||
+        id.includes("img2img") ||
+        id.startsWith("pipeline:")
+      );
+    };
+
+    const normalizeBillingMode = (raw: unknown): StudioModelConfig["billingMode"] => {
+      const s = String(raw || "").trim();
+      if (s === "fixed_per_call" || s === "weighted_tokens" || s === "sum_tokens") return s;
+      return "sum_tokens";
+    };
+
     const pool = new Map<string, StudioModelConfig & { _active: boolean }>();
 
     for (const m of rrRows) {
       const modelId = String(m.model_id || m.id || "").trim();
-      if (!modelId) continue;
+      if (!modelId || isNonChatSpecializedModel(modelId)) continue;
       const rawUrl = String(m.api_url || "").trim();
       const provider = normalizeProvider(m.provider, modelId, rawUrl);
       const token = resolveProviderToken(provider, String(m.api_token || "").trim(), env, rrCfg, orCfg);
@@ -307,7 +328,12 @@ async function loadStudioCatalogFromD1(
         accountId: acct,
         contextWindow: Number(m.context_window || 131072),
         outputLimit: Math.max(4096, Number(m.output_limit || 16384)),
-        tokensPerCredit: Math.max(50, Number(m.tokens_per_credit || 1000)),
+        tokensPerCredit: Math.max(1, Number(m.tokens_per_credit || 1000)),
+        billingMode: normalizeBillingMode(m.billing_mode),
+        fixedCreditsPerCall: Math.max(0, Number(m.fixed_credits_per_call || 0)),
+        minCreditsPerCall: Math.max(0.01, Number(m.min_credits_per_call ?? 0.01)),
+        inputTokenWeight: Math.max(0, Number(m.input_token_weight ?? 1.0)),
+        outputTokenWeight: Math.max(0, Number(m.output_token_weight ?? 1.0)),
         isDefault: Number(m.is_default || 0) === 1,
         badge: formatProviderBadge(provider),
         supportsVision: detectSupportsVision(modelId),
@@ -320,7 +346,7 @@ async function loadStudioCatalogFromD1(
 
     for (const m of orRows) {
       const modelId = String(m.model_id || "").trim();
-      if (!modelId) continue;
+      if (!modelId || isNonChatSpecializedModel(modelId)) continue;
       const token = resolveProviderToken(
         "openrouter",
         String(m.api_token || "").trim(),
@@ -346,7 +372,12 @@ async function loadStudioCatalogFromD1(
         accountId: "",
         contextWindow: 200000,
         outputLimit: 16384,
-        tokensPerCredit: Math.max(50, Number(m.tokens_per_credit || 500)),
+        tokensPerCredit: Math.max(1, Number(m.tokens_per_credit || 500)),
+        billingMode: normalizeBillingMode(m.billing_mode),
+        fixedCreditsPerCall: Math.max(0, Number(m.fixed_credits_per_call || 0)),
+        minCreditsPerCall: Math.max(0.01, Number(m.min_credits_per_call ?? 0.01)),
+        inputTokenWeight: Math.max(0, Number(m.input_token_weight ?? 1.0)),
+        outputTokenWeight: Math.max(0, Number(m.output_token_weight ?? 1.0)),
         isDefault: orCfg?.active_power_model_id === modelId,
         badge: "OpenRouter",
         supportsVision: detectSupportsVision(modelId, m.supports_vision),
@@ -373,12 +404,22 @@ async function loadStudioCatalogFromD1(
         if (!found || !found._active) continue;
         const customNick = String(a.custom_nickname || "").trim();
         const customTpc = Number(a.custom_tokens_per_credit || 0);
+        const customModeRaw = String(a.custom_billing_mode || "").trim();
+        const customMode =
+          customModeRaw === "fixed_per_call" || customModeRaw === "weighted_tokens" || customModeRaw === "sum_tokens"
+            ? customModeRaw
+            : undefined;
+        const customFixed = Number(a.custom_fixed_credits || 0);
+        const customMin = Number(a.custom_min_credits || 0);
         const { _active, ...cleanFound } = found;
         pushUnique({
           ...cleanFound,
           name: customNick || cleanFound.nickname || cleanFound.name,
           nickname: customNick || cleanFound.nickname,
-          tokensPerCredit: customTpc > 0 ? Math.max(50, customTpc) : cleanFound.tokensPerCredit,
+          tokensPerCredit: customTpc > 0 ? Math.max(1, customTpc) : cleanFound.tokensPerCredit,
+          billingMode: customMode || cleanFound.billingMode,
+          fixedCreditsPerCall: customFixed > 0 ? customFixed : cleanFound.fixedCreditsPerCall,
+          minCreditsPerCall: customMin > 0 ? customMin : cleanFound.minCreditsPerCall,
           isDefault: Number(a.is_default || 0) === 1,
         });
       }

@@ -2,10 +2,12 @@ import { Env } from "./types";
 import {
   buildCorsHeaders,
   buildPreviewUrl,
+  checkDistributedRateLimit,
   checkRateLimit,
   claimNewProjectOwnershipAtomically,
   createPreviewToken,
   createPrivateSiteUnlockToken,
+  runAiWithConcurrencyBackoff,
   hashPrivateSiteKey,
   resolveVerifiedStudyCloudUser,
   sanitizeProjectId,
@@ -21,7 +23,14 @@ import {
   sanitizeDevPort,
   validateSafeDevCommand,
 } from "./phase1Guards";
-import { getUserCreditsSnapshot } from "./credits";
+import {
+  computeCreditsFromRule,
+  getUserCreditsSnapshot,
+  refundCreditReservation,
+  reserveCreditsAtomically,
+  resolveModelBillingRule,
+  settleCreditReservation,
+} from "./credits";
 import { resolveStudioCatalog } from "./llmProvider";
 import {
   checkUserStudyCloudStorageQuota,
@@ -29,6 +38,7 @@ import {
   loadProjectFilesFromR2OrD1,
   loadProjectSecretsFromR2,
   persistSingleFileDeltaToR2AndD1,
+  recordUserR2StorageDelta,
   saveProjectSecretsToR2,
   syncUnifiedStudioStorageSummary,
   validateAndNormalizeSecrets,
@@ -57,6 +67,26 @@ function json(data: any, status: number, cors: Record<string, string>): Response
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", ...cors },
   });
+}
+
+function insufficientCreditsResponse(
+  remainingCredits: number,
+  requiredCredits: number,
+  cors: Record<string, string>
+): Response {
+  const rem = Math.max(0, Math.round((Number(remainingCredits) || 0) * 100) / 100);
+  const req = Math.max(0.01, Math.round((Number(requiredCredits) || 0.25) * 100) / 100);
+  return json(
+    {
+      success: false,
+      code: "INSUFFICIENT_CREDITS",
+      remainingCredits: rem,
+      requiredCredits: req,
+      error: `Crédits IA insuffisants (solde actuel : ${rem} cr, requis : ${req} cr). Rechargez vos crédits IA pour continuer.`,
+    },
+    402,
+    cors
+  );
 }
 
 function sanitizeSlug(raw: string): string {
@@ -161,7 +191,7 @@ export default {
 
     // ------------------------------------------------------------------------
     // 1A. Transcription vocale multilingue (99 langues) via Workers AI Whisper
-    //     SÉCURITÉ : Session StudyCloud JWT obligatoire + quota anti-abus + taille max 10 Mo
+    //     SÉCURITÉ : JWT obligatoire + vérification/débit atomique crédits IA + 10 Mo max
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/voice/transcribe" && request.method === "POST") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
@@ -172,13 +202,19 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
-      const rate = checkRateLimit(`voice_transcribe:${auth.userId}`, 40, 60_000);
+      const rate = await checkDistributedRateLimit(env.DB, `voice_transcribe:${auth.userId}`, 30, 60_000);
       if (!rate.allowed) {
-        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, cors);
+        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, {
+          ...cors,
+          "Retry-After": String(rate.retryAfterSec),
+        });
       }
 
       if (!env.AI) {
         return json({ success: false, error: "Service audio Cloudflare Workers AI indisponible." }, 503, cors);
+      }
+      if (!env.DB) {
+        return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
       }
 
       const contentType = String(request.headers.get("Content-Type") || "").toLowerCase();
@@ -212,6 +248,32 @@ export default {
         return json({ success: false, error: "Type MIME audio non pris en charge." }, 415, cors);
       }
 
+      const transcribeRule = await resolveModelBillingRule(env.DB, {
+        appId: "creation-ia",
+        fallbackAppId: "assistant-delmas",
+        modelId: "@cf/openai/whisper-large-v3-turbo",
+        defaultBillingMode: "fixed_per_call",
+        defaultFixedCredits: 0.5,
+        defaultMinCredits: 0.5,
+      });
+      if (!transcribeRule.enabled) {
+        return json({ success: false, error: "La transcription vocale IA est désactivée par l'administrateur." }, 403, cors);
+      }
+      const expectedCredits = computeCreditsFromRule(transcribeRule);
+      const reserve = await reserveCreditsAtomically({
+        db: env.DB,
+        userId: auth.userId,
+        actionType: "voice_transcribe",
+        targetHold: expectedCredits,
+        minRequiredBalance: expectedCredits,
+      });
+      if (!reserve.ok || !reserve.reservation) {
+        if (reserve.reason === "DB_UNAVAILABLE") {
+          return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        return insufficientCreditsResponse(reserve.remainingBalance || 0, expectedCredits, cors);
+      }
+
       const rawLangHint = String(formData.get("language") || "").trim().toLowerCase();
       const langHint = /^[a-z]{2}$/.test(rawLangHint) ? rawLangHint : undefined;
 
@@ -243,12 +305,23 @@ export default {
             : langHint || null;
 
         if (text) {
+          const settled = await settleCreditReservation({
+            db: env.DB,
+            reservation: reserve.reservation,
+            actualCredits: expectedCredits,
+            promptTokens: Math.ceil(bytes.byteLength / 1000),
+            completionTokens: Math.ceil(text.length / 4),
+            totalTokens: Math.ceil(bytes.byteLength / 1000) + Math.ceil(text.length / 4),
+            modelLabel: "@cf/openai/whisper-large-v3-turbo",
+          });
           return json(
             {
               success: true,
               text,
               detectedLanguage,
               model: "@cf/openai/whisper-large-v3-turbo",
+              creditsConsumed: settled.actualCredits,
+              remainingCredits: settled.remainingCredits,
             },
             200,
             cors
@@ -264,19 +337,41 @@ export default {
         });
         const text = String(whisperRes?.text || "").trim();
         if (text) {
+          const fbRule = await resolveModelBillingRule(env.DB, {
+            appId: "creation-ia",
+            fallbackAppId: "assistant-delmas",
+            modelId: "@cf/openai/whisper",
+            defaultBillingMode: "fixed_per_call",
+            defaultFixedCredits: 0.5,
+            defaultMinCredits: 0.5,
+          });
+          const actualCost = computeCreditsFromRule(fbRule);
+          const settled = await settleCreditReservation({
+            db: env.DB,
+            reservation: reserve.reservation,
+            actualCredits: actualCost,
+            promptTokens: Math.ceil(bytes.byteLength / 1000),
+            completionTokens: Math.ceil(text.length / 4),
+            totalTokens: Math.ceil(bytes.byteLength / 1000) + Math.ceil(text.length / 4),
+            modelLabel: "@cf/openai/whisper",
+          });
           return json(
             {
               success: true,
               text,
               detectedLanguage: langHint || null,
               model: "@cf/openai/whisper",
+              creditsConsumed: settled.actualCredits,
+              remainingCredits: settled.remainingCredits,
             },
             200,
             cors
           );
         }
+        await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "no_speech_detected" });
         return json({ success: false, error: "Aucune parole détectée dans l'audio." }, 422, cors);
       } catch {
+        await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "whisper_error" });
         return json({ success: false, error: "Erreur lors de la transcription audio." }, 502, cors);
       }
     }
@@ -284,6 +379,7 @@ export default {
     // ------------------------------------------------------------------------
     // 1A-ter. Correction orthographique & ponctuation rapide du texte dicté / saisi
     //         Ne répond JAMAIS à la question : nettoie uniquement l'écriture.
+    //         SÉCURITÉ : JWT obligatoire + débit atomique crédits IA.
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/voice/proofread" && request.method === "POST") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
@@ -294,13 +390,19 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
-      const rate = checkRateLimit(`voice_proofread:${auth.userId}`, 45, 60_000);
+      const rate = await checkDistributedRateLimit(env.DB, `voice_proofread:${auth.userId}`, 30, 60_000);
       if (!rate.allowed) {
-        return json({ success: false, error: "Trop de demandes de correction. Patientez quelques secondes." }, 429, cors);
+        return json({ success: false, error: "Trop de demandes de correction. Patientez quelques secondes." }, 429, {
+          ...cors,
+          "Retry-After": String(rate.retryAfterSec),
+        });
       }
 
       if (!env.AI) {
         return json({ success: false, error: "Service de correction indisponible." }, 503, cors);
+      }
+      if (!env.DB) {
+        return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
       }
 
       let body: any = null;
@@ -315,6 +417,36 @@ export default {
         return json({ success: false, error: "Texte trop court à corriger." }, 400, cors);
       }
       const boundedText = rawText.slice(0, 4000);
+
+      const proofRule = await resolveModelBillingRule(env.DB, {
+        appId: "creation-ia",
+        fallbackAppId: "assistant-delmas",
+        modelId: "@cf/meta/llama-3.1-8b-instruct-fast",
+        defaultBillingMode: "fixed_per_call",
+        defaultFixedCredits: 0.25,
+        defaultMinCredits: 0.25,
+      });
+      if (!proofRule.enabled) {
+        return json({ success: false, error: "Le correcteur IA est désactivé par l'administrateur." }, 403, cors);
+      }
+      const estPromptTok = Math.max(40, Math.ceil((boundedText.length + 420) / 4));
+      const estCredits = computeCreditsFromRule(proofRule, {
+        promptTokens: estPromptTok,
+        completionTokens: Math.ceil(boundedText.length / 4),
+      });
+      const reserve = await reserveCreditsAtomically({
+        db: env.DB,
+        userId: auth.userId,
+        actionType: "voice_proofread",
+        targetHold: estCredits,
+        minRequiredBalance: Math.min(estCredits, proofRule.minCreditsPerCall),
+      });
+      if (!reserve.ok || !reserve.reservation) {
+        if (reserve.reason === "DB_UNAVAILABLE") {
+          return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        return insufficientCreditsResponse(reserve.remainingBalance || 0, estCredits, cors);
+      }
 
       const sysPrompt =
         "Tu es un correcteur orthographique, grammatical et de ponctuation strict pour des messages dictés à la voix. " +
@@ -348,12 +480,37 @@ export default {
             corrected = corrected.slice(1, -1).trim();
           }
           if (corrected && corrected.length <= boundedText.length * 2.2 + 80) {
+            const pTok = Number(aiRes?.usage?.prompt_tokens || estPromptTok);
+            const cTok = Number(aiRes?.usage?.completion_tokens || Math.ceil(corrected.length / 4));
+            const actualRule =
+              model === "@cf/meta/llama-3.1-8b-instruct-fast"
+                ? proofRule
+                : await resolveModelBillingRule(env.DB, {
+                    appId: "creation-ia",
+                    fallbackAppId: "assistant-delmas",
+                    modelId: model,
+                    defaultBillingMode: "fixed_per_call",
+                    defaultFixedCredits: 0.25,
+                    defaultMinCredits: 0.25,
+                  });
+            const actualCost = computeCreditsFromRule(actualRule, { promptTokens: pTok, completionTokens: cTok });
+            const settled = await settleCreditReservation({
+              db: env.DB,
+              reservation: reserve.reservation,
+              actualCredits: actualCost,
+              promptTokens: pTok,
+              completionTokens: cTok,
+              totalTokens: pTok + cTok,
+              modelLabel: model,
+            });
             return json(
               {
                 success: true,
                 correctedText: corrected,
                 changed: corrected !== boundedText,
                 model,
+                creditsConsumed: settled.actualCredits,
+                remainingCredits: settled.remainingCredits,
               },
               200,
               cors
@@ -362,15 +519,19 @@ export default {
         } catch {}
       }
 
+      await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "proofread_fallback_unchanged" });
       return json({ success: true, correctedText: boundedText, changed: false, model: "fallback-unchanged" }, 200, cors);
     }
 
     // ------------------------------------------------------------------------
     // 1A-bis. Synthèse vocale neurale (<audio> compatible AEC matériel navigateur)
-    //     Priorité : OpenAI TTS / Gemini TTS (si clé configurée en D1/env -> FR & 99 langues)
-    //     -> Cloudflare Workers AI Deepgram Aura-2 (en/es natif)
-    //     -> signal propre `fallbackToBrowserTts: true` si aucun moteur serveur pour la langue.
-    //     SÉCURITÉ : Session StudyCloud JWT obligatoire + quota anti-abus + validation stricte.
+    //     Priorité 100 % CLOUDFLARE WORKERS AI (facture unifiée Cloudflare) :
+    //       1. `@cf/myshell-ai/melotts` (FR, EN, ES, ZH, JA, KO — 100 % Cloudflare)
+    //       2. `@cf/deepgram/aura-2-en` / `@cf/deepgram/aura-2-es` (EN/ES — 100 % Cloudflare)
+    //       3. Optionnels externes (UNIQUEMENT si clé configurée ET activés dans Applications IA) :
+    //          OpenAI `tts-1` / Google `gemini-2.5-flash-preview-tts`
+    //       4. Signal propre `fallbackToBrowserTts: true` (0 crédit débité) si aucun moteur serveur.
+    //     SÉCURITÉ : JWT obligatoire + débit atomique crédits IA + rate-limit strict (25/min).
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/voice/speak" && request.method === "POST") {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
@@ -381,9 +542,15 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
-      const rate = checkRateLimit(`voice_speak:${auth.userId}`, 90, 60_000);
+      const rate = await checkDistributedRateLimit(env.DB, `voice_speak:${auth.userId}`, 25, 60_000);
       if (!rate.allowed) {
-        return json({ success: false, error: "Trop de requêtes de synthèse vocale. Patientez quelques secondes." }, 429, cors);
+        return json({ success: false, error: "Trop de requêtes de synthèse vocale. Patientez quelques secondes." }, 429, {
+          ...cors,
+          "Retry-After": String(rate.retryAfterSec),
+        });
+      }
+      if (!env.DB) {
+        return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
       }
 
       let body: any = null;
@@ -403,30 +570,178 @@ export default {
       const rawSpeed = Number(body?.speed);
       const speed = Number.isFinite(rawSpeed) ? Math.max(0.75, Math.min(1.45, rawSpeed)) : 1.0;
 
-      // Résoudre les clés TTS serveur (D1 robot_rouge_global_config + env) sans jamais les exposer
+      // Résoudre les clés externes éventuelles + règles de facturation/activation du Tableau de Bord
       let openaiKey = String((env as any)?.OPENAI_API_KEY || "").trim();
       let geminiKey = String((env as any)?.GEMINI_API_KEY || "").trim();
-      if ((!openaiKey || !geminiKey) && env.DB && typeof env.DB.prepare === "function") {
+      const auraModelId = language === "es" ? "@cf/deepgram/aura-2-es" : "@cf/deepgram/aura-2-en";
+      const meloSupportedLangs = new Set(["fr", "en", "es", "zh", "ja", "ko"]);
+
+      const [cfg, meloRule, auraRule, openaiRule, geminiRule] = await Promise.all([
+        !openaiKey || !geminiKey
+          ? env.DB.prepare("SELECT openai_api_key, gemini_api_key FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1")
+              .first<any>()
+              .catch(() => null)
+          : Promise.resolve(null),
+        resolveModelBillingRule(env.DB, {
+          appId: "creation-ia",
+          fallbackAppId: "assistant-delmas",
+          modelId: "@cf/myshell-ai/melotts",
+          defaultBillingMode: "fixed_per_call",
+          defaultFixedCredits: 1.5,
+          defaultMinCredits: 1.5,
+        }),
+        resolveModelBillingRule(env.DB, {
+          appId: "creation-ia",
+          fallbackAppId: "assistant-delmas",
+          modelId: auraModelId,
+          defaultBillingMode: "fixed_per_call",
+          defaultFixedCredits: 2.0,
+          defaultMinCredits: 2.0,
+        }),
+        resolveModelBillingRule(env.DB, {
+          appId: "creation-ia",
+          fallbackAppId: "assistant-delmas",
+          modelId: "tts-1",
+          defaultBillingMode: "fixed_per_call",
+          defaultFixedCredits: 2.5,
+          defaultMinCredits: 2.5,
+        }),
+        resolveModelBillingRule(env.DB, {
+          appId: "creation-ia",
+          fallbackAppId: "assistant-delmas",
+          modelId: "gemini-2.5-flash-preview-tts",
+          defaultBillingMode: "fixed_per_call",
+          defaultFixedCredits: 2.5,
+          defaultMinCredits: 2.5,
+        }),
+      ]);
+
+      if (!openaiKey && cfg?.openai_api_key) openaiKey = String(cfg.openai_api_key).trim();
+      if (!geminiKey && cfg?.gemini_api_key) geminiKey = String(cfg.gemini_api_key).trim();
+
+      const canUseMelo = Boolean(env.AI && meloSupportedLangs.has(language) && meloRule.enabled);
+      const canUseAura = Boolean(env.AI && (language === "en" || language === "es") && auraRule.enabled);
+      const canUseOpenAI = Boolean(openaiKey && openaiRule.enabled);
+      const canUseGemini = Boolean(geminiKey && geminiRule.enabled);
+
+      if (!canUseMelo && !canUseAura && !canUseOpenAI && !canUseGemini) {
+        return json({ success: false, fallbackToBrowserTts: true, language }, 200, cors);
+      }
+
+      const candidateCosts: number[] = [];
+      if (canUseMelo) candidateCosts.push(computeCreditsFromRule(meloRule));
+      if (canUseAura) candidateCosts.push(computeCreditsFromRule(auraRule));
+      if (canUseOpenAI) candidateCosts.push(computeCreditsFromRule(openaiRule));
+      if (canUseGemini) candidateCosts.push(computeCreditsFromRule(geminiRule));
+      const holdCredits = Math.max(...candidateCosts);
+      const minNeeded = Math.min(...candidateCosts);
+
+      const reserve = await reserveCreditsAtomically({
+        db: env.DB,
+        userId: auth.userId,
+        actionType: "voice_speak",
+        targetHold: holdCredits,
+        minRequiredBalance: minNeeded,
+      });
+      if (!reserve.ok || !reserve.reservation) {
+        if (reserve.reason === "DB_UNAVAILABLE") {
+          return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        return insufficientCreditsResponse(reserve.remainingBalance || 0, minNeeded, cors);
+      }
+
+      const finishAudioResponse = async (
+        bodyData: BodyInit,
+        contentType: string,
+        engineLabel: string,
+        usedRule: typeof meloRule
+      ): Promise<Response> => {
+        const actualCost = computeCreditsFromRule(usedRule);
+        const settled = await settleCreditReservation({
+          db: env.DB,
+          reservation: reserve.reservation!,
+          actualCredits: actualCost,
+          promptTokens: Math.ceil(text.length / 4),
+          completionTokens: Math.ceil(text.length / 2),
+          totalTokens: Math.ceil((text.length * 3) / 4),
+          modelLabel: engineLabel,
+        });
+        return new Response(bodyData, {
+          status: 200,
+          headers: {
+            ...cors,
+            "Content-Type": contentType,
+            "Cache-Control": "no-store",
+            "X-Voice-Engine": engineLabel,
+            "X-Credits-Consumed": String(settled.actualCredits),
+            "X-Credits-Remaining": String(settled.remainingCredits),
+          },
+        });
+      };
+
+      // 1. PRIORITÉ 100 % CLOUDFLARE WORKERS AI : MeloTTS (FR, EN, ES, ZH, JA, KO)
+      if (canUseMelo) {
         try {
-          const cfg = await env.DB.prepare(
-            "SELECT openai_api_key, gemini_api_key FROM robot_rouge_global_config WHERE id = 'default' LIMIT 1"
-          ).first<any>();
-          if (!openaiKey && cfg?.openai_api_key) openaiKey = String(cfg.openai_api_key).trim();
-          if (!geminiKey && cfg?.gemini_api_key) geminiKey = String(cfg.gemini_api_key).trim();
+          const meloLang = language === "ja" ? "jp" : language === "ko" ? "kr" : language;
+          const meloRes: any = await (env.AI as any).run("@cf/myshell-ai/melotts", {
+            prompt: text,
+            lang: meloLang,
+          });
+          if (meloRes && typeof meloRes.audio === "string" && meloRes.audio.length > 100) {
+            const audioBytes = base64ToUint8Array(meloRes.audio);
+            return await finishAudioResponse(
+              audioBytes as unknown as BodyInit,
+              "audio/mpeg",
+              "@cf/myshell-ai/melotts",
+              meloRule
+            );
+          }
+          if (meloRes instanceof Uint8Array || meloRes instanceof ArrayBuffer) {
+            const len = meloRes instanceof Uint8Array ? meloRes.byteLength : meloRes.byteLength;
+            if (len > 128) {
+              return await finishAudioResponse(
+                meloRes as unknown as BodyInit,
+                "audio/mpeg",
+                "@cf/myshell-ai/melotts",
+                meloRule
+              );
+            }
+          }
         } catch {
-          // Non-bloquant
+          // Bascule sur le moteur suivant
         }
       }
 
-      const audioHeaders = (contentType: string, engine: string): Record<string, string> => ({
-        ...cors,
-        "Content-Type": contentType,
-        "Cache-Control": "no-store",
-        "X-Voice-Engine": engine,
-      });
+      // 2. CLOUDFLARE WORKERS AI : Deepgram Aura-2 (EN / ES natif)
+      if (canUseAura) {
+        const speaker = language === "es" ? "celeste" : "luna";
+        try {
+          const cfAudioRes: any = await (env.AI as any).run(
+            auraModelId,
+            { text, speaker, encoding: "mp3" },
+            { returnRawResponse: true }
+          );
+          if (cfAudioRes instanceof Response && cfAudioRes.ok && cfAudioRes.body) {
+            return await finishAudioResponse(
+              cfAudioRes.body,
+              cfAudioRes.headers.get("Content-Type") || "audio/mpeg",
+              auraModelId,
+              auraRule
+            );
+          }
+          if (cfAudioRes instanceof ReadableStream) {
+            return await finishAudioResponse(cfAudioRes, "audio/mpeg", auraModelId, auraRule);
+          }
+          if (cfAudioRes instanceof Uint8Array || cfAudioRes instanceof ArrayBuffer) {
+            return await finishAudioResponse(cfAudioRes as unknown as BodyInit, "audio/mpeg", auraModelId, auraRule);
+          }
+        } catch {
+          // Bascule sur le moteur suivant
+        }
+      }
 
-      // 1. OpenAI TTS (`tts-1`) — ultra-rapide et naturel dans toutes les langues (FR, EN, AR, etc.)
-      if (openaiKey) {
+      // 3. OPTIONNEL EXTERNE : OpenAI TTS (`tts-1`) — uniquement si clé configurée ET activé dans Applications IA
+      if (canUseOpenAI) {
         try {
           const allowedVoices = new Set(["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]);
           const requestedVoice = String(body?.voice || "").toLowerCase().trim();
@@ -447,18 +762,15 @@ export default {
             signal: AbortSignal.timeout(12_000),
           });
           if (oaiRes.ok && oaiRes.body) {
-            return new Response(oaiRes.body, {
-              status: 200,
-              headers: audioHeaders("audio/mpeg", "openai-tts-1"),
-            });
+            return await finishAudioResponse(oaiRes.body, "audio/mpeg", "tts-1", openaiRule);
           }
         } catch {
           // Bascule sur le moteur suivant
         }
       }
 
-      // 2. Gemini Neural TTS (`gemini-2.5-flash-preview-tts`) — multilingue natif (FR, EN, etc.)
-      if (geminiKey) {
+      // 4. OPTIONNEL EXTERNE : Gemini Neural TTS — uniquement si clé configurée ET activé dans Applications IA
+      if (canUseGemini) {
         try {
           const allowedGeminiVoices = new Set(["Kore", "Puck", "Aoede", "Charon", "Fenrir", "Leda", "Zephyr"]);
           const requestedVoice = String(body?.voice || "").trim();
@@ -492,12 +804,13 @@ export default {
               const pcmBytes = base64ToUint8Array(inline.data);
               const mime = String(inline.mimeType || "").toLowerCase();
               if (mime.includes("mpeg") || mime.includes("mp3") || mime.includes("wav") || mime.includes("ogg")) {
-                return new Response(pcmBytes as unknown as BodyInit, {
-                  status: 200,
-                  headers: audioHeaders(mime, "gemini-tts"),
-                });
+                return await finishAudioResponse(
+                  pcmBytes as unknown as BodyInit,
+                  mime,
+                  "gemini-2.5-flash-preview-tts",
+                  geminiRule
+                );
               }
-              // Encapsuler le PCM 16-bit 24kHz mono Gemini en WAV standard lisible par <audio> sur iOS/Android/Desktop
               const sampleRate = 24000;
               const wav = new Uint8Array(44 + pcmBytes.length);
               const view = new DataView(wav.buffer);
@@ -518,50 +831,21 @@ export default {
               writeStr(36, "data");
               view.setUint32(40, pcmBytes.length, true);
               wav.set(pcmBytes, 44);
-              return new Response(wav as unknown as BodyInit, {
-                status: 200,
-                headers: audioHeaders("audio/wav", "gemini-tts"),
-              });
+              return await finishAudioResponse(
+                wav as unknown as BodyInit,
+                "audio/wav",
+                "gemini-2.5-flash-preview-tts",
+                geminiRule
+              );
             }
           }
         } catch {
-          // Bascule sur le moteur suivant
+          // Bascule sur la voix navigateur
         }
       }
 
-      // 3. Cloudflare Workers AI Deepgram Aura-2 (natif 0 € pour anglais `en` et espagnol `es`)
-      if (env.AI && (language === "en" || language === "es")) {
-        const cfModel = language === "es" ? "@cf/deepgram/aura-2-es" : "@cf/deepgram/aura-2-en";
-        const speaker = language === "es" ? "celeste" : "luna";
-        try {
-          const cfAudioRes: any = await (env.AI as any).run(
-            cfModel,
-            { text, speaker, encoding: "mp3" },
-            { returnRawResponse: true }
-          );
-          if (cfAudioRes instanceof Response && cfAudioRes.ok && cfAudioRes.body) {
-            return new Response(cfAudioRes.body, {
-              status: 200,
-              headers: audioHeaders(cfAudioRes.headers.get("Content-Type") || "audio/mpeg", cfModel),
-            });
-          }
-          if (cfAudioRes instanceof ReadableStream) {
-            return new Response(cfAudioRes, {
-              status: 200,
-              headers: audioHeaders("audio/mpeg", cfModel),
-            });
-          }
-          if (cfAudioRes instanceof Uint8Array || cfAudioRes instanceof ArrayBuffer) {
-            return new Response(cfAudioRes as unknown as BodyInit, {
-              status: 200,
-              headers: audioHeaders("audio/mpeg", cfModel),
-            });
-          }
-        } catch {
-          // Repli propre sur la voix navigateur
-        }
-      }
-
+      // Aucun audio généré côté serveur -> remboursement intégral immédiat
+      await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "tts_browser_fallback" });
       return json(
         {
           success: false,
@@ -683,8 +967,15 @@ export default {
       const auth = await resolveVerifiedStudyCloudUser(request, env.DB);
       if (auth.blocked) return json({ success: false, error: "Compte StudyCloud bloqué." }, 403, cors);
       if (!auth.verified || !auth.userId) return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
-      const rate = checkRateLimit(`voice_image:${auth.userId}`, 10, 60_000);
-      if (!rate.allowed) return json({ success: false, error: "Trop de générations d'images. Patientez quelques secondes." }, 429, cors);
+      const rate = await checkDistributedRateLimit(env.DB, `voice_image:${auth.userId}`, 10, 60_000);
+      if (!rate.allowed) {
+        return json({ success: false, error: "Trop de générations d'images. Patientez quelques secondes." }, 429, {
+          ...cors,
+          "Retry-After": String(rate.retryAfterSec),
+        });
+      }
+      if (!env.DB) return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
+
       let body: any = null;
       try {
         body = await request.json();
@@ -697,38 +988,16 @@ export default {
       if (!promptRaw) return json({ success: false, error: "Description d'image vide." }, 400, cors);
       const mode = String(body?.mode || (kind === "enhance" ? "enhance" : "generate")).trim().toLowerCase();
 
-      const reportD1Stage = async (stage: number, progressPercent: number, progressText: string) => {
-        if (!creationId || !env.DB) return;
-        try {
-          const payload = JSON.stringify({
-            status: "generating",
-            stage,
-            totalStages: 4,
-            progressPercent,
-            progressText,
-            updatedAt: Date.now(),
-          });
-          await env.DB.prepare(
-            `UPDATE ai_generated_contents
-             SET content_json = ?
-             WHERE id = ? AND user_id = ?
-               AND (content_json LIKE '%"status":"generating"%' OR content_json LIKE '%"status":"queued"%' OR content_json IS NULL)`
-          )
-            .bind(payload, creationId, auth.userId)
-            .run();
-        } catch {}
-      };
-
-      let generated: Awaited<ReturnType<typeof generateWorkspaceImageBase64>>;
+      // Validation préliminaire du mode enhance avant pré-réservation des crédits
+      let sourceB64 = "";
       if (mode === "enhance") {
-        const sourceB64 = stripDataUrlBase64Prefix(String(body?.imageBase64 || ""));
+        sourceB64 = stripDataUrlBase64Prefix(String(body?.imageBase64 || ""));
         if (sourceB64.length < 100) {
           return json({ success: false, error: "Joignez une photo à améliorer." }, 400, cors);
         }
         if (sourceB64.length > 11_000_000) {
           return json({ success: false, error: "Image trop lourde à améliorer (8 Mo max)." }, 400, cors);
         }
-        // Détecteur serveur strict (Magic Numbers) : refuse tout fichier non image (PDF, Office, vidéo, audio, archive, SVG, EXE...)
         let isValidRasterHeader = false;
         try {
           const headB64 = sourceB64.slice(0, 48);
@@ -761,14 +1030,170 @@ export default {
             cors
           );
         }
-        await reportD1Stage(2, 42, "Analyse de la photo et préparation des corrections…");
-        const enhancePrompt =
-          promptRaw && (promptRaw.length >= 16 || !/^(améliore|améliorer|corrige|embellis|retouche)\s*$/i.test(promptRaw))
-            ? `${promptRaw}. Preserve the exact subject and composition of image 0, high sharpness, natural lighting, no watermark.`
-            : "Enhance image 0: sharper details, balanced natural colors, improved lighting, strictly preserve the exact same subject and composition.";
-        await reportD1Stage(3, 72, "Retouche HD et équilibrage des couleurs…");
-        generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
-      } else {
+      }
+
+      // 1. Pré-vérification du quota de stockage R2 AVANT de dépenser du calcul IA
+      const estimatedR2Bytes = kind === "infographic" ? 1_500_000 : 512_000;
+      const preQuota = await checkUserStudyCloudStorageQuota(env.DB, auth.userId, estimatedR2Bytes);
+      if (!preQuota.allowed) {
+        return json({ success: false, code: "STORAGE_QUOTA_EXCEEDED", error: preQuota.error || "Espace de stockage StudyCloud insuffisant." }, 413, cors);
+      }
+
+      // 2. Résolution dynamique du tarif depuis le Tableau de Bord (Applications IA -> Modèle)
+      const primaryModelId =
+        kind === "infographic"
+          ? "pipeline:infographic-hd"
+          : mode === "enhance"
+          ? "@cf/black-forest-labs/flux-2-klein-9b"
+          : "@cf/black-forest-labs/flux-1-schnell";
+      const defaultFixed = kind === "infographic" ? 8.0 : mode === "enhance" ? 5.0 : 3.0;
+      const actionType =
+        kind === "infographic" ? "image_infographic" : mode === "enhance" ? "image_enhance" : "image_generate";
+
+      const imgRule = await resolveModelBillingRule(env.DB, {
+        appId: "creation-ia",
+        fallbackAppId: "assistant-delmas",
+        modelId: primaryModelId,
+        defaultBillingMode: "fixed_per_call",
+        defaultFixedCredits: defaultFixed,
+        defaultMinCredits: defaultFixed,
+      });
+      if (!imgRule.enabled) {
+        return json({ success: false, error: "Ce service de génération visuelle est désactivé par l'administrateur." }, 403, cors);
+      }
+
+      const expectedCredits = computeCreditsFromRule(imgRule);
+      const reserve = await reserveCreditsAtomically({
+        db: env.DB,
+        userId: auth.userId,
+        projectId: creationId || null,
+        actionType,
+        targetHold: expectedCredits,
+        minRequiredBalance: expectedCredits,
+      });
+      if (!reserve.ok || !reserve.reservation) {
+        if (reserve.reason === "DB_UNAVAILABLE") {
+          return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        return insufficientCreditsResponse(reserve.remainingBalance || 0, expectedCredits, cors);
+      }
+
+      const reportD1Stage = async (stage: number, progressPercent: number, progressText: string) => {
+        if (!creationId || !env.DB) return;
+        try {
+          const payload = JSON.stringify({
+            status: "generating",
+            stage,
+            totalStages: 4,
+            progressPercent,
+            progressText,
+            updatedAt: Date.now(),
+          });
+          await env.DB.prepare(
+            `UPDATE ai_generated_contents
+             SET content_json = ?
+             WHERE id = ? AND user_id = ?
+               AND (content_json LIKE '%"status":"generating"%' OR content_json LIKE '%"status":"queued"%' OR content_json IS NULL)`
+          )
+            .bind(payload, creationId, auth.userId)
+            .run();
+        } catch {}
+      };
+
+      const saveImageAndSettle = async (params: {
+        bytes: Uint8Array;
+        ext: string;
+        modelUsed?: string;
+        title?: string;
+        billingModelId: string;
+        fallbackDefaultCredits: number;
+      }): Promise<Response> => {
+        // Vérification exacte du quota stockage R2 sur la taille réelle du fichier généré
+        const exactQuota = await checkUserStudyCloudStorageQuota(env.DB, auth.userId!, params.bytes.byteLength);
+        if (!exactQuota.allowed) {
+          await refundCreditReservation({ db: env.DB, reservation: reserve.reservation!, reason: "r2_quota_exceeded" });
+          return json(
+            { success: false, code: "STORAGE_QUOTA_EXCEEDED", error: exactQuota.error || "Espace de stockage StudyCloud insuffisant." },
+            413,
+            cors
+          );
+        }
+
+        const imgId = crypto.randomUUID();
+        const imgKey = `ai-images/${auth.userId}/${imgId}.${params.ext}`;
+        try {
+          await env.BUCKET.put(imgKey, params.bytes, {
+            httpMetadata: {
+              contentType: params.ext === "png" ? "image/png" : params.ext === "webp" ? "image/webp" : "image/jpeg",
+            },
+          });
+        } catch {
+          await refundCreditReservation({ db: env.DB, reservation: reserve.reservation!, reason: "r2_put_failed" });
+          return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
+        }
+
+        await recordUserR2StorageDelta(env.DB, auth.userId!, params.bytes.byteLength);
+
+        const finalRule =
+          params.billingModelId === primaryModelId
+            ? imgRule
+            : await resolveModelBillingRule(env.DB, {
+                appId: "creation-ia",
+                fallbackAppId: "assistant-delmas",
+                modelId: params.billingModelId,
+                defaultBillingMode: "fixed_per_call",
+                defaultFixedCredits: params.fallbackDefaultCredits,
+                defaultMinCredits: params.fallbackDefaultCredits,
+              });
+        const finalCost = computeCreditsFromRule(finalRule);
+        const settled = await settleCreditReservation({
+          db: env.DB,
+          reservation: reserve.reservation!,
+          actualCredits: finalCost,
+          promptTokens: Math.ceil(promptRaw.length / 4),
+          completionTokens: Math.ceil(params.bytes.byteLength / 1024),
+          totalTokens: Math.ceil(promptRaw.length / 4) + Math.ceil(params.bytes.byteLength / 1024),
+          modelLabel: params.billingModelId,
+        });
+
+        return json(
+          {
+            success: true,
+            url: `/api/images/file/${imgId}.${params.ext}`,
+            title: params.title || undefined,
+            modelUsed: params.modelUsed || undefined,
+            creditsConsumed: settled.actualCredits,
+            remainingCredits: settled.remainingCredits,
+          },
+          200,
+          cors
+        );
+      };
+
+      try {
+        if (mode === "enhance") {
+          await reportD1Stage(2, 42, "Analyse de la photo et préparation des corrections…");
+          const enhancePrompt =
+            promptRaw && (promptRaw.length >= 16 || !/^(améliore|améliorer|corrige|embellis|retouche)\s*$/i.test(promptRaw))
+              ? `${promptRaw}. Preserve the exact subject and composition of image 0, high sharpness, natural lighting, no watermark.`
+              : "Enhance image 0: sharper details, balanced natural colors, improved lighting, strictly preserve the exact same subject and composition.";
+          await reportD1Stage(3, 72, "Retouche HD et équilibrage des couleurs…");
+          const generated = await enhanceWorkspaceImageBase64(env, sourceB64, enhancePrompt);
+          if (!generated.ok || !generated.base64) {
+            await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "enhance_failed" });
+            return json({ success: false, error: "La génération d'image est temporairement indisponible. Réessayez dans quelques instants." }, 502, cors);
+          }
+          await reportD1Stage(4, 94, "Enregistrement de la photo retouchée…");
+          const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
+          return await saveImageAndSettle({
+            bytes,
+            ext: generated.ext,
+            modelUsed: generated.modelUsed,
+            billingModelId: generated.modelUsed || "@cf/black-forest-labs/flux-2-klein-9b",
+            fallbackDefaultCredits: 5.0,
+          });
+        }
+
         if (kind === "infographic") {
           const incomingImages = Array.isArray(body?.images)
             ? body.images
@@ -788,6 +1213,7 @@ export default {
             onProgress: reportD1Stage,
           });
           if (!posterRes.ok || !posterRes.bytes) {
+            await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "infographic_failed" });
             return json(
               {
                 success: false,
@@ -799,28 +1225,14 @@ export default {
           }
 
           await reportD1Stage(4, 96, "Enregistrement de l'affiche HD…");
-          const imgId = crypto.randomUUID();
-          const ext = posterRes.ext;
-          const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
-          try {
-            await env.BUCKET.put(imgKey, posterRes.bytes, {
-              httpMetadata: {
-                contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg",
-              },
-            });
-          } catch {
-            return json({ success: false, error: "Stockage de l'affiche générée impossible." }, 500, cors);
-          }
-          return json(
-            {
-              success: true,
-              url: `/api/images/file/${imgId}.${ext}`,
-              title: posterRes.title || undefined,
-              modelUsed: posterRes.modelUsed || undefined,
-            },
-            200,
-            cors
-          );
+          return await saveImageAndSettle({
+            bytes: posterRes.bytes,
+            ext: posterRes.ext,
+            modelUsed: posterRes.modelUsed,
+            title: posterRes.title,
+            billingModelId: "pipeline:infographic-hd",
+            fallbackDefaultCredits: 8.0,
+          });
         }
 
         const fileContext = typeof body?.context === "string" ? body.context.trim() : "";
@@ -841,13 +1253,14 @@ export default {
           await reportD1Stage(2, 44, "Préparation de la composition visuelle…");
         }
         await reportD1Stage(3, 68, "Génération de l'image haute définition…");
-        generated = await generateWorkspaceImageBase64(
+        const generated = await generateWorkspaceImageBase64(
           env,
           effectivePrompt,
           { width: 1024, height: 1024 },
           kind === "illustration" ? "illustration" : "photo"
         );
         if (!generated.ok || !generated.base64) {
+          await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "image_generate_failed" });
           return json(
             {
               success: false,
@@ -858,44 +1271,22 @@ export default {
           );
         }
         await reportD1Stage(4, 94, "Enregistrement de l'image…");
-        const imgId = crypto.randomUUID();
-        const ext = generated.ext;
-        const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
-        try {
-          const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
-          await env.BUCKET.put(imgKey, bytes, {
-            httpMetadata: { contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" },
-          });
-        } catch {
-          return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
-        }
-        return json(
-          {
-            success: true,
-            url: `/api/images/file/${imgId}.${ext}`,
-            title: synthesizedTitle || undefined,
-            modelUsed: generated.modelUsed || undefined,
-          },
-          200,
-          cors
-        );
-      }
-      if (!generated.ok || !generated.base64) {
-        return json({ success: false, error: "La génération d'image est temporairement indisponible. Réessayez dans quelques instants." }, 502, cors);
-      }
-      await reportD1Stage(4, 94, "Enregistrement de la photo retouchée…");
-      const imgId = crypto.randomUUID();
-      const ext = generated.ext;
-      const imgKey = `ai-images/${auth.userId}/${imgId}.${ext}`;
-      try {
         const bytes = Uint8Array.from(atob(generated.base64), (c) => c.charCodeAt(0));
-        await env.BUCKET.put(imgKey, bytes, {
-          httpMetadata: { contentType: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" },
+        const usedMod = generated.modelUsed || "@cf/black-forest-labs/flux-1-schnell";
+        const fbDef =
+          usedMod.includes("flux-2") || usedMod.includes("lucid-origin") ? 5.0 : 3.0;
+        return await saveImageAndSettle({
+          bytes,
+          ext: generated.ext,
+          modelUsed: usedMod,
+          title: synthesizedTitle,
+          billingModelId: usedMod,
+          fallbackDefaultCredits: fbDef,
         });
-      } catch {
-        return json({ success: false, error: "Stockage de l'image générée impossible." }, 500, cors);
+      } catch (err: any) {
+        await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "image_exception" });
+        return json({ success: false, error: err?.message || "Erreur lors de la génération d'image." }, 500, cors);
       }
-      return json({ success: true, url: `/api/images/file/${imgId}.${ext}`, modelUsed: generated.modelUsed || undefined }, 200, cors);
     }
 
     if (url.pathname === "/api/voice/chat" && request.method === "POST") {
@@ -907,9 +1298,12 @@ export default {
         return json({ success: false, error: "Session StudyCloud invalide ou expirée." }, 401, cors);
       }
 
-      const rate = checkRateLimit(`voice_chat:${auth.userId}`, 45, 60_000);
+      const rate = await checkDistributedRateLimit(env.DB, `voice_chat:${auth.userId}`, 45, 60_000);
       if (!rate.allowed) {
-        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, cors);
+        return json({ success: false, error: "Trop de requêtes vocales. Patientez quelques secondes." }, 429, {
+          ...cors,
+          "Retry-After": String(rate.retryAfterSec),
+        });
       }
 
       let body: any = null;
@@ -1200,17 +1594,117 @@ export default {
       if (!env.AI) {
         return json({ success: false, error: "Workers AI indisponible." }, 503, cors);
       }
+      if (!env.DB) {
+        return json({ success: false, error: "Service de facturation crédits IA indisponible." }, 503, cors);
+      }
+
+      let voiceChatModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+      const voiceChatRule = await resolveModelBillingRule(env.DB, {
+        appId: "creation-ia",
+        fallbackAppId: "assistant-delmas",
+        modelId: voiceChatModel,
+        defaultBillingMode: "sum_tokens",
+        defaultTokensPerCredit: 1000,
+        defaultMinCredits: 0.5,
+      });
+      if (!voiceChatRule.enabled) {
+        return json({ success: false, error: "La discussion vocale IA est désactivée par l'administrateur." }, 403, cors);
+      }
+
+      const totalPromptChars = aiMessages.reduce((acc, m) => acc + String(m.content || "").length, 0);
+      const estPromptTokens = Math.max(80, Math.ceil(totalPromptChars / 4));
+      const maxOutTokens = wantsDetailedAnswer ? 520 : sdkBundle?.isCasualChitchat ? 140 : 280;
+      const holdCredits = computeCreditsFromRule(voiceChatRule, {
+        promptTokens: estPromptTokens,
+        completionTokens: Math.ceil(maxOutTokens * 0.7),
+      });
+      const minNeeded = Math.max(0.05, voiceChatRule.minCreditsPerCall);
+
+      const reserve = await reserveCreditsAtomically({
+        db: env.DB,
+        userId: auth.userId,
+        projectId: safeConvId || null,
+        actionType: "voice_chat",
+        targetHold: holdCredits,
+        minRequiredBalance: minNeeded,
+      });
+      if (!reserve.ok || !reserve.reservation) {
+        if (reserve.reason === "DB_UNAVAILABLE") {
+          return json({ success: false, error: "Vérification des crédits IA temporairement indisponible." }, 503, cors);
+        }
+        return insufficientCreditsResponse(reserve.remainingBalance || 0, minNeeded, cors);
+      }
 
       try {
-        const aiStream: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-          messages: aiMessages,
-          max_tokens: wantsDetailedAnswer ? 520 : sdkBundle?.isCasualChitchat ? 140 : 280,
-          temperature: 0.42,
-          stream: true,
-        });
+        const fallbackVoiceModels = Array.from(
+          new Set([
+            voiceChatModel,
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/meta/llama-3.1-8b-instruct-fast",
+          ])
+        );
+        const { result: aiStream, usedLabel: actualVoiceModel } = await runAiWithConcurrencyBackoff<any>(
+          fallbackVoiceModels.map((modelId) => ({
+            label: modelId,
+            run: () =>
+              env.AI.run(modelId as any, {
+                messages: aiMessages,
+                max_tokens: maxOutTokens,
+                temperature: 0.42,
+                stream: true,
+              }),
+          })),
+          1
+        );
+        voiceChatModel = actualVoiceModel;
 
         if (aiStream instanceof ReadableStream) {
-          return new Response(aiStream, {
+          let emittedBytes = 0;
+          const decoder = new TextDecoder();
+          let emittedTextChars = 0;
+          const meteredStream = aiStream.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                if (chunk) {
+                  emittedBytes += chunk.byteLength;
+                  const txt = decoder.decode(chunk, { stream: true });
+                  // Compter uniquement les caractères utiles du texte SSE
+                  emittedTextChars += Math.max(0, Math.floor(txt.length * 0.45));
+                }
+                controller.enqueue(chunk);
+              },
+              flush() {
+                if (emittedBytes <= 8) {
+                  ctx.waitUntil(
+                    refundCreditReservation({
+                      db: env.DB,
+                      reservation: reserve.reservation!,
+                      reason: "voice_chat_empty_stream",
+                    })
+                  );
+                } else {
+                  const compTok = Math.max(12, Math.ceil(emittedTextChars / 4));
+                  const actualCost = computeCreditsFromRule(voiceChatRule, {
+                    promptTokens: estPromptTokens,
+                    completionTokens: compTok,
+                  });
+                  ctx.waitUntil(
+                    settleCreditReservation({
+                      db: env.DB,
+                      reservation: reserve.reservation!,
+                      actualCredits: actualCost,
+                      promptTokens: estPromptTokens,
+                      completionTokens: compTok,
+                      totalTokens: estPromptTokens + compTok,
+                      modelLabel: voiceChatModel,
+                    })
+                  );
+                }
+              },
+            })
+          );
+
+          return new Response(meteredStream, {
             status: 200,
             headers: {
               "Content-Type": "text/event-stream; charset=utf-8",
@@ -1221,6 +1715,24 @@ export default {
         }
 
         const directText = String(aiStream?.response || aiStream?.choices?.[0]?.message?.content || "").trim();
+        if (!directText) {
+          await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "voice_chat_empty_response" });
+        } else {
+          const compTok = Math.max(12, Math.ceil(directText.length / 4));
+          const actualCost = computeCreditsFromRule(voiceChatRule, {
+            promptTokens: estPromptTokens,
+            completionTokens: compTok,
+          });
+          await settleCreditReservation({
+            db: env.DB,
+            reservation: reserve.reservation,
+            actualCredits: actualCost,
+            promptTokens: estPromptTokens,
+            completionTokens: compTok,
+            totalTokens: estPromptTokens + compTok,
+            modelLabel: voiceChatModel,
+          });
+        }
         return new Response(`data: ${JSON.stringify({ response: directText })}\n\ndata: [DONE]\n\n`, {
           status: 200,
           headers: {
@@ -1230,6 +1742,7 @@ export default {
           },
         });
       } catch (err: any) {
+        await refundCreditReservation({ db: env.DB, reservation: reserve.reservation, reason: "voice_chat_error" });
         return json(
           { success: false, error: err?.message || "Erreur lors de la réponse vocale." },
           500,
@@ -1521,7 +2034,7 @@ export default {
 
         if (request.method === "POST") {
           const clientIp = request.headers.get("CF-Connecting-IP") || "anon";
-          const rl = checkRateLimit(`site_unlock:${slug}:${clientIp}`, 12, 5 * 60_000);
+          const rl = await checkDistributedRateLimit(env.DB, `site_unlock:${slug}:${clientIp}`, 12, 5 * 60_000);
           if (!rl.allowed) {
             return new Response("Trop de tentatives. Réessayez dans quelques minutes.", {
               status: 429,
@@ -1859,7 +2372,7 @@ export default {
 
       // POST /api/sandbox/:projectId/exec (Terminal interactif réel Linux — protégé par rate-limit, crédits/projet, ulimit & timeout)
       if (action === "exec" && request.method === "POST") {
-        const rl = checkRateLimit(`exec:${auth.userId}`, 25, 60_000);
+        const rl = await checkDistributedRateLimit(env.DB, `exec:${auth.userId}`, 25, 60_000);
         if (!rl.allowed) {
           return json(
             { success: false, error: `Trop de commandes terminal. Réessayez dans ${rl.retryAfterSec}s.` },
@@ -1897,7 +2410,7 @@ export default {
 
       // POST /api/sandbox/:projectId/preview/start (protégé par rate-limit, crédits/projet, whitelist commande et bornage port)
       if (action === "preview/start" && request.method === "POST") {
-        const rl = checkRateLimit(`preview_start:${auth.userId}`, 15, 60_000);
+        const rl = await checkDistributedRateLimit(env.DB, `preview_start:${auth.userId}`, 15, 60_000);
         if (!rl.allowed) {
           return json(
             { success: false, error: `Trop de démarrages serveur rapprochés. Réessayez dans ${rl.retryAfterSec}s.` },
@@ -2008,7 +2521,7 @@ export default {
 
       // POST /api/sandbox/:projectId/publish (Vrai `vite build` Linux -> R2 cloisonné par compte -> URL publique ou privée)
       if (action === "publish" && request.method === "POST") {
-        const rl = checkRateLimit(`publish:${auth.userId}`, 8, 60_000);
+        const rl = await checkDistributedRateLimit(env.DB, `publish:${auth.userId}`, 8, 60_000);
         if (!rl.allowed) {
           return json(
             { success: false, error: `Trop de publications rapprochées. Réessayez dans ${rl.retryAfterSec}s.` },

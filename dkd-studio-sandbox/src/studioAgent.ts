@@ -31,9 +31,11 @@ import {
 import { z } from "zod";
 import { AgentPlanStep, Env } from "./types";
 import {
+  computeCreditsFromRule,
   getUserCreditsSnapshot,
   refundCreditReservation,
   reserveCreditsAtomically,
+  resolveModelBillingRule,
   settleCreditReservation,
   type CreditReservation,
 } from "./credits";
@@ -540,6 +542,11 @@ export class StudioAgent extends AIChatAgent<Env, StudioAgentState, StudioAgentP
         tokensPerCredit: resolveModel.config.tokensPerCredit,
         provider: resolveModel.config.provider,
         extraToolCredits,
+        billingMode: resolveModel.config.billingMode,
+        fixedCreditsPerCall: resolveModel.config.fixedCreditsPerCall,
+        minCreditsPerCall: resolveModel.config.minCreditsPerCall,
+        inputTokenWeight: resolveModel.config.inputTokenWeight,
+        outputTokenWeight: resolveModel.config.outputTokenWeight,
       });
 
       if (actualCredits <= 0) {
@@ -1051,12 +1058,24 @@ ${composed.userPrompt}`;
                 error: "Limite de 4 images générées par tour atteinte. Utilise `search_media` pour les photos additionnelles.",
               };
             }
+            const imgRule = await resolveModelBillingRule(this.env.DB, {
+              appId: "dkd-studio",
+              fallbackAppId: "images-ia",
+              modelId: "@cf/black-forest-labs/flux-1-schnell",
+              defaultBillingMode: "fixed_per_call",
+              defaultFixedCredits: 3.0,
+              defaultMinCredits: STUDIO_FLUX_IMAGE_CREDITS,
+            });
+            if (!imgRule.enabled) {
+              return { ok: false, error: "La génération d'images FLUX est désactivée par l'administrateur." };
+            }
+            const imgCost = computeCreditsFromRule(imgRule);
             const generated = await generateWorkspaceImageBase64(this.env, prompt);
             if (!generated.ok || !generated.base64) {
               return { ok: false, error: generated.error || "Échec de génération d'image." };
             }
             fluxGeneratedCount += 1;
-            extraToolCredits += STUDIO_FLUX_IMAGE_CREDITS;
+            extraToolCredits = Number((extraToolCredits + imgCost).toFixed(2));
             const safeName = sanitizeImageBaseName(filename, `hero-${fluxGeneratedCount}`);
             const relPublic = `public/images/${safeName}.${generated.ext}`;
             await sandbox.writeBinaryFile(relPublic, generated.base64, projectId);
@@ -1066,6 +1085,7 @@ ${composed.userPrompt}`;
               ok: true,
               path: `./images/${safeName}.${generated.ext}`,
               workspacePath: relPublic,
+              creditsCharged: imgCost,
             };
           },
         }),

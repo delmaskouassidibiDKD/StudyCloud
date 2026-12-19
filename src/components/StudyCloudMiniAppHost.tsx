@@ -2,6 +2,11 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, Loader2, Mic, RefreshCw, X } from 'lucide-react';
 import { getWorkerApiUrl } from '../services/api';
 import { setNativeResizesContentMode } from '../utils/mobileKeyboardManager';
+import {
+  getUnifiedAuthToken,
+  isJwtExpiredOrExpiringSoon,
+  refreshStudyCloudSession,
+} from '../services/sessionRefresh';
 
 export interface MiniAppBridgeCallbacks {
   onClose?: () => void;
@@ -37,11 +42,7 @@ function readStudyCloudLocalSession(): {
 } | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const token =
-      localStorage.getItem('sc_auth_token') ||
-      localStorage.getItem('unifolder_auth_token') ||
-      localStorage.getItem('auth_token') ||
-      '';
+    const token = getUnifiedAuthToken();
     if (!token) return null;
 
     let cachedUser: Record<string, any> | null = null;
@@ -74,18 +75,31 @@ function readStudyCloudLocalSession(): {
  */
 export async function requestStudyCloudSsoTicket(targetApp: string): Promise<string | null> {
   try {
-    const token = readStudyCloudLocalSession()?.token || '';
+    let token = readStudyCloudLocalSession()?.token || '';
+    if (!token || isJwtExpiredOrExpiringSoon(token, 3600)) {
+      const refreshed = await refreshStudyCloudSession(true);
+      if (refreshed) token = refreshed;
+    }
     if (!token) return null;
     const baseUrl = getWorkerApiUrl();
-    const res = await fetch(`${baseUrl}/api/auth/sso-ticket`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ targetApp }),
-    });
+    const callTicket = (activeToken: string) =>
+      fetch(`${baseUrl}/api/auth/sso-ticket`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ targetApp }),
+      });
+
+    let res = await callTicket(token);
+    if (res.status === 401) {
+      const refreshed = await refreshStudyCloudSession(true);
+      if (refreshed) {
+        res = await callTicket(refreshed);
+      }
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.success || !data?.ticket) return null;
     return String(data.ticket);
@@ -270,6 +284,12 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     if (!win) return;
     const session = readStudyCloudLocalSession() || undefined;
 
+    // Si le jeton local approche de son échéance ou est expiré, déclencher un renouvellement silencieux
+    // qui poussera aussitôt le nouveau jeton via l'écouteur studycloud_token_refreshed.
+    if (!session?.token || isJwtExpiredOrExpiringSoon(session.token, 24 * 3600)) {
+      refreshStudyCloudSession(false).catch(() => {});
+    }
+
     try {
       win.postMessage(
         {
@@ -348,6 +368,11 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           break;
         case 'SC_APP_SELECT_PRODUCT':
           if (msg.product) onSelectProduct?.(msg.product);
+          break;
+        case 'SC_APP_REQUEST_AUTH_REFRESH':
+          refreshStudyCloudSession(true).finally(() => {
+            sendInitSession();
+          });
           break;
         case 'SC_APP_REQUEST_INSTALL':
           launchStandaloneMiniAppInstall(appId, appOrigin).then((status) => {
@@ -441,7 +466,8 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     };
   }, [embedded, isOpen]);
 
-  // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
+  // Au retour de veille téléphone / changement d'application mobile ou renouvellement du jeton StudyCloud,
+  // resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
     if (!hasEverOpened) return;
     const onVisibility = () => {
@@ -449,8 +475,22 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         sendInitSession();
       }
     };
+    const onTokenRefreshed = () => {
+      sendInitSession();
+    };
+    const onStorageChange = (ev: StorageEvent) => {
+      if (ev.key === 'sc_auth_token' && ev.newValue) {
+        sendInitSession();
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    window.addEventListener('studycloud_token_refreshed', onTokenRefreshed);
+    window.addEventListener('storage', onStorageChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('studycloud_token_refreshed', onTokenRefreshed);
+      window.removeEventListener('storage', onStorageChange);
+    };
   }, [hasEverOpened, sendInitSession]);
 
   if (!hasEverOpened) return null;

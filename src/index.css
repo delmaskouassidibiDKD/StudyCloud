@@ -1073,17 +1073,22 @@ p.brand-tagline,
   pointer-events: none;
 }
 
-.dark .skeleton-wave-shimmer {
+.dark .skeleton-wave-shimmer,
+.skeleton-wave-dark .skeleton-wave-shimmer {
   background: linear-gradient(
     90deg,
     transparent 0%,
     rgba(255, 255, 255, 0.02) 20%,
     rgba(255, 255, 255, 0.12) 45%,
-    rgba(255, 255, 255, 0.25) 50%,
+    rgba(255, 255, 255, 0.24) 50%,
     rgba(255, 255, 255, 0.12) 55%,
     rgba(255, 255, 255, 0.02) 80%,
     transparent 100%
   );
+}
+
+.skeleton-wave-dark .skeleton-wave-box {
+  background-color: rgba(255, 255, 255, 0.065);
 }
 
 

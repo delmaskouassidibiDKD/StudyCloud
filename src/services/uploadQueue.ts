@@ -780,7 +780,6 @@ class UploadQueueManager {
       }
 
       // Synchronisation directe et EXCLUSIVE dans la table files de D1 (pour Mes Fichiers et Matières)
-
       if (uploadUrl && r2Key && isMesFichiersUpload) {
         const currentUserId = getCurrentUserId() || localStorage.getItem('unifolder_user_id') || 'default-user';
         const extVal = (task.fileItem as any)?.extension || (fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() : 'FICHIER');
@@ -796,7 +795,7 @@ class UploadQueueManager {
           (task.fileItem as any)?.previewUrl,
         ].find((u) => typeof u === 'string' && u.trim() && !u.startsWith('blob:'));
 
-        StudyCloudAPI.registerFileMetadata({
+        const fileMetaPayload = {
           id: serverFileId || id,
           userId: currentUserId,
           matiereId: resolvedMatiereId || undefined,
@@ -811,9 +810,23 @@ class UploadQueueManager {
           isImported: true,
           isStudySession: false,
           lastImported: Date.now()
-        }).catch(err => console.warn('[UploadQueue] Erreur update registerFileMetadata:', err));
+        };
+        try {
+          const regRes: any = await StudyCloudAPI.registerFileMetadata(fileMetaPayload);
+          if (regRes && regRes.success === false) {
+            throw new Error(regRes.message || regRes.error || 'Échec enregistrement D1');
+          }
+        } catch (firstErr) {
+          await new Promise((r) => setTimeout(r, 600));
+          const retryRes: any = await StudyCloudAPI.registerFileMetadata(fileMetaPayload);
+          if (retryRes && retryRes.success === false) {
+            throw firstErr;
+          }
+        }
       }
 
+      // Synchronisation fiable et attendue dans study_imported_files (D1) avant de confirmer l'import
+      // Garantit que mobile et ordinateur voient exactement les mêmes fichiers importés sans fantômes locaux
       if (uploadUrl && isStudyOrCreationImport) {
         const currentUserId = getCurrentUserId() || localStorage.getItem('unifolder_user_id') || 'default-user';
         const extVal = (task.fileItem as any)?.extension || (fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() : 'FICHIER');
@@ -822,7 +835,7 @@ class UploadQueueManager {
           (task.fileItem as any)?.conversation_id ||
           (typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_active_conv_id') : null) ||
           null;
-        StudyCloudAPI.registerStudyFile({
+        const studyPayload = {
           id: serverFileId || id,
           userId: currentUserId,
           conversationId: convId,
@@ -834,11 +847,25 @@ class UploadQueueManager {
           fileUrl: uploadUrl,
           isFavorite: !!task.fileItem?.isFavorite,
           importedAt: Date.now()
-        }).catch(err => console.warn('[UploadQueue] Erreur update registerStudyFile:', err));
+        };
+        try {
+          const regStudyRes: any = await StudyCloudAPI.registerStudyFile(studyPayload);
+          if (regStudyRes && regStudyRes.success === false) {
+            throw new Error(regStudyRes.message || regStudyRes.error || 'Échec enregistrement fichier étude D1');
+          }
+        } catch (firstStudyErr) {
+          await new Promise((r) => setTimeout(r, 600));
+          const retryStudyRes: any = await StudyCloudAPI.registerStudyFile(studyPayload);
+          if (retryStudyRes && retryStudyRes.success === false) {
+            throw firstStudyErr;
+          }
+        }
       }
 
-      // Mettre à jour immédiatement le stockage local pour que les fichiers restent lisibles avec leur URL R2
+      // Purger d'éventuelles anciennes clés locales d'étude et mettre à jour uniquement les menus généraux non-étude
       try {
+        localStorage.removeItem('unifolder_study_imported_files');
+        localStorage.removeItem('unifolder_left_menu_general_imports');
         const updateLocalKey = (k: string) => {
           const raw = localStorage.getItem(k);
           if (!raw) return;
@@ -846,7 +873,6 @@ class UploadQueueManager {
             const list = JSON.parse(raw);
             if (Array.isArray(list)) {
               if (k === 'unifolder_files_menu_items' && isStudyOrCreationImport) {
-                // Nettoyage strict : retirer tout fichier d'étude de Mes fichiers
                 const cleaned = list.filter((f: any) => f && f.id !== id && f.id !== serverFileId && !f.isStudyImport && !f.isLeftMenuImport && f.folderName !== 'Fichiers importés');
                 if (cleaned.length !== list.length) {
                   localStorage.setItem(k, JSON.stringify(cleaned));
@@ -878,7 +904,7 @@ class UploadQueueManager {
             }
           } catch (e) { }
         };
-        const keysToUpdate = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports', 'unifolder_files_menu_items'];
+        const keysToUpdate = ['unifolder_files_menu_items'];
         for (let i = 0; i < localStorage.length; i++) {
           const lsKey = localStorage.key(i);
           if (lsKey && lsKey.startsWith('unifolder_matiere_files_')) {
@@ -907,7 +933,7 @@ class UploadQueueManager {
       // Déclencher un événement global pour tout listener de mise à jour
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('studycloud_file_uploaded', {
-          detail: { fileId: id, folderId, category, name: fileName, uploadUrl, r2Key }
+          detail: { fileId: id, serverFileId: serverFileId || id, folderId, category, name: fileName, uploadUrl, r2Key }
         }));
       }
     } catch (err: any) {

@@ -3,6 +3,8 @@
  * Permet à l'interface React d'appeler les routes de votre Worker Cloudflare.
  */
 
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
+
 // URL du Worker Cloudflare déployé (configurable via variable d'environnement ou localStorage)
 export const getWorkerApiUrl = (): string => {
   return (
@@ -1530,13 +1532,7 @@ function notifyActivityVersionCheck() {
 }
 
 function getStoredAuthToken(): string {
-  if (typeof localStorage === 'undefined') return '';
-  return (
-    localStorage.getItem('sc_auth_token') ||
-    localStorage.getItem('unifolder_auth_token') ||
-    localStorage.getItem('auth_token') ||
-    ''
-  );
+  return getUnifiedAuthToken();
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -1572,27 +1568,36 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
   const url = `${baseUrl}${endpoint}`;
 
-  const defaultHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
+  const sendWithToken = (tokenOverride?: string) => {
+    const defaultHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const userId = (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : '') || '';
+    if (userId && userId !== 'default-user') {
+      defaultHeaders['x-user-id'] = userId;
+    }
+    const authToken = tokenOverride !== undefined ? tokenOverride : getStoredAuthToken();
+    if (authToken) {
+      defaultHeaders['Authorization'] = `Bearer ${authToken}`;
+    }
+    return fetch(url, {
+      credentials: 'include',
+      ...options,
+      headers: {
+        ...defaultHeaders,
+        ...options.headers,
+        ...(tokenOverride ? { Authorization: `Bearer ${tokenOverride}` } : {}),
+      },
+    });
   };
 
-  const userId = (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : '') || '';
-  if (userId && userId !== 'default-user') {
-    defaultHeaders['x-user-id'] = userId;
+  let response = await sendWithToken();
+  if (response.status === 401 && !endpoint.startsWith('/api/auth/')) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken) {
+      response = await sendWithToken(refreshedToken);
+    }
   }
-  const authToken = getStoredAuthToken();
-  if (authToken) {
-    defaultHeaders['Authorization'] = `Bearer ${authToken}`;
-  }
-
-  const response = await fetch(url, {
-    credentials: 'include',
-    ...options,
-    headers: {
-      ...defaultHeaders,
-      ...options.headers,
-    },
-  });
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({ error: response.statusText }));
@@ -1683,9 +1688,28 @@ async function requestAuth<T = any>(endpoint: string, options: RequestInit = {},
   notifyActivityVersionCheck();
   const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
   const url = `${baseUrl}${endpoint}`;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(url, { credentials: 'include', ...options, headers: { ...headers, ...(options.headers as any || {}) } });
+  const sendOnce = (activeToken?: string) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (activeToken) headers['Authorization'] = `Bearer ${activeToken}`;
+    return fetch(url, { credentials: 'include', ...options, headers: { ...headers, ...(options.headers as any || {}) } });
+  };
+  let response = await sendOnce(token);
+  const canAutoRetry =
+    response.status === 401 &&
+    Boolean(token) &&
+    !endpoint.startsWith('/api/auth/login') &&
+    !endpoint.startsWith('/api/auth/register') &&
+    !endpoint.startsWith('/api/auth/google') &&
+    !endpoint.startsWith('/api/auth/logout') &&
+    !endpoint.startsWith('/api/auth/refresh') &&
+    !endpoint.startsWith('/api/auth/forgot-password') &&
+    !endpoint.startsWith('/api/auth/reset-password');
+  if (canAutoRetry) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken && refreshedToken !== token) {
+      response = await sendOnce(refreshedToken);
+    }
+  }
   const data = await response.json().catch(() => ({ error: response.statusText }));
   if (
     typeof window !== 'undefined' &&
@@ -3096,6 +3120,11 @@ export const StudyCloudAPI = {
     return request<{ success: boolean; data: any[] }>(endpoint);
   },
 
+  async getAiContentById(userId: string, id: string) {
+    const endpoint = `/api/ai-contents?userId=${encodeURIComponent(userId)}&id=${encodeURIComponent(id)}`;
+    return request<{ success: boolean; data: any[]; item?: any | null }>(endpoint);
+  },
+
   async getAiCreationStatus(creationId: string) {
     return aiRequest<{
       success: boolean;
@@ -3425,13 +3454,13 @@ export const StudyCloudAPI = {
   // Parrainage & Promotion (Système de parrainage et récompenses D1)
   // --------------------------------------------------------------------------
   async getReferralStatus(userId?: string) {
-    const token = localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const token = getStoredAuthToken();
     const query = userId ? `?userId=${encodeURIComponent(userId)}` : '';
     return requestAuth(`/api/referrals/my-status${query}`, { method: 'GET' }, token);
   },
 
   async updateReferralConfig(config: { daysPerReferral?: number; milestones?: any[]; rules?: string[] }) {
-    const token = localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const token = getStoredAuthToken();
     return requestAuth('/api/referrals/config', { method: 'PUT', body: JSON.stringify(config) }, token);
   },
 

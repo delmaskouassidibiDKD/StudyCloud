@@ -40760,7 +40760,31 @@ var index_default = {
       }
     }
     try {
-      let isPollutedWallpaperAvatar = function(val) {
+      let utf8ToBase64Url = function(str) {
+        const bytes = new TextEncoder().encode(str);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+      }, base64UrlToJson = function(segment) {
+        let b64 = String(segment || "").replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4 !== 0) b64 += "=";
+        const binary = atob(b64);
+        try {
+          const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        } catch {
+          return JSON.parse(binary);
+        }
+      }, clearSessionCacheEntry = function(tokenHash) {
+        const gSessCache = globalThis.__scSessionCache = globalThis.__scSessionCache || {};
+        if (tokenHash) {
+          delete gSessCache[tokenHash];
+        } else {
+          for (const k of Object.keys(gSessCache)) delete gSessCache[k];
+        }
+      }, isPollutedWallpaperAvatar = function(val) {
         if (!val || typeof val !== "string") return false;
         const v = val.trim();
         return v.startsWith("/wallpapers/") || v.includes("/api/cloud/wallpaper/");
@@ -41142,82 +41166,235 @@ a:hover{transform:translateY(-2px)}
           throw new Error("Configuration JWT manquante sur le serveur.");
         }
         const encoder = new TextEncoder();
-        const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-        const exp = Math.floor(Date.now() / 1e3) + Math.round(expiresInHours * 3600);
-        const body = btoa(JSON.stringify({ ...payload, exp, iat: Math.floor(Date.now() / 1e3) }));
+        const header = utf8ToBase64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+        const nowSec = Math.floor(Date.now() / 1e3);
+        const exp = nowSec + Math.round(expiresInHours * 3600);
+        const body = utf8ToBase64Url(JSON.stringify({ ...payload, exp, iat: nowSec }));
         const key = await crypto.subtle.importKey("raw", encoder.encode(JWT_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
         const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(`${header}.${body}`));
-        const sig = btoa(String.fromCharCode(...new Uint8Array(signature))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+        const sigBytes = new Uint8Array(signature);
+        let sigBin = "";
+        for (let i = 0; i < sigBytes.length; i++) sigBin += String.fromCharCode(sigBytes[i]);
+        const sig = btoa(sigBin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
         return `${header}.${body}.${sig}`;
       }
-      async function verifyJWT(token) {
+      async function verifyJWTSignature(token, opts = {}) {
         try {
           if (!JWT_SECRET || JWT_SECRET.length < 16) return null;
           const encoder = new TextEncoder();
-          const parts = token.split(".");
+          const parts = String(token || "").trim().split(".");
           if (parts.length !== 3) return null;
           const [header, body, sig] = parts;
           if (!header || !body || !sig) return null;
-          const parsedHeader = JSON.parse(atob(header));
+          const parsedHeader = base64UrlToJson(header);
           if (!parsedHeader || parsedHeader.alg !== "HS256") return null;
-          const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+          let sigB64 = sig.replace(/-/g, "+").replace(/_/g, "/");
+          while (sigB64.length % 4 !== 0) sigB64 += "=";
+          const sigBytes = Uint8Array.from(atob(sigB64), (c) => c.charCodeAt(0));
           const key = await crypto.subtle.importKey("raw", encoder.encode(JWT_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
           const valid = await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(`${header}.${body}`));
           if (!valid) return null;
-          const payload = JSON.parse(atob(body));
-          if (typeof payload?.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1e3)) return null;
-          return payload;
+          const payload = base64UrlToJson(body);
+          if (!payload || typeof payload.exp !== "number") return null;
+          const nowSec = Math.floor(Date.now() / 1e3);
+          const remainingSec = payload.exp - nowSec;
+          const isExpired = remainingSec <= 0;
+          if (isExpired && !opts.allowExpired) return null;
+          return { payload, isExpired, remainingSec };
         } catch {
           return null;
         }
+      }
+      async function verifyJWT(token) {
+        const verified = await verifyJWTSignature(token, { allowExpired: false });
+        return verified ? verified.payload : null;
       }
       async function hashToken(token) {
         const encoder = new TextEncoder();
         const buffer = await crypto.subtle.digest("SHA-256", encoder.encode(token));
         return Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
       }
+      async function ensureAuthRevocationSchema(db) {
+        if (globalThis.__scAuthRevocationSchemaReady) return;
+        try {
+          await db.batch([
+            db.prepare(`
+              CREATE TABLE IF NOT EXISTS auth_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                token_hash TEXT,
+                expires_at TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+              )
+            `),
+            db.prepare(`
+              CREATE TABLE IF NOT EXISTS revoked_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                revoked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                expires_at TEXT
+              )
+            `),
+            db.prepare(`
+              CREATE TABLE IF NOT EXISTS auth_user_revocations (
+                user_id TEXT PRIMARY KEY,
+                revoked_before INTEGER NOT NULL,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+              )
+            `),
+            db.prepare("CREATE INDEX IF NOT EXISTS idx_auth_sessions_token ON auth_sessions(token_hash)"),
+            db.prepare("CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id)")
+          ]);
+          globalThis.__scAuthRevocationSchemaReady = true;
+        } catch {
+        }
+      }
+      async function upsertAuthSession(db, userId, tokenHash, expiresAtIso) {
+        try {
+          await ensureAuthRevocationSchema(db);
+          const upd = await db.prepare(
+            "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ? AND user_id = ?"
+          ).bind(expiresAtIso, tokenHash, userId).run();
+          const changed = Number(upd?.meta?.changes || 0);
+          if (changed === 0) {
+            await db.prepare(
+              "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
+            ).bind(generateId2(), userId, tokenHash, expiresAtIso).run();
+          }
+          clearSessionCacheEntry(tokenHash);
+        } catch {
+        }
+      }
+      async function revokeSingleToken(db, userId, tokenHash) {
+        try {
+          await ensureAuthRevocationSchema(db);
+          await db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").bind(tokenHash).run();
+          const keepUntil = new Date(Date.now() + 90 * 24 * 3600 * 1e3).toISOString();
+          await db.prepare(
+            "INSERT OR REPLACE INTO revoked_tokens (token_hash, user_id, revoked_at, expires_at) VALUES (?, ?, CURRENT_TIMESTAMP, ?)"
+          ).bind(tokenHash, userId || "unknown", keepUntil).run();
+          clearSessionCacheEntry(tokenHash);
+        } catch {
+        }
+      }
+      async function revokeUserSessions(db, userId) {
+        try {
+          await ensureAuthRevocationSchema(db);
+          const nowSec = Math.floor(Date.now() / 1e3);
+          await db.prepare("DELETE FROM auth_sessions WHERE user_id = ?").bind(userId).run();
+          await db.prepare(
+            "INSERT OR REPLACE INTO auth_user_revocations (user_id, revoked_before, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+          ).bind(userId, nowSec).run();
+          clearSessionCacheEntry();
+        } catch {
+        }
+      }
+      async function resolveValidatedToken(token) {
+        if (!token) return null;
+        const verified = await verifyJWTSignature(token, { allowExpired: true });
+        if (!verified?.payload?.userId) return null;
+        const { payload, isExpired, remainingSec } = verified;
+        if (payload.purpose === "pwd_reset" || payload.scope === "secure_folder") return null;
+        const nowMs = Date.now();
+        const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1e3;
+        const tokenHash = await hashToken(token);
+        if (!env.DB) {
+          if (isExpired) return null;
+          return { payload, token, tokenHash, isExpired, remainingSec, userRow: null };
+        }
+        try {
+          await ensureAuthRevocationSchema(env.DB);
+          const uRow = await env.DB.prepare(
+            "SELECT id, name, email, is_blocked, last_active_at FROM users WHERE id = ? LIMIT 1"
+          ).bind(String(payload.userId)).first();
+          if (!uRow || Number(uRow.is_blocked) === 1) {
+            return null;
+          }
+          const [revokedSingle, userRevRow] = await Promise.all([
+            env.DB.prepare("SELECT token_hash FROM revoked_tokens WHERE token_hash = ? LIMIT 1").bind(tokenHash).first().catch(() => null),
+            env.DB.prepare("SELECT revoked_before FROM auth_user_revocations WHERE user_id = ? LIMIT 1").bind(String(payload.userId)).first().catch(() => null)
+          ]);
+          if (revokedSingle) {
+            return null;
+          }
+          const revokedBefore = Number(userRevRow?.revoked_before || 0);
+          const tokenIat = Number(payload.iat || 0);
+          if (revokedBefore > 0 && tokenIat > 0 && tokenIat < revokedBefore) {
+            return null;
+          }
+          const lastActiveMs = uRow.last_active_at ? new Date(uRow.last_active_at).getTime() : 0;
+          const isWithin30DayActivity = !lastActiveMs || Number.isNaN(lastActiveMs) || nowMs - lastActiveMs <= THIRTY_DAYS_MS;
+          if (!isWithin30DayActivity) {
+            return null;
+          }
+          if (isExpired) {
+            const expiredAgeSec = -remainingSec;
+            if (expiredAgeSec > 60 * 24 * 3600) {
+              return null;
+            }
+          }
+          const gSessCache = globalThis.__scSessionCache = globalThis.__scSessionCache || {};
+          const cached = gSessCache[tokenHash];
+          if (cached && cached.exp > nowMs) {
+            return cached.ok ? { payload, token, tokenHash, isExpired, remainingSec, userRow: uRow } : null;
+          }
+          const sessionRow = await env.DB.prepare(
+            "SELECT id, expires_at FROM auth_sessions WHERE token_hash = ? ORDER BY expires_at DESC LIMIT 1"
+          ).bind(tokenHash).first().catch(() => null);
+          if (!sessionRow) {
+            const refreshedExpiry = new Date(nowMs + THIRTY_DAYS_MS).toISOString();
+            await upsertAuthSession(env.DB, String(payload.userId), tokenHash, refreshedExpiry);
+          } else if (sessionRow.expires_at && new Date(sessionRow.expires_at).getTime() <= nowMs) {
+            const refreshedExpiry = new Date(nowMs + THIRTY_DAYS_MS).toISOString();
+            await upsertAuthSession(env.DB, String(payload.userId), tokenHash, refreshedExpiry);
+          }
+          gSessCache[tokenHash] = { ok: true, exp: nowMs + 1e4 };
+          return { payload, token, tokenHash, isExpired, remainingSec, userRow: uRow };
+        } catch {
+          if (isExpired) return null;
+          return { payload, token, tokenHash, isExpired, remainingSec, userRow: null };
+        }
+      }
+      async function maybeRotateSessionToken(validated, user, opts = {}) {
+        const FIFTEEN_DAYS_SEC = 15 * 24 * 3600;
+        const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1e3;
+        const shouldRotate = Boolean(opts.forceRotate || validated.isExpired || validated.remainingSec < FIFTEEN_DAYS_SEC);
+        const nextSessionExpiresAt = new Date(Date.now() + THIRTY_DAYS_MS).toISOString();
+        if (shouldRotate) {
+          const newToken = await createJWT(
+            {
+              userId: String(user.id),
+              email: String(user.email || validated.payload?.email || ""),
+              name: String(user.name || validated.payload?.name || "")
+            },
+            720
+          );
+          const newTokenHash = await hashToken(newToken);
+          if (env.DB) {
+            await upsertAuthSession(env.DB, String(user.id), newTokenHash, nextSessionExpiresAt);
+            const graceExpiry = new Date(Date.now() + 5 * 60 * 1e3).toISOString();
+            await upsertAuthSession(env.DB, String(user.id), validated.tokenHash, graceExpiry);
+          }
+          return { activeToken: newToken, refreshed: true };
+        }
+        if (env.DB && !opts.skipDbExtend) {
+          await upsertAuthSession(env.DB, String(user.id), validated.tokenHash, nextSessionExpiresAt);
+        }
+        return { activeToken: validated.token, refreshed: false };
+      }
       async function getAuthUser(req) {
         const authHeader = req.headers.get("Authorization") || "";
         const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-        const token = bearerToken || parseSessionCookie(req);
-        if (!token) return null;
-        const payload = await verifyJWT(token);
-        if (!payload?.userId) return null;
-        if (env.DB) {
-          try {
-            const uRow = await env.DB.prepare(
-              "SELECT id, is_blocked FROM users WHERE id = ? LIMIT 1"
-            ).bind(String(payload.userId)).first();
-            if (!uRow || Number(uRow.is_blocked) === 1) {
-              return null;
-            }
-            const tokenHash = await hashToken(token);
-            const gSessCache = globalThis.__scSessionCache = globalThis.__scSessionCache || {};
-            const cached = gSessCache[tokenHash];
-            const nowMs = Date.now();
-            if (cached && cached.exp > nowMs) {
-              return cached.ok ? payload : null;
-            }
-            const sessionRow = await env.DB.prepare(
-              "SELECT id, expires_at FROM auth_sessions WHERE token_hash = ? LIMIT 1"
-            ).bind(tokenHash).first();
-            if (sessionRow) {
-              const isNotExpired = !sessionRow.expires_at || new Date(sessionRow.expires_at).getTime() > nowMs;
-              gSessCache[tokenHash] = { ok: isNotExpired, exp: nowMs + 1e4 };
-              return isNotExpired ? payload : null;
-            }
-            const anyUserSession = await env.DB.prepare(
-              "SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1"
-            ).bind(String(payload.userId)).first();
-            if (anyUserSession) {
-              gSessCache[tokenHash] = { ok: false, exp: nowMs + 1e4 };
-              return null;
-            }
-            gSessCache[tokenHash] = { ok: true, exp: nowMs + 1e4 };
-          } catch {
-          }
+        const cookieToken = parseSessionCookie(req);
+        if (bearerToken) {
+          const validBearer = await resolveValidatedToken(bearerToken);
+          if (validBearer) return validBearer.payload;
         }
-        return payload;
+        if (cookieToken && cookieToken !== bearerToken) {
+          const validCookie = await resolveValidatedToken(cookieToken);
+          if (validCookie) return validCookie.payload;
+        }
+        return null;
       }
       let authRateLimitTableReady = false;
       async function ensureAuthRateLimitTable(db) {
@@ -42014,7 +42191,8 @@ a:hover{transform:translateY(-2px)}
         const authHeader = request.headers.get("Authorization") || "";
         const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
         if (bearerToken) {
-          const jwtPayload = await verifyJWT(bearerToken);
+          const verifiedGlobal = await verifyJWTSignature(bearerToken, { allowExpired: true });
+          const jwtPayload = verifiedGlobal?.payload || null;
           if (jwtPayload?.userId) {
             await ensureRegistrationColumns(env.DB);
             if (await isEmailOrUserBlocked(env.DB, jwtPayload.email, jwtPayload.userId)) {
@@ -42473,7 +42651,7 @@ a:hover{transform:translateY(-2px)}
               clicked: true,
               token: jwtToken,
               user: sanitizeUser(user)
-            }, 200, origin);
+            }, 200, origin, buildSessionCookie(jwtToken));
           }
         }
         const now = Date.now();
@@ -42616,7 +42794,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run();
+          await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
           try {
             await env.DB.prepare(`
               UPDATE email_verifications SET
@@ -42647,7 +42825,7 @@ a:hover{transform:translateY(-2px)}
               message: "Adresse email confirm\xE9e avec succ\xE8s !",
               token: jwtToken,
               user: safeUser
-            }, 200, origin);
+            }, 200, origin, buildSessionCookie(jwtToken));
           }
           return htmlResponse(
             "Confirmation r\xE9ussie !",
@@ -42741,10 +42919,7 @@ a:hover{transform:translateY(-2px)}
         );
         const tokenHash = await hashToken(token);
         const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-        await env.DB.prepare(
-          "INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
-        ).bind(generateId2(), String(userRow.id), tokenHash, sessionExpiresAt).run().catch(() => {
-        });
+        await upsertAuthSession(env.DB, String(userRow.id), tokenHash, sessionExpiresAt);
         return jsonResponse(
           {
             success: true,
@@ -43013,7 +43188,7 @@ a:hover{transform:translateY(-2px)}
         const newHash = await hashPassword(newPassword);
         await env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(newHash, user.id).run();
         await env.DB.prepare("UPDATE password_resets SET used = 1 WHERE id = ?").bind(resetRecord.id).run();
-        await env.DB.prepare("DELETE FROM auth_sessions WHERE user_id = ?").bind(user.id).run();
+        await revokeUserSessions(env.DB, user.id);
         return jsonResponse({
           success: true,
           message: "Votre mot de passe a \xE9t\xE9 modifi\xE9 avec succ\xE8s ! Vous pouvez maintenant vous connecter."
@@ -43124,7 +43299,7 @@ a:hover{transform:translateY(-2px)}
         const token = await createJWT({ userId: user.id, email: user.email, name: user.name });
         const tokenHash = await hashToken(token);
         const expiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-        await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, expiresAt).run();
+        await upsertAuthSession(env.DB, user.id, tokenHash, expiresAt);
         const safeUser = sanitizeUser(user);
         return jsonResponse({
           success: true,
@@ -43135,21 +43310,75 @@ a:hover{transform:translateY(-2px)}
       }
       if (path === "/api/auth/logout" && method === "POST") {
         const authHeader = request.headers.get("Authorization") || "";
-        const token = (authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
-        if (token) {
-          const tokenHash = await hashToken(token);
-          await env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").bind(tokenHash).run();
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const cookieToken = parseSessionCookie(request);
+        const tokensToRevoke = Array.from(new Set([bearerToken, cookieToken].filter(Boolean)));
+        for (const t of tokensToRevoke) {
+          const verified = await verifyJWTSignature(t, { allowExpired: true });
+          const tokenHash = await hashToken(t);
+          await revokeSingleToken(env.DB, String(verified?.payload?.userId || "unknown"), tokenHash);
         }
         return jsonResponse({ success: true, message: "D\xE9connect\xE9" }, 200, origin, buildClearSessionCookie());
       }
+      if (path === "/api/auth/refresh" && method === "POST") {
+        const authHeader = request.headers.get("Authorization") || "";
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const cookieToken = parseSessionCookie(request);
+        if (!bearerToken && !cookieToken) {
+          return errorResponse("Token requis", 401, origin);
+        }
+        let validated = bearerToken ? await resolveValidatedToken(bearerToken) : null;
+        if (!validated && cookieToken && cookieToken !== bearerToken) {
+          validated = await resolveValidatedToken(cookieToken);
+        }
+        if (!validated?.payload?.userId) {
+          return jsonResponse({
+            success: false,
+            code: "TOKEN_REVOKED",
+            error: "Session invalide, r\xE9voqu\xE9e ou expir\xE9e. Veuillez vous reconnecter."
+          }, 401, origin, buildClearSessionCookie());
+        }
+        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(validated.payload.userId).first();
+        if (!user) {
+          return jsonResponse({
+            success: false,
+            accountDeleted: true,
+            code: "REGISTRATION_EXPIRED_DELETED",
+            error: "Compte introuvable."
+          }, 410, origin, buildClearSessionCookie());
+        }
+        if (Number(user.is_blocked) === 1) {
+          return jsonResponse({
+            success: false,
+            accountBlocked: true,
+            code: "ACCOUNT_BLOCKED",
+            error: BLOCKED_ACCOUNT_MESSAGE
+          }, 403, origin, buildClearSessionCookie());
+        }
+        await env.DB.prepare("UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?").bind(user.id).run();
+        const { activeToken } = await maybeRotateSessionToken(validated, user, { forceRotate: true });
+        const safeUser = sanitizeUser(user);
+        return jsonResponse({
+          success: true,
+          token: activeToken,
+          refreshed: true,
+          user: safeUser
+        }, 200, origin, buildSessionCookie(activeToken));
+      }
       if (path === "/api/auth/me" && method === "GET") {
         const authHeader = request.headers.get("Authorization") || "";
-        const token = (authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await getAuthUser(request);
-        if (!payload?.userId) return errorResponse("Session invalide, r\xE9voqu\xE9e ou expir\xE9e", 401, origin);
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const cookieToken = parseSessionCookie(request);
+        if (!bearerToken && !cookieToken) return errorResponse("Token requis", 401, origin);
+        let validated = bearerToken ? await resolveValidatedToken(bearerToken) : null;
+        if (!validated && cookieToken && cookieToken !== bearerToken) {
+          validated = await resolveValidatedToken(cookieToken);
+        }
+        if (!validated?.payload?.userId) {
+          return errorResponse("Session invalide, r\xE9voqu\xE9e ou expir\xE9e", 401, origin);
+        }
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
-        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(validated.payload.userId).first();
         if (!user) {
           return jsonResponse({
             success: false,
@@ -43162,10 +43391,7 @@ a:hover{transform:translateY(-2px)}
           const inactiveMs = Date.now() - new Date(user.last_active_at).getTime();
           const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1e3;
           if (inactiveMs > THIRTY_DAYS_MS) {
-            try {
-              await env.DB.prepare("DELETE FROM auth_sessions WHERE user_id = ?").bind(user.id).run();
-            } catch (e) {
-            }
+            await revokeUserSessions(env.DB, user.id);
             return jsonResponse({
               success: false,
               error: "Session expir\xE9e apr\xE8s 1 mois d'inactivit\xE9. Veuillez vous reconnecter.",
@@ -43174,27 +43400,35 @@ a:hover{transform:translateY(-2px)}
           }
         }
         await env.DB.prepare("UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?").bind(user.id).run();
-        try {
-          const tokenHash = await hashToken(token);
-          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run();
-        } catch (e) {
-        }
+        const { activeToken, refreshed } = await maybeRotateSessionToken(validated, user);
         if (isPollutedWallpaperAvatar(user.avatar_url)) {
           env.DB.prepare("UPDATE users SET avatar_url = NULL WHERE id = ?").bind(user.id).run().catch(() => {
           });
         }
         const safeUser = sanitizeUser(user);
-        return jsonResponse({ success: true, data: safeUser }, 200, origin, buildSessionCookie(token));
+        return jsonResponse(
+          {
+            success: true,
+            data: safeUser,
+            ...refreshed ? { token: activeToken, refreshed: true } : {}
+          },
+          200,
+          origin,
+          buildSessionCookie(activeToken)
+        );
       }
       if ((path === "/api/auth/heartbeat" || path === "/api/users/heartbeat") && (method === "POST" || method === "GET")) {
         const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
-        if (!payload?.userId) return errorResponse("Token invalide ou expir\xE9", 401, origin);
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const cookieToken = parseSessionCookie(request);
+        if (!bearerToken && !cookieToken) return errorResponse("Token requis", 401, origin);
+        let validated = bearerToken ? await resolveValidatedToken(bearerToken) : null;
+        if (!validated && cookieToken && cookieToken !== bearerToken) {
+          validated = await resolveValidatedToken(cookieToken);
+        }
+        if (!validated?.payload?.userId) return errorResponse("Token invalide ou expir\xE9", 401, origin);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
-        const existingHbUser = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(payload.userId).first();
+        const existingHbUser = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(validated.payload.userId).first();
         if (!existingHbUser) {
           return jsonResponse({
             success: false,
@@ -43203,20 +43437,24 @@ a:hover{transform:translateY(-2px)}
             error: "Votre inscription a expir\xE9 et votre compte non finalis\xE9 a \xE9t\xE9 automatiquement supprim\xE9."
           }, 410, origin);
         }
-        await env.DB.prepare("UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?").bind(payload.userId).run();
-        try {
-          const tokenHash = await hashToken(token);
-          const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), payload.userId, tokenHash, sessionExpiresAt).run();
-        } catch (e) {
-        }
-        return jsonResponse({ success: true, isOnline: true, last_active_at: (/* @__PURE__ */ new Date()).toISOString() }, 200, origin);
+        await env.DB.prepare("UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?").bind(existingHbUser.id).run();
+        const { activeToken, refreshed } = await maybeRotateSessionToken(validated, existingHbUser, {
+          skipDbExtend: true
+        });
+        return jsonResponse(
+          {
+            success: true,
+            isOnline: true,
+            last_active_at: (/* @__PURE__ */ new Date()).toISOString(),
+            ...refreshed ? { token: activeToken, refreshed: true } : {}
+          },
+          200,
+          origin,
+          refreshed ? buildSessionCookie(activeToken) : void 0
+        );
       }
       if ((path === "/api/auth/setup-security" || path === "/api/auth/google/complete-security") && (method === "PUT" || method === "POST")) {
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
+        const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse("Token invalide ou expir\xE9", 401, origin);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const existingSecUser = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
@@ -43268,10 +43506,7 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
       if (path === "/api/auth/onboarding" && method === "PUT") {
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
+        const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse("Token invalide", 401, origin);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const existingUser = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
@@ -43416,10 +43651,7 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, verifiedInDb: true, data: safeUser }, 200, origin);
       }
       if (path === "/api/auth/onboarding/draft" && method === "PUT") {
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
+        const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse("Token invalide", 401, origin);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const existingDraftUser = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
@@ -43527,10 +43759,7 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, accountDeleted: true, message: "Aucun compte non finalis\xE9 restant." }, 200, origin);
       }
       if (path === "/api/auth/welcome-email" && method === "POST") {
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
+        const payload = await getAuthUser(request);
         if (!payload?.userId) return errorResponse("Token invalide", 401, origin);
         const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
         if (!user || !user.email) return errorResponse("Utilisateur ou email introuvable", 404, origin);
@@ -43937,54 +44166,72 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, message: "Fichier supprim\xE9 d\xE9finitivement de Cloudflare R2 et D1" }, 200, origin);
       }
       if (path === "/api/study-files") {
-        if (env.DB) {
-          await env.DB.prepare(`
-            CREATE TABLE IF NOT EXISTS study_imported_files (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              name TEXT NOT NULL,
-              size INTEGER NOT NULL DEFAULT 0,
-              type TEXT NOT NULL,
-              extension TEXT,
-              r2_key TEXT,
-              file_url TEXT,
-              is_favorite INTEGER DEFAULT 0,
-              imported_at INTEGER DEFAULT 0,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run().catch(() => {
+        if (env.DB && !globalThis.__scStudyFilesSchemaReady) {
+          await env.DB.batch([
+            env.DB.prepare(`
+              CREATE TABLE IF NOT EXISTS study_imported_files (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                conversation_id TEXT,
+                name TEXT NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                type TEXT NOT NULL,
+                extension TEXT,
+                r2_key TEXT,
+                file_url TEXT,
+                is_favorite INTEGER DEFAULT 0,
+                imported_at INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+              )
+            `),
+            env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user ON study_imported_files(user_id)`),
+            env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user_conv ON study_imported_files(user_id, conversation_id)`)
+          ]).catch(() => {
           });
-          await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user ON study_imported_files(user_id)`).run().catch(() => {
+          await env.DB.prepare(`ALTER TABLE study_imported_files ADD COLUMN conversation_id TEXT`).run().catch(() => {
           });
+          globalThis.__scStudyFilesSchemaReady = true;
         }
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const { results: rawStudyRows } = await env.DB.prepare(`
-            SELECT * FROM study_imported_files 
-            WHERE user_id = ?
-            ORDER BY imported_at DESC, created_at DESC
-          `).bind(reqUserId).all();
-          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+          const filterConvId = (url.searchParams.get("conversationId") || url.searchParams.get("conversation_id") || "").trim();
+          const shouldReconcile = url.searchParams.get("reconcile") === "1";
+          const queryRes = filterConvId ? await env.DB.prepare(`
+                SELECT * FROM study_imported_files
+                WHERE user_id = ? AND conversation_id = ?
+                ORDER BY imported_at DESC, created_at DESC
+              `).bind(reqUserId, filterConvId).all() : await env.DB.prepare(`
+                SELECT * FROM study_imported_files
+                WHERE user_id = ?
+                ORDER BY imported_at DESC, created_at DESC
+              `).bind(reqUserId).all();
+          const rawStudyRows = queryRes.results || [];
+          const results = shouldReconcile ? (await reconcileD1RowsWithR2(env, rawEnv, {
             table: "study_imported_files",
-            rows: rawStudyRows || [],
+            rows: rawStudyRows,
             category: "study",
             userId: reqUserId
-          });
+          })).validRows : rawStudyRows;
           const formatted = (results || []).map((row) => {
             let finalUrl = row.file_url || "";
             if (!finalUrl || finalUrl.startsWith("blob:")) {
               finalUrl = `${url.origin}/api/cloud/stream/${encodeURIComponent(row.id)}`;
             }
+            const downloadUrl = `${url.origin}/api/study-files/${encodeURIComponent(row.id)}/download`;
             return {
               id: row.id,
+              conversationId: row.conversation_id || null,
+              conversation_id: row.conversation_id || null,
               name: row.name,
               size: row.size || 0,
               type: row.type || "file",
               extension: row.extension || "",
               url: finalUrl,
               file_url: finalUrl,
+              download_url: downloadUrl,
+              downloadUrl,
               r2Key: row.r2_key,
               r2_key: row.r2_key,
               is_favorite: !!row.is_favorite,
@@ -44005,12 +44252,26 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === "POST") {
           const body = await request.json().catch(() => ({}));
-          const { id, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
-          if (!id || !name) {
+          const rawId = String(body.id || "").trim();
+          const safeName = String(body.name || "").replace(/[\r\n\0]/g, "").trim().slice(0, 220);
+          const safeSize = Math.max(0, Math.min(Number(body.size || 0) || 0, 500 * 1024 * 1024));
+          const safeType = String(body.type || "application/octet-stream").trim().slice(0, 120);
+          const safeExtension = String(body.extension || "").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 24);
+          const rawR2Key = body.r2Key ? String(body.r2Key).trim() : "";
+          const rawFileUrl = body.fileUrl ? String(body.fileUrl).trim() : "";
+          const isFavorite = Boolean(body.isFavorite);
+          const importedAt = Number(body.importedAt || Date.now()) || Date.now();
+          const convId = String(body.conversationId || body.conversation_id || "").trim().slice(0, 128) || null;
+          if (!rawId || rawId.length > 160 || !safeName) {
             return errorResponse("id et name requis", 400, origin);
           }
-          if (env.DB && size && Number(size) > 0) {
-            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size), rawEnv);
+          if (rawR2Key && (rawR2Key.includes("..") || rawR2Key.startsWith("/") || rawR2Key.length > 512)) {
+            return errorResponse("Cl\xE9 de stockage fichier invalide", 400, origin);
+          }
+          const lowerUrl = rawFileUrl.toLowerCase();
+          const safeFileUrl = lowerUrl.startsWith("javascript:") || lowerUrl.startsWith("data:") || lowerUrl.startsWith("vbscript:") ? "" : rawFileUrl.slice(0, 1024);
+          if (env.DB && safeSize > 0) {
+            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, safeSize, rawEnv);
             if (!quotaCheck.allowed) {
               return new Response(JSON.stringify({
                 success: false,
@@ -44024,9 +44285,10 @@ a:hover{transform:translateY(-2px)}
             }
           }
           await env.DB.prepare(`
-            INSERT INTO study_imported_files (id, user_id, name, size, type, extension, r2_key, file_url, is_favorite, imported_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            INSERT INTO study_imported_files (id, user_id, conversation_id, name, size, type, extension, r2_key, file_url, is_favorite, imported_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
+              conversation_id = COALESCE(excluded.conversation_id, study_imported_files.conversation_id),
               name = excluded.name,
               size = excluded.size,
               type = excluded.type,
@@ -44043,27 +44305,135 @@ a:hover{transform:translateY(-2px)}
               updated_at = CURRENT_TIMESTAMP
             WHERE study_imported_files.user_id = excluded.user_id
           `).bind(
-            id,
+            rawId,
             reqUserId,
-            name,
-            size || 0,
-            type || "application/octet-stream",
-            extension || "",
-            r2Key || null,
-            fileUrl || "",
+            convId,
+            safeName,
+            safeSize,
+            safeType,
+            safeExtension,
+            rawR2Key || null,
+            safeFileUrl,
             isFavorite ? 1 : 0,
-            importedAt || Date.now()
+            importedAt
           ).run();
           recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {
           });
-          return jsonResponse({ success: true, data: { id, name } }, 201, origin);
+          return jsonResponse({ success: true, data: { id: rawId, name: safeName, conversationId: convId } }, 201, origin);
         }
       }
-      if (path.startsWith("/api/study-files/") && method === "DELETE") {
-        const id = path.split("/")[3];
+      if (path.startsWith("/api/study-files/conversation/") && method === "DELETE") {
+        const rawConvId = path.slice("/api/study-files/conversation/".length).split("/")[0] || "";
+        const convId = decodeURIComponent(rawConvId).trim();
         const reqUserId = await extractRequestUserId();
         if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
-        const row = await env.DB.prepare("SELECT r2_key, user_id FROM study_imported_files WHERE id = ?").bind(id).first().catch(() => null);
+        if (!convId) return errorResponse("conversationId requis", 400, origin);
+        const body = await request.json().catch(() => ({}));
+        const extraFileIds = Array.isArray(body?.fileIds) ? body.fileIds.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 100) : [];
+        await env.DB.prepare(`ALTER TABLE study_imported_files ADD COLUMN conversation_id TEXT`).run().catch(() => {
+        });
+        const { results: convRows } = await env.DB.prepare(
+          "SELECT id, r2_key FROM study_imported_files WHERE user_id = ? AND conversation_id = ?"
+        ).bind(reqUserId, convId).all().catch(() => ({ results: [] }));
+        const rowsToDeleteMap = /* @__PURE__ */ new Map();
+        for (const r of convRows || []) {
+          if (r?.id) rowsToDeleteMap.set(String(r.id), { id: String(r.id), r2_key: r.r2_key });
+        }
+        for (const fid of extraFileIds) {
+          if (rowsToDeleteMap.has(fid)) continue;
+          const row = await env.DB.prepare(
+            "SELECT id, r2_key FROM study_imported_files WHERE id = ? AND user_id = ?"
+          ).bind(fid, reqUserId).first().catch(() => null);
+          if (row?.id) rowsToDeleteMap.set(String(row.id), { id: String(row.id), r2_key: row.r2_key });
+        }
+        const candidateBuckets = Array.from(new Set([
+          getBucketForCategory(rawEnv, "study"),
+          rawEnv.BUCKET_STUDY,
+          rawEnv.BUCKET_DOCUMENTS,
+          rawEnv.MON_R2_DOCUMENTS,
+          env.BUCKET,
+          rawEnv.MON_R2_STUDYCLOUD
+        ].filter(Boolean)));
+        const deletedIds = [];
+        for (const item of rowsToDeleteMap.values()) {
+          deletedIds.push(item.id);
+          if (item.r2_key) {
+            await Promise.all(candidateBuckets.map((b) => b.delete(item.r2_key).catch(() => {
+            })));
+          }
+          await env.DB.prepare("DELETE FROM study_imported_files WHERE id = ? AND user_id = ?").bind(item.id, reqUserId).run().catch(() => {
+          });
+        }
+        await env.DB.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {
+        });
+        await env.DB.prepare(
+          "DELETE FROM ai_document_perceptions WHERE user_id = ? AND conversation_id = ?"
+        ).bind(reqUserId, convId).run().catch(() => {
+        });
+        recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {
+        });
+        return jsonResponse({
+          success: true,
+          conversationId: convId,
+          deletedCount: deletedIds.length,
+          deletedIds
+        }, 200, origin);
+      }
+      if (path.startsWith("/api/study-files/") && path.endsWith("/download") && method === "GET") {
+        const segments = path.split("/");
+        const id = decodeURIComponent(segments[3] || "").trim();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
+        if (!id) return errorResponse("Identifiant fichier requis", 400, origin);
+        const row = await env.DB.prepare(
+          "SELECT id, user_id, name, type, r2_key FROM study_imported_files WHERE id = ? AND user_id = ? LIMIT 1"
+        ).bind(id, reqUserId).first().catch(() => null);
+        if (!row) return errorResponse("Fichier introuvable ou non autoris\xE9", 404, origin);
+        const candidateBuckets = Array.from(new Set([
+          getBucketForCategory(rawEnv, "study"),
+          rawEnv.BUCKET_STUDY,
+          rawEnv.BUCKET_DOCUMENTS,
+          rawEnv.MON_R2_DOCUMENTS,
+          env.BUCKET,
+          rawEnv.MON_R2_STUDYCLOUD
+        ].filter(Boolean)));
+        let r2Obj = null;
+        if (row.r2_key) {
+          for (const bucket of candidateBuckets) {
+            try {
+              const obj = await bucket.get(row.r2_key);
+              if (obj) {
+                r2Obj = obj;
+                break;
+              }
+            } catch {
+            }
+          }
+        }
+        if (!r2Obj) {
+          return errorResponse("Contenu du fichier indisponible sur le stockage cloud", 404, origin);
+        }
+        const safeFileName = String(row.name || "document").replace(/[\r\n"\\]/g, "_");
+        const contentType = String(r2Obj.httpMetadata?.contentType || row.type || "application/octet-stream");
+        const isActiveContent = /(?:html|svg|javascript|ecmascript|xml)/i.test(contentType) || /\.(?:html?|svg|js|mjs|xhtml)$/i.test(safeFileName);
+        const isInline = url.searchParams.get("inline") === "1" && !isActiveContent;
+        const headers = new Headers({
+          ...corsHeaders(origin),
+          "Content-Type": isActiveContent ? "application/octet-stream" : contentType,
+          "Content-Disposition": `${isInline ? "inline" : "attachment"}; filename="${safeFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=3600"
+        });
+        if (typeof r2Obj.size === "number") {
+          headers.set("Content-Length", String(r2Obj.size));
+        }
+        return new Response(r2Obj.body, { status: 200, headers });
+      }
+      if (path.startsWith("/api/study-files/") && method === "DELETE") {
+        const id = decodeURIComponent(path.split("/")[3] || "").trim();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
+        const row = await env.DB.prepare("SELECT r2_key, user_id, name FROM study_imported_files WHERE id = ?").bind(id).first().catch(() => null);
         if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse("Non autoris\xE9", 403, origin);
         }
@@ -44081,6 +44451,10 @@ a:hover{transform:translateY(-2px)}
         }
         await env.DB.prepare("DELETE FROM study_imported_files WHERE id = ? AND user_id = ?").bind(id, reqUserId).run().catch(() => {
         });
+        if (row?.name) {
+          await env.DB.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_name = ?").bind(reqUserId, row.name).run().catch(() => {
+          });
+        }
         recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {
         });
         return jsonResponse({ success: true, message: "Fichier d'\xE9tude supprim\xE9" }, 200, origin);
@@ -50566,8 +50940,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), user.id, tokenHash, sessionExpiresAt).run().catch(() => {
-          });
+          await upsertAuthSession(env.DB, user.id, tokenHash, sessionExpiresAt);
           return jsonResponse({
             success: true,
             message: "Connexion r\xE9ussie",
@@ -50594,8 +50967,7 @@ a:hover{transform:translateY(-2px)}
           const jwtToken = await createJWT({ userId: newUserId, email: cleanEmail, name: cleanName });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
-          await env.DB.prepare("INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)").bind(generateId2(), newUserId, tokenHash, sessionExpiresAt).run().catch(() => {
-          });
+          await upsertAuthSession(env.DB, newUserId, tokenHash, sessionExpiresAt);
           return jsonResponse({
             success: true,
             message: "Compte cr\xE9\xE9 avec succ\xE8s",
@@ -56441,30 +56813,67 @@ Lien vers le produit : ${productShareUrl}`;
         if (!targetDb) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
         const userId = await extractRequestUserId();
         if (!userId) return errorResponse("Authentification requise.", 401, origin);
-        try {
-          await targetDb.prepare(`
-            CREATE TABLE IF NOT EXISTS ai_generated_contents (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              file_id TEXT,
-              tool_type TEXT NOT NULL,
-              title TEXT NOT NULL,
-              content_json TEXT NOT NULL DEFAULT '{}',
-              source_file_name TEXT,
-              is_pinned INTEGER DEFAULT 0,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-          `).run();
-          await targetDb.prepare("CREATE INDEX IF NOT EXISTS idx_ai_contents_user ON ai_generated_contents(user_id)").run().catch(() => {
-          });
-        } catch (tblErr) {
-          console.warn("[ai_generated_contents table init error]", tblErr);
+        if (!globalThis.__scAiContentsSchemaReady) {
+          try {
+            await targetDb.batch([
+              targetDb.prepare(`
+                CREATE TABLE IF NOT EXISTS ai_generated_contents (
+                  id TEXT PRIMARY KEY,
+                  user_id TEXT NOT NULL,
+                  file_id TEXT,
+                  tool_type TEXT NOT NULL,
+                  title TEXT NOT NULL,
+                  content_json TEXT NOT NULL DEFAULT '{}',
+                  source_file_name TEXT,
+                  is_pinned INTEGER DEFAULT 0,
+                  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+              `),
+              targetDb.prepare("CREATE INDEX IF NOT EXISTS idx_ai_contents_user ON ai_generated_contents(user_id)"),
+              targetDb.prepare("CREATE INDEX IF NOT EXISTS idx_ai_contents_user_order ON ai_generated_contents(user_id, is_pinned DESC, created_at DESC)")
+            ]);
+            globalThis.__scAiContentsSchemaReady = true;
+          } catch (tblErr) {
+            console.warn("[ai_generated_contents table init error]", tblErr);
+          }
         }
         if (method === "GET") {
+          const singleId = url.searchParams.get("id");
           const toolType = url.searchParams.get("toolType");
           const fileId = url.searchParams.get("fileId");
-          let query = "SELECT * FROM ai_generated_contents WHERE user_id = ?";
+          const summaryOnly = url.searchParams.get("summary") === "1" || url.searchParams.get("summary") === "true";
+          const rawLimit = Number(url.searchParams.get("limit") || 80);
+          const safeLimit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 80;
+          if (singleId) {
+            const row = await targetDb.prepare("SELECT * FROM ai_generated_contents WHERE id = ? AND user_id = ? LIMIT 1").bind(singleId, userId).first().catch(() => null);
+            if (!row) {
+              return jsonResponse({ success: true, data: [], item: null }, 200, origin);
+            }
+            let parsedContent = row.content_json;
+            if (typeof parsedContent === "string") {
+              try {
+                parsedContent = JSON.parse(parsedContent);
+              } catch {
+              }
+            }
+            const status = parsedContent && typeof parsedContent === "object" && parsedContent.status ? parsedContent.status : "ready";
+            const item = {
+              id: row.id,
+              userId: row.user_id,
+              fileId: row.file_id,
+              toolType: row.tool_type,
+              title: row.title,
+              content: parsedContent,
+              status,
+              sourceFileName: row.source_file_name,
+              isPinned: Boolean(row.is_pinned),
+              createdAt: row.created_at,
+              updatedAt: row.updated_at
+            };
+            return jsonResponse({ success: true, data: [item], item }, 200, origin);
+          }
+          let query = summaryOnly ? "SELECT id, user_id, file_id, tool_type, title, source_file_name, is_pinned, created_at, updated_at, json_extract(content_json, '$.status') AS parsed_status, json_extract(content_json, '$.stage') AS parsed_stage, json_extract(content_json, '$.progressPercent') AS parsed_progress, json_extract(content_json, '$.progressText') AS parsed_progress_text, json_extract(content_json, '$.tokens') AS parsed_tokens, json_extract(content_json, '$.credits') AS parsed_credits FROM ai_generated_contents WHERE user_id = ?" : "SELECT * FROM ai_generated_contents WHERE user_id = ?";
           const bindings = [userId];
           if (toolType) {
             query += " AND tool_type = ?";
@@ -56474,9 +56883,30 @@ Lien vers le produit : ${productShareUrl}`;
             query += " AND file_id = ?";
             bindings.push(fileId);
           }
-          query += " ORDER BY is_pinned DESC, created_at DESC";
+          query += " ORDER BY is_pinned DESC, created_at DESC LIMIT ?";
+          bindings.push(safeLimit);
           const rows = await targetDb.prepare(query).bind(...bindings).all().catch(() => ({ results: [] }));
           const items = (rows?.results || []).map((row) => {
+            if (summaryOnly) {
+              return {
+                id: row.id,
+                userId: row.user_id,
+                fileId: row.file_id,
+                toolType: row.tool_type,
+                title: row.title,
+                content: null,
+                status: row.parsed_status || "ready",
+                stage: row.parsed_stage ?? void 0,
+                progressPercent: row.parsed_progress ?? void 0,
+                progressText: row.parsed_progress_text ?? void 0,
+                tokens: row.parsed_tokens ?? void 0,
+                credits: row.parsed_credits ?? void 0,
+                sourceFileName: row.source_file_name,
+                isPinned: Boolean(row.is_pinned),
+                createdAt: row.created_at,
+                updatedAt: row.updated_at
+              };
+            }
             let parsedContent = row.content_json;
             if (typeof parsedContent === "string") {
               try {
@@ -56596,6 +57026,7 @@ Lien vers le produit : ${productShareUrl}`;
               CREATE TABLE IF NOT EXISTS ai_document_perceptions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
+                conversation_id TEXT,
                 file_signature TEXT NOT NULL,
                 file_name TEXT,
                 perception_report TEXT NOT NULL,
@@ -56604,14 +57035,19 @@ Lien vers le produit : ${productShareUrl}`;
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
               )
             `).run();
+            await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {
+            });
             const nowMs = Date.now();
             await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE expires_at < ?").bind(nowMs).run().catch(() => {
             });
-            const row = await targetDb.prepare("SELECT * FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? AND expires_at > ?").bind(userId, fileSignature, nowMs).first();
+            const row = await targetDb.prepare(
+              "SELECT * FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? AND expires_at > ? ORDER BY updated_at DESC LIMIT 1"
+            ).bind(userId, fileSignature, nowMs).first();
             return jsonResponse({
               success: true,
               perception: row ? row.perception_report : null,
               fileName: row ? row.file_name : null,
+              conversationId: row ? row.conversation_id || null : null,
               createdAt: row ? row.created_at : null
             }, 200, origin);
           } catch (e) {
@@ -56630,9 +57066,10 @@ Lien vers le produit : ${productShareUrl}`;
           }
           const body = await request.json().catch(() => ({}));
           const userId = authUserId;
-          const fileSignature = body.fileSignature || body.file_signature || "";
-          const fileName = body.fileName || body.file_name || "";
-          const perceptionReport = body.perceptionReport || body.perception_report || "";
+          const fileSignature = String(body.fileSignature || body.file_signature || "").trim();
+          const fileName = String(body.fileName || body.file_name || "").trim();
+          const conversationId = String(body.conversationId || body.conversation_id || "").trim() || null;
+          const perceptionReport = String(body.perceptionReport || body.perception_report || "");
           if (!userId || !fileSignature || !perceptionReport) {
             return errorResponse("Param\xE8tres manquants pour perception", 400, origin);
           }
@@ -56641,6 +57078,7 @@ Lien vers le produit : ${productShareUrl}`;
               CREATE TABLE IF NOT EXISTS ai_document_perceptions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
+                conversation_id TEXT,
                 file_signature TEXT NOT NULL,
                 file_name TEXT,
                 perception_report TEXT NOT NULL,
@@ -56649,15 +57087,25 @@ Lien vers le produit : ${productShareUrl}`;
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
               )
             `).run();
-            const nowMs = Date.now();
-            const expiresAt = nowMs + 30 * 60 * 1e3;
-            const perceptionId = `percep_${userId}_${Date.now()}`;
-            await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_signature != ?").bind(userId, fileSignature).run().catch(() => {
+            await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {
             });
+            const nowMs = Date.now();
+            const expiresAt = nowMs + 30 * 24 * 60 * 60 * 1e3;
+            const existingRow = await targetDb.prepare(
+              "SELECT id FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ? LIMIT 1"
+            ).bind(userId, fileSignature).first().catch(() => null);
+            const perceptionId = existingRow?.id || `percep_${userId}_${Date.now()}`;
             await targetDb.prepare(`
-              INSERT OR REPLACE INTO ai_document_perceptions (id, user_id, file_signature, file_name, perception_report, expires_at, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-            `).bind(perceptionId, userId, fileSignature, fileName, perceptionReport, expiresAt).run();
+              INSERT OR REPLACE INTO ai_document_perceptions (id, user_id, conversation_id, file_signature, file_name, perception_report, expires_at, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            `).bind(perceptionId, userId, conversationId, fileSignature, fileName, perceptionReport, expiresAt).run();
+            await targetDb.prepare(`
+              DELETE FROM ai_document_perceptions
+              WHERE user_id = ? AND id NOT IN (
+                SELECT id FROM ai_document_perceptions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50
+              )
+            `).bind(userId, userId).run().catch(() => {
+            });
             recalculateAndSaveUserStorage(targetDb, userId).catch(() => {
             });
             return jsonResponse({ success: true, id: perceptionId, expiresAt }, 200, origin);
@@ -56667,9 +57115,19 @@ Lien vers le produit : ${productShareUrl}`;
         }
         if (method === "DELETE") {
           const userId = authUserId;
+          const convId = (url.searchParams.get("conversationId") || "").trim();
+          const fileSig = (url.searchParams.get("fileSignature") || "").trim();
           if (userId) {
             try {
-              await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ?").bind(userId).run();
+              await targetDb.prepare(`ALTER TABLE ai_document_perceptions ADD COLUMN conversation_id TEXT`).run().catch(() => {
+              });
+              if (convId) {
+                await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ? AND conversation_id = ?").bind(userId, convId).run();
+              } else if (fileSig) {
+                await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ? AND file_signature = ?").bind(userId, fileSig).run();
+              } else {
+                await targetDb.prepare("DELETE FROM ai_document_perceptions WHERE user_id = ?").bind(userId).run();
+              }
               recalculateAndSaveUserStorage(targetDb, userId).catch(() => {
               });
             } catch (e) {
@@ -58387,20 +58845,69 @@ Lien vers le produit : ${productShareUrl}`;
         const body = await request.json().catch(() => ({}));
         const parsedTokens = parseInt(String(body.tokens ?? 0), 10);
         const tokens = Math.max(1, Math.min(2e6, Number.isFinite(parsedTokens) ? parsedTokens : 1));
-        const model = String(body.model || "Delmas IA").slice(0, 80);
+        const promptTokens = Math.max(0, parseInt(String(body.prompt_tokens ?? body.promptTokens ?? 0), 10) || 0);
+        const completionTokens = Math.max(0, parseInt(String(body.completion_tokens ?? body.completionTokens ?? 0), 10) || 0);
+        const model = String(body.model || "Delmas IA").trim().slice(0, 120);
+        const appId = String(body.app_id || body.appId || "").trim().slice(0, 60);
         const actionType = String(body.actionType || body.action_type || "chat_deduction").slice(0, 80);
         let cfg = null;
         try {
           cfg = await targetDb.prepare("SELECT * FROM ai_billing_config WHERE id = 'default'").first();
         } catch (_) {
         }
-        const tokensPerCredit = Math.max(1, Number(cfg?.tokens_per_credit || 1e3));
+        const globalTokensPerCredit = Math.max(1, Number(cfg?.tokens_per_credit || 1e3));
         const welcomeCredits = cfg?.welcome_credits !== void 0 ? Number(cfg.welcome_credits) : 50;
         const dailyFreeCredits = cfg?.daily_free_credits !== void 0 ? Number(cfg.daily_free_credits) : 0;
         const isDailyActive = Number(cfg?.is_daily_renewal_active) === 1 && dailyFreeCredits > 0;
         const todayStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+        let effMode = "sum_tokens";
+        let effTpc = globalTokensPerCredit;
+        let effMinCr = 0.01;
+        let effFixedCr = 0;
+        let effInW = 1;
+        let effOutW = 1;
+        let matchedModelRule = false;
+        try {
+          const [rrRow, orRow, appAssign] = await Promise.all([
+            targetDb.prepare("SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1").bind(model, model, model, model).first().catch(() => null),
+            targetDb.prepare("SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1").bind(model, model, model).first().catch(() => null),
+            appId ? targetDb.prepare("SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits FROM ai_app_model_assignments WHERE app_id = ? AND model_id = ? LIMIT 1").bind(appId, model).first().catch(() => null) : Promise.resolve(null)
+          ]);
+          const baseRow = rrRow || orRow;
+          if (baseRow) {
+            matchedModelRule = true;
+            if (["fixed_per_call", "sum_tokens", "weighted_tokens"].includes(String(baseRow.billing_mode || ""))) {
+              effMode = String(baseRow.billing_mode);
+            }
+            if (Number(baseRow.tokens_per_credit) >= 1) effTpc = Number(baseRow.tokens_per_credit);
+            if (Number(baseRow.min_credits_per_call) > 0) effMinCr = Number(baseRow.min_credits_per_call);
+            if (Number(baseRow.fixed_credits_per_call) > 0) effFixedCr = Number(baseRow.fixed_credits_per_call);
+            if (Number(baseRow.input_token_weight) > 0) effInW = Number(baseRow.input_token_weight);
+            if (Number(baseRow.output_token_weight) > 0) effOutW = Number(baseRow.output_token_weight);
+          }
+          if (appAssign) {
+            matchedModelRule = true;
+            if (["fixed_per_call", "sum_tokens", "weighted_tokens"].includes(String(appAssign.custom_billing_mode || ""))) {
+              effMode = String(appAssign.custom_billing_mode);
+            }
+            if (Number(appAssign.custom_tokens_per_credit) >= 1) effTpc = Number(appAssign.custom_tokens_per_credit);
+            if (Number(appAssign.custom_min_credits) > 0) effMinCr = Number(appAssign.custom_min_credits);
+            if (Number(appAssign.custom_fixed_credits) > 0) effFixedCr = Number(appAssign.custom_fixed_credits);
+          }
+        } catch (_) {
+        }
+        let computedCredits = tokens / effTpc;
+        if (effMode === "fixed_per_call") {
+          computedCredits = Math.max(effMinCr, effFixedCr > 0 ? effFixedCr : effMinCr);
+        } else if (effMode === "weighted_tokens") {
+          const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
+          const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;
+          computedCredits = Math.max(effMinCr, (pTok * effInW + cTok * effOutW) / effTpc);
+        } else {
+          computedCredits = Math.max(effMinCr, tokens / effTpc);
+        }
         const explicitNum = Number(body.explicitCredits ?? body.explicit_credits);
-        const rawCredits = Number.isFinite(explicitNum) && explicitNum > 0 ? explicitNum : tokens / tokensPerCredit;
+        const rawCredits = matchedModelRule ? computedCredits : Number.isFinite(explicitNum) && explicitNum > 0 ? Math.max(effMinCr, explicitNum) : computedCredits;
         const creditsDeducted = Math.max(0.01, Math.min(1e3, +(Number.isFinite(rawCredits) ? rawCredits : 0.01).toFixed(2)));
         try {
           await targetDb.prepare(`

@@ -7,6 +7,7 @@
 import { StudyCloudAPI } from './api';
 import { safeLocalStorageSet } from '../utils/safeStorage';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
+import { clearCreationsLocalCache, persistCreationsHybrid } from './creationsLocalStore';
 
 export function getCurrentUserId(): string | null {
   return localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || null;
@@ -107,6 +108,7 @@ export function clearUserDataOnLogout(): void {
   try {
     sessionStorage.removeItem('dkd_studio_gh_session_token_v1');
   } catch {}
+  void clearCreationsLocalCache();
 
   // Notifier tous les composants React montés
   window.dispatchEvent(new Event('unifolder_files_updated'));
@@ -281,27 +283,18 @@ export async function restoreUserDataFromCloud(userId: string): Promise<boolean>
           };
         });
 
-        // Fusionner harmonieusement avec d'éventuelles créations locales existantes
-        let localCreations: any[] = [];
-        try {
-          const raw = localStorage.getItem('studycloud_saved_creations_cache');
-          if (raw) localCreations = JSON.parse(raw) || [];
-        } catch {}
+        // Isolation stricte par compte : ne jamais fusionner un ancien cache local non vérifié.
+        // Enregistrer uniquement les créations D1 vérifiées de cet utilisateur (IndexedDB + résumé léger).
+        const sortedVerified = d1Creations
+          .map((it: any) => ({ ...it, userId }))
+          .sort((a: any, b: any) => {
+            const da = new Date(a.createdAt || 0).getTime();
+            const db = new Date(b.createdAt || 0).getTime();
+            return db - da;
+          })
+          .slice(0, 60);
 
-        const map = new Map<string, any>();
-        d1Creations.forEach((it: any) => map.set(it.id, it));
-        localCreations.forEach((it: any) => {
-          if (!map.has(it.id)) map.set(it.id, it);
-        });
-
-        const merged = Array.from(map.values()).sort((a, b) => {
-          const da = new Date(a.createdAt || 0).getTime();
-          const db = new Date(b.createdAt || 0).getTime();
-          return db - da;
-        }).slice(0, 50);
-
-        localStorage.setItem('unifolder_ai_history', JSON.stringify(merged));
-        localStorage.setItem('studycloud_saved_creations_cache', JSON.stringify(merged));
+        persistCreationsHybrid('studycloud_saved_creations_cache', sortedVerified, userId);
         window.dispatchEvent(new Event('studycloud_creations_updated'));
       }
 

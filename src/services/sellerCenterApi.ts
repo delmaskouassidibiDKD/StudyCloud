@@ -9,6 +9,7 @@ import {
   StudyCloudAPI,
   sendChatMessageToAi,
 } from './api';
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
   CollabWorkspaceItem,
   SellerBootstrapData,
@@ -59,11 +60,8 @@ function resolveStoredUserId(): string {
   return direct;
 }
 
-function getAuthHeaders(): Record<string, string> {
-  const token =
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || ''
-      : '';
+function getAuthHeaders(tokenOverride?: string): Record<string, string> {
+  const token = tokenOverride || getUnifiedAuthToken();
   const userId = resolveStoredUserId();
   const ctx = getActiveSellerShopContext();
   return {
@@ -77,26 +75,35 @@ function getAuthHeaders(): Record<string, string> {
 
 async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: any): Promise<T> {
   const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 22000);
-  let res: Response;
-  try {
-    res = await fetch(`${baseUrl}${path}`, {
-      method,
-      credentials: 'include',
-      headers: getAuthHeaders(),
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: controller.signal,
-    });
-  } catch (e: any) {
-    if (e?.name === 'AbortError') {
-      const err: any = new Error('Délai de réponse dépassé. Vérifiez votre connexion et réessayez.');
-      err.status = 408;
-      throw err;
+  const executeFetch = async (tokenOverride?: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
+    try {
+      return await fetch(`${baseUrl}${path}`, {
+        method,
+        credentials: 'include',
+        headers: getAuthHeaders(tokenOverride),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: controller.signal,
+      });
+    } catch (e: any) {
+      if (e?.name === 'AbortError') {
+        const err: any = new Error('Délai de réponse dépassé. Vérifiez votre connexion et réessayez.');
+        err.status = 408;
+        throw err;
+      }
+      throw e;
+    } finally {
+      clearTimeout(timeoutId);
     }
-    throw e;
-  } finally {
-    clearTimeout(timeoutId);
+  };
+
+  let res = await executeFetch();
+  if (res.status === 401) {
+    const refreshedToken = await refreshStudyCloudSession(true);
+    if (refreshedToken) {
+      res = await executeFetch(refreshedToken);
+    }
   }
   const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data?.success === false) {

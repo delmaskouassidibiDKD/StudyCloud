@@ -3,6 +3,7 @@ import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, 
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
 import { FileIconBadge } from './FileIconBadge';
+import { SkeletonWaveBox } from './SkeletonWave';
 import { MathText, stripAiReasoningScratchpad } from './MathText';
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive, computeEffectiveAiCreditBalance } from '../services/api';
 import { getCurrentUserId } from '../services/userSync';
@@ -4095,6 +4096,7 @@ export function AssistantChat({
   }, [isDrawerLangMenuOpen, isMainLangMenuOpen]);
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [isLoadingConversations, setIsLoadingConversations] = useState<boolean>(true);
   const [historySearch, setHistorySearch] = useState('');
   const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
 
@@ -5604,48 +5606,56 @@ export function AssistantChat({
     [currentUserId, currentConversationTitle]
   );
 
-  // Chargement de la liste des conversations (Historique Gemini) depuis Cloudflare D1
-  const loadConversations = async () => {
+  // Chargement en direct de la liste des conversations depuis Cloudflare D1 (zéro cache figé multi-comptes)
+  const loadConversations = useCallback(async () => {
     const isValidNonEmptyConversation = (c: any): boolean => {
       if (!c || !c.id) return false;
+      if (c.user_id && currentUserId && String(c.user_id) !== String(currentUserId)) return false;
       if (String(c.id).startsWith('creation-')) return false;
       if (String(c.title || '').startsWith('Conçois un ')) return false;
       if (typeof c.message_count === 'number' && c.message_count <= 0) return false;
       return true;
     };
     try {
+      localStorage.removeItem('studycloud_conversations_cache');
+    } catch {}
+    if (!currentUserId || currentUserId === 'default-user') {
+      setConversations([]);
+      setIsLoadingConversations(false);
+      return;
+    }
+    setIsLoadingConversations(true);
+    try {
       const res = await StudyCloudAPI.getAiConversations(currentUserId);
       if (res && res.success && Array.isArray(res.data)) {
-        // Filtrer strictement les conversations réelles du chat en éliminant les créations directes et les discussions vides
+        // Filtrer strictement les conversations réelles du chat appartenant à cet utilisateur
         const filtered = sortConversations(res.data.filter(isValidNonEmptyConversation));
         persistedConvIdsRef.current = new Set(filtered.map((c: any) => String(c.id)));
         setConversations(filtered);
-        safeSetItem('studycloud_conversations_cache', JSON.stringify(filtered));
       }
-    } catch (e) {
-      // Fallback localStorage
-      const local = localStorage.getItem('studycloud_conversations_cache');
-      if (local) {
-        try {
-          const parsed = JSON.parse(local);
-          if (Array.isArray(parsed)) {
-            const filtered = sortConversations(parsed.filter(isValidNonEmptyConversation));
-            persistedConvIdsRef.current = new Set(filtered.map((c: any) => String(c.id)));
-            setConversations(filtered);
-          }
-        } catch { }
-      }
+    } catch {
+      // Ne jamais restaurer un cache local non vérifié pour garantir une isolation stricte entre comptes
+    } finally {
+      setIsLoadingConversations(false);
     }
-  };
+  }, [currentUserId]);
 
   useEffect(() => {
+    setConversations([]);
     loadConversations();
     const handleRestore = () => {
       loadConversations();
     };
     window.addEventListener('unifolder_data_restored', handleRestore);
     return () => window.removeEventListener('unifolder_data_restored', handleRestore);
-  }, [currentUserId]);
+  }, [currentUserId, loadConversations]);
+
+  // Recharger en direct avec squelettes animés dès que l'utilisateur ouvre le tiroir Discussions
+  useEffect(() => {
+    if (isHistoryDrawerOpen) {
+      loadConversations();
+    }
+  }, [isHistoryDrawerOpen, loadConversations]);
 
   // Chargement des messages de la conversation active
   const loadConversationMessages = async (convId: string) => {
@@ -5857,38 +5867,9 @@ export function AssistantChat({
     window.addEventListener('studycloud-ai-task-completed', handleTaskCompleted as any);
     window.addEventListener('studycloud-ai-task-started', handleTaskStarted as any);
 
-    // Watcher de reprise automatique post-rechargement pour les tâches en cours
-    let recoveryTimer: any = null;
-    const checkRunningTasks = () => {
-      // Ignorer les créations : elles ont leur propre cycle de vie dans RightMenu et ne doivent pas reset le chat
-      const activeTasks: any[] = [];
-      if (activeTasks.length > 0) {
-        activeTasks.forEach(task => {
-          StudyCloudAPI.getAiConversationMessages(task.conversationId).then(res => {
-            if (res && res.success && Array.isArray(res.data)) {
-              // Vérification STRICTEMENT par id unique pour ne jamais confondre avec un ancien message
-              const foundMsg = res.data.find((m: any) => m.id === task.aiMsgId);
-              if (foundMsg && foundMsg.content && foundMsg.content.trim().length > 0) {
-                // aiBackgroundManager.completeAiTask(task.conversationId, task.aiMsgId, foundMsg.content);
-                if (task.conversationId === currentConversationIdRef.current) {
-                  loadConversationMessages(task.conversationId);
-                  setIsWaitingServer(false);
-                  setIsTyping(false);
-                }
-              }
-            }
-          }).catch(() => { });
-        });
-      }
-    };
-
-    checkRunningTasks();
-    recoveryTimer = setInterval(checkRunningTasks, 3000);
-
     return () => {
       window.removeEventListener('studycloud-ai-task-completed', handleTaskCompleted as any);
       window.removeEventListener('studycloud-ai-task-started', handleTaskStarted as any);
-      if (recoveryTimer) clearInterval(recoveryTimer);
     };
   }, []);
 
@@ -6076,9 +6057,7 @@ export function AssistantChat({
       const updated = prev.map(c =>
         c.id === conv.id ? { ...c, is_pinned: nextPinned ? 1 : 0, pinned_at: nextPinnedAt } : c
       );
-      const sorted = sortConversations(updated);
-      safeSetItem('studycloud_conversations_cache', JSON.stringify(sorted));
-      return sorted;
+      return sortConversations(updated);
     });
 
     try {
@@ -6093,9 +6072,7 @@ export function AssistantChat({
           const updated = prev.map(c =>
             c.id === conv.id ? { ...c, is_pinned: res.data.is_pinned, pinned_at: res.data.pinned_at } : c
           );
-          const sorted = sortConversations(updated);
-          safeSetItem('studycloud_conversations_cache', JSON.stringify(sorted));
-          return sorted;
+          return sortConversations(updated);
         });
       }
     } catch (err) {
@@ -6118,11 +6095,7 @@ export function AssistantChat({
 
       // Retrait immédiat côté UI pour réactivité optimale
       // RÈGLE STRICTE : Supprimer une conversation de chat ne supprime JAMAIS les fichiers de "Fichiers importés".
-      setConversations(prev => {
-        const updated = prev.filter(c => c.id !== convId);
-        safeSetItem('studycloud_conversations_cache', JSON.stringify(updated));
-        return updated;
-      });
+      setConversations(prev => prev.filter(c => c.id !== convId));
       safeLocalStorageRemove(`studycloud_conv_msgs_${convId}`);
       safeLocalStorageRemove(`studycloud_conv_creations_${convId}`);
       safeLocalStorageRemove(`studycloud_analyzed_media_${currentUserId}_${convId}`);
@@ -10344,7 +10317,29 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
             {/* Conversations List */}
             <div className="flex-1 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
-              {filteredConversations.length === 0 ? (
+              {isLoadingConversations ? (
+                <div className="skeleton-wave-dark space-y-2 py-1" aria-busy="true" aria-label="Chargement des discussions">
+                  {[
+                    { w1: 'w-3/4', w2: 'w-1/2' },
+                    { w1: 'w-5/6', w2: 'w-2/5' },
+                    { w1: 'w-2/3', w2: 'w-1/2' },
+                    { w1: 'w-4/5', w2: 'w-1/3' },
+                    { w1: 'w-3/4', w2: 'w-2/5' },
+                    { w1: 'w-3/5', w2: 'w-1/3' },
+                  ].map((row, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 rounded-xl bg-[#22242a]/90 border border-zinc-800/80 flex items-center gap-2.5"
+                    >
+                      <SkeletonWaveBox className="w-5 h-5 rounded-md shrink-0" />
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <SkeletonWaveBox className={`h-3 ${row.w1} rounded-md`} />
+                        <SkeletonWaveBox className={`h-2 ${row.w2} rounded-md opacity-70`} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : filteredConversations.length === 0 ? (
                 <div className="text-center text-zinc-500 text-xs py-8">
                   {tStudy("no_discussion_found", "Aucune discussion trouvée")}
                 </div>

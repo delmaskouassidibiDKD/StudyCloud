@@ -50,6 +50,7 @@ import {
   TeacherGradebookAPI,
   generateTeacherEntityId,
   getTeacherAuthToken,
+  ensureTeacherAuthToken,
   readUserBootstrapCache,
   writeUserBootstrapCache,
   clearLegacyUnscopedTeacherData,
@@ -733,7 +734,8 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
     task: () => Promise<T>,
     errorFallback: string
   ): Promise<T | null> => {
-    if (!getTeacherAuthToken()) {
+    const activeToken = await ensureTeacherAuthToken();
+    if (!activeToken) {
       setSaveUiState('error');
       setSaveFeedbackMessage('Session non connectée. Veuillez vous reconnecter pour enregistrer vos données.');
       return null;

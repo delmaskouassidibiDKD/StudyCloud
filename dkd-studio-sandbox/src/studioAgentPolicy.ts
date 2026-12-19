@@ -193,14 +193,37 @@ export function computeStudioTurnCredits(params: {
   tokensPerCredit: number;
   provider: StudioModelConfig["provider"];
   extraToolCredits?: number;
+  billingMode?: "sum_tokens" | "weighted_tokens" | "fixed_per_call";
+  fixedCreditsPerCall?: number;
+  minCreditsPerCall?: number;
+  inputTokenWeight?: number;
+  outputTokenWeight?: number;
 }): number {
   const inTok = Math.max(0, Number(params.inputTokens) || 0);
   const outTok = Math.max(0, Number(params.outputTokens) || 0);
-  const tpc = Math.max(100, Number(params.tokensPerCredit) || 2000);
-  const mult = resolveProviderOutputMultiplier(params.provider);
-  const weightedTokens = inTok + outTok * mult;
-  const llmCredits = weightedTokens > 0 ? weightedTokens / tpc : 0;
+  const tpc = Math.max(1, Number(params.tokensPerCredit) || 2000);
   const toolCredits = Math.max(0, Number(params.extraToolCredits) || 0);
+  const hasUsage = inTok > 0 || outTok > 0;
+  const minFloor = Math.max(0.01, Number(params.minCreditsPerCall || 0.01));
+
+  let llmCredits = 0;
+  if (hasUsage) {
+    if (params.billingMode === "fixed_per_call") {
+      const fixed = Math.max(0, Number(params.fixedCreditsPerCall || 0));
+      llmCredits = Math.max(minFloor, fixed > 0 ? fixed : minFloor);
+    } else if (params.billingMode === "weighted_tokens") {
+      const inW = Math.max(0, Number(params.inputTokenWeight ?? 1.0));
+      const outW = Math.max(0, Number(params.outputTokenWeight ?? 1.0));
+      llmCredits = Math.max(minFloor, (inTok * inW + outTok * outW) / tpc);
+    } else if (params.billingMode === "sum_tokens") {
+      llmCredits = Math.max(minFloor, (inTok + outTok) / tpc);
+    } else {
+      const mult = resolveProviderOutputMultiplier(params.provider);
+      const weightedTokens = inTok + outTok * mult;
+      llmCredits = weightedTokens > 0 ? weightedTokens / tpc : 0;
+    }
+  }
+
   const total = llmCredits + toolCredits;
   if (total <= 0) return 0;
   return Math.max(0.01, Math.round(total * 100) / 100);

@@ -83,6 +83,7 @@ import {
 import {
   TeacherGradebookAPI,
   getTeacherAuthToken,
+  ensureTeacherAuthToken,
   isOfflineOrNetworkError,
   readUserClassAverageCache,
   writeUserClassAverageCache,
@@ -1084,7 +1085,7 @@ export const TermGeneralAverageView: React.FC<TermGeneralAverageViewProps> = ({
       return;
     }
 
-    const token = getTeacherAuthToken();
+    const token = await ensureTeacherAuthToken();
     if (!token) {
       setCoeffPopover((prev) =>
         prev && prev.mode === 'single'
@@ -1150,7 +1151,7 @@ export const TermGeneralAverageView: React.FC<TermGeneralAverageViewProps> = ({
       return;
     }
 
-    const token = getTeacherAuthToken();
+    const token = await ensureTeacherAuthToken();
     if (!token) {
       setCoeffPopover((prev) =>
         prev && prev.mode === 'bulk'

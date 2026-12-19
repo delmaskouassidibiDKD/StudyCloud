@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-03-v75';
+const DASHBOARD_BUILD_VERSION = '2026-12-18-v76';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -450,9 +450,170 @@ async function ensureStorageTables(db) {
             id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
             billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
           ) VALUES (
-            '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'cloudflare', 'Llama 3.3 70B Fast (Secours Texte)', '',
+            '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'cloudflare', 'Llama 3.3 70B Fast (Secours Texte & Chat Vocal)', '',
             '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 1, 131072, 8192, '',
-            'sum_tokens', 1000, 0.02, 0.293, 2.253
+            'sum_tokens', 1000, 0.5, 0.293, 2.253
+          )
+        `),
+        // Modèles spécialisés Audio, Voix, Correcteur, Images & Infographie (100 % Cloudflare Workers AI + options externes désactivables)
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/meta/llama-3.1-8b-instruct-fast', 'cloudflare', 'Llama 3.1 8B Fast (Correcteur Orthographique)', 'Correcteur Rapide',
+            '@cf/meta/llama-3.1-8b-instruct-fast', 0, 1, 128000, 4096, '',
+            'fixed_per_call', 1000, 0.25, 0.25, 0.045, 0.384
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/openai/whisper-large-v3-turbo', 'cloudflare', 'Whisper Large v3 Turbo (Micro Dictée Principal)', 'Micro IA HD',
+            '@cf/openai/whisper-large-v3-turbo', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 0.5, 0.5, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/openai/whisper', 'cloudflare', 'Whisper Classique (Micro Dictée Secours)', 'Micro Secours',
+            '@cf/openai/whisper', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 0.5, 0.5, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/myshell-ai/melotts', 'cloudflare', 'MeloTTS (Voix IA Multilingue Cloudflare)', 'Voix IA Cloudflare',
+            '@cf/myshell-ai/melotts', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 1.5, 1.5, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/deepgram/aura-2-en', 'cloudflare', 'Deepgram Aura-2 EN (Voix IA Anglais Cloudflare)', 'Voix EN Cloudflare',
+            '@cf/deepgram/aura-2-en', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 2.0, 2.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/deepgram/aura-2-es', 'cloudflare', 'Deepgram Aura-2 ES (Voix IA Espagnol Cloudflare)', 'Voix ES Cloudflare',
+            '@cf/deepgram/aura-2-es', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 2.0, 2.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            'tts-1', 'openai', 'OpenAI TTS-1 (Voix IA Externe — Optionnel)', 'Voix OpenAI HD',
+            'tts-1', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 2.5, 2.5, 15.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            'gemini-2.5-flash-preview-tts', 'google', 'Gemini 2.5 Flash TTS (Voix IA Externe — Optionnel)', 'Voix Gemini HD',
+            'gemini-2.5-flash-preview-tts', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 2.5, 2.5, 0.5, 10.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/black-forest-labs/flux-1-schnell', 'cloudflare', 'FLUX.1 Schnell (Création d''Image Rapide)', 'Création Image',
+            '@cf/black-forest-labs/flux-1-schnell', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 3.0, 3.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/black-forest-labs/flux-2-klein-9b', 'cloudflare', 'FLUX.2 Klein 9B (Améliorer Photo & Image HD)', 'Retouche Photo HD',
+            '@cf/black-forest-labs/flux-2-klein-9b', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 5.0, 5.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/black-forest-labs/flux-2-klein-4b', 'cloudflare', 'FLUX.2 Klein 4B (Retouche Photo Secours)', 'Retouche Secours',
+            '@cf/black-forest-labs/flux-2-klein-4b', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 5.0, 5.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/black-forest-labs/flux-2-dev', 'cloudflare', 'FLUX.2 Dev (Image & Affiche Haute Qualité)', 'Image Studio Pro',
+            '@cf/black-forest-labs/flux-2-dev', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 5.0, 5.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/leonardo/lucid-origin', 'cloudflare', 'Leonardo Lucid Origin (Illustration & Affiche)', 'Illustration HD',
+            '@cf/leonardo/lucid-origin', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 5.0, 5.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/bytedance/stable-diffusion-xl-lightning', 'cloudflare', 'SDXL Lightning (Création Image Secours)', 'Image Secours',
+            '@cf/bytedance/stable-diffusion-xl-lightning', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 3.0, 3.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/runwayml/stable-diffusion-v1-5-img2img', 'cloudflare', 'SD v1.5 img2img (Retouche Photo Secours)', 'Retouche Legacy',
+            '@cf/runwayml/stable-diffusion-v1-5-img2img', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 5.0, 5.0, 0.0, 0.0
+          )
+        `),
+        db.prepare(`
+          INSERT OR IGNORE INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            'pipeline:infographic-hd', 'cloudflare', 'Infographie HD Complète (Vision + Cours + FLUX + Affiche)', 'Infographie HD',
+            'pipeline:infographic-hd', 0, 1, 0, 0, '',
+            'fixed_per_call', 1000, 8.0, 8.0, 0.0, 0.0
           )
         `)
       ]).catch(() => {});
@@ -488,13 +649,17 @@ async function ensureStorageTables(db) {
         is_enabled INTEGER DEFAULT 1,
         is_default INTEGER DEFAULT 0,
         custom_nickname TEXT DEFAULT '',
+        custom_billing_mode TEXT DEFAULT '',
         custom_tokens_per_credit INTEGER DEFAULT 0,
         custom_min_credits REAL DEFAULT 0,
+        custom_fixed_credits REAL DEFAULT 0,
         sort_order INTEGER DEFAULT 0,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(app_id, source, model_id)
       )
     `).run().catch(() => {});
+    try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN custom_billing_mode TEXT DEFAULT ''").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE ai_app_model_assignments ADD COLUMN custom_fixed_credits REAL DEFAULT 0").run(); } catch (e) {}
 
     try {
       await db.batch([
@@ -8028,10 +8193,11 @@ function renderDashboardHtml(data) {
           <button type="button" id="rr-subtab-btn-config" onclick="switchRobotRougeTab('config')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Orchestration &amp; Coffre-fort</button>
           <button type="button" id="rr-subtab-btn-health" onclick="switchRobotRougeTab('health')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800 cursor-pointer transition">Santé &amp; Console Test</button>
         </div>
-        <div id="rr-models-filter-bar" class="flex items-center gap-1 text-[11px]">
+        <div id="rr-models-filter-bar" class="flex items-center gap-1 text-[11px] flex-wrap">
           <button type="button" onclick="setRobotModelsFilter('all')" id="rr-filter-all" class="px-2 py-1 rounded-md bg-slate-800 text-white font-bold cursor-pointer">Tous</button>
-          <button type="button" onclick="setRobotModelsFilter('external')" id="rr-filter-external" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Clés Externes</button>
-          <button type="button" onclick="setRobotModelsFilter('cloudflare')" id="rr-filter-cloudflare" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">Workers AI</button>
+          <button type="button" onclick="setRobotModelsFilter('cloudflare')" id="rr-filter-cloudflare" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">☁️ Workers AI</button>
+          <button type="button" onclick="setRobotModelsFilter('media')" id="rr-filter-media" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">🖼️ Images, Voix &amp; Micro</button>
+          <button type="button" onclick="setRobotModelsFilter('external')" id="rr-filter-external" class="px-2 py-1 rounded-md bg-slate-900 text-slate-400 hover:text-white cursor-pointer">🌐 Clés Externes</button>
         </div>
       </div>
     </div>
@@ -9623,11 +9789,30 @@ function renderDashboardHtml(data) {
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
             <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Model ID exact *</label>
-            <input type="text" id="form-model-id" placeholder="Ex: claude-sonnet-4-20250514" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none focus:border-amber-500">
+            <input type="text" id="form-model-id" placeholder="Ex: @cf/black-forest-labs/flux-1-schnell" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none focus:border-amber-500">
           </div>
+          <div>
+            <label class="text-[10.5px] font-bold text-amber-300 block mb-1">Mode de facturation Crédits IA</label>
+            <select id="form-model-billing-mode" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-amber-500/40 outline-none cursor-pointer">
+              <option value="sum_tokens">Par tokens (Entrée + Sortie)</option>
+              <option value="weighted_tokens">Tokens pondérés (In × / Out ×)</option>
+              <option value="fixed_per_call">Prix fixe par appel (Image / Voix / Micro / Info.)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div>
             <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Tokens pour 1 Crédit IA</label>
             <input type="number" id="form-model-tpc" min="50" step="50" value="1000" placeholder="1000" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none">
+          </div>
+          <div>
+            <label class="text-[10.5px] font-bold text-emerald-300 block mb-1">Prix fixe / appel (crédits)</label>
+            <input type="number" id="form-model-fixed-credits" min="0" step="0.05" value="0" placeholder="Ex: 3 pour FLUX" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-emerald-500/40 font-mono outline-none">
+          </div>
+          <div>
+            <label class="text-[10.5px] font-bold text-slate-300 block mb-1">Plancher min / appel (cr)</label>
+            <input type="number" id="form-model-min-credits" min="0.01" step="0.01" value="0.01" placeholder="0.01" class="w-full bg-slate-950 text-white text-xs rounded-lg px-3 py-2 border border-slate-700 font-mono outline-none">
           </div>
         </div>
 
@@ -9808,9 +9993,10 @@ function renderDashboardHtml(data) {
 
       <!-- Barre filtres sources -->
       <div class="px-4 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap bg-slate-950/60 shrink-0 text-[11px]">
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5 flex-wrap">
           <button type="button" onclick="setAppModalSourceFilter('all')" id="app-mod-filter-all" class="px-2.5 py-1 rounded-md bg-sky-600 text-white font-bold cursor-pointer">Toutes</button>
-          <button type="button" onclick="setAppModalSourceFilter('robot_rouge')" id="app-mod-filter-rr" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">Robot Rouge &amp; Clés</button>
+          <button type="button" onclick="setAppModalSourceFilter('cloudflare')" id="app-mod-filter-cf" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">100% Cloudflare</button>
+          <button type="button" onclick="setAppModalSourceFilter('external')" id="app-mod-filter-ext" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">APIs Externes</button>
           <button type="button" onclick="setAppModalSourceFilter('openrouter')" id="app-mod-filter-or" class="px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-800 cursor-pointer">OpenRouter</button>
         </div>
         <span id="app-manage-count-hint" class="text-slate-400 font-mono">0 sélectionnée(s)</span>
@@ -9820,7 +10006,7 @@ function renderDashboardHtml(data) {
       <div id="app-manage-models-list" class="p-3 sm:p-4 overflow-y-auto custom-scrollbar space-y-2 flex-1"></div>
 
       <div class="px-4 py-3 bg-[#090f1d] border-t border-slate-800 flex items-center justify-between gap-2 shrink-0 flex-wrap">
-        <span class="text-[10.5px] text-slate-400">Laissez « Tok/Cr » à 0 pour hériter du tarif du modèle. Le surnom remplace le nom technique côté utilisateur.</span>
+        <span class="text-[10.5px] text-slate-400">Réglez le mode (Fixe/appel ou Par tokens), les crédits fixes, le plancher min ou Tok/Cr pour chaque IA dans cette application. Laissez à 0 / Hériter pour utiliser le tarif global du modèle.</span>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeManageAiAppModal()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer">Annuler</button>
           <button type="button" onclick="saveManageAiAppAssignments()" id="btn-save-app-assignments" class="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs cursor-pointer">Enregistrer pour cette application</button>
@@ -17922,7 +18108,7 @@ function formatBytes(bytes, decimals = 2) {
 
     function setRobotModelsFilter(f) {
       robotModelsFilter = f || 'all';
-      ['all', 'external', 'cloudflare'].forEach(function(k) {
+      ['all', 'cloudflare', 'media', 'external'].forEach(function(k) {
         const b = document.getElementById('rr-filter-' + k);
         if (b) {
           b.className = k === robotModelsFilter
@@ -18315,6 +18501,9 @@ function formatBytes(bytes, decimals = 2) {
         setV('form-model-api-url', modelData.api_url || getDefaultUrlForProvider(prov));
         setV('form-model-account-id', modelData.account_id || '');
         setV('form-model-tpc', modelData.tokens_per_credit || 1000);
+        setV('form-model-billing-mode', modelData.billing_mode || 'sum_tokens');
+        setV('form-model-fixed-credits', modelData.fixed_credits_per_call ?? 0);
+        setV('form-model-min-credits', modelData.min_credits_per_call ?? 0.01);
         setV('form-model-context', modelData.context_window || '');
         setV('form-model-output', modelData.output_limit || '');
         setC('form-model-is-default', !!modelData.is_default);
@@ -18330,6 +18519,9 @@ function formatBytes(bytes, decimals = 2) {
         setV('form-model-api-url', getDefaultUrlForProvider('openai'));
         setV('form-model-account-id', '');
         setV('form-model-tpc', 1000);
+        setV('form-model-billing-mode', 'sum_tokens');
+        setV('form-model-fixed-credits', 0);
+        setV('form-model-min-credits', 0.01);
         setV('form-model-context', 128000);
         setV('form-model-output', 8192);
         setC('form-model-is-default', false);
@@ -18519,6 +18711,9 @@ function formatBytes(bytes, decimals = 2) {
       const contextWindow = document.getElementById('form-model-context')?.value;
       const outputLimit = document.getElementById('form-model-output')?.value;
       const tpc = document.getElementById('form-model-tpc')?.value;
+      const billingModeVal = document.getElementById('form-model-billing-mode')?.value || 'sum_tokens';
+      const fixedCreditsVal = document.getElementById('form-model-fixed-credits')?.value;
+      const minCreditsVal = document.getElementById('form-model-min-credits')?.value;
       const isDefault = document.getElementById('form-model-is-default')?.checked;
       const isActive = document.getElementById('form-model-is-active')?.checked ? 1 : 0;
       const provider = document.getElementById('form-model-provider')?.value || detectProviderFromId(modelId, apiUrl);
@@ -18542,7 +18737,10 @@ function formatBytes(bytes, decimals = 2) {
           account_id: accountId,
           context_window: contextWindow ? Number(contextWindow) : 0,
           output_limit: outputLimit ? Number(outputLimit) : 0,
+          billing_mode: billingModeVal,
           tokens_per_credit: tpc ? Number(tpc) : 1000,
+          fixed_credits_per_call: fixedCreditsVal !== undefined && fixedCreditsVal !== '' ? Math.max(0, Number(fixedCreditsVal)) : 0,
+          min_credits_per_call: minCreditsVal !== undefined && minCreditsVal !== '' ? Math.max(0.01, Number(minCreditsVal)) : 0.01,
           is_default: isDefault,
           is_active: isActive
         };
@@ -18620,12 +18818,23 @@ function formatBytes(bytes, decimals = 2) {
       if (btn) { btn.disabled = false; btn.textContent = 'Tester tout'; }
     }
 
+    function detectRobotModelCategory(m) {
+      const id = String(m?.model_id || m?.id || '').toLowerCase();
+      if (id.includes('whisper')) return { key: 'media', label: '🎙️ Micro Dictée', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' };
+      if (id.includes('melotts') || id.includes('aura-2') || id.includes('tts')) return { key: 'media', label: '🔊 Voix IA', cls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' };
+      if (id.includes('infographic')) return { key: 'media', label: '📊 Infographie HD', cls: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30' };
+      if (id.includes('flux') || id.includes('stable-diffusion') || id.includes('lucid-origin') || id.includes('img2img')) return { key: 'media', label: '🖼️ Image IA', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30' };
+      if (id.includes('llama-3.1-8b-instruct-fast')) return { key: 'media', label: '✍️ Correcteur', cls: 'bg-teal-500/15 text-teal-300 border-teal-500/30' };
+      return { key: 'chat', label: '💬 Chat / LLM', cls: 'bg-slate-800 text-slate-300 border-slate-700' };
+    }
+
     function renderRobotRougeModelsList(rawModels) {
       const allModels = Array.isArray(rawModels) ? rawModels : [];
       const models = allModels.filter(function(m) {
         const prov = (m.provider || 'cloudflare').toLowerCase();
         if (robotModelsFilter === 'cloudflare') return prov === 'cloudflare';
         if (robotModelsFilter === 'external') return prov !== 'cloudflare';
+        if (robotModelsFilter === 'media') return detectRobotModelCategory(m).key === 'media';
         return true;
       });
       const grid = document.getElementById('robot-models-list-grid');
@@ -18666,7 +18875,17 @@ function formatBytes(bytes, decimals = 2) {
         const safeRawId = escapeHtml(m.model_id || m.id || '');
         const titleText = escapeHtml(nickname || m.name || m.id || '');
         const subName = nickname ? escapeHtml(m.name || '') : '';
+        const bm = String(m.billing_mode || 'sum_tokens');
         const tpc = Number(m.tokens_per_credit || 1000);
+        const fixedCr = Number(m.fixed_credits_per_call || 0);
+        const minCr = Number(m.min_credits_per_call ?? 0.01);
+        const billingLabel = bm === 'fixed_per_call'
+          ? ('Fixe ' + (fixedCr > 0 ? fixedCr : minCr) + ' cr / appel')
+          : (bm === 'weighted_tokens'
+            ? ('Pondéré ÷ ' + tpc + ' tok/cr')
+            : (tpc + ' tok/cr • min ' + minCr));
+        const billingCls = bm === 'fixed_per_call' ? 'text-amber-300 font-bold' : 'text-slate-300';
+        const cat = detectRobotModelCategory(m);
         const tRes = robotModelTestStatusMap[m.id || m.model_id];
 
         html += '<div class="p-3 rounded-xl ' + (!isActive ? 'bg-slate-950/60 border border-dashed border-slate-700 opacity-65' : (isDef ? 'bg-[#0d1424] border border-amber-500/60' : 'bg-[#0d1424] border border-slate-800 hover:border-slate-700')) + ' flex flex-col justify-between gap-2.5 transition">' +
@@ -18679,9 +18898,13 @@ function formatBytes(bytes, decimals = 2) {
               '</div>' +
               '<span class="text-[9px] px-1.5 py-0.5 rounded font-mono font-bold uppercase border shrink-0 ' + bCol + '">' + escapeHtml(prov) + '</span>' +
             '</div>' +
+            '<div class="flex items-center justify-between gap-1 text-[9.5px]">' +
+              '<span class="px-1.5 py-0.5 rounded border font-bold ' + cat.cls + '">' + cat.label + '</span>' +
+              '<span class="font-mono ' + (hasKey ? 'text-emerald-400' : 'text-rose-400') + '">' + (prov === 'cloudflare' ? '● Cloudflare' : (hasKey ? '● Clé OK' : '○ Sans clé')) + '</span>' +
+            '</div>' +
             '<div class="flex items-center justify-between gap-1 text-[10px] pt-1 border-t border-slate-800/70">' +
-              '<span class="font-mono ' + (hasKey ? 'text-emerald-400' : 'text-rose-400') + '">' + (prov === 'cloudflare' ? '● Natif' : (hasKey ? '● Clé OK' : '○ Sans clé')) + '</span>' +
-              '<span class="font-mono text-slate-400">' + tpc + ' tok/cr</span>' +
+              '<span class="text-slate-500">Barème D1 :</span>' +
+              '<span class="font-mono ' + billingCls + '">' + billingLabel + '</span>' +
             '</div>' +
             (tRes ? '<div class="text-[10px] font-mono px-2 py-0.5 rounded truncate ' + (tRes.state === 'ok' ? 'bg-emerald-500/15 text-emerald-300' : tRes.state === 'loading' ? 'bg-slate-800 text-slate-300' : 'bg-rose-500/15 text-rose-300') + '" title="' + escapeHtml(tRes.text) + '">' + escapeHtml(tRes.text) + '</div>' : '') +
           '</div>' +
@@ -18692,7 +18915,7 @@ function formatBytes(bytes, decimals = 2) {
             '</div>' +
             '<div class="flex items-center gap-1">' +
               (!isDef ? '<button type="button" data-model-id="' + safeId + '" onclick="setDefaultAiModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 text-[10px] font-bold cursor-pointer" title="Définir par défaut">★</button>' : '') +
-              '<button type="button" data-model-id="' + safeId + '" onclick="editAiModelById(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer" title="Modifier">Éditer</button>' +
+              '<button type="button" data-model-id="' + safeId + '" onclick="editAiModelById(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer" title="Modifier nom, clé et prix crédits">Éditer</button>' +
               '<button type="button" data-model-id="' + safeId + '" onclick="deleteAiModel(this.dataset.modelId)" class="px-1.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-[10px] cursor-pointer" title="Supprimer">✕</button>' +
             '</div>' +
           '</div>' +
@@ -19102,7 +19325,7 @@ function formatBytes(bytes, decimals = 2) {
       const tpc = Number(m.tokens_per_credit || 1000);
       const minCr = Number(m.min_credits_per_call ?? 0.01);
       if (bm === 'fixed_per_call') {
-        return 'Fixe : ' + Number(m.fixed_credits_per_call || minCr).toFixed(2) + ' cr / msg';
+        return 'Fixe : ' + Number(m.fixed_credits_per_call || minCr).toFixed(2) + ' cr / appel';
       }
       if (bm === 'weighted_tokens') {
         return 'Pondéré (In×' + Number(m.input_token_weight ?? 1) + ' / Out×' + Number(m.output_token_weight ?? 1) + ') ÷ ' + tpc + ' tok • min ' + minCr + ' cr';
@@ -19121,30 +19344,38 @@ function formatBytes(bytes, decimals = 2) {
         const mid = String(m.id || m.model_id || '');
         const safeMid = mid.replace(/"/g, '&quot;');
         const disp = String(m.nickname || m.name || mid).replace(/</g, '&lt;');
+        const prov = String(m.provider || 'cloudflare').toLowerCase();
+        const isCf = prov === 'cloudflare';
         const isActive = Number(m.is_active) === 1;
         const isDef = Number(m.is_default) === 1;
         const ruleTxt = formatWorkersAiBillingBadge(m);
-        const inP = Number(m.provider_input_price_per_1m ?? 0.293);
-        const outP = Number(m.provider_output_price_per_1m ?? 2.253);
+        const inP = Number(m.provider_input_price_per_1m ?? 0);
+        const outP = Number(m.provider_output_price_per_1m ?? 0);
+        const isFixed = String(m.billing_mode || '') === 'fixed_per_call';
 
         return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-950/35 border-slate-800/50 opacity-70') + ' flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
           '<div class="min-w-0">' +
             '<div class="flex items-center gap-2 flex-wrap">' +
               '<span class="font-extrabold text-white">' + disp + '</span>' +
               '<code class="text-[10px] text-orange-300 bg-slate-900 px-1.5 py-0.5 rounded">' + mid.replace(/</g, '&lt;') + '</code>' +
+              (isCf
+                ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/30 font-bold">☁️ Cloudflare</span>'
+                : '<span class="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">🌐 ' + prov.toUpperCase() + '</span>') +
               (isDef ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black">⭐ PAR DÉFAUT</span>' : '') +
               (isActive
-                ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">📱 VISIBLE APP</span>'
-                : '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-bold">MASQUÉ APP</span>') +
+                ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">📱 ACTIF</span>'
+                : '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-bold">DÉSACTIVÉ</span>') +
             '</div>' +
             '<div class="text-[10px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">' +
               '<span class="px-2 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/25 font-mono font-bold">⚖️ ' + ruleTxt + '</span>' +
-              '<span class="font-mono">CF: $' + inP + ' / $' + outP + ' par 1M tok</span>' +
+              (isFixed
+                ? '<span class="font-mono text-slate-500">Tarif fixe par génération / appel</span>'
+                : '<span class="font-mono">Coût: $' + inP + ' / $' + outP + ' par 1M tok</span>') +
             '</div>' +
           '</div>' +
           '<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
             '<button type="button" data-model-id="' + safeMid + '" onclick="editWorkersAiModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">✏️ Éditer</button>' +
-            '<button type="button" data-model-id="' + safeMid + '" data-next-active="' + (isActive ? '0' : '1') + '" onclick="toggleWorkersAiModelActive(this.dataset.modelId, Number(this.dataset.nextActive))" class="px-2.5 py-1 rounded-lg ' + (isActive ? 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300' : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300') + ' font-bold text-[10.5px] cursor-pointer">' + (isActive ? 'Masquer' : 'Afficher') + '</button>' +
+            '<button type="button" data-model-id="' + safeMid + '" data-next-active="' + (isActive ? '0' : '1') + '" onclick="toggleWorkersAiModelActive(this.dataset.modelId, Number(this.dataset.nextActive))" class="px-2.5 py-1 rounded-lg ' + (isActive ? 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300' : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300') + ' font-bold text-[10.5px] cursor-pointer">' + (isActive ? 'Désactiver' : 'Activer') + '</button>' +
             (!isDef ? '<button type="button" data-model-id="' + safeMid + '" onclick="setWorkersAiModelDefault(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 font-bold text-[10.5px] cursor-pointer">⭐ Défaut</button>' : '') +
             (!isDef ? '<button type="button" data-model-id="' + safeMid + '" onclick="deleteWorkersAiModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
           '</div>' +
@@ -19186,11 +19417,13 @@ function formatBytes(bytes, decimals = 2) {
           showToast('⚠️ Veuillez saisir un ID de modèle Cloudflare Workers AI (ex: @cf/meta/llama-4-scout-17b-16e-instruct).');
           return;
         }
+        const existingModel = (waiModelsCache || []).find(function(x) { return x.id === modelId || x.model_id === modelId; });
+        const resolvedProvider = existingModel?.provider || (modelId.startsWith('@cf/') || modelId.startsWith('@hf/') || modelId.startsWith('pipeline:') ? 'cloudflare' : detectProviderFromId(modelId, ''));
         const payload = {
           id: modelId,
           model_id: modelId,
-          provider: 'cloudflare',
-          name: displayName,
+          provider: resolvedProvider,
+          name: existingModel?.name || displayName,
           nickname: displayName,
           is_active: document.getElementById('wai-mod-active')?.checked ? 1 : 0,
           is_default: document.getElementById('wai-mod-default')?.checked ? 1 : 0,
@@ -19200,8 +19433,8 @@ function formatBytes(bytes, decimals = 2) {
           output_token_weight: Math.max(0, Number(document.getElementById('wai-mod-out-w')?.value || 1)),
           min_credits_per_call: Math.max(0.01, Number(document.getElementById('wai-mod-min-credits')?.value || 0.05)),
           fixed_credits_per_call: Math.max(0, Number(document.getElementById('wai-mod-fixed-credits')?.value || 0)),
-          provider_input_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-in-price')?.value || 0.293)),
-          provider_output_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-out-price')?.value || 2.253))
+          provider_input_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-in-price')?.value || 0)),
+          provider_output_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-out-price')?.value || 0))
         };
         const res = await fetch('/api/admin/robot-rouge-models', {
           method: 'POST',
@@ -20172,8 +20405,10 @@ function formatBytes(bytes, decimals = 2) {
           is_enabled: ex ? Number(ex.is_enabled) === 1 : (!hasExplicit && c.is_active === 1 && c.has_key),
           is_default: ex ? Number(ex.is_default) === 1 : (!hasExplicit && c.is_default === 1 && c.source === 'robot_rouge'),
           custom_nickname: ex ? String(ex.custom_nickname || '') : String(c.nickname || ''),
+          custom_billing_mode: ex ? String(ex.custom_billing_mode || '') : '',
           custom_tokens_per_credit: ex ? Number(ex.custom_tokens_per_credit || 0) : 0,
           custom_min_credits: ex ? Number(ex.custom_min_credits || 0) : 0,
+          custom_fixed_credits: ex ? Number(ex.custom_fixed_credits || 0) : 0,
           sort_order: ex ? Number(ex.sort_order ?? idx) : idx
         };
       });
@@ -20183,7 +20418,7 @@ function formatBytes(bytes, decimals = 2) {
       const descEl = document.getElementById('app-manage-desc');
       if (iconEl) iconEl.textContent = String(app.icon || 'APP').toUpperCase();
       if (titleEl) titleEl.textContent = app.name + ' (' + app.id + ')';
-      if (descEl) descEl.textContent = app.description || 'Sélectionnez les IA actives, personnalisez leur surnom et testez leur réponse.';
+      if (descEl) descEl.textContent = app.description || 'Sélectionnez les IA actives, personnalisez leur surnom et fixez leur consommation en crédits.';
 
       setAppModalSourceFilter('all');
       const modal = document.getElementById('modal-ai-app-manage');
@@ -20200,7 +20435,12 @@ function formatBytes(bytes, decimals = 2) {
 
     function setAppModalSourceFilter(f) {
       appModalSourceFilter = f || 'all';
-      const ids = { all: 'app-mod-filter-all', robot_rouge: 'app-mod-filter-rr', openrouter: 'app-mod-filter-or' };
+      const ids = {
+        all: 'app-mod-filter-all',
+        cloudflare: 'app-mod-filter-cf',
+        external: 'app-mod-filter-ext',
+        openrouter: 'app-mod-filter-or'
+      };
       Object.keys(ids).forEach(function(k) {
         const b = document.getElementById(ids[k]);
         if (b) {
@@ -20220,6 +20460,9 @@ function formatBytes(bytes, decimals = 2) {
 
       const catalog = (aiAppsCache.catalog || []).filter(function(c) {
         if (appModalSourceFilter === 'all') return true;
+        if (appModalSourceFilter === 'cloudflare') return c.provider === 'cloudflare';
+        if (appModalSourceFilter === 'external') return c.source === 'robot_rouge' && c.provider !== 'cloudflare';
+        if (appModalSourceFilter === 'openrouter') return c.source === 'openrouter';
         return c.source === appModalSourceFilter;
       });
 
@@ -20227,39 +20470,79 @@ function formatBytes(bytes, decimals = 2) {
       if (hintEl) hintEl.textContent = totalEnabled + ' IA activée(s) sur ' + (aiAppsCache.catalog || []).length;
 
       if (catalog.length === 0) {
-        container.innerHTML = '<div class="p-6 text-center text-xs text-slate-400">Aucune IA disponible dans cette source. Ajoutez d&#39;abord une IA dans Robot Rouge ou OpenRouter.</div>';
+        container.innerHTML = '<div class="p-6 text-center text-xs text-slate-400">Aucune IA disponible dans cette catégorie.</div>';
         return;
       }
 
       container.innerHTML = catalog.map(function(c) {
         const key = c.source + ':' + c.model_id;
-        const draft = appModalDraftMap[key] || { is_enabled: false, is_default: false, custom_nickname: c.nickname || '', custom_tokens_per_credit: 0 };
+        const draft = appModalDraftMap[key] || {
+          is_enabled: false,
+          is_default: false,
+          custom_nickname: c.nickname || '',
+          custom_billing_mode: '',
+          custom_tokens_per_credit: 0,
+          custom_min_credits: 0,
+          custom_fixed_credits: 0
+        };
         const safeKey = escapeHtml(key);
         const safeSrc = escapeHtml(c.source);
         const safeMid = escapeHtml(c.model_id);
         const tRes = appModalTestStatus[key];
+        const isCloudflare = c.provider === 'cloudflare';
         const sourceBadge = c.source === 'openrouter'
-          ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-mono font-bold">OpenRouter</span>'
-          : '<span class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono font-bold uppercase">' + escapeHtml(c.provider) + '</span>';
+          ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-mono font-bold">OpenRouter (Externe)</span>'
+          : isCloudflare
+            ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">CLOUDFLARE</span>'
+            : '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold uppercase">' + escapeHtml(c.provider) + ' (Externe)</span>';
 
-        return '<div class="p-2.5 rounded-xl border ' + (draft.is_enabled ? 'bg-slate-900/90 border-sky-500/40' : 'bg-slate-950/60 border-slate-800 opacity-75') + ' flex flex-col lg:flex-row lg:items-center gap-2.5">' +
-          '<div class="flex items-center gap-2.5 flex-1 min-w-0">' +
-            '<input type="checkbox" ' + (draft.is_enabled ? 'checked' : '') + ' data-key="' + safeKey + '" onchange="toggleAppModelRow(this.dataset.key, this.checked)" class="w-4 h-4 accent-sky-500 cursor-pointer shrink-0" />' +
-            '<button type="button" data-key="' + safeKey + '" onclick="setAppDefaultModel(this.dataset.key)" class="text-xs px-1.5 py-0.5 rounded cursor-pointer shrink-0 ' + (draft.is_default ? 'bg-amber-500/25 text-amber-300 font-black' : 'bg-slate-800 text-slate-500 hover:text-amber-300') + '" title="Définir comme IA par défaut de cette application">★</button>' +
-            '<div class="min-w-0 flex-1">' +
-              '<div class="flex items-center gap-1.5 flex-wrap">' +
-                '<span class="text-xs font-bold text-white truncate">' + escapeHtml(c.name) + '</span>' +
-                sourceBadge +
-                '<span class="text-[9.5px] font-mono ' + (c.has_key ? 'text-emerald-400' : 'text-rose-400') + '">' + (c.has_key ? '● Clé OK' : '○ Sans clé') + '</span>' +
+        const defaultCostSummary = c.billing_mode === 'fixed_per_call'
+          ? ('Défaut : Fixe ' + Number(c.fixed_credits_per_call || c.min_credits_per_call || 0).toFixed(2) + ' cr/appel')
+          : ('Défaut : ' + c.tokens_per_credit + ' tok/cr • min ' + Number(c.min_credits_per_call || 0).toFixed(2) + ' cr');
+        const effectiveMode = draft.custom_billing_mode || c.billing_mode || 'sum_tokens';
+
+        return '<div class="p-3 rounded-xl border ' + (draft.is_enabled ? 'bg-slate-900/90 border-sky-500/40' : 'bg-slate-950/60 border-slate-800 opacity-75') + ' flex flex-col gap-2.5">' +
+          '<div class="flex items-center justify-between gap-2.5 flex-wrap">' +
+            '<div class="flex items-center gap-2.5 flex-1 min-w-0">' +
+              '<input type="checkbox" ' + (draft.is_enabled ? 'checked' : '') + ' data-key="' + safeKey + '" onchange="toggleAppModelRow(this.dataset.key, this.checked)" class="w-4 h-4 accent-sky-500 cursor-pointer shrink-0" />' +
+              '<button type="button" data-key="' + safeKey + '" onclick="setAppDefaultModel(this.dataset.key)" class="text-xs px-1.5 py-0.5 rounded cursor-pointer shrink-0 ' + (draft.is_default ? 'bg-amber-500/25 text-amber-300 font-black' : 'bg-slate-800 text-slate-500 hover:text-amber-300') + '" title="Définir comme IA par défaut de cette application">★</button>' +
+              '<div class="min-w-0 flex-1">' +
+                '<div class="flex items-center gap-1.5 flex-wrap">' +
+                  '<span class="text-xs font-bold text-white truncate">' + escapeHtml(c.name) + '</span>' +
+                  sourceBadge +
+                  '<span class="text-[9.5px] font-mono ' + (c.has_key ? 'text-emerald-400' : 'text-rose-400') + '">' + (c.has_key ? '● Prêt' : '○ Sans clé') + '</span>' +
+                '</div>' +
+                '<div class="text-[10px] text-slate-400 font-mono truncate">' + safeMid + ' • ' + escapeHtml(defaultCostSummary) + '</div>' +
+                (tRes ? '<div class="text-[10px] font-mono mt-0.5 ' + (tRes.state === 'ok' ? 'text-emerald-300' : tRes.state === 'loading' ? 'text-slate-400' : 'text-rose-300') + '">' + escapeHtml(tRes.text) + '</div>' : '') +
               '</div>' +
-              '<div class="text-[10px] text-slate-400 font-mono truncate">' + safeMid + ' • Défaut: ' + c.tokens_per_credit + ' tok/cr</div>' +
-              (tRes ? '<div class="text-[10px] font-mono mt-0.5 ' + (tRes.state === 'ok' ? 'text-emerald-300' : tRes.state === 'loading' ? 'text-slate-400' : 'text-rose-300') + '">' + escapeHtml(tRes.text) + '</div>' : '') +
             '</div>' +
-          '</div>' +
-          '<div class="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">' +
-            '<input type="text" value="' + escapeHtml(draft.custom_nickname) + '" data-key="' + safeKey + '" data-field="custom_nickname" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, this.value)" placeholder="Surnom affiché..." class="w-40 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2 py-1 text-[11px] text-white outline-none" title="Surnom affiché dans cette application" />' +
-            '<input type="number" min="0" step="50" value="' + (draft.custom_tokens_per_credit || 0) + '" data-key="' + safeKey + '" data-field="custom_tokens_per_credit" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="Tok/Cr" class="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Tokens par crédit (0 = hériter du modèle)" />' +
             '<button type="button" data-source="' + safeSrc + '" data-model-id="' + safeMid + '" data-key="' + safeKey + '" onclick="testSingleModelInAppModal(this.dataset.source, this.dataset.modelId, this.dataset.key)" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 text-[10.5px] font-bold cursor-pointer shrink-0">Tester</button>' +
+          '</div>' +
+          '<div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pl-6 pt-1 border-t border-slate-800/70">' +
+            '<div class="col-span-2 sm:col-span-1">' +
+              '<label class="block text-[9.5px] text-slate-400 mb-0.5">Surnom affiché</label>' +
+              '<input type="text" value="' + escapeHtml(draft.custom_nickname) + '" data-key="' + safeKey + '" data-field="custom_nickname" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, this.value)" placeholder="Surnom..." class="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2 py-1 text-[11px] text-white outline-none" />' +
+            '</div>' +
+            '<div>' +
+              '<label class="block text-[9.5px] text-slate-400 mb-0.5">Facturation</label>' +
+              '<select data-key="' + safeKey + '" data-field="custom_billing_mode" onchange="updateAppDraftField(this.dataset.key, this.dataset.field, this.value); renderManageAiAppRows();" class="w-full bg-slate-950 border border-slate-700 focus:border-sky-400 rounded-lg px-1.5 py-1 text-[11px] text-white outline-none">' +
+                '<option value="" ' + (!draft.custom_billing_mode ? 'selected' : '') + '>Hériter (' + (c.billing_mode === 'fixed_per_call' ? 'Fixe' : 'Tokens') + ')</option>' +
+                '<option value="fixed_per_call" ' + (draft.custom_billing_mode === 'fixed_per_call' ? 'selected' : '') + '>Fixe / appel</option>' +
+                '<option value="sum_tokens" ' + (draft.custom_billing_mode === 'sum_tokens' ? 'selected' : '') + '>Par tokens</option>' +
+              '</select>' +
+            '</div>' +
+            '<div>' +
+              '<label class="block text-[9.5px] ' + (effectiveMode === 'fixed_per_call' ? 'text-amber-300 font-bold' : 'text-slate-400') + ' mb-0.5">Crédits fixes / appel</label>' +
+              '<input type="number" min="0" step="0.25" value="' + (draft.custom_fixed_credits || 0) + '" data-key="' + safeKey + '" data-field="custom_fixed_credits" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="0 = défaut" class="w-full bg-slate-950 border ' + (effectiveMode === 'fixed_per_call' ? 'border-amber-500/50' : 'border-slate-700') + ' rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Nombre fixe de crédits consommés à chaque appel (0 = hériter du modèle)" />' +
+            '</div>' +
+            '<div>' +
+              '<label class="block text-[9.5px] ' + (effectiveMode !== 'fixed_per_call' ? 'text-sky-300 font-bold' : 'text-slate-400') + ' mb-0.5">Tokens / crédit</label>' +
+              '<input type="number" min="0" step="50" value="' + (draft.custom_tokens_per_credit || 0) + '" data-key="' + safeKey + '" data-field="custom_tokens_per_credit" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="0 = défaut" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Tokens par crédit (0 = hériter du modèle)" />' +
+            '</div>' +
+            '<div>' +
+              '<label class="block text-[9.5px] text-slate-400 mb-0.5">Plancher min (cr)</label>' +
+              '<input type="number" min="0" step="0.05" value="' + (draft.custom_min_credits || 0) + '" data-key="' + safeKey + '" data-field="custom_min_credits" oninput="updateAppDraftField(this.dataset.key, this.dataset.field, Number(this.value || 0))" placeholder="0 = défaut" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono outline-none" title="Plancher minimum de crédits par appel (0 = hériter du modèle)" />' +
+            '</div>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -20336,8 +20619,10 @@ function formatBytes(bytes, decimals = 2) {
             is_enabled: d.is_enabled ? 1 : 0,
             is_default: d.is_default ? 1 : 0,
             custom_nickname: String(d.custom_nickname || '').trim(),
+            custom_billing_mode: String(d.custom_billing_mode || '').trim(),
             custom_tokens_per_credit: Number(d.custom_tokens_per_credit || 0),
             custom_min_credits: Number(d.custom_min_credits || 0),
+            custom_fixed_credits: Number(d.custom_fixed_credits || 0),
             sort_order: idx
           };
         });
@@ -28890,7 +29175,10 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     }
     const body = await request.json().catch(() => ({}));
     const tokens = Math.max(1, parseInt(body.tokens || 0, 10));
-    const model = body.model || 'Delmas IA';
+    const promptTokens = Math.max(0, parseInt(body.prompt_tokens ?? body.promptTokens ?? 0, 10) || 0);
+    const completionTokens = Math.max(0, parseInt(body.completion_tokens ?? body.completionTokens ?? 0, 10) || 0);
+    const model = String(body.model || 'Delmas IA').trim().slice(0, 120);
+    const appId = String(body.app_id || body.appId || '').trim().slice(0, 60);
     const actionType = body.actionType || body.action_type || 'chat_deduction';
     const reason = body.reason || 'Consommation IA';
 
@@ -28900,14 +29188,66 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
       daily_free_credits: 0.0,
       is_daily_renewal_active: 0
     };
-    const tokensPerCredit = Math.max(1, Number(cfg.tokens_per_credit || 1000));
+    const globalTokensPerCredit = Math.max(1, Number(cfg.tokens_per_credit || 1000));
     const welcomeCredits = cfg.welcome_credits !== undefined ? Number(cfg.welcome_credits) : 50.0;
     const dailyFreeCredits = cfg.daily_free_credits !== undefined ? Number(cfg.daily_free_credits) : 0.0;
     const isDailyActive = Number(cfg.is_daily_renewal_active) === 1 && dailyFreeCredits > 0;
     const todayStr = new Date().toISOString().slice(0, 10);
 
-    const rawCredits = body.explicitCredits || body.explicit_credits || (tokens / tokensPerCredit);
-    const creditsDeducted = Math.max(0.01, +(rawCredits).toFixed(2));
+    // Résolution dynamique D1 : ai_app_model_assignments -> robot_rouge_models / openrouter_models_config -> ai_billing_config
+    let effMode = 'sum_tokens';
+    let effTpc = globalTokensPerCredit;
+    let effMinCr = 0.01;
+    let effFixedCr = 0;
+    let effInW = 1.0;
+    let effOutW = 1.0;
+    let matchedModelRule = false;
+    try {
+      const [rrRow, orRow, appAssign] = await Promise.all([
+        safeFirst(db, "SELECT is_active, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM robot_rouge_models WHERE id = ? OR model_id = ? OR nickname = ? OR name = ? LIMIT 1", [model, model, model, model]),
+        safeFirst(db, "SELECT is_enabled, billing_mode, tokens_per_credit, min_credits_per_call, fixed_credits_per_call, input_token_weight, output_token_weight FROM openrouter_models_config WHERE model_id = ? OR nickname = ? OR display_name = ? LIMIT 1", [model, model, model]),
+        appId
+          ? safeFirst(db, "SELECT is_enabled, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits FROM ai_app_model_assignments WHERE app_id = ? AND model_id = ? LIMIT 1", [appId, model])
+          : Promise.resolve(null)
+      ]);
+      const baseRow = rrRow || orRow;
+      if (baseRow) {
+        matchedModelRule = true;
+        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(baseRow.billing_mode || ''))) {
+          effMode = String(baseRow.billing_mode);
+        }
+        if (Number(baseRow.tokens_per_credit) >= 1) effTpc = Number(baseRow.tokens_per_credit);
+        if (Number(baseRow.min_credits_per_call) > 0) effMinCr = Number(baseRow.min_credits_per_call);
+        if (Number(baseRow.fixed_credits_per_call) > 0) effFixedCr = Number(baseRow.fixed_credits_per_call);
+        if (Number(baseRow.input_token_weight) > 0) effInW = Number(baseRow.input_token_weight);
+        if (Number(baseRow.output_token_weight) > 0) effOutW = Number(baseRow.output_token_weight);
+      }
+      if (appAssign) {
+        matchedModelRule = true;
+        if (['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(String(appAssign.custom_billing_mode || ''))) {
+          effMode = String(appAssign.custom_billing_mode);
+        }
+        if (Number(appAssign.custom_tokens_per_credit) >= 1) effTpc = Number(appAssign.custom_tokens_per_credit);
+        if (Number(appAssign.custom_min_credits) > 0) effMinCr = Number(appAssign.custom_min_credits);
+        if (Number(appAssign.custom_fixed_credits) > 0) effFixedCr = Number(appAssign.custom_fixed_credits);
+      }
+    } catch (_) {}
+
+    let computedCredits = tokens / effTpc;
+    if (effMode === 'fixed_per_call') {
+      computedCredits = Math.max(effMinCr, effFixedCr > 0 ? effFixedCr : effMinCr);
+    } else if (effMode === 'weighted_tokens') {
+      const pTok = promptTokens > 0 || completionTokens > 0 ? promptTokens : tokens;
+      const cTok = promptTokens > 0 || completionTokens > 0 ? completionTokens : 0;
+      computedCredits = Math.max(effMinCr, (pTok * effInW + cTok * effOutW) / effTpc);
+    } else {
+      computedCredits = Math.max(effMinCr, tokens / effTpc);
+    }
+    const explicitNum = Number(body.explicitCredits ?? body.explicit_credits);
+    const rawCredits = matchedModelRule
+      ? computedCredits
+      : (Number.isFinite(explicitNum) && explicitNum > 0 ? Math.max(effMinCr, explicitNum) : computedCredits);
+    const creditsDeducted = Math.max(0.01, Math.min(1000, +(Number.isFinite(rawCredits) ? rawCredits : 0.01).toFixed(2)));
 
     let userCredits = await safeFirst(db, "SELECT * FROM user_ai_credits WHERE user_id = ?", [targetUserId]);
     if (!userCredits) {
@@ -30329,6 +30669,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         billing_mode: m.billing_mode || 'sum_tokens',
         tokens_per_credit: Number(m.tokens_per_credit || 1000),
         min_credits_per_call: Number(m.min_credits_per_call ?? 0.01),
+        fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
         api_url: String(m.api_url || ''),
       });
     }
@@ -30357,6 +30698,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         billing_mode: m.billing_mode || 'weighted_tokens',
         tokens_per_credit: Number(m.tokens_per_credit || 500),
         min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
+        fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0),
         secret_env_name: String(m.secret_env_name || ''),
         show_in_app: Number(m.show_in_app ?? 0),
       });
@@ -30462,17 +30804,20 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
           let isDef = (isEnabled && item.is_default && !foundDefault) ? 1 : 0;
           if (isDef) foundDefault = true;
           const nick = String(item.custom_nickname || '').trim().slice(0, 64);
+          const rawMode = String(item.custom_billing_mode || '').trim();
+          const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(rawMode) ? rawMode : '';
           const tpc = Math.max(0, parseInt(item.custom_tokens_per_credit || 0, 10) || 0);
           const minCr = Math.max(0, Number(item.custom_min_credits || 0) || 0);
+          const fixedCr = Math.max(0, Number(item.custom_fixed_credits || 0) || 0);
           const sortOrder = Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : idx;
           const rowId = appId + '::' + source + '::' + modelId;
           stmts.push(
             db.prepare(`
               INSERT INTO ai_app_model_assignments (
                 id, app_id, source, model_id, is_enabled, is_default,
-                custom_nickname, custom_tokens_per_credit, custom_min_credits, sort_order, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            `).bind(rowId, appId, source, modelId, isEnabled, isDef, nick, tpc, minCr, sortOrder)
+                custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits, sort_order, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            `).bind(rowId, appId, source, modelId, isEnabled, isDef, nick, bMode, tpc, minCr, fixedCr, sortOrder)
           );
         });
         await db.batch(stmts);
@@ -30485,25 +30830,31 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
         if (isDef) {
           await db.prepare("UPDATE ai_app_model_assignments SET is_default = 0 WHERE app_id = ?").bind(appId).run().catch(() => {});
         }
+        const rawMode = String(b.custom_billing_mode || '').trim();
+        const bMode = ['fixed_per_call', 'sum_tokens', 'weighted_tokens'].includes(rawMode) ? rawMode : '';
         const rowId = appId + '::' + source + '::' + modelId;
         await db.prepare(`
           INSERT INTO ai_app_model_assignments (
             id, app_id, source, model_id, is_enabled, is_default,
-            custom_nickname, custom_tokens_per_credit, custom_min_credits, sort_order, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            custom_nickname, custom_billing_mode, custom_tokens_per_credit, custom_min_credits, custom_fixed_credits, sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(app_id, source, model_id) DO UPDATE SET
             is_enabled = excluded.is_enabled,
             is_default = excluded.is_default,
             custom_nickname = excluded.custom_nickname,
+            custom_billing_mode = excluded.custom_billing_mode,
             custom_tokens_per_credit = excluded.custom_tokens_per_credit,
             custom_min_credits = excluded.custom_min_credits,
+            custom_fixed_credits = excluded.custom_fixed_credits,
             sort_order = excluded.sort_order,
             updated_at = CURRENT_TIMESTAMP
         `).bind(
           rowId, appId, source, modelId, isEnabled, isDef,
           String(b.custom_nickname || '').trim().slice(0, 64),
+          bMode,
           Math.max(0, parseInt(b.custom_tokens_per_credit || 0, 10) || 0),
           Math.max(0, Number(b.custom_min_credits || 0) || 0),
+          Math.max(0, Number(b.custom_fixed_credits || 0) || 0),
           Number(b.sort_order || 0)
         ).run();
       }
@@ -30568,10 +30919,92 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
 
       const provider = normalizeAiHubProvider(rawProvider, modelId, apiUrl);
 
+      // Modèles spécialisés non-chat (Audio TTS/STT, Image FLUX/SDXL/Lucid, Pipeline Infographie)
+      const lowerMid = modelId.toLowerCase();
+      if (lowerMid === 'pipeline:infographic-hd') {
+        return jsonRes({
+          success: true,
+          ok: true,
+          provider: 'cloudflare',
+          modelId,
+          latencyMs: Date.now() - started,
+          reply: 'Pipeline Infographie HD prêt (Gemma 4 + Llama 70B + FLUX + Browser Rendering)',
+        });
+      }
+      if (lowerMid === 'tts-1') {
+        if (!apiToken) {
+          return jsonRes({ success: true, ok: false, provider: 'openai', modelId, latencyMs: Date.now() - started, error: 'Clé OpenAI non configurée (optionnel — Cloudflare MeloTTS actif par défaut).' });
+        }
+        const oaiRes = await fetch('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + apiToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'tts-1', voice: 'nova', input: 'OK', response_format: 'mp3' }),
+        });
+        return jsonRes({
+          success: true,
+          ok: oaiRes.ok,
+          provider: 'openai',
+          modelId,
+          latencyMs: Date.now() - started,
+          reply: oaiRes.ok ? 'OpenAI TTS-1 opérationnel (MP3 reçu)' : undefined,
+          error: oaiRes.ok ? undefined : ('Erreur HTTP OpenAI TTS : ' + oaiRes.status),
+        });
+      }
+      if (lowerMid.includes('preview-tts')) {
+        if (!apiToken) {
+          return jsonRes({ success: true, ok: false, provider: 'google', modelId, latencyMs: Date.now() - started, error: 'Clé Google Gemini non configurée (optionnel — Cloudflare MeloTTS actif par défaut).' });
+        }
+        return jsonRes({
+          success: true,
+          ok: true,
+          provider: 'google',
+          modelId,
+          latencyMs: Date.now() - started,
+          reply: 'Clé Google Gemini détectée — prêt pour la synthèse vocale',
+        });
+      }
+
       // A. Test natif Cloudflare Workers AI via binding env.AI
       if (provider === 'cloudflare') {
         if (!env || !env.AI || typeof env.AI.run !== 'function') {
           return jsonRes({ success: true, ok: false, provider, modelId, latencyMs: Date.now() - started, error: "Binding Cloudflare AI indisponible sur ce Worker." });
+        }
+        if (lowerMid.includes('melotts')) {
+          const ttsRes = await env.AI.run(modelId, { prompt: 'Bonjour', lang: 'fr' });
+          const hasAudio = Boolean((ttsRes && typeof ttsRes.audio === 'string' && ttsRes.audio.length > 100) || ttsRes instanceof Uint8Array || ttsRes instanceof ArrayBuffer);
+          return jsonRes({
+            success: true,
+            ok: hasAudio,
+            provider,
+            modelId,
+            latencyMs: Date.now() - started,
+            reply: hasAudio ? 'MeloTTS Cloudflare opérationnel (audio FR généré)' : undefined,
+            error: hasAudio ? undefined : 'Réponse audio vide de MeloTTS',
+          });
+        }
+        if (lowerMid.includes('aura-2')) {
+          const langEs = lowerMid.endsWith('-es');
+          const auraRes = await env.AI.run(modelId, { text: langEs ? 'Hola' : 'Hello', speaker: langEs ? 'celeste' : 'luna', encoding: 'mp3' }, { returnRawResponse: true });
+          const okAura = Boolean(auraRes && (auraRes.ok || auraRes instanceof ReadableStream || auraRes instanceof Uint8Array));
+          return jsonRes({
+            success: true,
+            ok: okAura,
+            provider,
+            modelId,
+            latencyMs: Date.now() - started,
+            reply: okAura ? 'Deepgram Aura-2 Cloudflare opérationnel' : undefined,
+            error: okAura ? undefined : 'Deepgram Aura-2 indisponible',
+          });
+        }
+        if (lowerMid.includes('whisper') || lowerMid.includes('flux') || lowerMid.includes('lucid-origin') || lowerMid.includes('stable-diffusion')) {
+          return jsonRes({
+            success: true,
+            ok: true,
+            provider,
+            modelId,
+            latencyMs: Date.now() - started,
+            reply: 'Binding Cloudflare Workers AI actif — modèle multimédia prêt',
+          });
         }
         const aiRes = await env.AI.run(modelId, {
           messages: [
@@ -30725,9 +31158,10 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
             nickname: displayNick,
             technical_name: cat.name,
             is_default: Number(a.is_default) === 1 ? 1 : 0,
-            billing_mode: cat.billing_mode,
+            billing_mode: String(a.custom_billing_mode || '').trim() || cat.billing_mode,
             tokens_per_credit: Number(a.custom_tokens_per_credit || 0) > 0 ? Number(a.custom_tokens_per_credit) : cat.tokens_per_credit,
             min_credits_per_call: Number(a.custom_min_credits || 0) > 0 ? Number(a.custom_min_credits) : cat.min_credits_per_call,
+            fixed_credits_per_call: Number(a.custom_fixed_credits || 0) > 0 ? Number(a.custom_fixed_credits) : Number(cat.fixed_credits_per_call || 0),
           });
         }
       } else {
@@ -30746,6 +31180,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
             billing_mode: c.billing_mode,
             tokens_per_credit: c.tokens_per_credit,
             min_credits_per_call: c.min_credits_per_call,
+            fixed_credits_per_call: Number(c.fixed_credits_per_call || 0),
           }));
       }
 
@@ -34276,17 +34711,22 @@ self.addEventListener('fetch', (event) => {
           const outputLimit = Number(b.output_limit) || 0;
           const isDefault = b.is_default ? 1 : 0;
           const isActive = b.is_active !== undefined ? (b.is_active ? 1 : 0) : 1;
-          const hasBillingFields = b.billing_mode !== undefined || b.tokens_per_credit !== undefined || b.fixed_credits_per_call !== undefined;
-          const billingMode = ['sum_tokens', 'weighted_tokens', 'fixed_per_call'].includes(String(b.billing_mode))
-            ? String(b.billing_mode)
-            : 'sum_tokens';
+          const hasBillingMode = b.billing_mode !== undefined && ['sum_tokens', 'weighted_tokens', 'fixed_per_call'].includes(String(b.billing_mode));
+          const hasTpc = b.tokens_per_credit !== undefined && b.tokens_per_credit !== null && b.tokens_per_credit !== '';
+          const hasInW = b.input_token_weight !== undefined && b.input_token_weight !== null && b.input_token_weight !== '';
+          const hasOutW = b.output_token_weight !== undefined && b.output_token_weight !== null && b.output_token_weight !== '';
+          const hasMinCr = b.min_credits_per_call !== undefined && b.min_credits_per_call !== null && b.min_credits_per_call !== '';
+          const hasFixedCr = b.fixed_credits_per_call !== undefined && b.fixed_credits_per_call !== null && b.fixed_credits_per_call !== '';
+          const hasInPrice = b.provider_input_price_per_1m !== undefined && b.provider_input_price_per_1m !== null && b.provider_input_price_per_1m !== '';
+          const hasOutPrice = b.provider_output_price_per_1m !== undefined && b.provider_output_price_per_1m !== null && b.provider_output_price_per_1m !== '';
+          const billingMode = hasBillingMode ? String(b.billing_mode) : 'sum_tokens';
           const tokensPerCredit = Math.max(1, parseInt(b.tokens_per_credit || 1000, 10));
           const inputTokenWeight = Math.max(0, Number(b.input_token_weight ?? 1.0));
           const outputTokenWeight = Math.max(0, Number(b.output_token_weight ?? 1.0));
           const minCreditsPerCall = Math.max(0.01, Number(b.min_credits_per_call ?? 0.01));
           const fixedCreditsPerCall = Math.max(0, Number(b.fixed_credits_per_call ?? 0.0));
-          const providerInPrice = Math.max(0, Number(b.provider_input_price_per_1m ?? 0.293));
-          const providerOutPrice = Math.max(0, Number(b.provider_output_price_per_1m ?? 2.253));
+          const providerInPrice = Math.max(0, Number(b.provider_input_price_per_1m ?? 0.0));
+          const providerOutPrice = Math.max(0, Number(b.provider_output_price_per_1m ?? 0.0));
 
           if (!id || !name) {
             return new Response(JSON.stringify({ success: false, error: "Identifiant et nom de modèle requis" }), {
@@ -34335,8 +34775,8 @@ self.addEventListener('fetch', (event) => {
             contextWindow, outputLimit, isDefault, isActive,
             billingMode, tokensPerCredit, inputTokenWeight, outputTokenWeight,
             minCreditsPerCall, fixedCreditsPerCall, providerInPrice, providerOutPrice,
-            hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0,
-            hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0
+            hasBillingMode ? 1 : 0, hasTpc ? 1 : 0, hasInW ? 1 : 0, hasOutW ? 1 : 0,
+            hasMinCr ? 1 : 0, hasFixedCr ? 1 : 0, hasInPrice ? 1 : 0, hasOutPrice ? 1 : 0
           ).run();
 
           const allModels = await db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all();

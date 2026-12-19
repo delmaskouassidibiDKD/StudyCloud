@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   Upload, File as FileIcon, MoreVertical, Trash2, CheckSquare, Square, 
@@ -9,17 +9,17 @@ import {
 import { DelmasRobot } from './DelmasRobot';
 import { AssistantChat } from './AssistantChat';
 import { FileIconBadge } from './FileIconBadge';
+import { SkeletonWaveBox } from './SkeletonWave';
 import { StudyCloudAPI } from '../services/api';
 import { CloudStorageAPI } from '../services/cloudStorageService';
 import { ClasseurCreatedFolder } from './Folder3DModels';
 import { storeFileBlob, deleteFileBlob, getFileBlobUrl, MAX_FILE_SIZE_BYTES, formatFileSize, storeThumbnailData } from '../services/localFileStorage';
 import { UploadQueue } from '../services/uploadQueue';
 import { CloudDataStore } from '../services/cloudDataStore';
-import { getGalleryFilesForCategory } from '../data/categoryFilesData';
 import { isGalleryOrDemoFile } from './FilesMenuView';
 import { compressFile } from '../utils/fileCompressor';
 import { extractAudioMetadataWithTags, setCachedMediaThumbnail } from '../services/mediaPreviewService';
-import { safeLocalStorageSet, safeLocalStorageRemove } from '../utils/safeStorage';
+import { safeLocalStorageRemove } from '../utils/safeStorage';
 import { getCurrentUserId } from '../services/userSync';
 import { 
   validateFilesForCreationMenuAsync, 
@@ -68,95 +68,29 @@ export function LeftMenu({
   activeFolderDetail,
   isMobileScreen
 }: LeftMenuProps) {
-  const [menuFiles, setMenuFiles] = useState<any[]>([]);
+  // Source de vérité unique = Cloudflare D1 (aucun fichier fantôme figé dans localStorage)
+  const [dbStudyFiles, setDbStudyFiles] = useState<any[]>([]);
+  const [pendingStudyUploads, setPendingStudyUploads] = useState<any[]>([]);
+  const [isLoadingStudyFiles, setIsLoadingStudyFiles] = useState<boolean>(true);
+  const [dbSourceFiles, setDbSourceFiles] = useState<any[]>([]);
+  const [isLoadingSourceFiles, setIsLoadingSourceFiles] = useState<boolean>(true);
+  const [isLoadingSourceCatalog, setIsLoadingSourceCatalog] = useState<boolean>(false);
   const [viewHistory, setViewHistory] = useState<string[]>([]);
-  const [sessionImportedIds, setSessionImportedIds] = useState<string[]>([]);
   const [incompatibleAlertInfo, setIncompatibleAlertInfo] = useState<IncompatibleAlertInfo | null>(null);
   const { getLockInfo } = useUploadLocks();
+  const studyFetchSeqRef = useRef(0);
+  const sourceFetchSeqRef = useRef(0);
+  const lastWakeSyncAtRef = useRef(0);
 
-  // Au démarrage d'un nouvel onglet / après F5, aucun upload réseau antérieur n'est actif :
-  // purger les drapeaux `isUploading: true` obsolètes stockés dans localStorage pour éviter les cartes verrouillées à vie.
+  // Purger définitivement les anciennes clés locales d'étude afin qu'aucun appareil (mobile ou PC)
+  // n'affiche d'anciens fichiers fantômes absents de la base de données Cloudflare D1.
   useEffect(() => {
     try {
-      const keysToScrub = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports'];
-      for (const key of keysToScrub) {
-        const raw = localStorage.getItem(key);
-        if (!raw || !raw.includes('"isUploading":true')) continue;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const scrubbed = parsed.map((f: any) =>
-            f && f.isUploading ? { ...f, isUploading: false } : f
-          );
-          localStorage.setItem(key, JSON.stringify(scrubbed));
-        }
-      }
+      localStorage.removeItem('unifolder_study_imported_files');
+      localStorage.removeItem('unifolder_left_menu_general_imports');
     } catch {}
   }, []);
 
-  useEffect(() => {
-    const handleCancelled = (e: any) => {
-      const fid = e?.detail?.fileId;
-      if (!fid) return;
-      setMenuFiles(prev => prev.filter(f => f.id !== fid));
-      setSessionImportedIds(prev => prev.filter(id => id !== fid));
-      setSelectedIds(prev => prev.filter(id => id !== fid));
-      setAttachedResources(prev => prev.filter(res => res.id !== fid));
-      if (activePreviewItem?.id === fid && setActivePreviewItem) {
-        setActivePreviewItem(null);
-      }
-    };
-    const handleUploaded = (e: any) => {
-      const { fileId, serverFileId, url, uploadUrl, r2Key } = e?.detail || {};
-      if (!fileId) return;
-      const resolvedUrl = uploadUrl || url;
-      setMenuFiles(prev => prev.map(f => {
-        if (f.id === fileId || (serverFileId && f.id === serverFileId)) {
-          return {
-            ...f,
-            id: serverFileId || f.id,
-            url: resolvedUrl || f.url,
-            r2Key: r2Key || f.r2Key,
-            isUploading: false,
-            isSyncError: false,
-          };
-        }
-        return f;
-      }));
-      setAttachedResources(prev => prev.map(res => {
-        if (res && (res.id === fileId || (serverFileId && res.id === serverFileId))) {
-          return {
-            ...res,
-            id: serverFileId || res.id,
-            url: resolvedUrl || res.url,
-            r2Key: r2Key || res.r2Key,
-            isUploading: false,
-            isSyncError: false,
-          };
-        }
-        return res;
-      }));
-      if (
-        activePreviewItem &&
-        (activePreviewItem.id === fileId || (serverFileId && activePreviewItem.id === serverFileId)) &&
-        setActivePreviewItem
-      ) {
-        setActivePreviewItem({
-          ...activePreviewItem,
-          id: serverFileId || activePreviewItem.id,
-          url: resolvedUrl || activePreviewItem.url,
-          r2Key: r2Key || activePreviewItem.r2Key,
-          isUploading: false,
-          isSyncError: false,
-        });
-      }
-    };
-    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
-    window.addEventListener('studycloud_file_uploaded', handleUploaded);
-    return () => {
-      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
-      window.removeEventListener('studycloud_file_uploaded', handleUploaded);
-    };
-  }, [activePreviewItem, setActivePreviewItem]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const importedScrollRef = React.useRef<HTMLDivElement>(null);
@@ -228,38 +162,14 @@ export function LeftMenu({
     };
   }, [isSourceMenuOpen]);
 
-  const [savedMatieres, setSavedMatieres] = useState<{ id: string; name: string; coefficient?: string; color?: string }[]>(() => {
-    try {
-      const raw = localStorage.getItem('unifolder_saved_matieres');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
+  const [savedMatieres, setSavedMatieres] = useState<{ id: string; name: string; coefficient?: string; color?: string }[]>([]);
+  const [classeurFolders, setClasseurFolders] = useState<ClasseurCreatedFolder[]>([]);
+  const [categoryCounts, setCategoryCounts] = useState<{ documents: number; images: number; videos: number; audio: number }>({
+    documents: 0,
+    images: 0,
+    videos: 0,
+    audio: 0,
   });
-
-  const [classeurFolders, setClasseurFolders] = useState<ClasseurCreatedFolder[]>(() => {
-    return CloudDataStore.getState().classeurFolders || [];
-  });
-
-  const [categoryFilesCache, setCategoryFilesCache] = useState<{
-    documents?: any[];
-    images?: any[];
-    videos?: any[];
-    audio?: any[];
-  }>({});
-
-  const [classeurFilesCache, setClasseurFilesCache] = useState<Record<string, any[]>>({});
-
-  useEffect(() => {
-    const handleMatieres = () => {
-      try {
-        const raw = localStorage.getItem('unifolder_saved_matieres');
-        if (raw) setSavedMatieres(JSON.parse(raw));
-      } catch {}
-    };
-    window.addEventListener('unifolder_matieres_updated', handleMatieres);
-    return () => window.removeEventListener('unifolder_matieres_updated', handleMatieres);
-  }, []);
 
   useEffect(() => {
     try {
@@ -283,70 +193,68 @@ export function LeftMenu({
     return () => window.removeEventListener('studycloud_new_conversation', handleNewConv);
   }, []);
 
-  useEffect(() => {
-    const unsub = CloudDataStore.subscribe((state) => {
-      if (state.classeurFolders && state.classeurFolders.length > 0) {
-        setClasseurFolders(state.classeurFolders);
+  // Chargement en direct du catalogue des menus (Matières, Dossiers Classeur, Compteurs) depuis Cloudflare D1
+  const loadSourceCatalogFromDb = useCallback(async (includeCategoryCounts = false) => {
+    const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
+    if (!uid || uid === 'default-user') {
+      setSavedMatieres([]);
+      setClasseurFolders([]);
+      setCategoryCounts({ documents: 0, images: 0, videos: 0, audio: 0 });
+      return;
+    }
+    setIsLoadingSourceCatalog(true);
+    try {
+      const [matRes, foldersRes] = await Promise.all([
+        StudyCloudAPI.getMatieres(uid).catch(() => null),
+        CloudStorageAPI.getClasseurFolders().catch(() => []),
+      ]);
+      if (matRes && matRes.success && Array.isArray(matRes.data)) {
+        setSavedMatieres(
+          matRes.data.map((m: any) => ({
+            id: String(m.id || m.name),
+            name: String(m.name || ''),
+            coefficient: m.coefficient !== undefined && m.coefficient !== null ? String(m.coefficient) : undefined,
+            color: m.color || undefined,
+          })).filter((m: any) => m.name)
+        );
       }
-      setCategoryFilesCache(prev => ({
-        ...prev,
-        documents: state.documents?.length ? state.documents : prev.documents,
-        images: state.images?.length ? state.images : prev.images,
-        videos: state.videos?.length ? state.videos : prev.videos,
-        audio: state.audio?.length ? state.audio : prev.audio,
-      }));
-    });
-    return () => unsub();
+      if (Array.isArray(foldersRes)) {
+        setClasseurFolders(foldersRes);
+        CloudDataStore.setClasseurFolders(foldersRes);
+      }
+      if (includeCategoryCounts) {
+        const [docs, imgs, vids, auds] = await Promise.all([
+          CloudStorageAPI.getDocumentsList().catch(() => []),
+          CloudStorageAPI.getImagesList().catch(() => []),
+          CloudStorageAPI.getVideosList().catch(() => []),
+          CloudStorageAPI.getAudioList().catch(() => []),
+        ]);
+        setCategoryCounts({
+          documents: Array.isArray(docs) ? docs.length : 0,
+          images: Array.isArray(imgs) ? imgs.length : 0,
+          videos: Array.isArray(vids) ? vids.length : 0,
+          audio: Array.isArray(auds) ? auds.length : 0,
+        });
+      }
+    } finally {
+      setIsLoadingSourceCatalog(false);
+    }
   }, []);
 
   useEffect(() => {
-    if (isSourceMenuOpen) {
-      const state = CloudDataStore.getState();
-      if (!state.documents || state.documents.length === 0) {
-        CloudStorageAPI.getDocumentsList().then(docs => {
-          if (docs && docs.length > 0) setCategoryFilesCache(p => ({ ...p, documents: docs }));
-        }).catch(() => {});
-      }
-      if (!state.images || state.images.length === 0) {
-        CloudStorageAPI.getImagesList().then(imgs => {
-          if (imgs && imgs.length > 0) setCategoryFilesCache(p => ({ ...p, images: imgs }));
-        }).catch(() => {});
-      }
-      if (!state.videos || state.videos.length === 0) {
-        CloudStorageAPI.getVideosList().then(vids => {
-          if (vids && vids.length > 0) setCategoryFilesCache(p => ({ ...p, videos: vids }));
-        }).catch(() => {});
-      }
-      if (!state.audio || state.audio.length === 0) {
-        CloudStorageAPI.getAudioList().then(aud => {
-          if (aud && aud.length > 0) setCategoryFilesCache(p => ({ ...p, audio: aud }));
-        }).catch(() => {});
-      }
-      if (!state.classeurFolders || state.classeurFolders.length === 0) {
-        CloudStorageAPI.getClasseurFolders().then(f => {
-          if (f && f.length > 0) {
-            CloudDataStore.setClasseurFolders(f);
-            setClasseurFolders(f);
-          }
-        }).catch(() => {});
-      }
-    }
-  }, [isSourceMenuOpen]);
+    loadSourceCatalogFromDb(false);
+    const handleMatieres = () => {
+      loadSourceCatalogFromDb(false);
+    };
+    window.addEventListener('unifolder_matieres_updated', handleMatieres);
+    return () => window.removeEventListener('unifolder_matieres_updated', handleMatieres);
+  }, [loadSourceCatalogFromDb]);
 
   useEffect(() => {
-    if (selectedSource?.type === 'classeur' && selectedSource.classeurFolderId) {
-      const folderId = selectedSource.classeurFolderId;
-      const inStore = CloudDataStore.getState().folderFilesMap[folderId];
-      if (inStore && inStore.length > 0) {
-        setClasseurFilesCache(prev => ({ ...prev, [folderId]: inStore }));
-      }
-      CloudStorageAPI.getClasseurFiles(folderId).then(remoteFiles => {
-        if (remoteFiles && Array.isArray(remoteFiles)) {
-          setClasseurFilesCache(prev => ({ ...prev, [folderId]: remoteFiles }));
-        }
-      }).catch(() => {});
+    if (isSourceMenuOpen) {
+      loadSourceCatalogFromDb(true);
     }
-  }, [selectedSource]);
+  }, [isSourceMenuOpen, loadSourceCatalogFromDb]);
 
   const renderClasseurFolderItem = (folder: ClasseurCreatedFolder, depth: number = 0) => {
     const subfolders = classeurFolders.filter(s => s.parentId === folder.id);
@@ -475,175 +383,321 @@ export function LeftMenu({
     };
   }, []);
 
-  const [syncTick, setSyncTick] = useState(0);
-
-  useEffect(() => {
-    const handleUpdate = () => setSyncTick(prev => prev + 1);
-    window.addEventListener('unifolder_files_updated', handleUpdate);
-    window.addEventListener('unifolder_data_restored', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
-    return () => {
-      window.removeEventListener('unifolder_files_updated', handleUpdate);
-      window.removeEventListener('unifolder_data_restored', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
-    };
-  }, []);
-
-  // Synchronisation avec la base de données : charger tous les fichiers importés lors de l'étude
-  useEffect(() => {
-    // 0. Nettoyage strict anti-pollution : s'assurer que les fichiers importés pendant l'étude ne polluent JAMAIS "Mes fichiers"
+  // ---------------------------------------------------------------------------
+  // 1. CHARGEMENT EN DIRECT DES "FICHIERS IMPORTÉS" DEPUIS CLOUDFLARE D1
+  //    (Zéro fusion avec localStorage : mobile et PC affichent exactement la BDD)
+  // ---------------------------------------------------------------------------
+  const loadStudyFilesFromDb = useCallback(async (opts?: { silent?: boolean }) => {
+    const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
+    if (!uid || uid === 'default-user') {
+      setDbStudyFiles([]);
+      setPendingStudyUploads([]);
+      setIsLoadingStudyFiles(false);
+      return;
+    }
+    const seq = ++studyFetchSeqRef.current;
+    if (!opts?.silent) {
+      setIsLoadingStudyFiles(true);
+    }
     try {
-      const mfRaw = localStorage.getItem('unifolder_files_menu_items');
-      const studyRaw = localStorage.getItem('unifolder_study_imported_files');
-      if (studyRaw && mfRaw) {
-        const studyList = JSON.parse(studyRaw);
-        const mfList = JSON.parse(mfRaw);
-        if (Array.isArray(studyList) && Array.isArray(mfList) && studyList.length > 0) {
-          const studyIds = new Set(studyList.map((f: any) => f?.id).filter(Boolean));
-          const cleanMf = mfList.filter((f: any) => f && f.id && !studyIds.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport && f.folderName !== 'Fichiers importés');
-          if (cleanMf.length !== mfList.length) {
-            safeLocalStorageSet('unifolder_files_menu_items', cleanMf);
-          }
-        }
+      const res = await StudyCloudAPI.getStudyFiles(uid);
+      if (seq !== studyFetchSeqRef.current) return;
+      if (res && res.success && Array.isArray(res.data)) {
+        const mapped = res.data
+          .filter((row: any) => row && row.id)
+          .map((row: any) => ({
+            id: row.id,
+            conversationId: row.conversationId || row.conversation_id || null,
+            conversation_id: row.conversationId || row.conversation_id || null,
+            name: row.name,
+            size: row.size || 0,
+            type: row.type || 'file',
+            extension: row.extension || (row.name?.includes('.') ? row.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
+            url: row.file_url || row.url || '',
+            downloadUrl: row.downloadUrl || row.download_url || StudyCloudAPI.getStudyFileDownloadUrl(row.id),
+            r2Key: row.r2_key || row.r2Key,
+            isFavorite: !!row.is_favorite,
+            folderName: 'Fichiers importés',
+            isLeftMenuImport: true,
+            isStudyImport: true,
+            isImported: true,
+            importedAt: row.imported_at || row.last_imported || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
+            createdAt: row.created_at || Date.now(),
+            timestamp: row.imported_at || row.last_imported || Date.now(),
+            isImage: row.type?.startsWith('image/') || /\.(jpg|jpeg|png|webp|svg|gif)$/i.test(row.name || ''),
+          }));
+        const confirmedIds = new Set(mapped.map((f: any) => String(f.id)));
+        setDbStudyFiles(mapped);
+        setPendingStudyUploads((prev) => prev.filter((p) => !confirmedIds.has(String(p.id))));
       }
-    } catch (e) {}
-
-    const userId = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
-    if (!userId || userId === 'default-user') return;
-    let isMounted = true;
-
-    StudyCloudAPI.getStudyFiles(userId)
-      .then(async (res) => {
-        if (!isMounted) return;
-        if (res && res.success && Array.isArray(res.data)) {
-          // Récupérer les IDs de Mes fichiers
-          const mesFichiersIds = new Set<string>();
-          try {
-            const raw = localStorage.getItem('unifolder_files_menu_items');
-            if (raw) {
-              const list = JSON.parse(raw);
-              if (Array.isArray(list)) list.forEach((f: any) => { if (f?.id) mesFichiersIds.add(f.id); });
-            }
-          } catch (e) {}
-
-          const filesWithUrls = await Promise.all(
-            res.data
-              .filter((row: any) => row && row.id && !mesFichiersIds.has(row.id))
-              .map(async (row: any) => {
-                return {
-                  id: row.id,
-                  conversationId: row.conversationId || row.conversation_id || null,
-                  conversation_id: row.conversationId || row.conversation_id || null,
-                  name: row.name,
-                  size: row.size || 0,
-                  type: row.type || 'file',
-                  extension: row.extension || (row.name?.includes('.') ? row.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
-                  url: row.file_url || '',
-                  downloadUrl: row.downloadUrl || row.download_url || StudyCloudAPI.getStudyFileDownloadUrl(row.id),
-                  r2Key: row.r2_key,
-                  isFavorite: !!row.is_favorite,
-                  isLeftMenuImport: true,
-                  isStudyImport: true,
-                  isImported: true,
-                  importedAt: row.imported_at || row.last_imported || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
-                  createdAt: row.created_at || Date.now(),
-                  timestamp: row.imported_at || row.last_imported || Date.now(),
-                  isImage: row.type?.startsWith('image/') || /\.(jpg|jpeg|png|webp|svg|gif)$/i.test(row.name || ''),
-                };
-              })
-          );
-
-          if (!isMounted) return;
-
-          const existingRaw = localStorage.getItem('unifolder_study_imported_files');
-          let localList: any[] = [];
-          if (existingRaw) {
-            try {
-              const parsed = JSON.parse(existingRaw);
-              if (Array.isArray(parsed)) {
-                localList = parsed.filter((f: any) => f && f.id && !mesFichiersIds.has(f.id));
-              }
-            } catch (e) {}
-          }
-          const mergedMap = new Map<string, any>();
-          filesWithUrls.forEach(f => mergedMap.set(f.id, f));
-          localList.forEach(f => {
-            if (f && f.id && !mergedMap.has(f.id) && !mesFichiersIds.has(f.id)) {
-              mergedMap.set(f.id, f);
-            }
-          });
-          const merged = Array.from(mergedMap.values());
-          localStorage.setItem('unifolder_study_imported_files', JSON.stringify(merged));
-          localStorage.setItem('unifolder_left_menu_general_imports', JSON.stringify(merged));
-          setSyncTick(prev => prev + 1);
-        }
-      })
-      .catch(err => console.warn('[LeftMenu] Erreur synchro study files:', err));
-
-    // Synchronisation avec le worker pour charger tous les fichiers de "Mes fichiers"
-    StudyCloudAPI.getFiles(userId, 'root', false)
-      .then(async (res) => {
-        if (!isMounted) return;
-        if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-          const nonStudyRows = res.data.filter((row: any) => !row.is_study_session && !row.isStudyImport && !row.is_study_import && !row.isLeftMenuImport);
-          const filesWithUrls = await Promise.all(
-            nonStudyRows.map(async (row: any) => {
-              return {
-                id: row.id,
-                name: row.name,
-                size: row.size || 0,
-                type: row.type || 'Fichier',
-                extension: row.extension || (row.name?.includes('.') ? row.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
-                url: row.file_url || '',
-                r2Key: row.r2_key,
-                isFavorite: !!row.is_favorite,
-                matiere: row.matiere_id && row.matiere_id !== 'Mes fichiers' ? row.matiere_id : 'Mes fichiers',
-                importedAt: row.last_imported || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
-                createdAt: row.created_at,
-                timestamp: row.last_imported || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
-                isImage: row.type?.startsWith('image/') || /\.(jpg|jpeg|png|webp|svg|gif)$/i.test(row.name || ''),
-              };
-            })
-          );
-          if (!isMounted) return;
-          const existingRaw = localStorage.getItem('unifolder_files_menu_items');
-          let localList: any[] = [];
-          if (existingRaw) {
-            try { localList = JSON.parse(existingRaw); } catch (e) {}
-          }
-
-          // Récupérer les IDs des fichiers importés d'étude pour ne JAMAIS les ajouter à Mes fichiers
-          const studyRaw = localStorage.getItem('unifolder_study_imported_files');
-          const studyIds = new Set<string>();
-          if (studyRaw) {
-            try {
-              const parsed = JSON.parse(studyRaw);
-              if (Array.isArray(parsed)) parsed.forEach((f: any) => { if (f?.id) studyIds.add(f.id); });
-            } catch (e) {}
-          }
-
-          const mergedMap = new Map<string, any>();
-          filesWithUrls.forEach((f: any) => {
-            if (!studyIds.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport) {
-              mergedMap.set(f.id, f);
-            }
-          });
-          localList.forEach(f => {
-            if (f && f.id && !mergedMap.has(f.id) && !studyIds.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport) {
-              if (!isGalleryOrDemoFile(f)) {
-                mergedMap.set(f.id, f);
-              }
-            }
-          });
-          const merged = Array.from(mergedMap.values());
-          safeLocalStorageSet('unifolder_files_menu_items', merged);
-          setSyncTick(prev => prev + 1);
-        }
-      })
-      .catch(err => console.warn('[LeftMenu] Erreur synchro general files from worker:', err));
-
-    return () => { isMounted = false; };
+    } catch (err) {
+      console.warn('[LeftMenu] Erreur chargement Fichiers Importés depuis D1:', err);
+    } finally {
+      if (seq === studyFetchSeqRef.current) {
+        setIsLoadingStudyFiles(false);
+      }
+    }
   }, []);
+
+  // ---------------------------------------------------------------------------
+  // 2. CHARGEMENT EN DIRECT DES "FICHIERS DES MENUS" DEPUIS CLOUDFLARE D1
+  //    (Mes fichiers, Matières, Documents, Images, Vidéos, Son, Classeur)
+  // ---------------------------------------------------------------------------
+  const loadSourceFilesFromDb = useCallback(async (opts?: { silent?: boolean }) => {
+    const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
+    if (!uid || uid === 'default-user') {
+      setDbSourceFiles([]);
+      setIsLoadingSourceFiles(false);
+      return;
+    }
+
+    const seq = ++sourceFetchSeqRef.current;
+    if (!opts?.silent) {
+      setIsLoadingSourceFiles(true);
+    }
+
+    const normalizeD1FileRow = (row: any, folderLabel: string) => ({
+      ...row,
+      id: row.id,
+      name: row.name,
+      size: row.size || 0,
+      type: row.type || 'Fichier',
+      extension: row.extension || (row.name && row.name.includes('.') ? row.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
+      url: row.file_url || row.url || '',
+      thumbnailUrl: row.thumbnail_url || row.thumbnailUrl,
+      previewUrl: row.preview_url || row.previewUrl || row.thumbnail_url || row.file_url || row.url,
+      r2Key: row.r2_key || row.r2Key,
+      isFavorite: !!row.is_favorite || !!row.isFavorite,
+      matiere: folderLabel,
+      folderName: folderLabel,
+      importedAt: row.last_imported || row.importedAt || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
+      createdAt: row.created_at || row.createdAt,
+      timestamp: row.last_imported || row.timestamp || (row.created_at ? new Date(row.created_at).getTime() : Date.now()),
+      isImage: row.isImage || row.type?.startsWith('image/') || /\.(jpg|jpeg|png|webp|svg|gif)$/i.test(row.name || ''),
+    });
+
+    try {
+      let folder = currentFolderName || 'Mes fichiers';
+      if (folder === 'Fichiers importés' || folder === 'Fichiers Importés') {
+        folder = 'Mes fichiers';
+      }
+      if (activeFolderDetail?.title && activeFolderDetail.title !== 'Fichiers importés' && activeFolderDetail.title !== 'Fichiers Importés') {
+        folder = activeFolderDetail.title;
+      }
+      const normFolder = folder.toLowerCase().trim();
+
+      let rows: any[] = [];
+
+      if (selectedSource?.type === 'documents' || (!selectedSource && normFolder === 'documents')) {
+        const docs = await CloudStorageAPI.getDocumentsList();
+        rows = (Array.isArray(docs) ? docs : []).map((f: any) => ({
+          ...f,
+          matiere: 'Documents',
+          folderName: 'Documents',
+          extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'PDF' : 'PDF'),
+        }));
+      } else if (selectedSource?.type === 'images' || (!selectedSource && normFolder === 'images')) {
+        const imgs = await CloudStorageAPI.getImagesList();
+        rows = (Array.isArray(imgs) ? imgs : []).map((f: any) => ({
+          ...f,
+          isImage: true,
+          matiere: 'Images',
+          folderName: 'Images',
+          extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'IMG' : 'IMG'),
+        }));
+      } else if (selectedSource?.type === 'videos' || (!selectedSource && (normFolder === 'vidéos' || normFolder === 'videos'))) {
+        const vids = await CloudStorageAPI.getVideosList();
+        rows = (Array.isArray(vids) ? vids : []).map((f: any) => ({
+          ...f,
+          matiere: 'Vidéos',
+          folderName: 'Vidéos',
+          extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP4' : 'MP4'),
+        }));
+      } else if (selectedSource?.type === 'audio' || (!selectedSource && (normFolder === 'son' || normFolder === 'musique' || normFolder === 'audio'))) {
+        const auds = await CloudStorageAPI.getAudioList();
+        rows = (Array.isArray(auds) ? auds : []).map((f: any) => ({
+          ...f,
+          isAudio: true,
+          category: 'audio',
+          matiere: 'Son',
+          folderName: 'Son',
+          extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP3' : 'MP3'),
+        }));
+      } else if (selectedSource?.type === 'classeur' && selectedSource.classeurFolderId) {
+        const remoteFiles = await CloudStorageAPI.getClasseurFiles(selectedSource.classeurFolderId);
+        rows = (Array.isArray(remoteFiles) ? remoteFiles : [])
+          .filter((f: any) => {
+            const isActuallyFolder = f?.isFolder === true || f?.type === 'folder' || !!f?.model;
+            return Boolean(f && f.id && !isActuallyFolder);
+          })
+          .map((f: any) => {
+            const noteFullText = [f.noteTitle || f.notepadTitle, f.content || f.textContent || f.notepadContent].filter(Boolean).join('\n\n');
+            return {
+              ...f,
+              content: f.content || f.notepadContent || '',
+              noteTitle: f.noteTitle || f.notepadTitle || '',
+              textContent: noteFullText || f.textContent || '',
+              matiere: selectedSource.title,
+              folderName: selectedSource.title,
+              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
+            };
+          });
+      } else if (selectedSource?.type === 'matiere' && selectedSource.matiereName) {
+        const targetMat = selectedSource.matiereName;
+        const res = await StudyCloudAPI.getFiles(uid, targetMat, false);
+        const list = res && res.success && Array.isArray(res.data) ? res.data : [];
+        rows = list.map((row: any) => normalizeD1FileRow(row, targetMat));
+      } else if (!selectedSource && !isMesFichiersMode && folder && folder !== 'Mes fichiers') {
+        const res = await StudyCloudAPI.getFiles(uid, folder, false);
+        const list = res && res.success && Array.isArray(res.data) ? res.data : [];
+        rows = list.map((row: any) => normalizeD1FileRow(row, folder));
+      } else {
+        // Mes fichiers (racine D1)
+        const res = await StudyCloudAPI.getFiles(uid, 'root', false);
+        const list = res && res.success && Array.isArray(res.data) ? res.data : [];
+        rows = list.map((row: any) => normalizeD1FileRow(row, 'Mes fichiers'));
+      }
+
+      if (seq !== sourceFetchSeqRef.current) return;
+
+      const cleaned = rows.filter(
+        (f: any) =>
+          f &&
+          f.id &&
+          !f.is_study_session &&
+          !f.isStudyImport &&
+          !f.is_study_import &&
+          !f.isLeftMenuImport &&
+          f.category !== 'study' &&
+          f.folderName !== 'Fichiers importés' &&
+          f.folderName !== 'Fichiers Importés' &&
+          !isGalleryOrDemoFile(f)
+      );
+      setDbSourceFiles(cleaned);
+    } catch (err) {
+      console.warn('[LeftMenu] Erreur chargement fichiers du menu depuis D1:', err);
+    } finally {
+      if (seq === sourceFetchSeqRef.current) {
+        setIsLoadingSourceFiles(false);
+      }
+    }
+  }, [selectedSource, currentFolderName, isMesFichiersMode, activeFolderDetail?.title]);
+
+  // Chargement initial + rechargement à chaque changement de source / menu
+  useEffect(() => {
+    loadStudyFilesFromDb();
+  }, [loadStudyFilesFromDb]);
+
+  useEffect(() => {
+    setDbSourceFiles([]);
+    loadSourceFilesFromDb();
+  }, [loadSourceFilesFromDb]);
+
+  // Synchronisation temps réel : upload terminé, annulation, reconnexion, changement de compte, retour sur l'onglet
+  useEffect(() => {
+    const handleCancelled = (e: any) => {
+      const fid = e?.detail?.fileId;
+      if (!fid) return;
+      setPendingStudyUploads(prev => prev.filter(f => f.id !== fid));
+      setDbStudyFiles(prev => prev.filter(f => f.id !== fid));
+      setSelectedIds(prev => prev.filter(id => id !== fid));
+      setAttachedResources(prev => prev.filter(res => res.id !== fid));
+      if (activePreviewItem?.id === fid && setActivePreviewItem) {
+        setActivePreviewItem(null);
+      }
+    };
+
+    const handleUploaded = (e: any) => {
+      const { fileId, serverFileId, url, uploadUrl, r2Key, category } = e?.detail || {};
+      if (!fileId) return;
+      const resolvedUrl = uploadUrl || url;
+      setPendingStudyUploads(prev =>
+        prev.map(f =>
+          f.id === fileId || (serverFileId && f.id === serverFileId)
+            ? { ...f, id: serverFileId || f.id, url: resolvedUrl || f.url, r2Key: r2Key || f.r2Key, isUploading: false, isSyncError: false }
+            : f
+        )
+      );
+      setAttachedResources(prev =>
+        prev.map(res =>
+          res && (res.id === fileId || (serverFileId && res.id === serverFileId))
+            ? { ...res, id: serverFileId || res.id, url: resolvedUrl || res.url, r2Key: r2Key || res.r2Key, isUploading: false, isSyncError: false }
+            : res
+        )
+      );
+      if (
+        activePreviewItem &&
+        (activePreviewItem.id === fileId || (serverFileId && activePreviewItem.id === serverFileId)) &&
+        setActivePreviewItem
+      ) {
+        setActivePreviewItem({
+          ...activePreviewItem,
+          id: serverFileId || activePreviewItem.id,
+          url: resolvedUrl || activePreviewItem.url,
+          r2Key: r2Key || activePreviewItem.r2Key,
+          isUploading: false,
+          isSyncError: false,
+        });
+      }
+      if (category === 'study') {
+        loadStudyFilesFromDb({ silent: true });
+      } else {
+        loadSourceFilesFromDb({ silent: true });
+      }
+    };
+
+    const handleDataRestored = () => {
+      const uid = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
+      if (!uid || uid === 'default-user') {
+        setDbStudyFiles([]);
+        setPendingStudyUploads([]);
+        setDbSourceFiles([]);
+        setAttachedResources([]);
+        setSavedMatieres([]);
+        setClasseurFolders([]);
+        return;
+      }
+      loadStudyFilesFromDb();
+      loadSourceFilesFromDb();
+      loadSourceCatalogFromDb(false);
+    };
+
+    const handleFilesUpdated = () => {
+      loadStudyFilesFromDb({ silent: true });
+      loadSourceFilesFromDb({ silent: true });
+    };
+
+    const handleWakeSync = () => {
+      const now = Date.now();
+      if (now - lastWakeSyncAtRef.current < 4000) return;
+      lastWakeSyncAtRef.current = now;
+      loadStudyFilesFromDb({ silent: true });
+      loadSourceFilesFromDb({ silent: true });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleWakeSync();
+      }
+    };
+
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+    window.addEventListener('studycloud_file_uploaded', handleUploaded);
+    window.addEventListener('unifolder_data_restored', handleDataRestored);
+    window.addEventListener('unifolder_files_updated', handleFilesUpdated);
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
+      window.removeEventListener('studycloud_file_uploaded', handleUploaded);
+      window.removeEventListener('unifolder_data_restored', handleDataRestored);
+      window.removeEventListener('unifolder_files_updated', handleFilesUpdated);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [activePreviewItem, setActivePreviewItem, loadStudyFilesFromDb, loadSourceFilesFromDb, loadSourceCatalogFromDb]);
 
   useEffect(() => {
     const handleCloseMenu = () => {
@@ -854,24 +908,8 @@ export function LeftMenu({
         originalSizeFormatted: compResult.originalSizeFormatted
       });
       
-      // 3. Save to dedicated study imports localStorage
-      try {
-        const keys = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports'];
-        keys.forEach(k => {
-          const saved = localStorage.getItem(k);
-          let parsed: any[] = [];
-          if (saved) {
-            try { parsed = JSON.parse(saved); } catch (err) {}
-          }
-          parsed = [newFile, ...parsed.filter((f: any) => f.id !== newFile.id)];
-          localStorage.setItem(k, JSON.stringify(parsed));
-        });
-        localStorage.setItem('unifolder_last_imported_id', newFile.id);
-        window.dispatchEvent(new Event('unifolder_files_updated'));
-      } catch (err) {}
-      
-      setMenuFiles(prev => [newFile, ...prev.filter(f => f.id !== newFile.id)]);
-      setSessionImportedIds(prev => [newFile.id, ...prev.filter(id => id !== newFile.id)]);
+      // 3. Affichage temporaire uniquement pendant le transfert R2 + D1 (jamais figé dans localStorage)
+      setPendingStudyUploads(prev => [newFile, ...prev.filter(f => f.id !== newFile.id)]);
       
       // IMPORTANT: Le fichier importé n'est PAS sélectionné automatiquement pour la lecture.
       // L'utilisateur le sélectionne lui-même manuellement quand il le souhaite après enregistrement.
@@ -920,111 +958,54 @@ export function LeftMenu({
     }
   };
 
-  const handleDeleteImportedFile = (fileId: string) => {
-    setMenuFiles(prev => prev.filter(f => f.id !== fileId));
-    setSessionImportedIds(prev => prev.filter(id => id !== fileId));
+  const handleDeleteImportedFile = async (fileId: string) => {
+    setDbStudyFiles(prev => prev.filter(f => f.id !== fileId));
+    setPendingStudyUploads(prev => prev.filter(f => f.id !== fileId));
+    setDbSourceFiles(prev => prev.filter(f => f.id !== fileId));
     deleteFileBlob(fileId);
-    StudyCloudAPI.deleteStudyFile(fileId).catch(() => {});
-    StudyCloudAPI.deleteFile(fileId).catch(() => {});
-    
-    // Update localStorage
     try {
-      const keys = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports', 'unifolder_imported_files'];
-      keys.forEach(key => {
-        const saved = localStorage.getItem(key);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed)) {
-              const newParsed = parsed.filter((f: any) => f.id !== fileId);
-              if (newParsed.length !== parsed.length) {
-                localStorage.setItem(key, JSON.stringify(newParsed));
-              }
-            }
-          } catch (e) {}
-        }
-      });
-
-      // Clean in any other keys
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('unifolder_matiere_files_') || k === 'unifolder_files_menu_items')) {
-          const saved = localStorage.getItem(k);
-          if (saved && saved.includes(fileId)) {
-            try {
-              const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed)) {
-                const newParsed = parsed.filter((f: any) => f.id !== fileId);
-                if (newParsed.length !== parsed.length) {
-                  localStorage.setItem(k, JSON.stringify(newParsed));
-                }
-              }
-            } catch (e) {}
-          }
-        }
-      }
-    } catch (err) {}
-    
+      await Promise.allSettled([
+        StudyCloudAPI.deleteStudyFile(fileId),
+        StudyCloudAPI.deleteFile(fileId),
+      ]);
+    } catch {}
+    try {
+      localStorage.removeItem('unifolder_study_imported_files');
+      localStorage.removeItem('unifolder_left_menu_general_imports');
+    } catch {}
     if (activePreviewItem?.id === fileId && setActivePreviewItem) {
       handleDeselectActiveItem();
     }
+    setAttachedResources(prev => prev.filter(res => res.id !== fileId));
     setOpenMenuId(null);
   };
 
-  const handleDeleteSelected = () => {
+  const handleDeleteSelected = async () => {
     if (selectedIds.length === 0) return;
-    
-    setMenuFiles(prev => prev.filter(f => !selectedIds.includes(f.id)));
-    setSessionImportedIds(prev => prev.filter(id => !selectedIds.includes(id)));
-    
-    selectedIds.forEach(id => {
-      deleteFileBlob(id);
-      StudyCloudAPI.deleteStudyFile(id).catch(() => {});
-      StudyCloudAPI.deleteFile(id).catch(() => {});
-    });
-    
-    // Update localStorage
-    try {
-      const keys = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports', 'unifolder_imported_files'];
-      keys.forEach(key => {
-        const saved = localStorage.getItem(key);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed)) {
-              const newParsed = parsed.filter((f: any) => !selectedIds.includes(f.id));
-              if (newParsed.length !== parsed.length) {
-                localStorage.setItem(key, JSON.stringify(newParsed));
-              }
-            }
-          } catch (e) {}
-        }
-      });
+    const idsToDelete = [...selectedIds];
+    setDbStudyFiles(prev => prev.filter(f => !idsToDelete.includes(f.id)));
+    setPendingStudyUploads(prev => prev.filter(f => !idsToDelete.includes(f.id)));
+    setDbSourceFiles(prev => prev.filter(f => !idsToDelete.includes(f.id)));
 
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('unifolder_matiere_files_') || k === 'unifolder_files_menu_items')) {
-          const saved = localStorage.getItem(k);
-          if (saved) {
-            try {
-              const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed)) {
-                const newParsed = parsed.filter((f: any) => !selectedIds.includes(f.id));
-                if (newParsed.length !== parsed.length) {
-                  localStorage.setItem(k, JSON.stringify(newParsed));
-                }
-              }
-            } catch (e) {}
-          }
-        }
-      }
-    } catch (err) {}
-    
-    if (activePreviewItem && selectedIds.includes(activePreviewItem.id) && setActivePreviewItem) {
+    idsToDelete.forEach(id => {
+      deleteFileBlob(id);
+    });
+    await Promise.allSettled(
+      idsToDelete.flatMap(id => [
+        StudyCloudAPI.deleteStudyFile(id),
+        StudyCloudAPI.deleteFile(id),
+      ])
+    );
+    try {
+      localStorage.removeItem('unifolder_study_imported_files');
+      localStorage.removeItem('unifolder_left_menu_general_imports');
+    } catch {}
+
+    if (activePreviewItem && idsToDelete.includes(activePreviewItem.id) && setActivePreviewItem) {
       handleDeselectActiveItem();
     }
-    setAttachedResources(prev => prev.filter(res => !selectedIds.includes(res.id)));
-    
+    setAttachedResources(prev => prev.filter(res => !idsToDelete.includes(res.id)));
+
     setIsSelectionMode(false);
     setSelectedIds([]);
     setShowDeleteConfirm(false);
@@ -1240,416 +1221,37 @@ export function LeftMenu({
     });
   };
 
-  useEffect(() => {
-    let folder = currentFolderName || '';
-    if (folder === 'Fichiers importés' || folder === 'Fichiers Importés') {
-      folder = 'Mes fichiers';
-    }
-    if (activeFolderDetail && activeFolderDetail.title && activeFolderDetail.title !== 'Fichiers importés' && activeFolderDetail.title !== 'Fichiers Importés') {
-      folder = activeFolderDetail.title;
-    }
+  // Liste unifiée en direct depuis Cloudflare D1 (en-cours d'envoi + fichiers confirmés en BDD)
+  const importedFilesList = useMemo(() => {
+    const map = new Map<string, any>();
+    pendingStudyUploads.forEach((f) => {
+      if (f && f.id) map.set(String(f.id), f);
+    });
+    dbStudyFiles.forEach((f) => {
+      if (f && f.id) map.set(String(f.id), f);
+    });
+    return Array.from(map.values());
+  }, [pendingStudyUploads, dbStudyFiles]);
 
-    // -------------------------------------------------------------
-    // 1. SECTION DU HAUT : TOUS LES FICHIERS IMPORTÉS PENDANT L'ÉTUDE
-    // (Indépendants du menu actif - s'affichent toujours en haut)
-    // -------------------------------------------------------------
-    const allLeftImportsMap = new Map<string, any>();
+  const sessionImportedIds = useMemo(
+    () => importedFilesList.map((f) => f.id),
+    [importedFilesList]
+  );
 
-    const addStudyImportFromRaw = (raw: string | null) => {
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((f: any) => {
-            // Uniquement les vrais fichiers importés pendant l'étude
-            if (f && f.id && (f.isLeftMenuImport || f.isStudyImport || f.category === 'study' || f.folderName === 'Fichiers importés')) {
-              allLeftImportsMap.set(f.id, {
-                ...f,
-                isLeftMenuImport: true,
-                isStudyImport: true,
-                isImported: true,
-                folderName: 'Fichiers importés',
-                extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-              });
-            }
-          });
-        }
-      } catch (e) {}
-    };
+  const sessionImportedIdSet = useMemo(
+    () => new Set(sessionImportedIds.map((id) => String(id))),
+    [sessionImportedIds]
+  );
 
-    // Charger les clés principales dédiées aux imports d'étude
-    addStudyImportFromRaw(localStorage.getItem('unifolder_study_imported_files'));
-    addStudyImportFromRaw(localStorage.getItem('unifolder_left_menu_general_imports'));
+  const cleanSourceFilesList = useMemo(
+    () => dbSourceFiles.filter((f) => f && f.id && !sessionImportedIdSet.has(String(f.id))),
+    [dbSourceFiles, sessionImportedIdSet]
+  );
 
-    // Nettoyer d'éventuels résidus dans les matières (SANS toucher à unifolder_files_menu_items)
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.startsWith('unifolder_matiere_files_') || key === 'unifolder_imported_files')) {
-          const raw = localStorage.getItem(key);
-          if (raw && raw.includes('isLeftMenuImport')) {
-            addStudyImportFromRaw(raw);
-            try {
-              const parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) {
-                const cleaned = parsed.filter((item: any) => !item.isLeftMenuImport && !item.isStudyImport);
-                if (cleaned.length !== parsed.length) {
-                  localStorage.setItem(key, JSON.stringify(cleaned));
-                }
-              }
-            } catch (err) {}
-          }
-        }
-      }
-    } catch (e) {}
-
-    const importedFilesList = Array.from(allLeftImportsMap.values());
-    // Mettre à jour le stockage global pour que tous les imports restent toujours persistants
-    try {
-      localStorage.setItem('unifolder_study_imported_files', JSON.stringify(importedFilesList));
-      localStorage.setItem('unifolder_left_menu_general_imports', JSON.stringify(importedFilesList));
-    } catch (e) {}
-
-    const importedIds = importedFilesList.map(f => f.id);
-    const importedIdSet = new Set(importedIds);
-
-    // Retirer tout fichier importé d'étude qui aurait pu s'infiltrer dans unifolder_files_menu_items
-    try {
-      const mfRaw = localStorage.getItem('unifolder_files_menu_items');
-      if (mfRaw) {
-        const mfParsed = JSON.parse(mfRaw);
-        if (Array.isArray(mfParsed)) {
-          const cleanedMf = mfParsed.filter((f: any) => f && f.id && !importedIdSet.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport && f.folderName !== 'Fichiers importés');
-          if (cleanedMf.length !== mfParsed.length) {
-            safeLocalStorageSet('unifolder_files_menu_items', cleanedMf);
-          }
-        }
-      }
-    } catch (e) {}
-
-    // -------------------------------------------------------------
-    // 2. SECTION DU BAS : FICHIERS SELON LE MENU PAR LEQUEL ON EST PASSÉ
-    // -------------------------------------------------------------
-    let baseFiles: any[] = [];
-
-    if (selectedSource) {
-      if (selectedSource.type === 'documents') {
-        const docList = categoryFilesCache.documents || CloudDataStore.getState().documents || [];
-        const localDocs = getGalleryFilesForCategory('Documents') || [];
-        const map = new Map<string, any>();
-        docList.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id)) {
-            map.set(f.id, {
-              ...f,
-              matiere: 'Documents',
-              folderName: 'Documents',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'PDF' : 'PDF')
-            });
-          }
-        });
-        localDocs.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id) && !map.has(f.id)) {
-            map.set(f.id, {
-              ...f,
-              matiere: 'Documents',
-              folderName: 'Documents',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'PDF' : 'PDF')
-            });
-          }
-        });
-        baseFiles = Array.from(map.values());
-      } else if (selectedSource.type === 'images') {
-        const imgList = categoryFilesCache.images || CloudDataStore.getState().images || [];
-        const localImgs = getGalleryFilesForCategory('Images') || [];
-        const map = new Map<string, any>();
-        imgList.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id)) {
-            map.set(f.id, {
-              ...f,
-              isImage: true,
-              matiere: 'Images',
-              folderName: 'Images',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'IMG' : 'IMG')
-            });
-          }
-        });
-        localImgs.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id) && !map.has(f.id)) {
-            map.set(f.id, {
-              ...f,
-              isImage: true,
-              matiere: 'Images',
-              folderName: 'Images',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'IMG' : 'IMG')
-            });
-          }
-        });
-        baseFiles = Array.from(map.values());
-      } else if (selectedSource.type === 'videos') {
-        const vidList = categoryFilesCache.videos || CloudDataStore.getState().videos || [];
-        const localVids = getGalleryFilesForCategory('Vidéos') || [];
-        const map = new Map<string, any>();
-        vidList.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id)) {
-            map.set(f.id, {
-              ...f,
-              matiere: 'Vidéos',
-              folderName: 'Vidéos',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP4' : 'MP4')
-            });
-          }
-        });
-        localVids.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id) && !map.has(f.id)) {
-            map.set(f.id, {
-              ...f,
-              matiere: 'Vidéos',
-              folderName: 'Vidéos',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP4' : 'MP4')
-            });
-          }
-        });
-        baseFiles = Array.from(map.values());
-      } else if (selectedSource.type === 'audio') {
-        const audList = categoryFilesCache.audio || CloudDataStore.getState().audio || [];
-        const localAud = getGalleryFilesForCategory('Musique') || [];
-        const map = new Map<string, any>();
-        audList.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id)) {
-            map.set(f.id, {
-              ...f,
-              isAudio: true,
-              category: 'audio',
-              matiere: 'Son',
-              folderName: 'Son',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP3' : 'MP3')
-            });
-          }
-        });
-        localAud.forEach(f => {
-          if (f && f.id && !importedIds.includes(f.id) && !map.has(f.id)) {
-            map.set(f.id, {
-              ...f,
-              isAudio: true,
-              matiere: 'Son',
-              folderName: 'Son',
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'MP3' : 'MP3')
-            });
-          }
-        });
-        baseFiles = Array.from(map.values());
-      } else if (selectedSource.type === 'matiere' && selectedSource.matiereName) {
-        const targetMat = selectedSource.matiereName;
-        const matiereMap = new Map<string, any>();
-        const matiereRaw = localStorage.getItem(`unifolder_matiere_files_${targetMat}`);
-        if (matiereRaw) {
-          try {
-            const parsed = JSON.parse(matiereRaw);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((f: any) => {
-                if (f && f.id && !f.isLeftMenuImport && !f.isStudyImport && !importedIds.includes(f.id)) {
-                  matiereMap.set(f.id, {
-                    ...f,
-                    matiere: targetMat,
-                    folderName: targetMat,
-                    extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-                  });
-                }
-              });
-            }
-          } catch (e) {}
-        }
-        const allItemsRaw = localStorage.getItem('unifolder_files_menu_items');
-        if (allItemsRaw) {
-          try {
-            const parsed = JSON.parse(allItemsRaw);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((f: any) => {
-                if (f && f.id && f.matiere === targetMat && !importedIds.includes(f.id) && !matiereMap.has(f.id)) {
-                  matiereMap.set(f.id, {
-                    ...f,
-                    matiere: targetMat,
-                    folderName: targetMat,
-                    extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-                  });
-                }
-              });
-            }
-          } catch (e) {}
-        }
-        baseFiles = Array.from(matiereMap.values());
-      } else if (selectedSource.type === 'classeur' && selectedSource.classeurFolderId) {
-        const folderId = selectedSource.classeurFolderId;
-        const cached = classeurFilesCache[folderId] || CloudDataStore.getState().folderFilesMap[folderId] || [];
-        const map = new Map<string, any>();
-        cached.forEach((f: any) => {
-          // Filtrer rigoureusement : uniquement des fichiers réels, pas de dossiers ni sous-dossiers
-          const isActuallyFolder = f.isFolder === true || f.type === 'folder' || !!f.model;
-          if (f && f.id && !isActuallyFolder && !importedIds.includes(f.id)) {
-            const noteFullText = [f.noteTitle || f.notepadTitle, f.content || f.textContent || f.notepadContent].filter(Boolean).join('\n\n');
-            map.set(f.id, {
-              ...f,
-              content: f.content || f.notepadContent || '',
-              noteTitle: f.noteTitle || f.notepadTitle || '',
-              textContent: noteFullText || f.textContent || '',
-              matiere: selectedSource.title,
-              folderName: selectedSource.title,
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-            });
-          }
-        });
-        baseFiles = Array.from(map.values());
-      } else {
-        // 'mes_fichiers'
-        const directMap = new Map<string, any>();
-        const addDirectFiles = (raw: string | null) => {
-          if (!raw) return;
-          try {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((f: any) => {
-                if (f && f.id && !importedIdSet.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport && f.category !== 'study' && f.folderName !== 'Fichiers importés' && !isGalleryOrDemoFile(f)) {
-                  directMap.set(f.id, {
-                    ...f,
-                    matiere: f.matiere || 'Mes fichiers',
-                    extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-                  });
-                }
-              });
-            }
-          } catch (e) {}
-        };
-        addDirectFiles(localStorage.getItem('unifolder_files_menu_items'));
-        addDirectFiles(localStorage.getItem('unifolder_imported_files'));
-        addDirectFiles(localStorage.getItem('unifolder_matiere_files'));
-
-        // S'assurer que le fichier actif sélectionné est inclus (uniquement s'il ne s'agit PAS d'un fichier importé d'étude)
-        if (activePreviewItem && activePreviewItem.id && !importedIdSet.has(activePreviewItem.id) && !activePreviewItem.isStudyImport && !activePreviewItem.isLeftMenuImport && activePreviewItem.category !== 'study' && activePreviewItem.folderName !== 'Fichiers importés') {
-          const itemFolder = activePreviewItem.folderName || activePreviewItem.matiere;
-          if (!itemFolder || itemFolder === 'Mes fichiers') {
-            if (!directMap.has(activePreviewItem.id)) {
-              directMap.set(activePreviewItem.id, {
-                ...activePreviewItem,
-                matiere: 'Mes fichiers',
-                extension: activePreviewItem.extension || (activePreviewItem.name && activePreviewItem.name.includes('.') ? activePreviewItem.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-              });
-            }
-          }
-        }
-
-        baseFiles = Array.from(directMap.values());
-      }
-    } else if (folder && !isMesFichiersMode) {
-      // CAS DANS UNE MATIÈRE OU GALERIE (ex: Images, Vidéos, Musique, Documents)
-      const matiereMap = new Map<string, any>();
-
-      // 0. Si le dossier correspond à une galerie connue (Images, Vidéos, Musique, Documents),
-      // pré-charger TOUTE la galerie par défaut pour que tous les autres fichiers de la galerie soient visibles
-      const defaultGallery = getGalleryFilesForCategory(folder);
-      if (defaultGallery && defaultGallery.length > 0) {
-        defaultGallery.forEach((f: any) => {
-          if (f && f.id && !importedIds.includes(f.id)) {
-            matiereMap.set(f.id, {
-              ...f,
-              matiere: folder,
-              folderName: folder,
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-            });
-          }
-        });
-      }
-
-      // A. Charger les fichiers de cette matière depuis le localStorage
-      const matiereRaw = localStorage.getItem(`unifolder_matiere_files_${folder}`);
-      if (matiereRaw) {
-        try {
-          const parsed = JSON.parse(matiereRaw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((f: any) => {
-              if (f && f.id && !f.isLeftMenuImport && !f.isStudyImport && !importedIds.includes(f.id)) {
-                matiereMap.set(f.id, {
-                  ...f,
-                  matiere: folder,
-                  folderName: folder,
-                  extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-                });
-              }
-            });
-          }
-        } catch (e) {}
-      }
-
-      // B. Fusionner avec activeFolderDetail.files si disponible
-      if (activeFolderDetail && Array.isArray(activeFolderDetail.files)) {
-        activeFolderDetail.files.forEach((f: any) => {
-          if (f && f.id && !f.isLeftMenuImport && !f.isStudyImport && !importedIds.includes(f.id)) {
-            matiereMap.set(f.id, {
-              ...f,
-              matiere: folder,
-              folderName: folder,
-              extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-            });
-          }
-        });
-      }
-
-      // C. S'assurer que le fichier actif sélectionné est présent (s'il s'agit d'un fichier de cette matière, JAMAIS un import d'étude)
-      if (activePreviewItem && activePreviewItem.id && !importedIdSet.has(activePreviewItem.id) && !activePreviewItem.isStudyImport && !activePreviewItem.isLeftMenuImport && activePreviewItem.category !== 'study' && activePreviewItem.folderName !== 'Fichiers importés') {
-        matiereMap.set(activePreviewItem.id, {
-          ...activePreviewItem,
-          matiere: folder,
-          folderName: folder,
-          extension: activePreviewItem.extension || (activePreviewItem.name && activePreviewItem.name.includes('.') ? activePreviewItem.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-        });
-      }
-
-      baseFiles = Array.from(matiereMap.values());
-    } else {
-      // CAS "MES FICHIERS" -> Uniquement les fichiers qui n'appartiennent à aucune matière
-      const directMap = new Map<string, any>();
-
-      const addDirectFiles = (raw: string | null) => {
-        if (!raw) return;
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((f: any) => {
-              if (f && f.id && !importedIdSet.has(f.id) && !f.isStudyImport && !f.isLeftMenuImport && f.category !== 'study' && f.folderName !== 'Fichiers importés' && !isGalleryOrDemoFile(f)) {
-                directMap.set(f.id, {
-                  ...f,
-                  matiere: f.matiere || 'Mes fichiers',
-                  extension: f.extension || (f.name && f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-                });
-              }
-            });
-          }
-        } catch (e) {}
-      };
-
-      addDirectFiles(localStorage.getItem('unifolder_files_menu_items'));
-      addDirectFiles(localStorage.getItem('unifolder_imported_files'));
-      addDirectFiles(localStorage.getItem('unifolder_matiere_files'));
-
-      // S'assurer que le fichier actif sélectionné (hors matière et NON importé) est inclus
-      if (activePreviewItem && activePreviewItem.id && !importedIdSet.has(activePreviewItem.id) && !activePreviewItem.isStudyImport && !activePreviewItem.isLeftMenuImport && activePreviewItem.category !== 'study' && activePreviewItem.folderName !== 'Fichiers importés') {
-        const itemFolder = activePreviewItem.folderName || activePreviewItem.matiere;
-        if (!itemFolder || itemFolder === 'Mes fichiers') {
-          if (!directMap.has(activePreviewItem.id)) {
-            directMap.set(activePreviewItem.id, {
-              ...activePreviewItem,
-              matiere: 'Mes fichiers',
-              extension: activePreviewItem.extension || (activePreviewItem.name && activePreviewItem.name.includes('.') ? activePreviewItem.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER')
-            });
-          }
-        }
-      }
-
-      baseFiles = Array.from(directMap.values());
-    }
-
-    setMenuFiles([...importedFilesList, ...baseFiles]);
-    setSessionImportedIds(importedIds);
-  }, [activeFolderDetail, activePreviewItem, isMesFichiersMode, currentFolderName, syncTick, selectedSource, categoryFilesCache, classeurFilesCache]);
+  const menuFiles = useMemo(
+    () => [...importedFilesList, ...cleanSourceFilesList],
+    [importedFilesList, cleanSourceFilesList]
+  );
 
   const displayTitle = selectedSource
     ? (selectedSource.type === 'documents' ? 'Documents'
@@ -1662,21 +1264,19 @@ export function LeftMenu({
         ? 'Mes fichiers'
         : `Fichiers de ${currentFolderName}`);
 
-  const docsCount = (categoryFilesCache.documents?.length) || (CloudDataStore.getState().documents?.length) || 0;
-  const imgsCount = (categoryFilesCache.images?.length) || (CloudDataStore.getState().images?.length) || 0;
-  const vidsCount = (categoryFilesCache.videos?.length) || (CloudDataStore.getState().videos?.length) || 0;
-  const audCount = (categoryFilesCache.audio?.length) || (CloudDataStore.getState().audio?.length) || 0;
+  const docsCount = categoryCounts.documents;
+  const imgsCount = categoryCounts.images;
+  const vidsCount = categoryCounts.videos;
+  const audCount = categoryCounts.audio;
 
   // Filtered files according to search query
   const query = searchQuery.toLowerCase().trim();
-  const importedFiles = [...menuFiles]
-    .filter(f => sessionImportedIds.includes(f.id))
-    .filter(f => !query || f.name.toLowerCase().includes(query))
+  const importedFiles = [...importedFilesList]
+    .filter(f => !query || (f.name || '').toLowerCase().includes(query))
     .sort(sortFilesByHistory);
 
-  const subjectFiles = [...menuFiles]
-    .filter(f => !sessionImportedIds.includes(f.id))
-    .filter(f => !query || f.name.toLowerCase().includes(query))
+  const subjectFiles = [...cleanSourceFilesList]
+    .filter(f => !query || (f.name || '').toLowerCase().includes(query))
     .sort(sortFilesByHistory);
 
   return (
@@ -1835,15 +1435,17 @@ export function LeftMenu({
       {/* Main Content: Files List (masqué quand le chat est ouvert, mais conservé dans le DOM) */}
       <div className={`flex-1 w-full overflow-hidden flex-col px-2.5 sm:px-3 py-1.5 min-h-0 ${!isAssistantOpen ? 'flex' : 'hidden'}`}>
             <div className="w-full flex flex-col gap-1.5 h-full overflow-hidden">
-              {/* Imported Files Section - fixed at top, single horizontal row with horizontal scrolling */}
-              {sessionImportedIds.length > 0 && (
+              {/* Imported Files Section - chargement en direct depuis D1 avec squelettes animés style Study Market */}
+              {(isLoadingStudyFiles || sessionImportedIds.length > 0) && (
                 <div className="w-full relative shrink-0 border-b-2 border-stone-200/80 pb-2">
                   <div className="flex items-center justify-between border-b border-orange-200 mb-1 pb-1 px-1 w-full">
                     <div className="flex items-center gap-1.5">
                       <h4 className="text-[10px] font-bold text-orange-600 uppercase tracking-wider text-left m-0">Fichiers Importés</h4>
-                      <span className="text-[9px] font-bold text-orange-700 bg-orange-100 px-1.5 py-0.5 rounded-full">
-                        {importedFiles.length}
-                      </span>
+                      {!isLoadingStudyFiles && (
+                        <span className="text-[9px] font-bold text-orange-700 bg-orange-100 px-1.5 py-0.5 rounded-full">
+                          {importedFiles.length}
+                        </span>
+                      )}
                     </div>
                     {isSelectionMode && (
                       <div className="flex items-center gap-1.5 animate-fadeIn">
@@ -1857,7 +1459,26 @@ export function LeftMenu({
                       </div>
                     )}
                   </div>
-                  {importedFiles.length > 0 ? (
+                  {isLoadingStudyFiles && pendingStudyUploads.length === 0 ? (
+                    <div
+                      className="w-full flex flex-row items-start overflow-x-auto gap-2.5 pt-1 pb-1 px-1 justify-start hide-scrollbar select-none"
+                      aria-busy="true"
+                      aria-label="Chargement des fichiers importés"
+                    >
+                      {[
+                        { w1: 'w-16', w2: 'w-11' },
+                        { w1: 'w-14', w2: 'w-10' },
+                        { w1: 'w-16', w2: 'w-12' },
+                        { w1: 'w-12', w2: 'w-9' },
+                      ].map((sk, idx) => (
+                        <div key={idx} className="w-[92px] min-w-[92px] shrink-0 flex flex-col items-center p-1 gap-1.5">
+                          <SkeletonWaveBox className="w-12 h-12 rounded-xl bg-stone-200/80" />
+                          <SkeletonWaveBox className={`h-2.5 ${sk.w1} rounded-md bg-stone-200/80`} />
+                          <SkeletonWaveBox className={`h-2 ${sk.w2} rounded-md bg-stone-200/60`} />
+                        </div>
+                      ))}
+                    </div>
+                  ) : importedFiles.length > 0 ? (
                     <div className="relative w-full group/imported">
                       <div 
                         ref={importedScrollRef}
@@ -1906,13 +1527,29 @@ export function LeftMenu({
                     <h4 className="text-[10px] font-bold text-stone-500 uppercase tracking-wider text-left m-0 truncate" title={displayTitle}>
                       {displayTitle}
                     </h4>
-                    <span className="text-[9px] font-bold text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded-full shrink-0">
-                      {subjectFiles.length}
-                    </span>
+                    {!isLoadingSourceFiles && (
+                      <span className="text-[9px] font-bold text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded-full shrink-0">
+                        {subjectFiles.length}
+                      </span>
+                    )}
                   </div>
 
-                  {/* Bouton pour changer de menu / base de données */}
-                  <div className="relative shrink-0">
+                  {/* Boutons Actualiser en direct + Changer de menu / base de données */}
+                  <div className="relative shrink-0 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        loadStudyFilesFromDb();
+                        loadSourceFilesFromDb();
+                      }}
+                      disabled={isLoadingStudyFiles || isLoadingSourceFiles}
+                      className="p-1 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-600 hover:text-stone-900 transition-all cursor-pointer disabled:opacity-50"
+                      title="Actualiser depuis la base de données"
+                      aria-label="Actualiser les fichiers"
+                    >
+                      <RotateCcw className={`w-3 h-3 ${(isLoadingStudyFiles || isLoadingSourceFiles) ? 'animate-spin text-orange-500' : ''}`} />
+                    </button>
+
                     <button
                       ref={sourceButtonRef}
                       type="button"
@@ -1950,7 +1587,30 @@ export function LeftMenu({
                     </button>
                   </div>
                 </div>
-                {subjectFiles.length > 0 ? (
+                {isLoadingSourceFiles ? (
+                  <div
+                    className="w-full grid grid-cols-[repeat(auto-fit,minmax(96px,1fr))] content-start auto-rows-max gap-3 pt-1 pb-6 px-1 justify-items-center justify-start overflow-y-auto flex-1 hide-scrollbar"
+                    aria-busy="true"
+                    aria-label="Chargement des fichiers du menu"
+                  >
+                    {[
+                      { w1: 'w-20', w2: 'w-12' },
+                      { w1: 'w-16', w2: 'w-14' },
+                      { w1: 'w-20', w2: 'w-10' },
+                      { w1: 'w-18', w2: 'w-12' },
+                      { w1: 'w-16', w2: 'w-11' },
+                      { w1: 'w-20', w2: 'w-14' },
+                    ].map((sk, idx) => (
+                      <div key={idx} className="w-full min-w-0 flex flex-col items-center p-1 gap-2">
+                        <SkeletonWaveBox className="w-14 h-14 rounded-xl bg-stone-200/80" />
+                        <div className="w-full flex flex-col items-center gap-1">
+                          <SkeletonWaveBox className={`h-2.5 ${sk.w1} rounded-md bg-stone-200/80`} />
+                          <SkeletonWaveBox className={`h-2 ${sk.w2} rounded-md bg-stone-200/60`} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : subjectFiles.length > 0 ? (
                   <div className="w-full grid grid-cols-[repeat(auto-fit,minmax(96px,1fr))] content-start auto-rows-max gap-3 pt-1 pb-6 px-1 justify-items-center justify-start overflow-y-auto flex-1 hide-scrollbar">
                     {renderFileGroup(subjectFiles, false)}
                   </div>
@@ -2472,7 +2132,16 @@ export function LeftMenu({
                     </div>
 
                     {/* Liste des matières créées */}
-                    {savedMatieres.length === 0 ? (
+                    {isLoadingSourceCatalog && savedMatieres.length === 0 ? (
+                      <div className="space-y-1.5 py-1">
+                        {[1, 2, 3].map((idx) => (
+                          <div key={idx} className="px-2.5 py-2 rounded-xl flex items-center gap-2.5">
+                            <SkeletonWaveBox className="w-3 h-3 rounded-full shrink-0" />
+                            <SkeletonWaveBox className="h-3 flex-1 rounded-md" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : savedMatieres.length === 0 ? (
                       <p className="text-[11px] text-stone-400 italic py-3 text-center">
                         Aucune matière créée pour le moment
                       </p>
@@ -2521,7 +2190,16 @@ export function LeftMenu({
                       Dossiers du classeur ({classeurFolders.length})
                     </div>
 
-                    {classeurFolders.length === 0 ? (
+                    {isLoadingSourceCatalog && classeurFolders.length === 0 ? (
+                      <div className="space-y-1.5 py-1">
+                        {[1, 2, 3].map((idx) => (
+                          <div key={idx} className="px-2 py-1.5 rounded-lg flex items-center gap-2">
+                            <SkeletonWaveBox className="w-3.5 h-3.5 rounded shrink-0" />
+                            <SkeletonWaveBox className="h-3 flex-1 rounded-md" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : classeurFolders.length === 0 ? (
                       <p className="text-[11px] text-stone-400 italic py-4 text-center">
                         Aucun dossier créé dans le Classeur
                       </p>

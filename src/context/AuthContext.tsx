@@ -4,6 +4,11 @@ import { restoreUserDataFromCloud, clearUserDataOnLogout } from '../services/use
 import { CloudDataStore } from '../services/cloudDataStore';
 import { queryClient } from '../services/queryClient';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
+import {
+  decodeJwtPayloadSafe,
+  persistRefreshedSession,
+  refreshStudyCloudSession,
+} from '../services/sessionRefresh';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -65,12 +70,7 @@ export function useAuth(): AuthContextValue {
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours (1 mois)
 
 function parseJwtPayload(token: string): any {
-  try {
-    const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(atob(base64));
-  } catch {
-    return null;
-  }
+  return decodeJwtPayloadSafe(token);
 }
 
 /**
@@ -275,9 +275,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         handleSanctionSignal(customEv.detail);
       }
     };
+    const onTokenRefreshed = (ev: Event) => {
+      const customEv = ev as CustomEvent;
+      const refreshedToken = String(customEv?.detail?.token || '').trim();
+      if (refreshedToken) {
+        setToken((prev) => (prev === refreshedToken ? prev : refreshedToken));
+      }
+      if (customEv?.detail?.user?.id) {
+        const cleanAv =
+          customEv.detail.user.avatar_url && !isWallpaperAvatarPollution(customEv.detail.user.avatar_url)
+            ? customEv.detail.user.avatar_url
+            : null;
+        setUser((prev) => (prev ? { ...prev, ...customEv.detail.user, avatar_url: cleanAv } : prev));
+      }
+    };
+    const onStorageSync = (ev: StorageEvent) => {
+      if (ev.key === 'sc_auth_token') {
+        const nextTok = (ev.newValue || '').trim();
+        if (nextTok) {
+          setToken((prev) => (prev === nextTok ? prev : nextTok));
+        }
+      }
+    };
+    const onSessionInvalidated = (ev: Event) => {
+      const customEv = ev as CustomEvent;
+      const code = String(customEv?.detail?.code || '');
+      if (code === 'SESSION_EXPIRED_INACTIVE' || code === 'TOKEN_REVOKED') {
+        clearUserDataOnLogout();
+        CloudDataStore.clearCache().catch(() => {});
+        queryClient.clear();
+        setUser(null);
+        setToken(null);
+      }
+    };
     window.addEventListener('studycloud_account_sanction', onSanctionEvent);
+    window.addEventListener('studycloud_token_refreshed', onTokenRefreshed);
+    window.addEventListener('studycloud_session_invalidated', onSessionInvalidated);
+    window.addEventListener('storage', onStorageSync);
     return () => {
       window.removeEventListener('studycloud_account_sanction', onSanctionEvent);
+      window.removeEventListener('studycloud_token_refreshed', onTokenRefreshed);
+      window.removeEventListener('studycloud_session_invalidated', onSessionInvalidated);
+      window.removeEventListener('storage', onStorageSync);
     };
   }, [handleSanctionSignal]);
 
@@ -306,48 +345,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Rafraîchir le timestamp d'activité
     localStorage.setItem('sc_last_active_at', Date.now().toString());
 
-    // Valider et mettre à jour le profil en arrière-plan auprès du Worker
-    StudyCloudAPI.getMe(storedToken)
-      .then((res: any) => {
-        if (res.success && res.data) {
-          localStorage.removeItem('sc_onboarding_expired_notice');
-          localStorage.removeItem('sc_verification_expired_notice');
-          const cleanAvatar = (res.data.avatar_url && !isWallpaperAvatarPollution(res.data.avatar_url)) ? res.data.avatar_url : null;
-          const sanitizedUser = { ...res.data, avatar_url: cleanAvatar };
-          setUser(sanitizedUser);
-          setToken(storedToken);
+    // Valider et mettre à jour le profil en arrière-plan auprès du Worker (avec renouvellement silencieux automatique)
+    const applyMeResponse = (res: any, activeTokenUsed: string) => {
+      if (res?.success && res?.data) {
+        localStorage.removeItem('sc_onboarding_expired_notice');
+        localStorage.removeItem('sc_verification_expired_notice');
+        const cleanAvatar = (res.data.avatar_url && !isWallpaperAvatarPollution(res.data.avatar_url)) ? res.data.avatar_url : null;
+        const sanitizedUser = { ...res.data, avatar_url: cleanAvatar };
+        const finalToken = String(res.token || activeTokenUsed || '').trim() || activeTokenUsed;
+        setUser(sanitizedUser);
+        setToken(finalToken);
+        if (res.token && res.token !== activeTokenUsed) {
+          persistRefreshedSession(finalToken, sanitizedUser);
+        } else {
           localStorage.setItem('sc_auth_user', JSON.stringify(sanitizedUser));
           localStorage.setItem('sc_last_active_at', Date.now().toString());
-          // Sync user info in localStorage for the rest of the app
-          localStorage.setItem('unifolder_user_id', sanitizedUser.id);
-          localStorage.setItem('unifolder_user_name', sanitizedUser.name);
-          localStorage.setItem('unifolder_user_school', sanitizedUser.school || '');
-          localStorage.setItem('unifolder_user_country', sanitizedUser.country || "Côte d'Ivoire");
-          if (sanitizedUser.filiere) localStorage.setItem('unifolder_user_filiere', sanitizedUser.filiere);
-          if (sanitizedUser.level) localStorage.setItem('unifolder_user_level', sanitizedUser.level);
-          if (sanitizedUser.email) localStorage.setItem('unifolder_user_email', sanitizedUser.email);
-          if (sanitizedUser.phone) localStorage.setItem('unifolder_user_phone', sanitizedUser.phone);
-          if (cleanAvatar) {
-            localStorage.setItem('unifolder_user_avatar', cleanAvatar);
-          } else {
-            localStorage.removeItem('unifolder_user_avatar');
-          }
-          // Hydrater automatiquement les données Cloudflare D1 de l'utilisateur
-          restoreUserDataFromCloud(sanitizedUser.id).catch(() => {});
-          CloudDataStore.sync(true).catch(() => {});
-        } else if (res?.accountDeleted || res?.code === 'REGISTRATION_EXPIRED_DELETED' || res?.code === 'INCOMPLETE_REGISTRATION_DELETED') {
-          clearUserDataOnLogout();
-          CloudDataStore.clearCache().catch(() => {});
-          localStorage.setItem('sc_auth_redirect_mode', 'register');
-          localStorage.setItem(
-            'sc_auth_redirect_notice',
-            res?.error || "Votre inscription n'a pas été finalisée dans le délai imparti. Votre compte et votre adresse e-mail ont été automatiquement supprimés."
-          );
-          setUser(null);
-          setToken(null);
         }
-      })
-      .catch((err: any) => {
+        // Sync user info in localStorage for the rest of the app
+        localStorage.setItem('unifolder_user_id', sanitizedUser.id);
+        localStorage.setItem('unifolder_user_name', sanitizedUser.name);
+        localStorage.setItem('unifolder_user_school', sanitizedUser.school || '');
+        localStorage.setItem('unifolder_user_country', sanitizedUser.country || "Côte d'Ivoire");
+        if (sanitizedUser.filiere) localStorage.setItem('unifolder_user_filiere', sanitizedUser.filiere);
+        if (sanitizedUser.level) localStorage.setItem('unifolder_user_level', sanitizedUser.level);
+        if (sanitizedUser.email) localStorage.setItem('unifolder_user_email', sanitizedUser.email);
+        if (sanitizedUser.phone) localStorage.setItem('unifolder_user_phone', sanitizedUser.phone);
+        if (cleanAvatar) {
+          localStorage.setItem('unifolder_user_avatar', cleanAvatar);
+        } else {
+          localStorage.removeItem('unifolder_user_avatar');
+        }
+        // Hydrater automatiquement les données Cloudflare D1 de l'utilisateur
+        restoreUserDataFromCloud(sanitizedUser.id).catch(() => {});
+        CloudDataStore.sync(true).catch(() => {});
+      } else if (res?.accountDeleted || res?.code === 'REGISTRATION_EXPIRED_DELETED' || res?.code === 'INCOMPLETE_REGISTRATION_DELETED') {
+        clearUserDataOnLogout();
+        CloudDataStore.clearCache().catch(() => {});
+        localStorage.setItem('sc_auth_redirect_mode', 'register');
+        localStorage.setItem(
+          'sc_auth_redirect_notice',
+          res?.error || "Votre inscription n'a pas été finalisée dans le délai imparti. Votre compte et votre adresse e-mail ont été automatiquement supprimés."
+        );
+        setUser(null);
+        setToken(null);
+      }
+    };
+
+    StudyCloudAPI.getMe(storedToken)
+      .then((res: any) => applyMeResponse(res, storedToken))
+      .catch(async (err: any) => {
         if (
           err?.accountBlocked ||
           err?.accountDeletedByAdmin ||
@@ -397,6 +443,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           setUser(null);
           setToken(null);
+          return;
+        }
+        // Si 401 (ex: ancien JWT arrivé à son échéance de 30 jours sur un compte actif), tenter immédiatement un renouvellement silencieux
+        if (err?.status === 401) {
+          const refreshedToken = await refreshStudyCloudSession(true);
+          if (refreshedToken) {
+            try {
+              const retryRes: any = await StudyCloudAPI.getMe(refreshedToken);
+              applyMeResponse(retryRes, refreshedToken);
+            } catch {}
+          }
         }
       })
       .finally(() => {
@@ -404,14 +461,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
-  // Heartbeat temps réel (toutes les 4 secondes) : détecte immédiatement toute suppression ou tout blocage dans le tableau de bord
+  // Heartbeat temps réel (toutes les 4 secondes) : détecte immédiatement toute suppression/blocage et renouvelle le JWT si nécessaire
   useEffect(() => {
     if (!token) return;
 
     const checkHeartbeat = async () => {
       try {
         const hbRes: any = await StudyCloudAPI.sendHeartbeat(token);
-        if (!hbRes) return;
+        if (!hbRes) {
+          // Si le heartbeat échoue silencieusement (ex: 401 sur jeton arrivé à échéance), tenter un renouvellement silencieux
+          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            const refreshedToken = await refreshStudyCloudSession(false);
+            if (refreshedToken && refreshedToken !== token) {
+              setToken(refreshedToken);
+            }
+          }
+          return;
+        }
+        if (hbRes.token && typeof hbRes.token === 'string' && hbRes.token !== token) {
+          persistRefreshedSession(hbRes.token);
+          setToken(hbRes.token);
+        }
         if (
           hbRes.accountBlocked ||
           hbRes.accountDeletedByAdmin ||
