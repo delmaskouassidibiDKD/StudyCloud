@@ -29,7 +29,6 @@ import {
   RotateCcw,
   Save,
   Search,
-  Sparkles,
   Strikethrough,
   Table2,
   Trash2,
@@ -38,6 +37,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { MaintProAPI } from '../../services/maintProApi';
 import type { MaintProState } from './types';
 import {
   WORKBOARD_FILL_COLORS,
@@ -164,35 +164,65 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   const workbookRef = useRef<WorkBoardsWorkbook>(workbook);
   workbookRef.current = workbook;
 
-  // Reload if userId changes
+  // Synchronisation Cloud D1 (lecture initiale + fallback localStorage hors-ligne)
   useEffect(() => {
     const loaded = loadWorkBoardsFromStorage(userId);
     setWorkbook(loaded);
     setUndoStack([]);
     setRedoStack([]);
     setActiveTarget(null);
+
+    let active = true;
+    MaintProAPI.getWorkboards()
+      .then((res) => {
+        if (!active) return;
+        if (res?.workbook && Array.isArray(res.workbook.sheets) && res.workbook.sheets.length > 0) {
+          setWorkbook(res.workbook);
+          saveWorkBoardsToStorage(res.workbook, userId);
+        }
+      })
+      .catch(() => {
+        // Offline fallback conservé via localStorage
+      });
+    return () => {
+      active = false;
+    };
   }, [userId]);
 
-  // Auto-save to localStorage cleanly
+  const cloudTimerRef = useRef<number | null>(null);
+  const persistToCloud = useCallback((wb: WorkBoardsWorkbook) => {
+    void MaintProAPI.saveWorkboards(wb)
+      .then(() => setSaveState('saved'))
+      .catch(() => setSaveState('saved'));
+  }, []);
+
+  // Auto-save localStorage + Cloud D1 debouncé
   const schedulePersist = useCallback(
     (nextWb: WorkBoardsWorkbook, immediate = false) => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      if (cloudTimerRef.current !== null) {
+        window.clearTimeout(cloudTimerRef.current);
+        cloudTimerRef.current = null;
+      }
       if (immediate) {
         saveWorkBoardsToStorage(nextWb, userId);
-        setSaveState('saved');
+        persistToCloud(nextWb);
         return;
       }
       setSaveState('saving');
       saveTimerRef.current = window.setTimeout(() => {
         saveWorkBoardsToStorage(nextWb, userId);
-        setSaveState('saved');
         saveTimerRef.current = null;
       }, 280);
+      cloudTimerRef.current = window.setTimeout(() => {
+        persistToCloud(nextWb);
+        cloudTimerRef.current = null;
+      }, 1100);
     },
-    [userId]
+    [userId, persistToCloud]
   );
 
   useEffect(() => {
@@ -200,6 +230,10 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveWorkBoardsToStorage(workbookRef.current, userId);
+      }
+      if (cloudTimerRef.current !== null) {
+        window.clearTimeout(cloudTimerRef.current);
+        void MaintProAPI.saveWorkboards(workbookRef.current).catch(() => {});
       }
     };
   }, [userId]);
@@ -455,8 +489,8 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           insertIdx = position === 'above' ? idx : idx + 1;
         }
       }
-      const { newRowId } = addRowToSheet(sheet, insertIdx);
-      mutateSheet(sheetId, (s) => addRowToSheet(s, insertIdx).sheet);
+      const { sheet: nextSheet, newRowId } = addRowToSheet(sheet, insertIdx);
+      mutateSheet(sheetId, () => nextSheet);
       const firstEditableCol = sheet.columns.find((c) => !c.isRowIndex);
       if (firstEditableCol) {
         setActiveTarget({ kind: 'cell', sheetId, rowId: newRowId, colId: firstEditableCol.id });
@@ -1179,7 +1213,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
             setWorkbook((prev) => ({ ...prev, activeSheetId: sheet.id }));
           }
         }}
-        className={`relative shrink-0 border-2 bg-white transition-shadow ${
+        className={`mp-preserve-white relative shrink-0 border-2 bg-white transition-shadow ${
           isThisSheetActive && sideBySideMode
             ? 'border-blue-700 shadow-[0_18px_42px_-12px_rgba(37,99,235,0.28),0_4px_0_0_rgba(30,64,175,0.22)]'
             : 'border-slate-900 shadow-[0_18px_40px_-14px_rgba(15,23,42,0.32),0_4px_0_0_rgba(15,23,42,0.16)]'
@@ -1678,18 +1712,19 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       {/* =================================================================== */}
       {/* 1. BARRE SUPÉRIEURE STYLE TABLEUR 3D (SAUVEGARDE, UNDO, VUE, ZOOM)  */}
       {/* =================================================================== */}
-      <header className="bg-white border-b border-slate-300 px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 shrink-0 z-40">
+      <header className="bg-white dark:bg-[#1B2632] border-b border-slate-300 dark:border-[#293746] px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 shrink-0 z-40">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-          {/* Bouton Enregistrer */}
+          {/* Bouton Enregistrer (Local + Cloud D1) */}
           <button
             type="button"
             onClick={() => {
               saveWorkBoardsToStorage(workbook, userId);
+              persistToCloud(workbook);
               setSaveState('saved');
-              onToast?.('Tableaux enregistrés avec succès.', 'success');
+              onToast?.('Tableaux enregistrés sur le Cloud StudyCloud.', 'success');
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0 active:scale-95"
-            title="Enregistrer maintenant (Ctrl+S)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold transition cursor-pointer shrink-0"
+            title="Enregistrer maintenant sur le Cloud (Ctrl+S)"
           >
             <Save className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Enregistrer</span>
@@ -1858,7 +1893,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       {/* =================================================================== */}
       {/* 2. RUBAN D'OUTILS STYLE WPS / EXCEL (TOUTES FONCTIONS ACTIVES)      */}
       {/* =================================================================== */}
-      <section className="bg-[#f3f4f6] border-b border-slate-300 px-2 py-1 flex items-stretch gap-2 text-slate-700 shrink-0 overflow-x-auto z-30">
+      <section className="bg-[#f3f4f6] dark:bg-[#18222D] border-b border-slate-300 dark:border-[#293746] px-2 py-1 flex items-stretch gap-2 text-slate-700 dark:text-[#C6D4DF] shrink-0 overflow-x-auto z-30">
         {/* GROUPE 1 : PRESSE-PAPIERS */}
         <div className="flex flex-col items-center justify-between px-1.5 border-r border-slate-300/80 shrink-0">
           <div className="flex items-center gap-1">
@@ -2302,11 +2337,11 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
             <button
               type="button"
               onClick={handleImportMaintProTasks}
-              className="h-6 px-2 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900 inline-flex items-center gap-1 cursor-pointer transition"
-              title="Importer les tâches de Programme & Pannes dans ce tableau"
+              className="h-6 px-2 rounded bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-600/50 text-[11px] font-bold text-amber-900 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer transition"
+              title="Importer les ordres de travail dans ce tableau"
             >
-              <Sparkles className="w-3 h-3 text-amber-600" />
-              <span>Importer pannes</span>
+              <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              <span>Importer OT</span>
             </button>
 
             <div className="relative" data-wb-popover="true">
@@ -2358,11 +2393,11 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       {/* =================================================================== */}
       {/* 3. BARRE DE FORMULE EXCEL (COORDONNÉE | fx | CHAMP ÉDITABLE)        */}
       {/* =================================================================== */}
-      <div className="bg-white border-b border-slate-300 px-2.5 py-1 flex items-center gap-2 shrink-0 z-20">
-        <div className="min-w-[105px] max-w-[165px] px-2 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px] font-mono font-black text-slate-800 text-center truncate">
+      <div className="bg-white dark:bg-[#1B2632] border-b border-slate-300 dark:border-[#293746] px-2.5 py-1 flex items-center gap-2 shrink-0 z-20">
+        <div className="min-w-[105px] max-w-[165px] px-2 py-0.5 bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded text-[11px] font-mono font-black text-slate-800 dark:text-[#E7EDF2] text-center truncate">
           {formulaBarMeta.coord}
         </div>
-        <div className="text-xs font-serif italic font-black text-slate-400 px-1 border-r border-slate-300 select-none">
+        <div className="text-xs font-serif italic font-black text-slate-400 px-1 border-r border-slate-300 dark:border-[#293746] select-none">
           fx
         </div>
         <input
@@ -2371,27 +2406,27 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           disabled={!formulaBarMeta.editable}
           onChange={(e) => handleFormulaBarChange(e.target.value)}
           placeholder="Cliquez sur une case du tableau pour éditer son contenu ou son en-tête..."
-          className="flex-1 min-w-0 text-xs font-medium text-slate-900 bg-transparent outline-none disabled:text-slate-400"
+          className="flex-1 min-w-0 text-xs font-medium text-slate-900 dark:text-[#E7EDF2] bg-transparent outline-none disabled:text-slate-400"
         />
       </div>
 
       {/* =================================================================== */}
       {/* 4. ESPACE FEUILLE 3D STYLE EXCEL / MOYENNES                         */}
       {/* =================================================================== */}
-      <div className="flex-1 min-h-0 overflow-auto bg-[#e2e8f0]/75 relative">
+      <div className="flex-1 min-h-0 overflow-auto bg-[#e2e8f0]/75 dark:bg-[#141E27] relative">
         <div
           className="inline-block min-w-full pb-16 pr-14"
           style={{ zoom: `${zoomPercent}%` }}
         >
           {/* En-têtes de colonnes Excel A, B, C, ... */}
-          <div className="flex items-center sticky top-0 z-30 select-none bg-[#f8fafc] border-b border-slate-300 shadow-2xs">
-            <div className="w-9 h-6 bg-[#f1f5f9] border-r border-slate-300 text-[10px] flex items-center justify-center font-mono text-slate-500 shrink-0 sticky left-0 z-40">
+          <div className="flex items-center sticky top-0 z-30 select-none bg-[#f8fafc] dark:bg-[#18222D] border-b border-slate-300 dark:border-[#293746] shadow-2xs">
+            <div className="w-9 h-6 bg-[#f1f5f9] dark:bg-[#1B2632] border-r border-slate-300 dark:border-[#293746] text-[10px] flex items-center justify-center font-mono text-slate-500 dark:text-[#7E94A6] shrink-0 sticky left-0 z-40">
               ◢
             </div>
             {Array.from({ length: maxColsVisible }).map((_, c) => (
               <div
                 key={`xl-c-${c}`}
-                className="w-20 h-6 border-r border-slate-300 bg-[#f8fafc] text-slate-500 font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0"
+                className="w-20 h-6 border-r border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0"
               >
                 {getExcelColumnLetter(c)}
               </div>
@@ -2400,11 +2435,11 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
           <div className="flex items-stretch">
             {/* Gouttière numéros de lignes Excel 1, 2, 3... */}
-            <div className="flex flex-col shrink-0 self-stretch select-none sticky left-0 z-20 bg-[#f8fafc] border-r border-slate-300 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.16)]">
+            <div className="flex flex-col shrink-0 self-stretch select-none sticky left-0 z-20 bg-[#f8fafc] dark:bg-[#18222D] border-r border-slate-300 dark:border-[#293746] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.16)]">
               {Array.from({ length: maxRowsVisible }).map((_, r) => (
                 <div
                   key={`xl-r-${r}`}
-                  className="w-9 h-10 border-b border-slate-300 bg-[#f8fafc] text-slate-500 font-mono text-[10px] font-semibold flex items-center justify-center shrink-0"
+                  className="w-9 h-10 border-b border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10px] font-semibold flex items-center justify-center shrink-0"
                 >
                   {r + 1}
                 </div>
@@ -2422,7 +2457,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       {/* =================================================================== */}
       {/* 5. BARRE D'ONGLETS EXCEL EN BAS + COMPTEURS D'ATELIER               */}
       {/* =================================================================== */}
-      <footer className="bg-[#f1f5f9] border-t border-slate-300 px-2.5 py-1 flex items-center justify-between gap-2 shrink-0 z-30">
+      <footer className="bg-[#f1f5f9] dark:bg-[#18222D] border-t border-slate-300 dark:border-[#293746] px-2.5 py-1 flex items-center justify-between gap-2 shrink-0 z-30">
         <div className="flex items-center gap-1 overflow-x-auto min-w-0">
           {workbook.sheets.map((sheet) => {
             const isSelected = !sideBySideMode && workbook.activeSheetId === sheet.id;

@@ -44,6 +44,10 @@ interface DailyScheduleViewProps {
   onToggleTaskResolved: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
   onClearDayTasks: (dateIso: string, mode: 'RESOLVED_ONLY' | 'ALL_FOR_DAY') => void;
+  onConsumeTaskPart?: (
+    taskId: string,
+    payload: { stockPartId: string; quantity: number; technicianName?: string; reason?: string }
+  ) => Promise<boolean>;
   onUploadTaskPhoto: (taskId: string, label: 'Avant' | 'Après' | 'Constat', dataUrl: string) => Promise<boolean>;
   onDeleteTaskPhoto: (taskId: string, photoId: string) => Promise<void>;
   onUploadTaskVoice: (taskId: string, dataUrl: string, durationSec: number) => Promise<boolean>;
@@ -94,6 +98,7 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
   onToggleTaskResolved,
   onDeleteTask,
   onClearDayTasks,
+  onConsumeTaskPart,
   onUploadTaskPhoto,
   onDeleteTaskPhoto,
   onUploadTaskVoice,
@@ -109,6 +114,9 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
   const [filterMode, setFilterMode] = useState<FilterMode>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmClearMode, setConfirmClearMode] = useState<'RESOLVED_ONLY' | 'ALL_FOR_DAY' | null>(null);
+  const [consumePartId, setConsumePartId] = useState('');
+  const [consumeQty, setConsumeQty] = useState('1');
+  const [consumingPart, setConsumingPart] = useState(false);
 
   // Formulaire d'ajout rapide intégré au-dessus du tableau
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
@@ -143,6 +151,11 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
       setFormDueDate(selectedDate);
     }
   }, [selectedDate, editingTaskId]);
+
+  useEffect(() => {
+    if (!formAssetId && state.assets[0]?.id) setFormAssetId(state.assets[0].id);
+    if (!formTechId && state.team[0]?.id) setFormTechId(state.team[0].id);
+  }, [state.assets, state.team, formAssetId, formTechId]);
 
   const teamMap = useMemo(
     () => Object.fromEntries(state.team.map((m) => [m.id, m.name])),
@@ -889,24 +902,32 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
                             const nextStatus = e.target.value as TaskStatus;
                             onUpdateTask(row.id, {
                               status: nextStatus,
-                              completedDate: nextStatus === 'RESOLUE' ? selectedDate : undefined,
-                              timerRunning: nextStatus === 'RESOLUE' || nextStatus === 'BLOQUEE_PIECE' ? false : row.timerRunning,
+                              completedDate: nextStatus === 'RESOLUE' || nextStatus === 'CLOTUREE' ? todayIso : undefined,
+                              timerRunning:
+                                nextStatus === 'RESOLUE' || nextStatus === 'CLOTUREE' || nextStatus === 'BLOQUEE_PIECE' || nextStatus === 'ANNULEE'
+                                  ? false
+                                  : row.timerRunning,
                             });
                           }}
-                          className={`h-7 px-2 rounded border text-xs font-semibold outline-none cursor-pointer bg-white dark:bg-[#0b1120] ${
-                            row.status === 'RESOLUE'
+                          className={`mp-status-select h-7 px-2 rounded-md border text-xs font-semibold outline-none cursor-pointer bg-white dark:bg-[#141E27] ${
+                            row.status === 'RESOLUE' || row.status === 'CLOTUREE'
                               ? 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400'
                               : row.status === 'BLOQUEE_PIECE'
                               ? 'border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400'
                               : row.status === 'EN_COURS'
-                              ? 'border-blue-300 dark:border-blue-700 text-[#0051c3] dark:text-blue-400'
-                              : 'border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200'
+                              ? 'border-blue-300 dark:border-blue-700 text-[#2457D6] dark:text-blue-400'
+                              : 'border-slate-300 dark:border-[#354857] text-slate-700 dark:text-[#E7EDF2]'
                           }`}
                         >
+                          <option value="A_PLANIFIER">À planifier</option>
+                          <option value="PLANIFIE">Planifié</option>
                           <option value="A_FAIRE">À faire</option>
                           <option value="EN_COURS">En cours</option>
-                          <option value="BLOQUEE_PIECE">Bloquée pièce</option>
+                          <option value="BLOQUEE_PIECE">Attente pièce</option>
+                          <option value="EN_ATTENTE_VALIDATION">Terminé à valider</option>
                           <option value="RESOLUE">Résolue</option>
+                          <option value="CLOTUREE">Clôturé</option>
+                          <option value="ANNULEE">Annulé</option>
                         </select>
                       </td>
 
@@ -948,10 +969,10 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
         </div>
       </div>
 
-      {/* FICHE D'EXÉCUTION TERRAIN (HSE + Chronomètre + Photos Avant/Après + Note vocale) */}
+      {/* FICHE D'EXÉCUTION TERRAIN (HSE + Chronomètre + Pièces Stock + Photos Avant/Après + Note vocale) */}
       {activeTask && (
-        <div className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-end">
-          <div className="w-full max-w-xl h-full bg-white dark:bg-[#0f172a] border-l border-slate-300 dark:border-slate-700 flex flex-col overflow-hidden">
+        <div className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-[125] bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-end">
+          <div className="w-full max-w-xl h-full bg-white dark:bg-[#1B2632] border-l border-slate-300 dark:border-[#293746] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[#0051c3] dark:text-blue-400 truncate">
@@ -1052,6 +1073,66 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Consommation pièces magasin liée à l'OT (stock transactionnel §13) */}
+              {onConsumeTaskPart && state.stockParts.length > 0 && (
+                <div className="rounded-lg border border-slate-200 dark:border-[#293746] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                    <span>Sortie pièce du magasin (imputée à cet OT)</span>
+                    {Number(activeTask.partsCostFcfa || 0) > 0 && (
+                      <span className="text-[11px] text-[#2457D6] dark:text-blue-400 tabular-nums">
+                        Pièces : {formatFcfa(activeTask.partsCostFcfa || 0, state.settings.currency)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={consumePartId}
+                      onChange={(e) => setConsumePartId(e.target.value)}
+                      className="flex-1 min-w-[160px] h-8 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
+                    >
+                      <option value="">— Choisir une pièce en stock —</option>
+                      {state.stockParts
+                        .filter((sp) => sp.quantity > 0)
+                        .map((sp) => (
+                          <option key={sp.id} value={sp.id}>
+                            {sp.reference} — {sp.name} (disp. {sp.quantity})
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      value={consumeQty}
+                      onChange={(e) => setConsumeQty(e.target.value)}
+                      className="w-16 h-8 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={!consumePartId || consumingPart}
+                      onClick={async () => {
+                        if (!consumePartId) return;
+                        setConsumingPart(true);
+                        try {
+                          const ok = await onConsumeTaskPart(activeTask.id, {
+                            stockPartId: consumePartId,
+                            quantity: Math.max(1, Number(consumeQty) || 1),
+                          });
+                          if (ok) {
+                            setConsumePartId('');
+                            setConsumeQty('1');
+                          }
+                        } finally {
+                          setConsumingPart(false);
+                        }
+                      }}
+                      className="h-8 px-3 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Sortir
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Photos Avant / Après */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3.5 space-y-3">

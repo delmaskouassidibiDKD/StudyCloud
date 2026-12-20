@@ -1,11 +1,8 @@
 /**
- * StudyCloud — Client API MaintPro (Cloudflare D1 + R2)
- *
- * Sécurité & facturation :
- * - Envoie exclusivement le jeton JWT (`Authorization: Bearer <sc_auth_token>`).
- * - L'identité (`user_id`) est toujours extraite côté Worker à partir du JWT vérifié.
- * - Tout média (photos pannes, scans bons papier, signatures tactiles, vocaux) est stocké sur R2
- *   sous `maintpro/<user_id>/...` et comptabilisé dans le quota et la facturation StudyCloud.
+ * StudyCloud Maintenance (MaintPro) — Client API Cloudflare D1 + R2
+ * - Authentification stricte JWT (Authorization: Bearer + credentials: include)
+ * - Rafraîchissement automatique sur 401 & gestion quota HTTP 413
+ * - Retourne les identifiants canoniques serveur pour éviter toute désynchronisation optimiste
  */
 
 import { getWorkerApiUrl } from './api';
@@ -13,8 +10,16 @@ import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh'
 import type {
   BillingDocument,
   MaintAsset,
+  MaintAuditEvent,
+  MaintDocument,
+  MaintInspection,
+  MaintKpiBundle,
+  MaintPmPlan,
   MaintProState,
   MaintProStorageSummary,
+  MaintRequest,
+  MaintSite,
+  MaintSupplier,
   MaintTask,
   MaintTaskPhoto,
   MaintVoucher,
@@ -26,9 +31,28 @@ import type {
 
 export interface MaintProBootstrapResponse {
   success: boolean;
-  userId: string;
   state: MaintProState;
   storageUsage?: MaintProStorageSummary;
+}
+
+export interface LiaAssistResponse {
+  success: boolean;
+  aiGenerated: boolean;
+  blockedBySafety: boolean;
+  answer: string;
+  safetyNotice: string;
+  uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';
+  sources: Array<{ type: string; ref: string; label: string }>;
+  dataLimits: string[];
+  draft: null | {
+    type: 'REQUEST' | 'WORK_ORDER';
+    requiresHumanConfirmation: boolean;
+    assetId: string;
+    assetName: string;
+    title: string;
+    priority: 'NORMALE' | 'HAUTE' | 'URGENTE';
+    description: string;
+  };
 }
 
 export class MaintProApiError extends Error {
@@ -116,6 +140,8 @@ async function mpRequest<T = any>(
         ? 'Quota de stockage StudyCloud atteint. Libérez de l’espace ou augmentez votre forfait dans Mon Stockage.'
         : res.status === 401
         ? 'Votre session a expiré. Reconnectez-vous à StudyCloud.'
+        : res.status === 429
+        ? 'Trop de requêtes. Patientez quelques secondes.'
         : `Erreur serveur (${res.status}).`);
     throw new MaintProApiError(message, res.status, data);
   }
@@ -141,11 +167,30 @@ export const MaintProAPI = {
   },
 
   // Équipements (Assets)
-  createAsset(asset: Omit<MaintAsset, 'id'> & { id?: string }): Promise<{ success: boolean; id: string }> {
+  createAsset(
+    asset: Omit<MaintAsset, 'id'> & { id?: string }
+  ): Promise<{ success: boolean; id: string; qrToken?: string }> {
     return mpRequest('/api/maintpro/assets', {
       method: 'POST',
       body: asset,
       notifyStorage: true,
+    });
+  },
+
+  importAssetsCsv(
+    rows: Array<Record<string, any>>
+  ): Promise<{
+    success: boolean;
+    importedCount: number;
+    rejectedCount: number;
+    imported: Array<{ id: string; code: string; name: string }>;
+    rejected: Array<{ line: number; code: string; reason: string }>;
+  }> {
+    return mpRequest('/api/maintpro/assets/import', {
+      method: 'POST',
+      body: { rows },
+      notifyStorage: true,
+      immediateStorage: true,
     });
   },
 
@@ -164,8 +209,10 @@ export const MaintProAPI = {
     });
   },
 
-  // Programme journalier & Pannes (Tasks)
-  createTask(task: Omit<MaintTask, 'id' | 'createdAt'> & { id?: string }): Promise<{ success: boolean; id: string }> {
+  // Ordres de travail & Programme (Tasks)
+  createTask(
+    task: Omit<MaintTask, 'id' | 'createdAt'> & { id?: string }
+  ): Promise<{ success: boolean; id: string; workOrderNumber?: string }> {
     return mpRequest('/api/maintpro/tasks', {
       method: 'POST',
       body: task,
@@ -173,7 +220,10 @@ export const MaintProAPI = {
     });
   },
 
-  updateTask(id: string, patch: Partial<MaintTask>): Promise<{ success: boolean }> {
+  updateTask(
+    id: string,
+    patch: Partial<MaintTask>
+  ): Promise<{ success: boolean; completedDate?: string | null; validatedBy?: string | null }> {
     return mpRequest(`/api/maintpro/tasks/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: patch,
@@ -198,6 +248,17 @@ export const MaintProAPI = {
       body: { dateIso, mode },
       notifyStorage: true,
       immediateStorage: true,
+    });
+  },
+
+  consumeTaskPart(
+    taskId: string,
+    payload: { stockPartId: string; quantity: number; technicianName?: string; reason?: string }
+  ): Promise<{ success: boolean; quantityAfter: number; partsCostDelta: number; movementId: string }> {
+    return mpRequest(`/api/maintpro/tasks/${encodeURIComponent(taskId)}/consume-part`, {
+      method: 'POST',
+      body: payload,
+      notifyStorage: true,
     });
   },
 
@@ -247,7 +308,7 @@ export const MaintProAPI = {
   // Bons papier -> Signature -> Caisse
   createVoucher(
     voucher: Omit<MaintVoucher, 'id'> & { id?: string }
-  ): Promise<{ success: boolean; id: string; photoDataUrl?: string }> {
+  ): Promise<{ success: boolean; id: string; number?: string; photoDataUrl?: string }> {
     return mpRequest('/api/maintpro/vouchers', {
       method: 'POST',
       body: voucher,
@@ -259,7 +320,13 @@ export const MaintProAPI = {
   updateVoucher(
     id: string,
     patch: Partial<MaintVoucher>
-  ): Promise<{ success: boolean; signatureDataUrl?: string }> {
+  ): Promise<{
+    success: boolean;
+    signatureDataUrl?: string;
+    signedAt?: string;
+    depositedAt?: string;
+    retrievedAt?: string;
+  }> {
     return mpRequest(`/api/maintpro/vouchers/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: patch,
@@ -285,7 +352,10 @@ export const MaintProAPI = {
     });
   },
 
-  updateMissingPart(id: string, patch: Partial<MissingPart>): Promise<{ success: boolean }> {
+  updateMissingPart(
+    id: string,
+    patch: Partial<MissingPart>
+  ): Promise<{ success: boolean; receivedDate?: string }> {
     return mpRequest(`/api/maintpro/missing-parts/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: patch,
@@ -301,7 +371,9 @@ export const MaintProAPI = {
   },
 
   // Stock magasin
-  createStockPart(part: Omit<StockPart, 'id'> & { id?: string }): Promise<{ success: boolean; id: string }> {
+  createStockPart(
+    part: Omit<StockPart, 'id'> & { id?: string }
+  ): Promise<{ success: boolean; id: string; reference?: string }> {
     return mpRequest('/api/maintpro/stock-parts', {
       method: 'POST',
       body: part,
@@ -309,10 +381,22 @@ export const MaintProAPI = {
     });
   },
 
-  adjustStockPart(id: string, delta: number): Promise<{ success: boolean; quantity: number }> {
+  adjustStockPart(
+    id: string,
+    delta: number,
+    reason?: string
+  ): Promise<{ success: boolean; quantity: number }> {
     return mpRequest(`/api/maintpro/stock-parts/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: { delta },
+      body: { delta, reason },
+      notifyStorage: true,
+    });
+  },
+
+  updateStockPart(id: string, patch: Partial<StockPart>): Promise<{ success: boolean; quantity: number }> {
+    return mpRequest(`/api/maintpro/stock-parts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: patch,
       notifyStorage: true,
     });
   },
@@ -327,7 +411,7 @@ export const MaintProAPI = {
   // Devis & Factures
   createBillingDoc(
     doc: Omit<BillingDocument, 'id'> & { id?: string }
-  ): Promise<{ success: boolean; id: string }> {
+  ): Promise<{ success: boolean; id: string; number?: string }> {
     return mpRequest('/api/maintpro/billing', {
       method: 'POST',
       body: doc,
@@ -373,6 +457,156 @@ export const MaintProAPI = {
     return mpRequest(`/api/maintpro/team/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       notifyStorage: true,
+    });
+  },
+
+  // Sites & Emplacements
+  createSite(site: Omit<MaintSite, 'id'>): Promise<{ success: boolean; id: string; item?: MaintSite }> {
+    return mpRequest('/api/maintpro/sites', { method: 'POST', body: site, notifyStorage: true });
+  },
+
+  updateSite(id: string, patch: Partial<MaintSite>): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/sites/${encodeURIComponent(id)}`, { method: 'PUT', body: patch, notifyStorage: true });
+  },
+
+  deleteSite(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/sites/${encodeURIComponent(id)}`, { method: 'DELETE', notifyStorage: true });
+  },
+
+  // Demandes d'intervention (DI)
+  createRequest(
+    req: Partial<MaintRequest> & { title: string }
+  ): Promise<{ success: boolean; id: string; item?: MaintRequest }> {
+    return mpRequest('/api/maintpro/requests', { method: 'POST', body: req, notifyStorage: true });
+  },
+
+  updateRequest(id: string, patch: Partial<MaintRequest>): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/requests/${encodeURIComponent(id)}`, { method: 'PUT', body: patch, notifyStorage: true });
+  },
+
+  convertRequestToWo(
+    id: string,
+    options?: { priority?: string; scheduledDate?: string; dueDate?: string; technicianIds?: string[]; decisionNote?: string }
+  ): Promise<{ success: boolean; taskId: string; workOrderNumber: string }> {
+    return mpRequest(`/api/maintpro/requests/${encodeURIComponent(id)}/convert`, {
+      method: 'POST',
+      body: options || {},
+      notifyStorage: true,
+    });
+  },
+
+  deleteRequest(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/requests/${encodeURIComponent(id)}`, { method: 'DELETE', notifyStorage: true });
+  },
+
+  // Plans de maintenance préventive & compteurs
+  createPmPlan(plan: Partial<MaintPmPlan> & { title: string }): Promise<{ success: boolean; id: string; code?: string }> {
+    return mpRequest('/api/maintpro/pm-plans', { method: 'POST', body: plan, notifyStorage: true });
+  },
+
+  updatePmPlan(
+    id: string,
+    patch: Partial<MaintPmPlan> & { rescheduleReason?: string }
+  ): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/pm-plans/${encodeURIComponent(id)}`, { method: 'PUT', body: patch, notifyStorage: true });
+  },
+
+  triggerPmPlan(id: string): Promise<{ success: boolean; taskId: string; workOrderNumber: string; nextDueDate: string }> {
+    return mpRequest(`/api/maintpro/pm-plans/${encodeURIComponent(id)}/trigger`, { method: 'POST', notifyStorage: true });
+  },
+
+  deletePmPlan(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/pm-plans/${encodeURIComponent(id)}`, { method: 'DELETE', notifyStorage: true });
+  },
+
+  // Inspections & rondes
+  createInspection(insp: Partial<MaintInspection> & { title: string }): Promise<{ success: boolean; id: string; code?: string }> {
+    return mpRequest('/api/maintpro/inspections', { method: 'POST', body: insp, notifyStorage: true });
+  },
+
+  updateInspection(id: string, patch: Partial<MaintInspection>): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/inspections/${encodeURIComponent(id)}`, { method: 'PUT', body: patch, notifyStorage: true });
+  },
+
+  deleteInspection(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/inspections/${encodeURIComponent(id)}`, { method: 'DELETE', notifyStorage: true });
+  },
+
+  // Fournisseurs
+  createSupplier(sup: Partial<MaintSupplier> & { name: string }): Promise<{ success: boolean; id: string }> {
+    return mpRequest('/api/maintpro/suppliers', { method: 'POST', body: sup, notifyStorage: true });
+  },
+
+  updateSupplier(id: string, patch: Partial<MaintSupplier>): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/suppliers/${encodeURIComponent(id)}`, { method: 'PUT', body: patch, notifyStorage: true });
+  },
+
+  deleteSupplier(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/suppliers/${encodeURIComponent(id)}`, { method: 'DELETE', notifyStorage: true });
+  },
+
+  // Documents techniques GED (R2 privé)
+  uploadDocument(payload: {
+    title: string;
+    category: string;
+    assetId?: string;
+    assetName?: string;
+    taskId?: string;
+    fileName: string;
+    dataUrl: string;
+    notes?: string;
+  }): Promise<{ success: boolean; id: string; item?: MaintDocument }> {
+    return mpRequest('/api/maintpro/documents', {
+      method: 'POST',
+      body: payload,
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  deleteDocument(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/documents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  // Tableaux 3D synchronisés D1
+  getWorkboards(): Promise<{ success: boolean; workbook: any | null; updatedAt: number | null }> {
+    return mpRequest('/api/maintpro/workboards', { method: 'GET' });
+  },
+
+  saveWorkboards(workbook: any): Promise<{ success: boolean; updatedAt: number; sizeBytes: number }> {
+    return mpRequest('/api/maintpro/workboards', {
+      method: 'PUT',
+      body: { workbook },
+      notifyStorage: true,
+    });
+  },
+
+  // KPIs & Journal d'audit
+  getKpis(params?: { periodDays?: number; siteId?: string }): Promise<{ success: boolean; kpis: MaintKpiBundle }> {
+    const qs = new URLSearchParams();
+    if (params?.periodDays) qs.set('periodDays', String(params.periodDays));
+    if (params?.siteId) qs.set('siteId', params.siteId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return mpRequest(`/api/maintpro/kpis${suffix}`, { method: 'GET' });
+  },
+
+  getAuditEvents(params?: { limit?: number; entityType?: string }): Promise<{ success: boolean; events: MaintAuditEvent[] }> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.entityType) qs.set('entityType', params.entityType);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return mpRequest(`/api/maintpro/audit${suffix}`, { method: 'GET' });
+  },
+
+  // Lia Maintenance (Assistant IA sécurisé)
+  askLia(payload: { prompt: string; mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT' }): Promise<LiaAssistResponse> {
+    return mpRequest('/api/maintpro/ai/assist', {
+      method: 'POST',
+      body: payload,
     });
   },
 };

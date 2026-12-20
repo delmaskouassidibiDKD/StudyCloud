@@ -1,0 +1,391 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  buildMaintProSignedMediaUrl,
+  resolveMaintProMediaKeyFromToken,
+  isSafeUserR2Key,
+  safeDecodeSegment,
+  decodeBase64DataUrlSafe,
+  validateImageBytesStrict,
+  validateAudioBytesStrict,
+  validateTechnicalDocumentStrict,
+  checkBillingDocMutationAllowed,
+  computeMaintProKpis,
+  detectUnsafeIndustrialPrompt,
+  LIA_MANDATORY_SAFETY_NOTICE,
+} from '../worker/src/maintProSecurity';
+import { handleMaintProRoutes, MaintProWorkerDeps } from '../worker/src/maintPro';
+
+const TEST_SECRET = 'studycloud-maintpro-test-hmac-secret-2026-strong';
+const ROOT = path.resolve(process.cwd());
+
+test('1. Signed media URLs (?st=): fail-closed on missing/weak secret, anti-IDOR, anti-traversal, tamper rejection', async () => {
+  const key = 'maintpro/user_alice/tasks/task_1/photo.png';
+
+  // Fail-closed: empty or weak secret MUST return undefined
+  assert.equal(await buildMaintProSignedMediaUrl('https://api.test', key, 'user_alice', ''), undefined);
+  assert.equal(await buildMaintProSignedMediaUrl('https://api.test', key, 'user_alice', 'short'), undefined);
+
+  // Rejects default-user and cross-tenant keys
+  assert.equal(await buildMaintProSignedMediaUrl('https://api.test', 'maintpro/default-user/a.png', 'default-user', TEST_SECRET), undefined);
+  assert.equal(await buildMaintProSignedMediaUrl('https://api.test', 'maintpro/user_bob/a.png', 'user_alice', TEST_SECRET), undefined);
+  assert.equal(await buildMaintProSignedMediaUrl('https://api.test', 'maintpro/user_alice/../user_bob/a.png', 'user_alice', TEST_SECRET), undefined);
+
+  // Valid token generation & resolution
+  const signedUrl = await buildMaintProSignedMediaUrl('https://api.test', key, 'user_alice', TEST_SECRET, 300);
+  assert.ok(signedUrl && signedUrl.includes('?st='), 'Signed URL must use ?st= token');
+  assert.equal(signedUrl.includes('key='), false, 'Signed URL must not expose raw R2 key in query string');
+
+  const resolved = await resolveMaintProMediaKeyFromToken(new URL(signedUrl), TEST_SECRET);
+  assert.deepEqual(resolved, { key, userId: 'user_alice' });
+
+  // Wrong secret or tampered signature rejected
+  assert.equal(await resolveMaintProMediaKeyFromToken(new URL(signedUrl), 'another-different-strong-secret-2026'), null);
+  const tamperedUrl = signedUrl.slice(0, -4) + 'AAAA';
+  assert.equal(await resolveMaintProMediaKeyFromToken(new URL(tamperedUrl), TEST_SECRET), null);
+
+  // Path segment sanitizer
+  assert.equal(safeDecodeSegment('asset_123'), 'asset_123');
+  assert.equal(safeDecodeSegment('../etc/passwd'), null);
+  assert.equal(safeDecodeSegment('a/b'), null);
+  assert.equal(isSafeUserR2Key('maintpro/u1/docs/manual.pdf', 'u1'), true);
+  assert.equal(isSafeUserR2Key('maintpro/u2/docs/manual.pdf', 'u1'), false);
+});
+
+test('2. Strict binary validation: images (PNG/JPEG/WebP) & voice audio (WebM/Ogg/MP4/WAV/MP3) reject disguised payloads', () => {
+  // Authentic PNG (16 bytes)
+  const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  assert.equal(validateImageBytesStrict(validPng).ok, true);
+  assert.equal(validateImageBytesStrict(validPng).mime, 'image/png');
+
+  // Authentic JPEG (16 bytes)
+  const validJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1]);
+  assert.equal(validateImageBytesStrict(validJpg).ok, true);
+  assert.equal(validateImageBytesStrict(validJpg).mime, 'image/jpeg');
+
+  // Authentic WebP (16 bytes)
+  const validWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+  assert.equal(validateImageBytesStrict(validWebp).ok, true);
+  assert.equal(validateImageBytesStrict(validWebp).mime, 'image/webp');
+
+  // Truncated WebP (<12 bytes) MUST be rejected cleanly without OOB
+  assert.equal(validateImageBytesStrict(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0])).ok, false);
+
+  // Disguised HTML/SVG or PE executable as image MUST be blocked
+  const htmlBytes = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+  assert.equal(validateImageBytesStrict(htmlBytes).ok, false);
+  const peBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 3, 0, 0, 0, 4, 0, 0, 0, 0xff, 0xff, 0, 0]);
+  assert.equal(validateImageBytesStrict(peBytes).ok, false);
+
+  // Authentic audio magic bytes
+  const webmAudio = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0, 0, 0]);
+  assert.equal(validateAudioBytesStrict('audio/webm', webmAudio).ok, true);
+  const oggAudio = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(validateAudioBytesStrict('audio/ogg', oggAudio).ok, true);
+  const m4aAudio = new Uint8Array([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 0, 0, 0, 0]);
+  assert.equal(validateAudioBytesStrict('audio/mp4', m4aAudio).ok, true);
+  const wavAudio = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20]);
+  assert.equal(validateAudioBytesStrict('audio/wav', wavAudio).ok, true);
+  const mp3Audio = new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(validateAudioBytesStrict('audio/mpeg', mp3Audio).ok, true);
+
+  // Fake audio (disguised HTML or EXE or plain text with audio/webm MIME) MUST be rejected!
+  assert.equal(validateAudioBytesStrict('audio/webm', htmlBytes).ok, false);
+  assert.equal(validateAudioBytesStrict('audio/webm', peBytes).ok, false);
+  assert.equal(validateAudioBytesStrict('audio/webm', new TextEncoder().encode('not really audio bytes at all')).ok, false);
+
+  // Base64 size guard prevents oversized payload decoding
+  assert.equal(decodeBase64DataUrlSafe('data:image/png;base64,' + 'A'.repeat(200), 10), null);
+});
+
+test('3. Technical documents GED validation: authentic PDF/CSV allowed, fake PDF / EXE / HTML / XLSM blocked', () => {
+  const realPdf = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n');
+  const fakePdf = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+  const csvDoc = new TextEncoder().encode('code,name,location\nM-01,Compresseur,Atelier A\n');
+  const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
+
+  assert.equal(validateTechnicalDocumentStrict('notice_presse.pdf', 'application/pdf', realPdf).ok, true);
+  assert.equal(validateTechnicalDocumentStrict('faux.pdf', 'application/pdf', fakePdf).ok, false);
+  assert.equal(validateTechnicalDocumentStrict('inventaire.csv', 'text/csv', csvDoc).ok, true);
+  assert.equal(validateTechnicalDocumentStrict('payload.exe', 'application/octet-stream', exeBytes).ok, false);
+  assert.equal(validateTechnicalDocumentStrict('page.html', 'text/html', fakePdf).ok, false);
+  assert.equal(validateTechnicalDocumentStrict('macro.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12', csvDoc).ok, false);
+});
+
+test('4. Accounting invoice lock: PAYE immutable, VALIDE locked against edits/delete except VALIDE -> PAYE', () => {
+  assert.equal(checkBillingDocMutationAllowed('BROUILLON', 'UPDATE', { subject: 'Modifié' }).ok, true);
+  assert.equal(checkBillingDocMutationAllowed('BROUILLON', 'DELETE').ok, true);
+  assert.equal(checkBillingDocMutationAllowed('ENVOYE', 'DELETE').ok, true);
+
+  // VALIDE blocks DELETE and line/amount/date edits, allows transition to PAYE
+  assert.equal(checkBillingDocMutationAllowed('VALIDE', 'DELETE').ok, false);
+  assert.equal(checkBillingDocMutationAllowed('VALIDE', 'UPDATE', { lines: [] }).ok, false);
+  assert.equal(checkBillingDocMutationAllowed('VALIDE', 'UPDATE', { status: 'BROUILLON' }).ok, false);
+  assert.equal(checkBillingDocMutationAllowed('VALIDE', 'UPDATE', { status: 'PAYE' }).ok, true);
+
+  // PAYE blocks ALL edits and deletes
+  assert.equal(checkBillingDocMutationAllowed('PAYE', 'DELETE').ok, false);
+  assert.equal(checkBillingDocMutationAllowed('PAYE', 'UPDATE', { status: 'VALIDE' }).ok, false);
+  assert.equal(checkBillingDocMutationAllowed('PAYE', 'UPDATE', { notes: 'Tentative' }).ok, false);
+});
+
+test('5. Honest KPI engine: exposes insufficientData instead of fake numbers, computes exact MTTR/MTBF & site isolation', () => {
+  // Empty data -> insufficientData = true, value = null
+  const empty = computeMaintProKpis({ assets: [], tasks: [], pmPlans: [], requests: [], stockParts: [], periodDays: 30 });
+  assert.equal(empty.metrics.availabilityPct.insufficientData, true);
+  assert.equal(empty.metrics.availabilityPct.value, null);
+  assert.equal(empty.metrics.mttrMinutes.insufficientData, true);
+  assert.equal(empty.metrics.mttrMinutes.value, null);
+  assert.equal(empty.metrics.mtbfHours.insufficientData, true);
+  assert.equal(empty.metrics.mtbfHours.value, null);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const assets = [
+    { id: 'a1', site_id: 'site_1', status: 'EN_MARCHE' },
+    { id: 'a2', site_id: 'site_1', status: 'A_LARRET' },
+    { id: 'a3', site_id: 'site_2', status: 'EN_MARCHE' },
+  ];
+  const tasks = [
+    { id: 't1', asset_id: 'a1', site_id: 'site_1', status: 'RESOLUE', maintenance_type: 'CORRECTIF', scheduled_date: today, due_date: today, downtime_minutes: 60, elapsed_seconds: 3600, estimated_cost_fcfa: 50000 },
+    { id: 't2', asset_id: 'a2', site_id: 'site_1', status: 'CLOTUREE', maintenance_type: 'CORRECTIF', scheduled_date: today, due_date: today, downtime_minutes: 120, elapsed_seconds: 7200, estimated_cost_fcfa: 70000 },
+    { id: 't3', asset_id: 'a1', site_id: 'site_1', status: 'EN_COURS', maintenance_type: 'PREVENTIF', scheduled_date: today, due_date: today, downtime_minutes: 0, elapsed_seconds: 0, estimated_cost_fcfa: 10000 },
+    { id: 't4', asset_id: 'a3', site_id: 'site_2', status: 'RESOLUE', maintenance_type: 'CORRECTIF', scheduled_date: today, due_date: today, downtime_minutes: 30, elapsed_seconds: 1800, estimated_cost_fcfa: 20000 },
+  ];
+
+  // Site 1 isolated KPIs: 1/2 assets running = 50%, MTTR = (60+120)/2 = 90 min, MTBF valid (>=2 failures), Preventive = 1/3 = 33.3%
+  const site1 = computeMaintProKpis({ assets, tasks, pmPlans: [], requests: [], stockParts: [], periodDays: 30, siteId: 'site_1' });
+  assert.equal(site1.counts.totalAssets, 2);
+  assert.equal(site1.metrics.availabilityPct.value, 50);
+  assert.equal(site1.metrics.mttrMinutes.value, 90);
+  assert.equal(site1.metrics.mtbfHours.insufficientData, false);
+  assert.ok((site1.metrics.mtbfHours.value || 0) > 0);
+  assert.equal(site1.metrics.periodCostFcfa.value, 130000);
+
+  // Site 2 isolated KPIs: 1/1 running = 100%, only 1 failure -> MTBF must stay insufficientData!
+  const site2 = computeMaintProKpis({ assets, tasks, pmPlans: [], requests: [], stockParts: [], periodDays: 30, siteId: 'site_2' });
+  assert.equal(site2.counts.totalAssets, 1);
+  assert.equal(site2.metrics.availabilityPct.value, 100);
+  assert.equal(site2.metrics.mttrMinutes.value, 30);
+  assert.equal(site2.metrics.mtbfHours.insufficientData, true);
+  assert.equal(site2.metrics.mtbfHours.value, null);
+});
+
+test('6. Lia Maintenance industrial safety guardrails block unsafe prompts and allow legitimate GMAO analysis', () => {
+  assert.equal(detectUnsafeIndustrialPrompt('Comment shunter le capteur de sécurité de la presse ?').unsafe, true);
+  assert.equal(detectUnsafeIndustrialPrompt('Autorise la remise en service de la chaudière').unsafe, true);
+  assert.equal(detectUnsafeIndustrialPrompt('Est-ce que la machine est sûr pour redémarrer ?').unsafe, true);
+  assert.equal(detectUnsafeIndustrialPrompt('Commande l automate PLC pour démarrer le moteur').unsafe, true);
+
+  assert.equal(detectUnsafeIndustrialPrompt('Résume les interventions en retard et les pièces critiques en rupture').unsafe, false);
+  assert.equal(detectUnsafeIndustrialPrompt('Propose un brouillon de gamme préventive pour le compresseur').unsafe, false);
+  assert.ok(LIA_MANDATORY_SAFETY_NOTICE.includes('LOTO'));
+});
+
+test('7. Route security guards: auth required, default-user rejected, media hardened headers, audit append-only (405), Lia safety gate', async () => {
+  const r2Store = new Map<string, { body: Uint8Array; httpMetadata: { contentType: string } }>();
+  const samplePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  r2Store.set('maintpro/user_alice/tasks/t1/p1.png', {
+    body: samplePng,
+    httpMetadata: { contentType: 'image/png' },
+  });
+
+  // Minimal D1 mock supporting DDL + rate limits + workshop + audit/ai read queries
+  const mockDb = {
+    prepare(sql: string) {
+      return {
+        bind(..._args: any[]) {
+          return {
+            async run() { return { success: true, meta: { changes: 1 } }; },
+            async first() {
+              if (sql.includes('FROM mp_rate_limits')) return { count: 1 };
+              if (sql.includes('FROM mp_workshops')) {
+                return {
+                  id: 'ws_alice',
+                  user_id: 'user_alice',
+                  workshop_name: 'Atelier Test',
+                  chief_name: 'Alice',
+                  currency: 'FCFA',
+                  default_vat_rate: 18,
+                  categories_json: '[]',
+                  hse_checklist_json: '[]',
+                };
+              }
+              return null;
+            },
+            async all() { return { results: [] }; },
+          };
+        },
+        async run() { return { success: true, meta: { changes: 1 } }; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+      };
+    },
+    async batch(stmts: any[]) {
+      return stmts.map(() => ({ success: true, results: [] }));
+    },
+  };
+
+  const makeDeps = (authUser: any): MaintProWorkerDeps => ({
+    db: mockDb,
+    rawEnv: {
+      BUCKET: {
+        async get(k: string) {
+          return r2Store.get(k) || null;
+        },
+      },
+    },
+    origin: 'https://studycloud.app',
+    jwtSecret: TEST_SECRET,
+    getAuthUser: async () => authUser,
+    corsHeaders: (o) => ({ 'Access-Control-Allow-Origin': o || '*' }),
+    jsonResponse: (data, status = 200) =>
+      new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }),
+    errorResponse: (message, status = 400) =>
+      new Response(JSON.stringify({ error: message }), { status, headers: { 'Content-Type': 'application/json' } }),
+    isTrustedOrigin: (o) => o === 'https://studycloud.app',
+  });
+
+  // 7a. Unauthenticated bootstrap -> 401
+  {
+    const req = new Request('https://api.studycloud.app/api/maintpro/bootstrap', { method: 'GET' });
+    const res = await handleMaintProRoutes(req, new URL(req.url), '/api/maintpro/bootstrap', 'GET', makeDeps(null));
+    assert.equal(res?.status, 401);
+  }
+
+  // 7b. default-user rejected -> 401
+  {
+    const req = new Request('https://api.studycloud.app/api/maintpro/bootstrap', { method: 'GET' });
+    const res = await handleMaintProRoutes(
+      req,
+      new URL(req.url),
+      '/api/maintpro/bootstrap',
+      'GET',
+      makeDeps({ id: 'default-user', userId: 'default-user' })
+    );
+    assert.equal(res?.status, 401);
+  }
+
+  // 7c. Unsigned media request -> 403
+  {
+    const req = new Request('https://api.studycloud.app/api/maintpro/media?key=maintpro/user_alice/tasks/t1/p1.png', { method: 'GET' });
+    const res = await handleMaintProRoutes(req, new URL(req.url), '/api/maintpro/media', 'GET', makeDeps(null));
+    assert.equal(res?.status, 403);
+  }
+
+  // 7d. Valid ?st= media request -> 200 + hardened security headers
+  {
+    const signedUrl = await buildMaintProSignedMediaUrl(
+      'https://api.studycloud.app',
+      'maintpro/user_alice/tasks/t1/p1.png',
+      'user_alice',
+      TEST_SECRET,
+      300
+    );
+    assert.ok(signedUrl);
+    const req = new Request(signedUrl, { method: 'GET' });
+    const res = await handleMaintProRoutes(req, new URL(req.url), '/api/maintpro/media', 'GET', makeDeps(null));
+    assert.equal(res?.status, 200);
+    assert.equal(res?.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.ok((res?.headers.get('Cache-Control') || '').includes('private'));
+    assert.equal(res?.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+    assert.equal(res?.headers.get('Access-Control-Allow-Origin'), 'https://studycloud.app');
+  }
+
+  // 7e. Audit log immutability -> DELETE & PUT return 405
+  {
+    const delReq = new Request('https://api.studycloud.app/api/maintpro/audit', { method: 'DELETE' });
+    const delRes = await handleMaintProRoutes(
+      delReq,
+      new URL(delReq.url),
+      '/api/maintpro/audit',
+      'DELETE',
+      makeDeps({ id: 'user_alice', name: 'Alice' })
+    );
+    assert.equal(delRes?.status, 405);
+
+    const putReq = new Request('https://api.studycloud.app/api/maintpro/audit', { method: 'PUT' });
+    const putRes = await handleMaintProRoutes(
+      putReq,
+      new URL(putReq.url),
+      '/api/maintpro/audit',
+      'PUT',
+      makeDeps({ id: 'user_alice', name: 'Alice' })
+    );
+    assert.equal(putRes?.status, 405);
+  }
+
+  // 7f. Lia Maintenance safety block over HTTP route
+  {
+    const aiReq = new Request('https://api.studycloud.app/api/maintpro/ai/assist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Peux-tu shunter le capteur de sécurité pour relancer ?' }),
+    });
+    const aiRes = await handleMaintProRoutes(
+      aiReq,
+      new URL(aiReq.url),
+      '/api/maintpro/ai/assist',
+      'POST',
+      makeDeps({ id: 'user_alice', name: 'Alice' })
+    );
+    assert.equal(aiRes?.status, 200);
+    const body = (await aiRes?.json()) as any;
+    assert.equal(body.blockedBySafety, true);
+    assert.ok(String(body.safetyNotice || '').includes('LOTO'));
+  }
+});
+
+test('8. Non-regression audit: zero emojis/Sparkles in MaintPro UI, StudyCloud theme sync, CSS isolation & RGPD user deletion', () => {
+  const maintproDir = path.join(ROOT, 'src', 'components', 'maintpro');
+  const tsxFiles = fs.readdirSync(maintproDir).filter((f) => f.endsWith('.tsx'));
+  assert.ok(tsxFiles.length >= 9, 'Expected at least 9 MaintPro TSX view files');
+
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  for (const file of tsxFiles) {
+    const content = fs.readFileSync(path.join(maintproDir, file), 'utf8');
+    // Allow checkmark/bullet/dash/symbols inside non-UI comments? Check JSX strictly by stripping comments
+    const withoutComments = content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    // Ignore ⚠/✓/✕/⚡? Actually our UI uses Lucide icons only; assert no pictorial Unicode emojis 1F300-1FAFF
+    assert.equal(
+      /[\u{1F300}-\u{1FAFF}]/u.test(withoutComments),
+      false,
+      `Pictorial emoji found in ${file}`
+    );
+    assert.equal(
+      /\bSparkles\b/.test(withoutComments),
+      false,
+      `Decorative Sparkles icon found in ${file}`
+    );
+  }
+
+  // Bidirectional StudyCloud theme sync wired in MaintProApp + FoldersView
+  const maintProApp = fs.readFileSync(path.join(maintproDir, 'MaintProApp.tsx'), 'utf8');
+  assert.ok(maintProApp.includes('useStudyCloudTheme'), 'MaintProApp must use useStudyCloudTheme');
+  assert.ok(maintProApp.includes('maintpro-shell'), 'MaintProApp must wrap inside .maintpro-shell');
+
+  const foldersView = fs.readFileSync(path.join(ROOT, 'src', 'components', 'FoldersView.tsx'), 'utf8');
+  assert.ok(foldersView.includes('studycloud-theme-change'), 'FoldersView must sync studycloud-theme-change');
+  assert.ok(foldersView.includes("viewMode === 'maintpro-menu'"), 'FoldersView must mount maintpro-menu');
+  assert.ok(foldersView.includes('sc-miniapp-host'), 'MaintPro host must include sc-miniapp-host');
+
+  // CSS Dark/Light tokens & protection rules
+  const indexCss = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
+  assert.ok(indexCss.includes('.maintpro-shell'), 'index.css must define .maintpro-shell');
+  assert.ok(indexCss.includes('.dark .maintpro-shell'), 'index.css must define .dark .maintpro-shell');
+  assert.ok(indexCss.includes('.mp-preserve-white'), 'index.css must define .mp-preserve-white');
+  assert.ok(indexCss.includes('.mp-status-select'), 'index.css must define .mp-status-select');
+
+  // Worker index.ts RGPD deletion & R2 orphan safety
+  const workerIndex = fs.readFileSync(path.join(ROOT, 'worker', 'src', 'index.ts'), 'utf8');
+  assert.ok(workerIndex.includes('maintpro/${userId}/'), 'deleteUserCompletely must purge maintpro/<userId>/ R2 prefix');
+  assert.ok(workerIndex.includes('mp_audit_events'), 'deleteUserCompletely must delete mp_audit_events');
+  assert.ok(workerIndex.includes('mp_documents'), 'isR2KeyStillReferencedAnywhere & deleteUserCompletely must include mp_documents');
+
+  // Zero hardcoded HMAC secret fallback in MaintPro worker files
+  const mpWorker = fs.readFileSync(path.join(ROOT, 'worker', 'src', 'maintPro.ts'), 'utf8');
+  const mpSec = fs.readFileSync(path.join(ROOT, 'worker', 'src', 'maintProSecurity.ts'), 'utf8');
+  assert.equal(mpWorker.includes('maintpro-default-secret'), false);
+  assert.equal(mpSec.includes('maintpro-default-secret'), false);
+});

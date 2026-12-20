@@ -3,41 +3,76 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Bell,
+  Bot,
+  Building,
+  Building2,
   CalendarCheck2,
-  ClipboardList,
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCheck,
   Cog,
   FileSpreadsheet,
+  FileText,
   HardDrive,
+  Inbox,
   LayoutDashboard,
   Loader2,
   Lock,
+  LogOut,
+  Maximize2,
   Menu,
+  Minimize2,
+  Moon,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
   RefreshCw,
+  Search,
   Settings,
+  Sun,
   Table2,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
-import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import {
   resetViewerExpand,
   setViewerExpandLevel,
   useViewerExpandLevel,
 } from '../../utils/viewerExpandManager';
+import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { useAuth } from '../../context/AuthContext';
+import { getWorkerApiUrl } from '../../services/api';
+import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
+import studentLogo from '../../assets/student-logo.jpg';
+import proLogo from '../../assets/pro-logo.jpg';
 import {
   BillingDocument,
+  DocCategory,
+  InspectionPoint,
   MaintAsset,
+  MaintInspection,
+  MaintPmPlan,
   MaintProState,
   MaintProStorageSummary,
+  MaintRequest,
   MaintSection,
+  MaintSite,
+  MaintSupplier,
   MaintTask,
   MaintVoucher,
   MissingPart,
   StockPart,
+  TaskPriority,
   TechnicianMember,
   WorkshopSettings,
   formatIsoDate,
+  formatStorageBytesFr,
   getEmptyMaintProState,
+  isTaskClosedStatus,
 } from './types';
 import { MaintPro3DIcon } from './MaintPro3DIcon';
 import { DashboardView } from './DashboardView';
@@ -47,27 +82,50 @@ import { VouchersPartsView } from './VouchersPartsView';
 import { BillingView } from './BillingView';
 import { ReportsView, SettingsView, TeamView } from './TeamReportsSettingsViews';
 import { WorkBoards3DView } from './WorkBoards3DView';
-import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import {
-  MaintProAPI,
-  MaintProApiError,
-} from '../../services/maintProApi';
+  InspectionsView,
+  PreventiveView,
+  RequestsView,
+  SitesView,
+} from './CmmsOperationsViews';
+import {
+  DocumentsAuditView,
+  LiaMaintenanceView,
+  SuppliersView,
+} from './CmmsEnterpriseViews';
+import { exportWeeklyReportPdf } from '../../utils/maintproExport';
+import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
 
 interface MaintProAppProps {
   onBack: () => void;
-  user?: { id?: string; email?: string; name?: string } | null;
+  onOpenPricing?: (tab?: 'storage' | 'ai') => void;
+  user?: { id?: string; email?: string; name?: string; avatar_url?: string } | null;
 }
+
+type NavGroupId = 'PILOTAGE' | 'MAINTENANCE' | 'RESSOURCES' | 'ANALYSE' | 'ADMINISTRATION';
+
+interface NavEntry {
+  id: MaintSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  count?: number;
+  countTone?: 'danger' | 'warn' | 'neutral';
+}
+
+const SIDEBAR_COLLAPSED_KEY = 'studycloud_maintpro_sidebar_collapsed';
 
 function makeClientId(prefix: string): string {
   const rand =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
       : Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+  return `${prefix}_tmp_${Date.now().toString(36)}_${rand}`;
 }
 
-export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
+export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing, user }) => {
+  const auth = useAuth();
   const viewerExpandLevel = useViewerExpandLevel();
+  const { isDark, toggleDark } = useStudyCloudTheme();
 
   const [state, setState] = useState<MaintProState>(() => getEmptyMaintProState());
   const [storageUsage, setStorageUsage] = useState<MaintProStorageSummary | null>(null);
@@ -78,12 +136,36 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   const [pendingOps, setPendingOps] = useState<number>(0);
 
   const [activeSection, setActiveSection] = useState<MaintSection>('dashboard');
+  const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(() => formatIsoDate(new Date()));
   const [activeDetailTaskId, setActiveDetailTaskId] = useState<string | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<NavGroupId, boolean>>({
+    PILOTAGE: false,
+    MAINTENANCE: false,
+    RESSOURCES: false,
+    ANALYSE: false,
+    ADMINISTRATION: false,
+  });
+
+  // Popovers Topbar
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Modale Urgence Panne accessible partout
+  // Modale Urgence Panne
   const [isUrgencyOpen, setIsUrgencyOpen] = useState(false);
   const [urgAssetId, setUrgAssetId] = useState<string>('CUSTOM');
   const [urgCustomMachine, setUrgCustomMachine] = useState('');
@@ -93,16 +175,45 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
 
   const settingsTimerRef = useRef<number | null>(null);
   const pendingSettingsPatchRef = useRef<Partial<WorkshopSettings>>({});
+  const searchRef = useRef<HTMLDivElement>(null);
+  const quickCreateRef = useRef<HTMLDivElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
 
-  // Masquer automatiquement la barre latérale gauche de StudyCloud à l'entrée pour prendre tout l'écran
+  // Plein écran automatique à l'entrée + flush paramètres non sauvegardés à la sortie
   useEffect(() => {
     setViewerExpandLevel(2);
     return () => {
       resetViewerExpand();
       if (settingsTimerRef.current) {
         window.clearTimeout(settingsTimerRef.current);
+        settingsTimerRef.current = null;
+      }
+      const pending = pendingSettingsPatchRef.current;
+      if (Object.keys(pending).length > 0) {
+        pendingSettingsPatchRef.current = {};
+        void MaintProAPI.updateSettings(pending).catch(() => {});
       }
     };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {}
+  }, [sidebarCollapsed]);
+
+  // Fermer popovers au clic extérieur
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const node = e.target as Node;
+      if (searchRef.current && !searchRef.current.contains(node)) setGlobalSearchOpen(false);
+      if (quickCreateRef.current && !quickCreateRef.current.contains(node)) setQuickCreateOpen(false);
+      if (notifRef.current && !notifRef.current.contains(node)) setNotifOpen(false);
+      if (profileRef.current && !profileRef.current.contains(node)) setProfileOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -132,44 +243,58 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     [showToast]
   );
 
-  // Chargement exclusif depuis Cloudflare D1 + R2 lié au compte StudyCloud déjà connecté (Bearer ou Cookie session)
-  const loadFromCloud = useCallback(
-    async (silent = false) => {
-      if (!silent) {
-        setIsLoading(true);
-        setLoadError(null);
+  const loadFromCloud = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setLoadError(null);
+    }
+    try {
+      const res = await MaintProAPI.bootstrap();
+      const empty = getEmptyMaintProState();
+      setState({
+        ...empty,
+        ...res.state,
+        settings: { ...empty.settings, ...(res.state?.settings || {}) },
+        sites: res.state?.sites || [],
+        requests: res.state?.requests || [],
+        pmPlans: res.state?.pmPlans || [],
+        inspections: res.state?.inspections || [],
+        suppliers: res.state?.suppliers || [],
+        stockMovements: res.state?.stockMovements || [],
+        documents: res.state?.documents || [],
+        auditEvents: res.state?.auditEvents || [],
+        alerts: res.state?.alerts || [],
+      });
+      if (res.storageUsage) {
+        setStorageUsage(res.storageUsage);
       }
-      try {
-        const res = await MaintProAPI.bootstrap();
-        setState(res.state);
-        if (res.storageUsage) {
-          setStorageUsage(res.storageUsage);
-        }
-        setAuthRequired(false);
-        setLoadError(null);
-      } catch (err) {
-        if (err instanceof MaintProApiError && err.isAuthError) {
-          setAuthRequired(true);
-        } else {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Impossible de charger votre atelier MaintPro depuis le serveur.';
-          setLoadError(msg);
-        }
-      } finally {
-        if (!silent) setIsLoading(false);
+      setAuthRequired(false);
+      setLoadError(null);
+    } catch (err) {
+      if (err instanceof MaintProApiError && err.isAuthError) {
+        setAuthRequired(true);
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Impossible de charger StudyCloud Maintenance depuis le serveur.';
+        setLoadError(msg);
       }
-    },
-    []
-  );
+    } finally {
+      if (!silent) setIsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadFromCloud(false);
+    void loadFromCloud(false);
   }, [loadFromCloud, user?.id]);
 
   const runMutation = useCallback(
-    async <T,>(fn: () => Promise<T>, fallbackMsg: string, onRollback?: () => void): Promise<T | null> => {
+    async <T,>(
+      fn: () => Promise<T>,
+      fallbackMsg: string,
+      onRollback?: () => void
+    ): Promise<T | null> => {
       setPendingOps((n) => n + 1);
       try {
         const result = await fn();
@@ -186,29 +311,90 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     [handleApiError]
   );
 
+  // Avatar StudyCloud cohérent avec Espace Cloud Pro
+  const displayName = user?.name || auth.user?.name || state.settings.chiefName || 'Responsable Maintenance';
+  const accountEmail = user?.email || auth.user?.email || '';
+  const defaultProfileLogo = useMemo(() => {
+    try {
+      return localStorage.getItem('unifolder_profile_type') === 'pro' ? proLogo : studentLogo;
+    } catch {
+      return proLogo;
+    }
+  }, []);
+
+  const resolvedAvatarUrl = useMemo(() => {
+    const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
+    if (!raw || isWallpaperAvatarPollution(raw)) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:')) return raw;
+    if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
+    return raw;
+  }, [auth.user?.avatar_url, user?.avatar_url]);
+
+  const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : defaultProfileLogo;
+
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
+
+  // Compteurs temps réel pour badges sidebar
   const openTasksCount = useMemo(
-    () => state.tasks.filter((t) => t.status !== 'RESOLUE').length,
+    () => state.tasks.filter((t) => !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE').length,
     [state.tasks]
   );
   const stoppedMachinesCount = useMemo(
     () => state.assets.filter((a) => a.status === 'A_LARRET').length,
     [state.assets]
   );
-  const pendingVouchersCount = useMemo(
-    () => state.vouchers.filter((v) => v.step !== 'PIECES_RECUPEREES').length,
-    [state.vouchers]
+  const pendingVouchersAndLowStockCount = useMemo(() => {
+    const v = state.vouchers.filter((x) => x.step !== 'PIECES_RECUPEREES').length;
+    const low = state.stockParts.filter((s) => s.quantity <= s.minQuantity).length;
+    return v + low;
+  }, [state.vouchers, state.stockParts]);
+  const openRequestsCount = useMemo(
+    () => state.requests.filter((r) => r.status === 'SOUMISE' || r.status === 'A_QUALIFIER').length,
+    [state.requests]
+  );
+  const duePmCount = useMemo(
+    () => state.pmPlans.filter((p) => p.active && p.nextDueDate <= todayIso).length,
+    [state.pmPlans, todayIso]
   );
 
+  // Recherche globale multi-entités (Équipements, OT, DI, Pièces, Documents)
+  const globalSearchResults = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return null;
+    const assets = state.assets
+      .filter((a) => a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || a.location.toLowerCase().includes(q))
+      .slice(0, 4);
+    const tasks = state.tasks
+      .filter((t) => (t.workOrderNumber || '').toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.assetName.toLowerCase().includes(q))
+      .slice(0, 4);
+    const requests = state.requests
+      .filter((r) => r.number.toLowerCase().includes(q) || r.title.toLowerCase().includes(q) || r.assetName.toLowerCase().includes(q))
+      .slice(0, 3);
+    const stock = state.stockParts
+      .filter((s) => s.reference.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
+      .slice(0, 3);
+    const docs = state.documents
+      .filter((d) => d.title.toLowerCase().includes(q) || d.fileName.toLowerCase().includes(q))
+      .slice(0, 3);
+    return {
+      assets,
+      tasks,
+      requests,
+      stock,
+      docs,
+      total: assets.length + tasks.length + requests.length + stock.length + docs.length,
+    };
+  }, [globalSearch, state.assets, state.tasks, state.requests, state.stockParts, state.documents]);
+
   /* ------------------------------------------------------------------------ */
-  /* HANDLERS MÉTIER 100% CONNECTÉS D1 + R2                                   */
+  /* HANDLERS MÉTIER 100% D1 + R2 AVEC RÉCONCILIATION CANONIQUE DES IDs       */
   /* ------------------------------------------------------------------------ */
 
   const handleAddTask = (taskData: Omit<MaintTask, 'id' | 'createdAt'>) => {
-    const id = makeClientId('tsk');
+    const tempId = makeClientId('tsk');
     const newTask: MaintTask = {
       ...taskData,
-      id,
+      id: tempId,
       createdAt: new Date().toISOString(),
     };
     const prevSnapshot = state;
@@ -222,44 +408,36 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     }));
 
     void runMutation(
-      () => MaintProAPI.createTask({ ...taskData, id }),
-      'Impossible d’enregistrer cette panne en base.',
+      async () => {
+        const res = await MaintProAPI.createTask(taskData);
+        // Réconciliation immédiate avec l'ID canonique serveur (évite les 404 sur édition/photo immédiate)
+        setState((curr) => ({
+          ...curr,
+          tasks: curr.tasks.map((t) =>
+            t.id === tempId
+              ? { ...t, id: res.id, workOrderNumber: res.workOrderNumber || t.workOrderNumber }
+              : t
+          ),
+        }));
+        setActiveDetailTaskId((curr) => (curr === tempId ? res.id : curr));
+        return res;
+      },
+      'Impossible d’enregistrer cet ordre de travail en base.',
       () => setState(prevSnapshot)
     );
   };
 
   const handleUpdateTask = (taskId: string, patch: Partial<MaintTask>) => {
     const prevSnapshot = state;
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
-    }));
-    void runMutation(
-      () => MaintProAPI.updateTask(taskId, patch),
-      'Impossible de mettre à jour cette intervention.',
-      () => setState(prevSnapshot)
-    );
-  };
-
-  const handleToggleTaskResolved = (taskId: string) => {
-    const target = state.tasks.find((t) => t.id === taskId);
-    if (!target) return;
-    const willResolve = target.status !== 'RESOLUE';
-    const patch: Partial<MaintTask> = {
-      status: willResolve ? 'RESOLUE' : 'A_FAIRE',
-      completedDate: willResolve ? selectedDate : undefined,
-      timerRunning: false,
-    };
-    const prevSnapshot = state;
-
     setState((prev) => {
       const updatedTasks = prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t));
       let updatedAssets = prev.assets;
-      if (willResolve && target.assetId !== 'custom') {
-        const stillHasOpen = updatedTasks.some(
-          (t) => t.assetId === target.assetId && t.status !== 'RESOLUE'
+      const target = prev.tasks.find((t) => t.id === taskId);
+      if (target && isTaskClosedStatus(patch.status) && target.assetId !== 'custom') {
+        const stillOpen = updatedTasks.some(
+          (t) => t.assetId === target.assetId && !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE'
         );
-        if (!stillHasOpen) {
+        if (!stillOpen) {
           updatedAssets = prev.assets.map((a) =>
             a.id === target.assetId ? { ...a, status: 'EN_MARCHE', lastMaintenanceDate: todayIso } : a
           );
@@ -267,12 +445,32 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
       }
       return { ...prev, tasks: updatedTasks, assets: updatedAssets };
     });
-
     void runMutation(
-      () => MaintProAPI.updateTask(taskId, patch),
-      'Impossible de mettre à jour le statut de cette panne.',
+      async () => {
+        const res = await MaintProAPI.updateTask(taskId, patch);
+        if (res.completedDate !== undefined) {
+          setState((curr) => ({
+            ...curr,
+            tasks: curr.tasks.map((t) =>
+              t.id === taskId ? { ...t, completedDate: res.completedDate || undefined } : t
+            ),
+          }));
+        }
+      },
+      'Impossible de mettre à jour cet ordre de travail.',
       () => setState(prevSnapshot)
     );
+  };
+
+  const handleToggleTaskResolved = (taskId: string) => {
+    const target = state.tasks.find((t) => t.id === taskId);
+    if (!target) return;
+    const willResolve = !isTaskClosedStatus(target.status);
+    handleUpdateTask(taskId, {
+      status: willResolve ? 'RESOLUE' : 'A_FAIRE',
+      completedDate: willResolve ? todayIso : undefined,
+      timerRunning: false,
+    });
   };
 
   const handleDeleteTask = (taskId: string) => {
@@ -284,9 +482,9 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     void runMutation(
       async () => {
         await MaintProAPI.deleteTask(taskId);
-        showToast('Ligne supprimée de la base Cloud.');
+        showToast('Ordre de travail supprimé.');
       },
-      'Impossible de supprimer cette ligne.',
+      'Impossible de supprimer cet ordre de travail.',
       () => setState(prevSnapshot)
     );
   };
@@ -298,21 +496,36 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
       tasks: prev.tasks.filter((t) => {
         const belongsToDay =
           t.scheduledDate === dateIso ||
-          (t.scheduledDate < dateIso && (t.status !== 'RESOLUE' || t.completedDate === dateIso));
+          (t.scheduledDate < dateIso && (!isTaskClosedStatus(t.status) || t.completedDate === dateIso));
         if (!belongsToDay) return true;
-        if (mode === 'RESOLVED_ONLY') return t.status !== 'RESOLUE';
+        if (mode === 'RESOLVED_ONLY') return !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE';
+        if (t.status === 'EN_COURS' || t.timerRunning) return true;
         return t.scheduledDate !== dateIso && t.completedDate !== dateIso;
       }),
     }));
 
     void runMutation(
       async () => {
-        await MaintProAPI.clearDayTasks(dateIso, mode);
-        showToast(mode === 'RESOLVED_ONLY' ? 'Lignes résolues effacées.' : 'Tableau du jour vidé.');
+        const res = await MaintProAPI.clearDayTasks(dateIso, mode);
+        showToast(`${res.deletedCount} ligne(s) nettoyée(s).`);
       },
-      'Impossible de vider le tableau du jour.',
+      'Impossible de nettoyer le programme du jour.',
       () => setState(prevSnapshot)
     );
+  };
+
+  const handleConsumeTaskPart = async (
+    taskId: string,
+    payload: { stockPartId: string; quantity: number; technicianName?: string; reason?: string }
+  ): Promise<boolean> => {
+    const res = await runMutation(
+      () => MaintProAPI.consumeTaskPart(taskId, payload),
+      'Impossible d’enregistrer cette sortie de pièce.'
+    );
+    if (!res) return false;
+    await loadFromCloud(true);
+    showToast('Pièce sortie du magasin et imputée sur l’OT.');
+    return true;
   };
 
   const handleUploadTaskPhoto = async (
@@ -322,7 +535,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   ): Promise<boolean> => {
     const res = await runMutation(
       () => MaintProAPI.uploadTaskPhoto(taskId, { label, dataUrl }),
-      'Échec de l’envoi de la photo sur le stockage R2.'
+      'Échec de l’envoi de la photo sur le stockage privé R2.'
     );
     if (!res?.photo) return false;
     setState((prev) => ({
@@ -356,7 +569,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   ): Promise<boolean> => {
     const res = await runMutation(
       () => MaintProAPI.uploadTaskVoice(taskId, { dataUrl, durationSec }),
-      'Échec de l’envoi de la note vocale sur le stockage R2.'
+      'Échec de l’envoi de la note vocale sur R2.'
     );
     if (!res?.voiceNoteDataUrl) return false;
     setState((prev) => ({
@@ -399,7 +612,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     const asset = state.assets.find((a) => a.id === urgAssetId);
     const assetName = asset ? asset.name : urgCustomMachine.trim();
     if (!assetName || !urgTitle.trim()) {
-      showToast('Indiquez la machine et la panne urgente.');
+      showToast('Indiquez l’équipement et la panne urgente.');
       return;
     }
     handleAddTask({
@@ -407,8 +620,10 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
       dueDate: urgDueDate || todayIso,
       assetId: asset ? asset.id : 'custom',
       assetName,
+      siteId: asset?.siteId || selectedSiteId || undefined,
+      maintenanceType: 'CORRECTIF',
       title: urgTitle.trim(),
-      description: 'Panne urgente déclarée depuis le bouton Urgence.',
+      description: 'Intervention urgente déclarée depuis le raccourci création rapide.',
       priority: 'URGENTE',
       status: 'A_FAIRE',
       technicianIds: urgTechId ? [urgTechId] : [],
@@ -422,18 +637,26 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     setIsUrgencyOpen(false);
     setSelectedDate(todayIso);
     setActiveSection('schedule');
-    showToast(`Panne urgente ajoutée au programme d’aujourd’hui (${assetName}).`);
+    showToast(`OT urgent créé pour ${assetName}.`);
   };
 
   const handleAddAsset = (asset: Omit<MaintAsset, 'id'>) => {
-    const id = makeClientId('ast');
+    const tempId = makeClientId('ast');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      assets: [{ ...asset, id }, ...prev.assets],
+      assets: [{ ...asset, id: tempId }, ...prev.assets],
     }));
     void runMutation(
-      () => MaintProAPI.createAsset({ ...asset, id }),
+      async () => {
+        const res = await MaintProAPI.createAsset(asset);
+        setState((curr) => ({
+          ...curr,
+          assets: curr.assets.map((a) =>
+            a.id === tempId ? { ...a, id: res.id, qrToken: res.qrToken || a.qrToken } : a
+          ),
+        }));
+      },
       'Impossible d’enregistrer cet équipement.',
       () => setState(prevSnapshot)
     );
@@ -461,9 +684,9 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     void runMutation(
       async () => {
         await MaintProAPI.deleteAsset(assetId);
-        showToast('Équipement supprimé.');
+        showToast('Équipement archivé (historique conservé).');
       },
-      'Impossible de supprimer cet équipement.',
+      'Impossible d’archiver cet équipement.',
       () => setState(prevSnapshot)
     );
   };
@@ -474,7 +697,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     if (Object.keys(patch).length === 0) return;
     void runMutation(
       () => MaintProAPI.updateSettings(patch),
-      'Impossible d’enregistrer les paramètres de l’atelier.'
+      'Impossible d’enregistrer les paramètres.'
     );
   }, [runMutation]);
 
@@ -487,7 +710,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     if (settingsTimerRef.current) {
       window.clearTimeout(settingsTimerRef.current);
     }
-    settingsTimerRef.current = window.setTimeout(flushSettingsSave, 550);
+    settingsTimerRef.current = window.setTimeout(flushSettingsSave, 450);
   };
 
   const handleAddCategory = (category: string) => {
@@ -496,25 +719,30 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   };
 
   const handleAddVoucher = (v: Omit<MaintVoucher, 'id'>) => {
-    const id = makeClientId('vch');
+    const tempId = makeClientId('vch');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      vouchers: [{ ...v, id }, ...prev.vouchers],
+      vouchers: [{ ...v, id: tempId }, ...prev.vouchers],
     }));
     void runMutation(
       async () => {
-        const res = await MaintProAPI.createVoucher({ ...v, id });
-        if (res.photoDataUrl) {
-          setState((curr) => ({
-            ...curr,
-            vouchers: curr.vouchers.map((item) =>
-              item.id === id ? { ...item, photoDataUrl: res.photoDataUrl } : item
-            ),
-          }));
-        }
+        const res = await MaintProAPI.createVoucher(v);
+        setState((curr) => ({
+          ...curr,
+          vouchers: curr.vouchers.map((item) =>
+            item.id === tempId
+              ? {
+                  ...item,
+                  id: res.id,
+                  number: res.number || item.number,
+                  photoDataUrl: res.photoDataUrl || item.photoDataUrl,
+                }
+              : item
+          ),
+        }));
       },
-      'Impossible d’enregistrer ce bon dans la base Cloud.',
+      'Impossible d’enregistrer ce bon.',
       () => setState(prevSnapshot)
     );
   };
@@ -528,14 +756,20 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     void runMutation(
       async () => {
         const res = await MaintProAPI.updateVoucher(id, patch);
-        if (res.signatureDataUrl) {
-          setState((curr) => ({
-            ...curr,
-            vouchers: curr.vouchers.map((item) =>
-              item.id === id ? { ...item, signatureDataUrl: res.signatureDataUrl } : item
-            ),
-          }));
-        }
+        setState((curr) => ({
+          ...curr,
+          vouchers: curr.vouchers.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  signatureDataUrl: res.signatureDataUrl || item.signatureDataUrl,
+                  signedAt: res.signedAt || item.signedAt,
+                  depositedAt: res.depositedAt || item.depositedAt,
+                  retrievedAt: res.retrievedAt || item.retrievedAt,
+                }
+              : item
+          ),
+        }));
       },
       'Impossible de mettre à jour ce bon.',
       () => setState(prevSnapshot)
@@ -559,14 +793,20 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   };
 
   const handleAddMissingPart = (p: Omit<MissingPart, 'id'>) => {
-    const id = makeClientId('mp');
+    const tempId = makeClientId('mp');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      missingParts: [{ ...p, id }, ...prev.missingParts],
+      missingParts: [{ ...p, id: tempId }, ...prev.missingParts],
     }));
     void runMutation(
-      () => MaintProAPI.createMissingPart({ ...p, id }),
+      async () => {
+        const res = await MaintProAPI.createMissingPart(p);
+        setState((curr) => ({
+          ...curr,
+          missingParts: curr.missingParts.map((x) => (x.id === tempId ? { ...x, id: res.id } : x)),
+        }));
+      },
       'Impossible d’enregistrer cette pièce manquante.',
       () => setState(prevSnapshot)
     );
@@ -590,7 +830,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
       async () => {
         await MaintProAPI.updateMissingPart(id, patch);
         if (patch.status === 'RECUE') {
-          showToast('Pièce marquée reçue — la tâche bloquée est débloquée.');
+          showToast('Pièce marquée reçue — l’OT bloqué est débloqué.');
         }
       },
       'Impossible de mettre à jour cette pièce.',
@@ -612,14 +852,22 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   };
 
   const handleAddStockPart = (s: Omit<StockPart, 'id'>) => {
-    const id = makeClientId('stk');
+    const tempId = makeClientId('stk');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      stockParts: [{ ...s, id }, ...prev.stockParts],
+      stockParts: [{ ...s, id: tempId }, ...prev.stockParts],
     }));
     void runMutation(
-      () => MaintProAPI.createStockPart({ ...s, id }),
+      async () => {
+        const res = await MaintProAPI.createStockPart(s);
+        setState((curr) => ({
+          ...curr,
+          stockParts: curr.stockParts.map((x) =>
+            x.id === tempId ? { ...x, id: res.id, reference: res.reference || x.reference } : x
+          ),
+        }));
+      },
       'Impossible d’ajouter cette référence au stock.',
       () => setState(prevSnapshot)
     );
@@ -634,8 +882,27 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
       ),
     }));
     void runMutation(
-      () => MaintProAPI.adjustStockPart(id, delta),
-      'Impossible de mettre à jour la quantité en stock.',
+      async () => {
+        const res = await MaintProAPI.adjustStockPart(id, delta);
+        setState((curr) => ({
+          ...curr,
+          stockParts: curr.stockParts.map((s) => (s.id === id ? { ...s, quantity: res.quantity } : s)),
+        }));
+      },
+      'Impossible de mettre à jour le stock.',
+      () => setState(prevSnapshot)
+    );
+  };
+
+  const handleUpdateStockPart = (id: string, patch: Partial<StockPart>) => {
+    const prevSnapshot = state;
+    setState((prev) => ({
+      ...prev,
+      stockParts: prev.stockParts.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+    }));
+    void runMutation(
+      () => MaintProAPI.updateStockPart(id, patch),
+      'Impossible de modifier cet article stock.',
       () => setState(prevSnapshot)
     );
   };
@@ -654,15 +921,23 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
   };
 
   const handleAddBillingDoc = (doc: Omit<BillingDocument, 'id'>) => {
-    const id = makeClientId('bil');
+    const tempId = makeClientId('bil');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      billingDocs: [{ ...doc, id }, ...prev.billingDocs],
+      billingDocs: [{ ...doc, id: tempId }, ...prev.billingDocs],
     }));
     void runMutation(
-      () => MaintProAPI.createBillingDoc({ ...doc, id }),
-      'Impossible d’enregistrer ce devis/facture.',
+      async () => {
+        const res = await MaintProAPI.createBillingDoc(doc);
+        setState((curr) => ({
+          ...curr,
+          billingDocs: curr.billingDocs.map((d) =>
+            d.id === tempId ? { ...d, id: res.id, number: res.number || d.number } : d
+          ),
+        }));
+      },
+      'Impossible d’enregistrer ce document.',
       () => setState(prevSnapshot)
     );
   };
@@ -675,7 +950,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     }));
     void runMutation(
       () => MaintProAPI.updateBillingDoc(id, patch),
-      'Impossible de mettre à jour ce document.',
+      'Impossible de mettre à jour ce document (vérifiez s’il est verrouillé).',
       () => setState(prevSnapshot)
     );
   };
@@ -691,21 +966,27 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
         await MaintProAPI.deleteBillingDoc(id);
         showToast('Document supprimé.');
       },
-      'Impossible de supprimer ce document.',
+      'Suppression refusée (un document validé ou payé est verrouillé).',
       () => setState(prevSnapshot)
     );
   };
 
   const handleAddMember = (m: Omit<TechnicianMember, 'id'>) => {
-    const id = makeClientId('tech');
+    const tempId = makeClientId('tech');
     const prevSnapshot = state;
     setState((prev) => ({
       ...prev,
-      team: [...prev.team, { ...m, id }],
+      team: [...prev.team, { ...m, id: tempId }],
     }));
     void runMutation(
-      () => MaintProAPI.createTeamMember({ ...m, id }),
-      'Impossible d’ajouter ce membre à l’équipe.',
+      async () => {
+        const res = await MaintProAPI.createTeamMember(m);
+        setState((curr) => ({
+          ...curr,
+          team: curr.team.map((t) => (t.id === tempId ? { ...t, id: res.id } : t)),
+        }));
+      },
+      'Impossible d’ajouter ce membre.',
       () => setState(prevSnapshot)
     );
   };
@@ -736,266 +1017,950 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
     );
   };
 
-  const navItems: Array<{
-    id: MaintSection;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    count?: number;
-  }> = [
-    { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
-    { id: 'schedule', label: 'Programme & Pannes', icon: CalendarCheck2, count: openTasksCount },
-    { id: 'workboards', label: 'Tableaux Travaux 3D', icon: Table2 },
-    { id: 'assets', label: 'Équipements & QR', icon: Cog, count: stoppedMachinesCount || undefined },
-    { id: 'vouchers', label: 'Bons & Pièces', icon: ClipboardList, count: pendingVouchersCount || undefined },
-    { id: 'billing', label: 'Devis & Factures', icon: FileSpreadsheet },
-    { id: 'team', label: 'Équipe', icon: Users },
-    { id: 'reports', label: 'Rapports PDF', icon: BarChart3 },
+  // Handlers CMMS étendus (rechargent silencieusement pour garder KPIs, alertes et audit 100% synchronisés)
+  const handleCreateSite = async (site: Omit<MaintSite, 'id'>) => {
+    const res = await runMutation(() => MaintProAPI.createSite(site), 'Impossible de créer ce site.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast(`Site « ${site.name} » ajouté.`);
+    }
+  };
+
+  const handleDeleteSite = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deleteSite(id), 'Impossible de supprimer ce site.');
+    if (res) {
+      if (selectedSiteId === id) setSelectedSiteId('');
+      await loadFromCloud(true);
+      showToast('Site supprimé.');
+    }
+  };
+
+  const handleCreateRequest = async (req: Partial<MaintRequest> & { title: string }) => {
+    const res = await runMutation(() => MaintProAPI.createRequest(req), 'Impossible de créer cette demande.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Demande d’intervention enregistrée.');
+    }
+  };
+
+  const handleUpdateRequest = async (id: string, patch: Partial<MaintRequest>) => {
+    const res = await runMutation(() => MaintProAPI.updateRequest(id, patch), 'Impossible de mettre à jour la demande.');
+    if (res) await loadFromCloud(true);
+  };
+
+  const handleConvertRequest = async (
+    id: string,
+    opts?: { priority?: TaskPriority; technicianIds?: string[]; decisionNote?: string }
+  ) => {
+    const res = await runMutation(
+      () => MaintProAPI.convertRequestToWo(id, opts),
+      'Impossible de convertir cette demande en OT.'
+    );
+    if (res) {
+      await loadFromCloud(true);
+      showToast(`Demande convertie en ${res.workOrderNumber}.`);
+    }
+  };
+
+  const handleDeleteRequest = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deleteRequest(id), 'Impossible de supprimer la demande.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Demande supprimée.');
+    }
+  };
+
+  const handleCreatePmPlan = async (plan: Partial<MaintPmPlan> & { title: string }) => {
+    const res = await runMutation(() => MaintProAPI.createPmPlan(plan), 'Impossible de créer le plan préventif.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Plan de maintenance préventive enregistré.');
+    }
+  };
+
+  const handleUpdatePmPlan = async (id: string, patch: Partial<MaintPmPlan> & { rescheduleReason?: string }) => {
+    const res = await runMutation(() => MaintProAPI.updatePmPlan(id, patch), 'Impossible de modifier le plan préventif.');
+    if (res) await loadFromCloud(true);
+  };
+
+  const handleTriggerPmPlan = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.triggerPmPlan(id), 'Impossible de générer l’OT préventif.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast(`OT préventif ${res.workOrderNumber} généré.`);
+    }
+  };
+
+  const handleDeletePmPlan = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deletePmPlan(id), 'Impossible de supprimer ce plan.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Plan préventif supprimé.');
+    }
+  };
+
+  const handleCreateInspection = async (insp: Partial<MaintInspection> & { title: string }) => {
+    const res = await runMutation(() => MaintProAPI.createInspection(insp), 'Impossible de créer cette inspection.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Fiche d’inspection créée.');
+    }
+  };
+
+  const handleUpdateInspection = async (id: string, patch: Partial<MaintInspection>) => {
+    const res = await runMutation(() => MaintProAPI.updateInspection(id, patch), 'Impossible de mettre à jour l’inspection.');
+    if (res) await loadFromCloud(true);
+  };
+
+  const handleDeleteInspection = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deleteInspection(id), 'Impossible de supprimer l’inspection.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Inspection supprimée.');
+    }
+  };
+
+  const handleCreateRequestFromAnomaly = async (insp: MaintInspection, point: InspectionPoint) => {
+    await handleCreateRequest({
+      title: `Anomalie inspection ${insp.code} : ${point.label}`,
+      assetId: insp.assetId,
+      assetName: insp.assetName,
+      siteId: insp.siteId,
+      category: 'Inspection / Ronde',
+      priority: 'HAUTE',
+      requesterName: insp.inspectorName || displayName,
+      description: `Point contrôlé : ${point.label}. Valeur attendue : ${point.expected} ${point.unit}. Mesurée : ${point.measured || 'Non renseignée'}. ${point.comment || ''}`,
+    });
+  };
+
+  const handleCreateSupplier = async (sup: Partial<MaintSupplier> & { name: string }) => {
+    const res = await runMutation(() => MaintProAPI.createSupplier(sup), 'Impossible d’enregistrer ce fournisseur.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast(`Fournisseur « ${sup.name} » ajouté.`);
+    }
+  };
+
+  const handleDeleteSupplier = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deleteSupplier(id), 'Impossible de supprimer ce fournisseur.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Fournisseur supprimé.');
+    }
+  };
+
+  const handleUploadDocument = async (payload: {
+    title: string;
+    category: DocCategory;
+    assetId?: string;
+    assetName?: string;
+    fileName: string;
+    dataUrl: string;
+    notes?: string;
+  }) => {
+    const res = await runMutation(() => MaintProAPI.uploadDocument(payload), 'Impossible d’importer ce document technique.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Document technique enregistré dans la GED privée.');
+    }
+  };
+
+  const handleDeleteDocument = async (id: string) => {
+    const res = await runMutation(() => MaintProAPI.deleteDocument(id), 'Impossible de supprimer ce document.');
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Document supprimé.');
+    }
+  };
+
+  /* ------------------------------------------------------------------------ */
+  /* ARCHITECTURE DE NAVIGATION PROFESSIONNELLE EN 5 RUBRIQUES (§4)          */
+  /* ------------------------------------------------------------------------ */
+
+  const navGroups: Array<{ id: NavGroupId; label: string; items: NavEntry[] }> = [
+    {
+      id: 'PILOTAGE',
+      label: 'PILOTAGE',
+      items: [
+        { id: 'dashboard', label: 'Vue d’ensemble', icon: LayoutDashboard },
+        { id: 'lia', label: 'Lia Maintenance', icon: Bot },
+      ],
+    },
+    {
+      id: 'MAINTENANCE',
+      label: 'MAINTENANCE',
+      items: [
+        { id: 'requests', label: 'Demandes (DI)', icon: Inbox, count: openRequestsCount || undefined, countTone: 'warn' },
+        { id: 'schedule', label: 'Ordres de travail', icon: CalendarCheck2, count: openTasksCount || undefined, countTone: 'neutral' },
+        { id: 'preventive', label: 'Préventif & compteurs', icon: CalendarClock, count: duePmCount || undefined, countTone: 'warn' },
+        { id: 'inspections', label: 'Inspections & rondes', icon: ClipboardCheck },
+        { id: 'workboards', label: 'Tableaux de suivi', icon: Table2 },
+      ],
+    },
+    {
+      id: 'RESSOURCES',
+      label: 'RESSOURCES',
+      items: [
+        { id: 'assets', label: 'Parc équipements', icon: Cog, count: stoppedMachinesCount || undefined, countTone: 'danger' },
+        { id: 'sites', label: 'Sites & zones', icon: Building2 },
+        { id: 'vouchers', label: 'Magasin & stocks', icon: Package, count: pendingVouchersAndLowStockCount || undefined, countTone: 'warn' },
+        { id: 'suppliers', label: 'Fournisseurs', icon: Building },
+        { id: 'team', label: 'Équipes & habilitations', icon: Users },
+      ],
+    },
+    {
+      id: 'ANALYSE',
+      label: 'ANALYSE',
+      items: [
+        { id: 'billing', label: 'Devis & factures', icon: FileSpreadsheet },
+        { id: 'reports', label: 'Rapports & KPIs', icon: BarChart3 },
+      ],
+    },
+    {
+      id: 'ADMINISTRATION',
+      label: 'ADMINISTRATION',
+      items: [
+        { id: 'documents', label: 'Documents & audit', icon: FileText },
+        { id: 'settings', label: 'Paramètres', icon: Settings },
+      ],
+    },
   ];
 
   const sectionMeta: Record<MaintSection, { title: string; subtitle: string }> = {
     dashboard: {
-      title: 'Tableau de bord atelier',
-      subtitle: `${state.settings.workshopName} · Données temps réel`,
+      title: 'Vue d’ensemble maintenance',
+      subtitle: `${state.settings.workshopName} · Indicateurs temps réel & alertes prioritaires`,
+    },
+    lia: {
+      title: 'Lia Maintenance — Assistant IA',
+      subtitle: 'Recherche intelligente, aide au diagnostic et brouillons contrôlés sous validation humaine',
+    },
+    requests: {
+      title: 'Demandes d’intervention (DI)',
+      subtitle: 'Signalements web & QR, qualification des priorités et conversion en Ordres de Travail',
     },
     schedule: {
-      title: 'Programme & Emploi du temps des pannes',
-      subtitle: 'Suivi jour par jour avec report automatique des pannes non résolues',
+      title: 'Ordres de travail & planning',
+      subtitle: 'Suivi opérationnel, consignation HSE, chronomètre, consommation stock, photos et notes vocales',
+    },
+    preventive: {
+      title: 'Maintenance préventive & compteurs',
+      subtitle: 'Gammes calendaires, par compteur ou conditionnelles avec déclenchement d’OT préventifs',
+    },
+    inspections: {
+      title: 'Inspections & rondes terrain',
+      subtitle: 'Checklists mesurées, détection d’anomalies et remontée directe en Demande d’Intervention',
     },
     workboards: {
-      title: 'Tableaux 3D — Point des Travaux Journaliers & Hebdo. / Projets',
-      subtitle: 'Tableur 3D atelier : ajout/suppression de lignes & colonnes, suivi mensuel 01→31, export Excel & PDF',
+      title: 'Tableaux de suivi atelier (synchronisés Cloud)',
+      subtitle: 'Suivi journalier & hebdomadaire sauvegardé sur D1, export Excel et PDF paysage',
     },
     assets: {
       title: 'Parc équipements & QR Codes',
-      subtitle: 'Catégories libres, carnet de santé machine et planches QR imprimables',
+      subtitle: 'Hiérarchie multi-sites, criticité A/B/C, historique non effaçable, import CSV et étiquettes QR',
+    },
+    sites: {
+      title: 'Sites, bâtiments & zones',
+      subtitle: 'Organisation multi-sites et filtrage global des équipements et indicateurs',
     },
     vouchers: {
-      title: 'Bons papier, Caisse & Pièces',
-      subtitle: 'Réception opérateur → signature maintenancier → dépôt caisse',
+      title: 'Magasin, bons papier & stocks',
+      subtitle: 'Stock transactionnel avec journal des mouvements, bons signés caisse et pièces manquantes',
     },
-    billing: {
-      title: 'Devis & Factures d’intervention',
-      subtitle: 'Classement, conversion et édition PDF prête à imprimer',
+    suppliers: {
+      title: 'Fournisseurs & contrats SAV',
+      subtitle: 'Annuaire technique, délais d’approvisionnement, contrats et évaluations',
     },
     team: {
-      title: 'Équipe maintenance',
-      subtitle: 'Présences, spécialités et suivi des tâches assignées',
+      title: 'Équipes, compétences & habilitations',
+      subtitle: 'Techniciens, spécialités, taux horaires, présences et suivi d’expiration des habilitations',
+    },
+    billing: {
+      title: 'Coûts, devis & factures',
+      subtitle: 'Devis, conversion facture, verrouillage comptable des documents validés/payés et PDF',
     },
     reports: {
-      title: 'Rapports & Bilan Direction',
-      subtitle: 'Disponibilité, MTTR, export PDF, Excel et partage WhatsApp',
+      title: 'Rapports Direction & KPIs',
+      subtitle: 'Disponibilité, MTTR, MTBF explicables, analyse coûts/arrêts, export PDF et Excel',
+    },
+    documents: {
+      title: 'Documents techniques (GED) & Journal d’audit',
+      subtitle: 'Notices, schémas, certificats versionnés sur R2 privé et historique immuable',
     },
     settings: {
-      title: 'Paramètres de l’atelier',
-      subtitle: 'Identité atelier, catégories libres, sécurité HSE et stockage Cloud',
+      title: 'Paramètres & stockage Cloud',
+      subtitle: 'Identité organisation, budget, catégories, checklist HSE, thème et consommation D1/R2',
     },
   };
 
   /* ------------------------------------------------------------------------ */
-  /* ÉCRAN D'AUTHENTIFICATION OBLIGATOIRE (ISOLATION PAR COMPTE)              */
+  /* ÉCRAN D'AUTHENTIFICATION OBLIGATOIRE                                     */
   /* ------------------------------------------------------------------------ */
   if (authRequired) {
     return (
-      <div className="w-full h-full flex items-center justify-center bg-slate-100 dark:bg-[#070b14] p-4">
-        <div className="max-w-md w-full rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 p-6 text-center space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-lg bg-[#eff6ff] dark:bg-blue-500/15 border border-[#0051c3]/30 flex items-center justify-center text-[#0051c3] dark:text-blue-400">
-            <Lock className="w-6 h-6" />
+      <div className="maintpro-shell w-full h-full flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-6 text-center space-y-4">
+          <div className="w-11 h-11 mx-auto rounded-md bg-[#EFF4FF] dark:bg-blue-500/15 border border-[#2457D6]/30 flex items-center justify-center text-[#2457D6] dark:text-blue-400">
+            <Lock className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Connexion StudyCloud requise
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
-              Votre espace MaintPro (machines, pannes, bons, photos et factures) est isolé et protégé par votre compte StudyCloud. Connectez-vous pour y accéder.
+            <h2 className="text-sm font-bold">Connexion StudyCloud requise</h2>
+            <p className="text-xs text-slate-600 dark:text-[#9AAAB6] mt-1.5 leading-relaxed">
+              Votre espace StudyCloud Maintenance est isolé par compte et protégé côté serveur. Connectez-vous pour y accéder.
             </p>
           </div>
-          <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              resetViewerExpand();
+              onBack();
+            }}
+            className="h-9 px-4 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold cursor-pointer"
+          >
+            Retour à StudyCloud
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const selectSection = (sec: MaintSection) => {
+    setActiveSection(sec);
+    setIsMobileSidebarOpen(false);
+  };
+
+  const renderSidebarInner = (isMobile = false) => {
+    const compact = !isMobile && sidebarCollapsed;
+    return (
+      <div className="flex flex-col h-full bg-white dark:bg-[#18222D] border-r border-slate-200 dark:border-[#293746] select-none">
+        {/* En-tête Brand compact (identique Espace Cloud Pro) */}
+        <div className={`h-14 px-3 border-b border-slate-200 dark:border-[#293746] flex items-center ${compact ? 'justify-center' : 'justify-between'} gap-2 shrink-0`}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] p-0.5 flex items-center justify-center shrink-0">
+              <MaintPro3DIcon className="w-full h-full" />
+            </div>
+            {!compact && (
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-bold tracking-tight leading-tight truncate">
+                  StudyCloud <span className="text-[#2457D6] dark:text-[#E37835]">Maintenance</span>
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-[#7E94A6] truncate leading-tight">
+                  {state.settings.workshopName}
+                </div>
+              </div>
+            )}
+          </div>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(false)}
+              className="w-7 h-7 rounded-md border border-slate-200 dark:border-[#293746] flex items-center justify-center text-slate-500 dark:text-[#9AAAB6] cursor-pointer"
+              aria-label="Fermer le menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Navigation 5 rubriques repliables au clic */}
+        <nav className="flex-1 overflow-y-auto px-2 py-2.5 space-y-3">
+          {navGroups.map((group) => {
+            const isGroupClosed = !compact && collapsedGroups[group.id];
+            return (
+              <div key={group.id} className="space-y-0.5">
+                {!compact ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))
+                    }
+                    className="w-full px-2 py-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#6C8090] hover:text-slate-600 dark:hover:text-[#9AAAB6] cursor-pointer"
+                  >
+                    <span>{group.label}</span>
+                    {isGroupClosed ? (
+                      <ChevronRight className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                ) : (
+                  <div className="mx-2 my-1 border-t border-slate-200/70 dark:border-[#293746]/70 first:hidden" />
+                )}
+
+                {!isGroupClosed &&
+                  group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        onClick={() => selectSection(item.id)}
+                        className={`relative w-full flex items-center ${
+                          compact ? 'justify-center px-0' : 'justify-between px-2.5'
+                        } h-8 rounded-md text-[12.5px] transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#EFF4FF] dark:bg-[#243442] text-[#2457D6] dark:text-[#E7EDF2] font-semibold'
+                            : 'text-slate-600 dark:text-[#9AAAB6] hover:text-slate-900 dark:hover:text-[#E7EDF2] hover:bg-slate-100/80 dark:hover:bg-[#1F2C39] font-medium'
+                        }`}
+                      >
+                        {isActive && (
+                          <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#2457D6] dark:bg-[#E37835]" />
+                        )}
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              isActive
+                                ? 'text-[#2457D6] dark:text-[#E37835]'
+                                : 'text-slate-400 dark:text-[#7E94A6]'
+                            }`}
+                          />
+                          {!compact && <span className="truncate">{item.label}</span>}
+                        </span>
+                        {!compact && typeof item.count === 'number' && item.count > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                              item.countTone === 'danger'
+                                ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+                                : item.countTone === 'warn'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-[#141E27] dark:text-[#9AAAB6]'
+                            }`}
+                          >
+                            {item.count > 99 ? '99+' : item.count}
+                          </span>
+                        )}
+                        {compact && typeof item.count === 'number' && item.count > 0 && (
+                          <span className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-[#D96B27]" />
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            );
+          })}
+        </nav>
+
+        {/* Pied de barre latérale : Stockage Cloud compact (style Espace Cloud Pro) */}
+        <div className="p-2.5 border-t border-slate-200 dark:border-[#293746] shrink-0">
+          {compact ? (
+            <button
+              type="button"
+              onClick={() => selectSection('settings')}
+              title={`Stockage Maintenance : ${formatStorageBytesFr(storageUsage?.totalBytes || 0)}`}
+              className="w-full h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#1F2C39] flex items-center justify-center text-slate-500 dark:text-[#9AAAB6] cursor-pointer"
+            >
+              <HardDrive className="w-4 h-4" />
+            </button>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-500 dark:text-[#9AAAB6] font-medium flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5" />
+                  Stockage GMAO
+                </span>
+                <span className="font-semibold tabular-nums">
+                  {formatStorageBytesFr(storageUsage?.totalBytes || 0)}
+                </span>
+              </div>
+              <div className="text-[10.5px] text-slate-500 dark:text-[#6C8090] flex items-center justify-between">
+                <span>{storageUsage?.r2FilesCount || 0} média(s) R2</span>
+                <span>{storageUsage?.d1RowsCount || 0} lignes D1</span>
+              </div>
+              {onOpenPricing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileSidebarOpen(false);
+                    onOpenPricing('storage');
+                  }}
+                  className="w-full h-8 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] border border-slate-300 dark:border-[#354857] text-[11.5px] font-medium transition-colors cursor-pointer"
+                >
+                  Gérer le forfait stockage
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="maintpro-shell w-full h-full flex overflow-hidden">
+      {/* Barre latérale Desktop fixe et repliable */}
+      <aside
+        aria-label="Navigation StudyCloud Maintenance"
+        className={`hidden lg:block shrink-0 h-full transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-16' : 'w-[244px]'
+        }`}
+      >
+        {renderSidebarInner(false)}
+      </aside>
+
+      {/* Tiroir Mobile / Tablette dégagé au-dessus de la barre basse StudyCloud */}
+      {isMobileSidebarOpen && (
+        <div
+          className={`fixed inset-x-0 top-0 ${
+            viewerExpandLevel >= 3
+              ? 'bottom-0'
+              : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'
+          } z-[110] lg:hidden flex`}
+        >
+          <div
+            className="absolute inset-0 bg-slate-950/60"
+            onClick={() => setIsMobileSidebarOpen(false)}
+          />
+          <div className="relative z-10 w-[272px] max-w-[84vw] h-full shadow-2xl">
+            {renderSidebarInner(true)}
+          </div>
+        </div>
+      )}
+
+      {/* Zone de travail principale */}
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        {/* Barre supérieure professionnelle compacte (style Espace Cloud Pro) */}
+        <header className="shrink-0 h-14 px-3 sm:px-4 bg-white dark:bg-[#1B2632] border-b border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2">
+          {/* Gauche : Menu / Replier + Sélecteur Site + Recherche globale */}
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(true)}
+              className="lg:hidden w-8 h-8 rounded-md border border-slate-300 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="Ouvrir le menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
+              className="hidden lg:inline-flex w-8 h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#263744] items-center justify-center text-slate-600 dark:text-[#9AAAB6] shrink-0 cursor-pointer"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+
+            {state.sites.length > 0 && (
+              <select
+                value={selectedSiteId}
+                onChange={(e) => setSelectedSiteId(e.target.value)}
+                aria-label="Filtrer par site"
+                className="hidden sm:block h-8 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] text-xs max-w-[160px] shrink-0"
+              >
+                <option value="">Tous les sites</option>
+                {state.sites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} — {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Recherche globale */}
+            <div ref={searchRef} className="relative flex-1 max-w-sm min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-[#7E94A6] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={globalSearch}
+                onFocus={() => setGlobalSearchOpen(true)}
+                onChange={(e) => {
+                  setGlobalSearch(e.target.value);
+                  setGlobalSearchOpen(true);
+                }}
+                placeholder="Rechercher équipement, OT, DI, pièce..."
+                aria-label="Recherche globale Maintenance"
+                className="w-full h-8 pl-8 pr-7 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] focus:border-[#2457D6] dark:focus:border-[#E37835] text-xs outline-none transition-colors"
+              />
+              {globalSearch && (
+                <button
+                  type="button"
+                  onClick={() => setGlobalSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {globalSearchOpen && globalSearchResults && (
+                <div className="fixed sm:absolute left-2 right-2 sm:left-0 sm:right-0 top-[60px] sm:top-full sm:mt-1.5 z-50 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] shadow-2xl max-h-[60dvh] overflow-y-auto p-2 text-xs">
+                  {globalSearchResults.total === 0 ? (
+                    <div className="py-5 text-center text-slate-500 dark:text-[#9AAAB6]">
+                      Aucun résultat pour « {globalSearch} »
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {globalSearchResults.assets.length > 0 && (
+                        <div>
+                          <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">Équipements</div>
+                          {globalSearchResults.assets.map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              onClick={() => {
+                                setGlobalSearchOpen(false);
+                                setActiveSection('assets');
+                              }}
+                              className="w-full px-2 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-between gap-2 text-left cursor-pointer"
+                            >
+                              <span className="truncate font-medium">{a.code} — {a.name}</span>
+                              <span className="text-[10.5px] text-slate-500 shrink-0">{a.location}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {globalSearchResults.tasks.length > 0 && (
+                        <div>
+                          <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">Ordres de travail</div>
+                          {globalSearchResults.tasks.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => {
+                                setGlobalSearchOpen(false);
+                                setSelectedDate(t.scheduledDate || todayIso);
+                                setActiveSection('schedule');
+                                setActiveDetailTaskId(t.id);
+                              }}
+                              className="w-full px-2 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-between gap-2 text-left cursor-pointer"
+                            >
+                              <span className="truncate font-medium">{t.workOrderNumber ? `${t.workOrderNumber} · ` : ''}{t.title}</span>
+                              <span className="text-[10.5px] text-slate-500 shrink-0">{t.assetName}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {globalSearchResults.requests.length > 0 && (
+                        <div>
+                          <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">Demandes (DI)</div>
+                          {globalSearchResults.requests.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => {
+                                setGlobalSearchOpen(false);
+                                setActiveSection('requests');
+                              }}
+                              className="w-full px-2 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-between gap-2 text-left cursor-pointer"
+                            >
+                              <span className="truncate font-medium">{r.number} — {r.title}</span>
+                              <span className="text-[10.5px] text-slate-500 shrink-0">{r.status}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {globalSearchResults.stock.length > 0 && (
+                        <div>
+                          <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">Stock magasin</div>
+                          {globalSearchResults.stock.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => {
+                                setGlobalSearchOpen(false);
+                                setActiveSection('vouchers');
+                              }}
+                              className="w-full px-2 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-between gap-2 text-left cursor-pointer"
+                            >
+                              <span className="truncate font-medium">{s.reference} — {s.name}</span>
+                              <span className="text-[10.5px] text-slate-500 shrink-0">Qté {s.quantity}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {pendingOps > 0 && (
+              <Loader2 className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 animate-spin shrink-0" />
+            )}
+          </div>
+
+          {/* Droite : Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Bouton Création Rapide (carré, sans doublon) */}
+            <div ref={quickCreateRef} className="relative flex items-stretch">
+              <button
+                type="button"
+                onClick={() => openUrgencyForAsset()}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-l-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                title="Déclarer une intervention urgente"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Intervention</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuickCreateOpen((v) => !v)}
+                aria-label="Menu création rapide"
+                className="w-7 h-8 rounded-r-md bg-[#1D46B3] hover:bg-[#173A96] border-l border-white/15 text-white flex items-center justify-center cursor-pointer"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {quickCreateOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] shadow-2xl py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      openUrgencyForAsset();
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-[#263744] font-semibold cursor-pointer"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Panne urgente (arrêt machine)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      selectSection('requests');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <Inbox className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
+                    <span>Demande d’intervention (DI)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      selectSection('schedule');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Ordre de travail (OT)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      selectSection('preventive');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Plan préventif</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      selectSection('assets');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <Cog className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Nouvel équipement</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickCreateOpen(false);
+                      selectSection('vouchers');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <Package className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Bon magasin / pièce</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Bouton Sombre / Clair connecté bidirectionnellement au thème StudyCloud */}
+            <button
+              type="button"
+              onClick={toggleDark}
+              title={isDark ? 'Passer en mode clair (synchronisé avec StudyCloud)' : 'Passer en mode sombre (synchronisé avec StudyCloud)'}
+              aria-label={isDark ? 'Mode clair' : 'Mode sombre'}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-xs font-medium transition-colors cursor-pointer"
+            >
+              {isDark ? (
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              )}
+              <span className="hidden md:inline">{isDark ? 'Clair' : 'Sombre'}</span>
+            </button>
+
+            {/* Centre de notifications / alertes réelles */}
+            <div ref={notifRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                title="Alertes et notifications maintenance"
+                aria-label="Alertes maintenance"
+                className="relative w-8 h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#263744] inline-flex items-center justify-center text-slate-600 dark:text-[#9AAAB6] cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                {state.alerts.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded bg-red-600 text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums">
+                    {state.alerts.length > 9 ? '9+' : state.alerts.length}
+                  </span>
+                )}
+              </button>
+              {notifOpen && (
+                <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-full sm:mt-1.5 z-50 sm:w-80 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] shadow-2xl p-3 text-xs">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#293746]">
+                    <span className="font-bold">Alertes maintenance ({state.alerts.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        void loadFromCloud(true);
+                      }}
+                      className="text-[11px] text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Actualiser
+                    </button>
+                  </div>
+                  <div className="mt-2 space-y-1.5 max-h-64 overflow-y-auto">
+                    {state.alerts.length === 0 ? (
+                      <div className="py-5 text-center text-slate-500 dark:text-[#9AAAB6]">
+                        Aucune alerte active. Tout est nominal.
+                      </div>
+                    ) : (
+                      state.alerts.slice(0, 10).map((al) => (
+                        <button
+                          key={al.id}
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            selectSection(al.section);
+                          }}
+                          className="w-full p-2 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] border border-slate-200 dark:border-[#293746] text-left cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-[10px] font-bold uppercase ${
+                                al.severity === 'CRITIQUE'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : al.severity === 'ATTENTION'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-[#2457D6] dark:text-blue-400'
+                              }`}
+                            >
+                              {al.category}
+                            </span>
+                          </div>
+                          <div className="font-semibold text-[11.5px] truncate mt-0.5">{al.title}</div>
+                          <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] truncate">{al.detail}</div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Retour StudyCloud (style Espace Cloud Pro) */}
             <button
               type="button"
               onClick={() => {
                 resetViewerExpand();
                 onBack();
               }}
-              className="px-4 py-2 rounded-md bg-[#0051c3] hover:bg-[#00409c] text-white text-xs font-semibold cursor-pointer"
+              title="Retour à StudyCloud"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-xs font-medium cursor-pointer"
             >
-              Retour à StudyCloud
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">StudyCloud</span>
             </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
-  const renderSidebarContent = () => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#0d1424] border-r border-slate-200 dark:border-slate-800 select-none">
-      {/* En-tête barre latérale style Moyennes */}
-      <div className="px-3 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            resetViewerExpand();
-            onBack();
-          }}
-          className="w-full flex items-center gap-2 px-2.5 h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#161f33] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Retour à StudyCloud</span>
-        </button>
-
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161f33] p-0.5 flex items-center justify-center shrink-0">
-            <MaintPro3DIcon className="w-full h-full" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">
-              MaintPro
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
-              {state.settings.workshopName}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsMobileSidebarOpen(false)}
-            className="md:hidden w-7 h-7 rounded-md border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
-            aria-label="Fermer le menu"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Navigation principale */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-1">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeSection === item.id;
-          return (
+            {/* Bouton plein écran carré (remplace la pilule dégradée) */}
             <button
-              key={item.id}
               type="button"
-              onClick={() => {
-                setActiveSection(item.id);
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center justify-between gap-2 px-2.5 h-9 rounded-md border text-xs transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-[#eff6ff] dark:bg-blue-500/20 border-[#0051c3]/70 dark:border-blue-400/70 text-[#0051c3] dark:text-blue-200 font-semibold'
-                  : 'bg-white dark:bg-[#111827]/70 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 font-medium'
-              }`}
+              onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
+              title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
+              aria-label={viewerExpandLevel >= 2 ? 'Réduire' : 'Plein écran'}
+              className="hidden sm:inline-flex w-8 h-8 rounded-md border border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] items-center justify-center text-slate-600 dark:text-[#9AAAB6] cursor-pointer"
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <Icon
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    isActive ? 'text-[#0051c3] dark:text-blue-300' : 'text-slate-500 dark:text-slate-400'
-                  }`}
+              {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+
+            {/* Profil StudyCloud */}
+            <div ref={profileRef} className="relative pl-1.5 border-l border-slate-200 dark:border-[#293746]">
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                className="flex items-center gap-1.5 py-0.5 px-1 rounded-md hover:bg-slate-100 dark:hover:bg-[#263744] cursor-pointer"
+              >
+                <img
+                  src={effectiveAvatarSrc}
+                  alt={displayName}
+                  onError={(e) => {
+                    if (resolvedAvatarUrl && !avatarLoadError) {
+                      setAvatarLoadError(true);
+                    } else if (e.currentTarget.src !== defaultProfileLogo) {
+                      e.currentTarget.src = defaultProfileLogo;
+                    }
+                  }}
+                  className="w-7 h-7 rounded-md object-cover border border-slate-300 dark:border-[#E37835]/60 bg-white shrink-0"
                 />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {typeof item.count === 'number' && item.count > 0 && (
-                <span
-                  className={`text-[10.5px] font-bold tabular-nums ${
-                    isActive ? 'text-[#0051c3] dark:text-blue-200' : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {item.count}
-                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+              </button>
+              {profileOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] shadow-2xl py-1.5 text-xs">
+                  <div className="px-3 py-2 border-b border-slate-200 dark:border-[#293746]">
+                    <div className="font-bold truncate">{displayName}</div>
+                    {accountEmail && (
+                      <div className="text-[11px] text-slate-500 dark:text-[#9AAAB6] truncate">{accountEmail}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      selectSection('settings');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Paramètres atelier</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      toggleDark();
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#263744] cursor-pointer"
+                  >
+                    {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-500" />}
+                    <span>{isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}</span>
+                  </button>
+                  {auth.logout && (
+                    <>
+                      <div className="my-1 border-t border-slate-200 dark:border-[#293746]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          resetViewerExpand();
+                          auth.logout();
+                        }}
+                        className="w-full px-3 py-2 flex items-center gap-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Déconnexion</span>
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Paramètres ancrés en bas */}
-      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveSection('settings');
-            setIsMobileSidebarOpen(false);
-          }}
-          className={`w-full flex items-center gap-2 px-2.5 h-9 rounded-md border text-xs transition-colors cursor-pointer ${
-            activeSection === 'settings'
-              ? 'bg-[#eff6ff] dark:bg-blue-500/20 border-[#0051c3]/70 dark:border-blue-400/70 text-[#0051c3] dark:text-blue-200 font-semibold'
-              : 'bg-white dark:bg-[#111827]/70 border-slate-200 dark:border-slate-800 hover:border-slate-400 text-slate-700 dark:text-slate-200 font-medium'
-          }`}
-        >
-          <Settings className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Paramètres atelier</span>
-        </button>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="w-full h-full flex bg-slate-100 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* Barre latérale Desktop */}
-      <aside className="hidden md:block w-[236px] shrink-0 h-full">
-        {renderSidebarContent()}
-      </aside>
-
-      {/* Drawer Mobile */}
-      {isMobileSidebarOpen && (
-        <div className="fixed inset-0 z-[110] md:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/50"
-            onClick={() => setIsMobileSidebarOpen(false)}
-          />
-          <div className="relative z-10 w-[260px] max-w-[82vw] h-full">
-            {renderSidebarContent()}
-          </div>
-        </div>
-      )}
-
-      {/* Zone de contenu principale */}
-      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-        {/* Barre supérieure structurée */}
-        <header className="shrink-0 h-14 px-3.5 sm:px-5 bg-white dark:bg-[#0d1424] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setIsMobileSidebarOpen(true)}
-              className="md:hidden w-8 h-8 rounded-md border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-              aria-label="Ouvrir le menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate leading-tight">
-                  {sectionMeta[activeSection].title}
-                </h1>
-                {pendingOps > 0 && (
-                  <Loader2 className="w-3.5 h-3.5 text-[#0051c3] dark:text-blue-400 animate-spin shrink-0" />
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate hidden sm:block leading-tight mt-0.5">
-                {sectionMeta[activeSection].subtitle}
-              </p>
             </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openUrgencyForAsset()}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">Urgence Panne</span>
-              <span className="xs:hidden">Urgence</span>
-            </button>
-
-            <ViewerSuperExpandButton
-              expandLevel={viewerExpandLevel}
-              onExpandChange={(lvl) => setViewerExpandLevel(lvl)}
-            />
           </div>
         </header>
 
         {/* Alerte Quota Stockage StudyCloud (HTTP 413) */}
         {quotaBanner && (
-          <div className="shrink-0 px-4 py-2.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 flex items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="shrink-0 px-4 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 flex items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
             <div className="flex items-center gap-2 min-w-0">
               <HardDrive className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="font-medium truncate">{quotaBanner}</span>
@@ -1010,164 +1975,290 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
           </div>
         )}
 
-        {/* Corps principal — mode plein cadre pour le tableur 3D des travaux */}
+        {/* Corps principal */}
         {activeSection === 'workboards' && !isLoading && !loadError ? (
           <main className="flex-1 min-h-0 overflow-hidden">
-            <WorkBoards3DView
-              state={state}
-              userId={user?.id}
-              onToast={showToast}
-            />
+            <WorkBoards3DView state={state} userId={user?.id} onToast={showToast} />
           </main>
         ) : (
-        <main className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5">
-          <div className="max-w-[1440px] mx-auto pb-8">
-            {isLoading ? (
-              <div className="py-20 flex flex-col items-center justify-center text-center gap-3">
-                <Loader2 className="w-7 h-7 text-[#0051c3] dark:text-blue-400 animate-spin" />
-                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Chargement de votre espace MaintPro sécurisé...
+          <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">
+            <div className="max-w-[1440px] mx-auto pb-8 space-y-4">
+              {/* PageHeader homogène (§4) */}
+              <div className="flex flex-wrap items-end justify-between gap-2 pb-1">
+                <div className="min-w-0">
+                  <h1 className="text-base sm:text-lg font-bold tracking-tight leading-tight">
+                    {sectionMeta[activeSection].title}
+                  </h1>
+                  <p className="text-xs text-slate-500 dark:text-[#9AAAB6] mt-0.5">
+                    {sectionMeta[activeSection].subtitle}
+                  </p>
                 </div>
+                {selectedSiteId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSiteId('')}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#EFF4FF] dark:bg-blue-500/15 border border-[#2457D6]/30 text-[11px] font-semibold text-[#2457D6] dark:text-blue-300 cursor-pointer"
+                  >
+                    <span>Site : {state.sites.find((s) => s.id === selectedSiteId)?.name}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
-            ) : loadError ? (
-              <div className="max-w-lg mx-auto my-12 p-5 rounded-lg bg-white dark:bg-[#111827] border border-red-300 dark:border-red-800 text-center space-y-3">
-                <AlertTriangle className="w-6 h-6 text-red-600 dark:text-red-400 mx-auto" />
-                <div className="text-sm font-bold text-slate-900 dark:text-white">
-                  Connexion base de données indisponible
+
+              {isLoading ? (
+                <div className="py-20 flex flex-col items-center justify-center text-center gap-3">
+                  <Loader2 className="w-6 h-6 text-[#2457D6] dark:text-blue-400 animate-spin" />
+                  <div className="text-xs font-semibold text-slate-600 dark:text-[#9AAAB6]">
+                    Chargement de StudyCloud Maintenance...
+                  </div>
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300">{loadError}</p>
-                <button
-                  type="button"
-                  onClick={() => loadFromCloud(false)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0051c3] hover:bg-[#00409c] text-white text-xs font-semibold cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Réessayer</span>
-                </button>
-              </div>
-            ) : (
-              <>
-                {activeSection === 'dashboard' && (
-                  <DashboardView
-                    state={state}
-                    onNavigate={setActiveSection}
-                    onOpenUrgencyModal={() => openUrgencyForAsset()}
-                    onToggleTaskResolved={handleToggleTaskResolved}
-                    onOpenTaskDetail={(task) => {
-                      setSelectedDate(todayIso);
-                      setActiveSection('schedule');
-                      setActiveDetailTaskId(task.id);
-                    }}
-                    onExportWeeklyPdf={async () => {
-                      await exportWeeklyReportPdf(state);
-                      showToast('Bilan Hebdomadaire PDF téléchargé.');
-                    }}
-                  />
-                )}
+              ) : loadError ? (
+                <div className="max-w-lg mx-auto my-12 p-5 rounded-lg bg-white dark:bg-[#1B2632] border border-red-300 dark:border-red-800 text-center space-y-3">
+                  <AlertTriangle className="w-6 h-6 text-red-600 dark:text-red-400 mx-auto" />
+                  <div className="text-sm font-bold">Connexion base de données indisponible</div>
+                  <p className="text-xs text-slate-600 dark:text-[#9AAAB6]">{loadError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadFromCloud(false)}
+                    className="inline-flex items-center gap-1.5 h-8 px-4 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Réessayer</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {activeSection === 'dashboard' && (
+                    <DashboardView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onNavigate={selectSection}
+                      onOpenUrgencyModal={() => openUrgencyForAsset()}
+                      onToggleTaskResolved={handleToggleTaskResolved}
+                      onOpenTaskDetail={(task) => {
+                        setSelectedDate(task.scheduledDate || todayIso);
+                        setActiveSection('schedule');
+                        setActiveDetailTaskId(task.id);
+                      }}
+                      onExportWeeklyPdf={async () => {
+                        await exportWeeklyReportPdf(state);
+                        showToast('Bilan Hebdomadaire PDF téléchargé.');
+                      }}
+                    />
+                  )}
 
-                {activeSection === 'schedule' && (
-                  <DailyScheduleView
-                    state={state}
-                    selectedDate={selectedDate}
-                    onChangeDate={setSelectedDate}
-                    onAddTask={handleAddTask}
-                    onUpdateTask={handleUpdateTask}
-                    onToggleTaskResolved={handleToggleTaskResolved}
-                    onDeleteTask={handleDeleteTask}
-                    onClearDayTasks={handleClearDayTasks}
-                    onUploadTaskPhoto={handleUploadTaskPhoto}
-                    onDeleteTaskPhoto={handleDeleteTaskPhoto}
-                    onUploadTaskVoice={handleUploadTaskVoice}
-                    onDeleteTaskVoice={handleDeleteTaskVoice}
-                    activeDetailTaskId={activeDetailTaskId}
-                    onSelectDetailTaskId={setActiveDetailTaskId}
-                    onToast={showToast}
-                  />
-                )}
+                  {activeSection === 'lia' && (
+                    <LiaMaintenanceView
+                      onConfirmDraftWo={(draft) => {
+                        handleAddTask({
+                          scheduledDate: todayIso,
+                          dueDate: todayIso,
+                          assetId: draft.assetId || 'custom',
+                          assetName: draft.assetName,
+                          maintenanceType: 'CORRECTIF',
+                          title: draft.title,
+                          description: draft.description,
+                          priority: draft.priority,
+                          status: 'A_FAIRE',
+                          technicianIds: [],
+                          hseChecks: {},
+                          timerRunning: false,
+                          elapsedSeconds: 0,
+                          downtimeMinutes: 0,
+                          estimatedCostFcfa: 0,
+                          photos: [],
+                        });
+                        showToast('Brouillon confirmé et enregistré en Ordre de Travail.');
+                      }}
+                      onConfirmDraftRequest={async (draft) => {
+                        await handleCreateRequest({
+                          assetId: draft.assetId,
+                          assetName: draft.assetName,
+                          title: draft.title,
+                          priority: draft.priority,
+                          description: draft.description,
+                          requesterName: `${displayName} (via Lia)`,
+                        });
+                      }}
+                    />
+                  )}
 
-                {activeSection === 'assets' && (
-                  <AssetsView
-                    state={state}
-                    onAddAsset={handleAddAsset}
-                    onUpdateAsset={handleUpdateAsset}
-                    onDeleteAsset={handleDeleteAsset}
-                    onAddCategory={handleAddCategory}
-                    onQuickReportBreakdown={(asset) => openUrgencyForAsset(asset)}
-                    onToast={showToast}
-                  />
-                )}
+                  {activeSection === 'requests' && (
+                    <RequestsView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onCreateRequest={handleCreateRequest}
+                      onUpdateRequest={handleUpdateRequest}
+                      onConvertRequest={handleConvertRequest}
+                      onDeleteRequest={handleDeleteRequest}
+                      onOpenWorkOrder={(taskId) => {
+                        setActiveSection('schedule');
+                        setActiveDetailTaskId(taskId);
+                      }}
+                    />
+                  )}
 
-                {activeSection === 'vouchers' && (
-                  <VouchersPartsView
-                    state={state}
-                    onAddVoucher={handleAddVoucher}
-                    onUpdateVoucher={handleUpdateVoucher}
-                    onDeleteVoucher={handleDeleteVoucher}
-                    onAddMissingPart={handleAddMissingPart}
-                    onUpdateMissingPart={handleUpdateMissingPart}
-                    onDeleteMissingPart={handleDeleteMissingPart}
-                    onAddStockPart={handleAddStockPart}
-                    onAdjustStock={handleAdjustStock}
-                    onDeleteStockPart={handleDeleteStockPart}
-                    onToast={showToast}
-                  />
-                )}
+                  {activeSection === 'schedule' && (
+                    <DailyScheduleView
+                      state={state}
+                      selectedDate={selectedDate}
+                      onChangeDate={setSelectedDate}
+                      onAddTask={handleAddTask}
+                      onUpdateTask={handleUpdateTask}
+                      onToggleTaskResolved={handleToggleTaskResolved}
+                      onDeleteTask={handleDeleteTask}
+                      onClearDayTasks={handleClearDayTasks}
+                      onConsumeTaskPart={handleConsumeTaskPart}
+                      onUploadTaskPhoto={handleUploadTaskPhoto}
+                      onDeleteTaskPhoto={handleDeleteTaskPhoto}
+                      onUploadTaskVoice={handleUploadTaskVoice}
+                      onDeleteTaskVoice={handleDeleteTaskVoice}
+                      activeDetailTaskId={activeDetailTaskId}
+                      onSelectDetailTaskId={setActiveDetailTaskId}
+                      onToast={showToast}
+                    />
+                  )}
 
-                {activeSection === 'billing' && (
-                  <BillingView
-                    state={state}
-                    onAddDoc={handleAddBillingDoc}
-                    onUpdateDoc={handleUpdateBillingDoc}
-                    onDeleteDoc={handleDeleteBillingDoc}
-                    onToast={showToast}
-                  />
-                )}
+                  {activeSection === 'preventive' && (
+                    <PreventiveView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onCreatePlan={handleCreatePmPlan}
+                      onUpdatePlan={handleUpdatePmPlan}
+                      onTriggerPlan={handleTriggerPmPlan}
+                      onDeletePlan={handleDeletePmPlan}
+                    />
+                  )}
 
-                {activeSection === 'team' && (
-                  <TeamView
-                    state={state}
-                    onAddMember={handleAddMember}
-                    onUpdateMember={handleUpdateMember}
-                    onDeleteMember={handleDeleteMember}
-                    onToast={showToast}
-                  />
-                )}
+                  {activeSection === 'inspections' && (
+                    <InspectionsView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onCreateInspection={handleCreateInspection}
+                      onUpdateInspection={handleUpdateInspection}
+                      onDeleteInspection={handleDeleteInspection}
+                      onCreateRequestFromAnomaly={handleCreateRequestFromAnomaly}
+                    />
+                  )}
 
-                {activeSection === 'reports' && (
-                  <ReportsView state={state} onToast={showToast} />
-                )}
+                  {activeSection === 'assets' && (
+                    <AssetsView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onAddAsset={handleAddAsset}
+                      onUpdateAsset={handleUpdateAsset}
+                      onDeleteAsset={handleDeleteAsset}
+                      onAddCategory={handleAddCategory}
+                      onQuickReportBreakdown={(asset) => openUrgencyForAsset(asset)}
+                      onReloadCloud={() => void loadFromCloud(true)}
+                      onToast={showToast}
+                    />
+                  )}
 
-                {activeSection === 'settings' && (
-                  <SettingsView
-                    settings={state.settings}
-                    storageUsage={storageUsage}
-                    accountEmail={user?.email}
-                    onUpdateSettings={handleUpdateSettings}
-                    onReloadCloud={() => {
-                      void loadFromCloud(false);
-                      showToast('Données synchronisées depuis le Cloud.');
-                    }}
-                    onToast={showToast}
-                  />
-                )}
-              </>
-            )}
-          </div>
-        </main>
+                  {activeSection === 'sites' && (
+                    <SitesView
+                      state={state}
+                      selectedSiteId={selectedSiteId}
+                      onSelectSiteFilter={setSelectedSiteId}
+                      onCreateSite={handleCreateSite}
+                      onDeleteSite={handleDeleteSite}
+                    />
+                  )}
+
+                  {activeSection === 'vouchers' && (
+                    <VouchersPartsView
+                      state={state}
+                      onAddVoucher={handleAddVoucher}
+                      onUpdateVoucher={handleUpdateVoucher}
+                      onDeleteVoucher={handleDeleteVoucher}
+                      onAddMissingPart={handleAddMissingPart}
+                      onUpdateMissingPart={handleUpdateMissingPart}
+                      onDeleteMissingPart={handleDeleteMissingPart}
+                      onAddStockPart={handleAddStockPart}
+                      onAdjustStock={handleAdjustStock}
+                      onUpdateStockPart={handleUpdateStockPart}
+                      onDeleteStockPart={handleDeleteStockPart}
+                      onToast={showToast}
+                    />
+                  )}
+
+                  {activeSection === 'suppliers' && (
+                    <SuppliersView
+                      state={state}
+                      onCreateSupplier={handleCreateSupplier}
+                      onDeleteSupplier={handleDeleteSupplier}
+                    />
+                  )}
+
+                  {activeSection === 'billing' && (
+                    <BillingView
+                      state={state}
+                      onAddDoc={handleAddBillingDoc}
+                      onUpdateDoc={handleUpdateBillingDoc}
+                      onDeleteDoc={handleDeleteBillingDoc}
+                      onToast={showToast}
+                    />
+                  )}
+
+                  {activeSection === 'team' && (
+                    <TeamView
+                      state={state}
+                      onAddMember={handleAddMember}
+                      onUpdateMember={handleUpdateMember}
+                      onDeleteMember={handleDeleteMember}
+                      onToast={showToast}
+                    />
+                  )}
+
+                  {activeSection === 'reports' && (
+                    <ReportsView state={state} onToast={showToast} />
+                  )}
+
+                  {activeSection === 'documents' && (
+                    <DocumentsAuditView
+                      state={state}
+                      onUploadDocument={handleUploadDocument}
+                      onDeleteDocument={handleDeleteDocument}
+                      onRefreshAudit={async () => {
+                        await loadFromCloud(true);
+                        showToast('Journal d’audit actualisé.');
+                      }}
+                    />
+                  )}
+
+                  {activeSection === 'settings' && (
+                    <SettingsView
+                      settings={state.settings}
+                      storageUsage={storageUsage}
+                      accountEmail={accountEmail}
+                      isDark={isDark}
+                      onToggleDark={toggleDark}
+                      onUpdateSettings={handleUpdateSettings}
+                      onReloadCloud={() => {
+                        void loadFromCloud(false);
+                        showToast('Données synchronisées depuis le Cloud.');
+                      }}
+                      onToast={showToast}
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          </main>
         )}
       </div>
 
       {/* MODALE GLOBALE URGENCE PANNE */}
       {isUrgencyOpen && (
-        <div className="fixed inset-0 z-[130] bg-slate-950/55 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4">
           <form
             onSubmit={handleSubmitUrgency}
-            className="w-full max-w-md rounded-lg bg-white dark:bg-[#0f172a] border border-red-300 dark:border-red-800 overflow-hidden"
+            className="w-full max-w-md rounded-lg bg-white dark:bg-[#1B2632] border border-red-300 dark:border-red-800 overflow-hidden shadow-2xl"
           >
             <div className="px-4 py-3 bg-red-600 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide">
                 <AlertTriangle className="w-4 h-4" />
-                <span>Déclarer une panne urgente</span>
+                <span>Déclarer une panne urgente (OT)</span>
               </div>
               <button
                 type="button"
@@ -1177,62 +2268,60 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3">
+            <div className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-xs font-semibold mb-1">Machine en panne</label>
+                <label className="block text-[11px] font-semibold mb-1">Équipement en panne</label>
                 <select
                   value={urgAssetId}
                   onChange={(e) => setUrgAssetId(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0b1120] text-xs"
+                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
                 >
                   {state.assets.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.code})
+                      {a.code} — {a.name}
                     </option>
                   ))}
-                  <option value="CUSTOM">Autre machine (saisie libre)</option>
+                  <option value="CUSTOM">Autre équipement (saisie libre)</option>
                 </select>
                 {urgAssetId === 'CUSTOM' && (
                   <input
                     type="text"
                     value={urgCustomMachine}
                     onChange={(e) => setUrgCustomMachine(e.target.value)}
-                    placeholder="Nom de la machine..."
-                    className="mt-1.5 w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0b1120] text-xs"
+                    placeholder="Nom de l’équipement..."
+                    className="mt-2 w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
                   />
                 )}
               </div>
-
               <div>
-                <label className="block text-xs font-semibold mb-1">Description de la panne</label>
+                <label className="block text-[11px] font-semibold mb-1">Symptôme / Panne constatée *</label>
                 <input
                   type="text"
+                  required
                   value={urgTitle}
                   onChange={(e) => setUrgTitle(e.target.value)}
-                  required
-                  placeholder="Ex : Arrêt moteur principal, fuite hydraulique..."
-                  className="w-full h-9 px-3 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0b1120] text-xs"
+                  placeholder="Ex : Disjonction moteur principal + surchauffe..."
+                  className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
                 />
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Fin souhaitée</label>
+                  <label className="block text-[11px] font-semibold mb-1">Échéance souhaitée</label>
                   <input
                     type="date"
                     value={urgDueDate}
                     onChange={(e) => setUrgDueDate(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0b1120] text-xs tabular-nums"
+                    className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Technicien</label>
+                  <label className="block text-[11px] font-semibold mb-1">Technicien affecté</label>
                   <select
                     value={urgTechId}
                     onChange={(e) => setUrgTechId(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0b1120] text-xs"
+                    className="w-full h-9 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs"
                   >
-                    <option value="">Non assigné</option>
+                    <option value="">À affecter</option>
                     {state.team.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}
@@ -1241,34 +2330,29 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, user }) => {
                   </select>
                 </div>
               </div>
-
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                La machine passera automatiquement en statut « À l’arrêt » et la panne sera placée en tête du programme d’aujourd’hui.
-              </p>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setIsUrgencyOpen(false)}
-                  className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-600 text-xs font-semibold cursor-pointer"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Enregistrer l’urgence
-                </button>
-              </div>
+            </div>
+            <div className="px-4 py-3 bg-slate-50 dark:bg-[#18222D] border-t border-slate-200 dark:border-[#293746] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsUrgencyOpen(false)}
+                className="h-8 px-3 rounded-md border border-slate-300 dark:border-[#293746] text-xs font-medium cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="h-8 px-4 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Créer l’OT urgent
+              </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Toast discret en bas à droite */}
+      {/* Toast discret dégagé au-dessus de la barre mobile StudyCloud */}
       {toastMessage && (
-        <div className="fixed bottom-4 right-4 z-[140] px-4 py-2.5 rounded-md bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold border border-slate-700 dark:border-slate-200 shadow-lg">
+        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] md:bottom-4 right-4 z-[140] px-3.5 py-2.5 rounded-md bg-slate-900 dark:bg-[#243442] text-white border border-slate-700 dark:border-[#354857] text-xs font-medium shadow-xl max-w-sm">
           {toastMessage}
         </div>
       )}

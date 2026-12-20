@@ -3896,6 +3896,8 @@ export interface UserStorageQuotaDetails {
     voucherMediaBytes: number;
     voiceNotesCount: number;
     voiceNotesBytes: number;
+    documentsCount?: number;
+    documentsBytes?: number;
     d1RowsCount: number;
     d1Bytes: number;
     d1Formatted: string;

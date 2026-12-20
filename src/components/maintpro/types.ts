@@ -1,16 +1,55 @@
 export type MachineStatus = 'EN_MARCHE' | 'EN_MAINTENANCE' | 'A_LARRET';
+export type AssetCriticality = 'A' | 'B' | 'C';
 
-export type TaskStatus = 'A_FAIRE' | 'EN_COURS' | 'BLOQUEE_PIECE' | 'RESOLUE';
+export type TaskStatus =
+  | 'A_PLANIFIER'
+  | 'PLANIFIE'
+  | 'A_FAIRE'
+  | 'EN_COURS'
+  | 'BLOQUEE_PIECE'
+  | 'EN_ATTENTE_VALIDATION'
+  | 'RESOLUE'
+  | 'CLOTUREE'
+  | 'ANNULEE';
 
+export type MaintenanceType = 'CORRECTIF' | 'PREVENTIF' | 'INSPECTION' | 'AMELIORATION';
 export type TaskPriority = 'NORMALE' | 'HAUTE' | 'URGENTE';
-
 export type VoucherStep = 'RECU' | 'SIGNE' | 'DEPOSE_CAISSE' | 'PIECES_RECUPEREES';
-
 export type MissingPartStatus = 'A_ACHETER' | 'COMMANDEE' | 'RECUE' | 'MONTEE';
-
 export type BillingDocType = 'DEVIS' | 'FACTURE';
-
 export type BillingDocStatus = 'BROUILLON' | 'ENVOYE' | 'VALIDE' | 'PAYE';
+
+export type RequestStatus =
+  | 'BROUILLON'
+  | 'SOUMISE'
+  | 'A_QUALIFIER'
+  | 'APPROUVEE'
+  | 'REJETEE'
+  | 'CONVERTIE'
+  | 'CLOTUREE';
+
+export type PmTriggerType = 'CALENDAIRE' | 'COMPTEUR' | 'CONDITIONNEL';
+export type InspectionStatus = 'PLANIFIEE' | 'EN_COURS' | 'TERMINEE' | 'ANOMALIE';
+export type DocCategory =
+  | 'NOTICE'
+  | 'PLAN'
+  | 'SCHEMA_ELECTRIQUE'
+  | 'CERTIFICAT'
+  | 'GARANTIE'
+  | 'RAPPORT'
+  | 'PROCEDURE'
+  | 'HSE'
+  | 'AUTRE';
+
+export interface MaintSite {
+  id: string;
+  code: string;
+  name: string;
+  building: string;
+  zone: string;
+  address: string;
+  managerName: string;
+}
 
 export interface MaintAsset {
   id: string;
@@ -20,6 +59,14 @@ export interface MaintAsset {
   brandModel: string;
   serialNumber: string;
   location: string;
+  siteId?: string;
+  parentAssetId?: string;
+  criticality?: AssetCriticality;
+  commissioningDate?: string;
+  warrantyUntil?: string;
+  acquisitionCostFcfa?: number;
+  supplierId?: string;
+  qrToken?: string;
   status: MachineStatus;
   preventiveEveryDays: number;
   lastMaintenanceDate: string; // YYYY-MM-DD
@@ -35,13 +82,21 @@ export interface MaintTaskPhoto {
 
 export interface MaintTask {
   id: string;
-  scheduledDate: string; // YYYY-MM-DD (emploi du temps d'origine)
-  dueDate: string; // YYYY-MM-DD (date de fin prévue)
-  completedDate?: string; // YYYY-MM-DD (date de résolution effective)
+  workOrderNumber?: string;
+  maintenanceType?: MaintenanceType;
+  siteId?: string;
+  requestId?: string;
+  planId?: string;
+  scheduledDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  completedDate?: string; // YYYY-MM-DD
   assetId: string;
   assetName: string;
-  title: string; // Panne / activité
+  title: string;
   description: string;
+  symptom?: string;
+  rootCause?: string;
+  resolutionNotes?: string;
   priority: TaskPriority;
   status: TaskStatus;
   technicianIds: string[];
@@ -51,6 +106,10 @@ export interface MaintTask {
   elapsedSeconds: number;
   downtimeMinutes: number;
   estimatedCostFcfa: number;
+  laborCostFcfa?: number;
+  partsCostFcfa?: number;
+  validatedBy?: string;
+  validatedAt?: string;
   photos: MaintTaskPhoto[];
   voiceNoteDataUrl?: string;
   voiceNoteDurationSec?: number;
@@ -67,15 +126,15 @@ export interface VoucherLine {
 
 export interface MaintVoucher {
   id: string;
-  number: string; // ex: BON-2026-001
+  number: string;
   mode: 'PHOTO_PAPIER' | 'NUMERIQUE';
-  date: string; // YYYY-MM-DD
+  date: string;
   assetId?: string;
   assetName: string;
   taskId?: string;
-  operatorName: string; // Opérateur machine qui a apporté le bon papier
-  technicianName: string; // Maintenancier qui signe et dépose à la caisse
-  caisseRecipient?: string; // Magasin / Caisse
+  operatorName: string;
+  technicianName: string;
+  caisseRecipient?: string;
   step: VoucherStep;
   photoDataUrl?: string;
   photoEnhanced?: boolean;
@@ -112,6 +171,24 @@ export interface StockPart {
   minQuantity: number;
   unitCostFcfa: number;
   location: string;
+  siteId?: string;
+  supplierId?: string;
+  unit?: string;
+}
+
+export interface StockMovement {
+  id: string;
+  stockPartId: string;
+  partName: string;
+  partReference: string;
+  movementType: string;
+  delta: number;
+  quantityAfter: number;
+  unitCostFcfa: number;
+  taskId?: string;
+  technicianName: string;
+  reason: string;
+  createdAt: string;
 }
 
 export interface BillingLine {
@@ -124,28 +201,206 @@ export interface BillingLine {
 
 export interface BillingDocument {
   id: string;
-  number: string; // DEV-2026-001 ou FAC-2026-001
+  number: string;
   type: BillingDocType;
   status: BillingDocStatus;
-  date: string; // YYYY-MM-DD
+  date: string;
   validUntil?: string;
-  clientOrService: string; // Service interne ou client
+  clientOrService: string;
   contactPhone?: string;
   assetName?: string;
   subject: string;
   applyVat: boolean;
-  vatRate: number; // ex: 18
+  vatRate: number;
   lines: BillingLine[];
   notes?: string;
 }
+
+export interface TechnicianCertification {
+  name: string;
+  expiresAt: string; // YYYY-MM-DD
+}
+
+export type TeamRole =
+  | 'PROPRIETAIRE'
+  | 'RESPONSABLE'
+  | 'PLANIFICATEUR'
+  | 'SUPERVISEUR'
+  | 'CHEF'
+  | 'TECHNICIEN'
+  | 'MAGASINIER'
+  | 'HSE'
+  | 'AUDITEUR'
+  | 'DEMANDEUR';
 
 export interface TechnicianMember {
   id: string;
   name: string;
   specialty: string;
   phone: string;
-  role: 'CHEF' | 'TECHNICIEN' | 'MAGASINIER';
+  email?: string;
+  siteId?: string;
+  role: TeamRole;
   presence: 'PRESENT' | 'EN_INTERVENTION' | 'ABSENT';
+  hourlyRateFcfa?: number;
+  skills?: string[];
+  certifications?: TechnicianCertification[];
+}
+
+export interface MaintRequest {
+  id: string;
+  number: string;
+  siteId?: string;
+  assetId?: string;
+  assetName: string;
+  location: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: TaskPriority;
+  status: RequestStatus;
+  requesterName: string;
+  requesterContact: string;
+  source: 'WEB' | 'QR';
+  decisionNote: string;
+  convertedTaskId?: string;
+  createdAt: string;
+}
+
+export interface MaintPmPlan {
+  id: string;
+  code: string;
+  title: string;
+  siteId?: string;
+  assetId?: string;
+  assetName: string;
+  triggerType: PmTriggerType;
+  intervalDays: number;
+  meterUnit: string;
+  meterThreshold: number;
+  currentMeter: number;
+  conditionMetric: string;
+  conditionThreshold: string;
+  estimatedMinutes: number;
+  assignedTechId?: string;
+  checklist: string[];
+  nextDueDate: string;
+  lastTriggeredAt?: string;
+  active: boolean;
+  notes: string;
+}
+
+export interface InspectionPoint {
+  id: string;
+  label: string;
+  expected: string;
+  unit: string;
+  measured: string;
+  result: 'CONFORME' | 'ANOMALIE' | 'NA';
+  comment: string;
+}
+
+export interface MaintInspection {
+  id: string;
+  code: string;
+  title: string;
+  siteId?: string;
+  assetId?: string;
+  assetName: string;
+  inspectorName: string;
+  scheduledDate: string;
+  completedAt?: string;
+  status: InspectionStatus;
+  items: InspectionPoint[];
+  summary: string;
+}
+
+export interface MaintSupplier {
+  id: string;
+  name: string;
+  category: string;
+  contactName: string;
+  phone: string;
+  email: string;
+  leadTimeDays: number;
+  contractRef: string;
+  rating: number;
+  notes: string;
+}
+
+export interface MaintDocument {
+  id: string;
+  title: string;
+  category: DocCategory;
+  assetId?: string;
+  assetName: string;
+  taskId?: string;
+  versionNumber: number;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  notes: string;
+  downloadUrl?: string;
+  createdAt: string;
+}
+
+export interface MaintAuditEvent {
+  id: string;
+  actorName: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  meta?: Record<string, any>;
+  createdAt: string;
+}
+
+export interface MaintKpiMetric {
+  value: number | null;
+  unit: string;
+  label: string;
+  formula: string;
+  periodLabel: string;
+  sampleSize: number;
+  insufficientData: boolean;
+  note?: string;
+}
+
+export interface MaintKpiBundle {
+  periodDays: number;
+  siteId: string | null;
+  counts: {
+    totalAssets: number;
+    operationalAssets: number;
+    maintenanceAssets: number;
+    stoppedAssets: number;
+    openWorkOrders: number;
+    overdueWorkOrders: number;
+    preventiveDueCount: number;
+    openRequestsCount: number;
+    lowStockCount: number;
+    pendingVouchersCount: number;
+    expiringCertsCount: number;
+  };
+  metrics: {
+    availabilityPct: MaintKpiMetric;
+    mttrMinutes: MaintKpiMetric;
+    mtbfHours: MaintKpiMetric;
+    preventiveRatioPct: MaintKpiMetric;
+    resolutionRatePct: MaintKpiMetric;
+    periodCostFcfa: MaintKpiMetric;
+  };
+}
+
+export interface MaintAlert {
+  id: string;
+  severity: 'CRITIQUE' | 'ATTENTION' | 'INFO';
+  category: 'PANNE' | 'RETARD' | 'PREVENTIF' | 'STOCK' | 'DEMANDE' | 'HABILITATION';
+  title: string;
+  detail: string;
+  section: MaintSection;
+  entityId?: string;
 }
 
 export interface WorkshopSettings {
@@ -156,6 +411,8 @@ export interface WorkshopSettings {
   address: string;
   currency: string;
   defaultVatRate: number;
+  annualBudgetFcfa?: number;
+  notificationsEnabled?: boolean;
   categories: string[];
   hseChecklist: string[];
 }
@@ -169,17 +426,35 @@ export interface MaintProState {
   stockParts: StockPart[];
   billingDocs: BillingDocument[];
   team: TechnicianMember[];
+  sites: MaintSite[];
+  requests: MaintRequest[];
+  pmPlans: MaintPmPlan[];
+  inspections: MaintInspection[];
+  suppliers: MaintSupplier[];
+  stockMovements: StockMovement[];
+  documents: MaintDocument[];
+  auditEvents: MaintAuditEvent[];
+  kpis?: MaintKpiBundle;
+  alerts: MaintAlert[];
+  workboardsUpdatedAt?: number | null;
 }
 
 export type MaintSection =
   | 'dashboard'
+  | 'requests'
   | 'schedule'
+  | 'preventive'
+  | 'inspections'
   | 'workboards'
   | 'assets'
+  | 'sites'
   | 'vouchers'
-  | 'billing'
+  | 'suppliers'
   | 'team'
+  | 'billing'
   | 'reports'
+  | 'documents'
+  | 'lia'
   | 'settings';
 
 export function formatIsoDate(date: Date): string {
@@ -240,6 +515,10 @@ export function computeBillingTotals(doc: BillingDocument): {
   };
 }
 
+export function isTaskClosedStatus(status?: string): boolean {
+  return status === 'RESOLUE' || status === 'CLOTUREE';
+}
+
 export interface MaintProStorageSummary {
   r2FilesCount: number;
   r2Bytes: number;
@@ -249,6 +528,8 @@ export interface MaintProStorageSummary {
   voucherMediaBytes: number;
   voiceNotesCount: number;
   voiceNotesBytes: number;
+  documentsCount?: number;
+  documentsBytes?: number;
   d1RowsCount: number;
   d1TextBytes: number;
   d1EstimatedBytes: number;
@@ -256,6 +537,7 @@ export interface MaintProStorageSummary {
   entities: {
     workshops: number;
     teamMembers: number;
+    team?: number;
     assets: number;
     tasks: number;
     taskPhotos: number;
@@ -265,6 +547,12 @@ export interface MaintProStorageSummary {
     stockParts: number;
     billingDocs: number;
     billingLines: number;
+    sites?: number;
+    requests?: number;
+    pmPlans?: number;
+    inspections?: number;
+    suppliers?: number;
+    documents?: number;
   };
 }
 
@@ -280,13 +568,15 @@ export function formatStorageBytesFr(bytes: number): string {
 export function getEmptyMaintProState(): MaintProState {
   return {
     settings: {
-      workshopName: 'Mon Atelier Maintenance',
+      workshopName: 'Atelier Maintenance',
       chiefName: '',
       companyName: '',
       phone: '',
       address: '',
       currency: 'FCFA',
       defaultVatRate: 18,
+      annualBudgetFcfa: 0,
+      notificationsEnabled: true,
       categories: [
         'Machines de production',
         'Compresseurs & Pneumatique',
@@ -294,11 +584,13 @@ export function getEmptyMaintProState(): MaintProState {
         'Manutention & Chariots',
         'Pompes & Hydraulique',
         'Climatisation & Froid',
+        'Tableaux électriques & Transformateurs',
+        'Équipements de sécurité',
       ],
       hseChecklist: [
-        'Coupure électrique / consignation effectuée',
+        'Coupure électrique / consignation (LOTO) effectuée',
         'Zone balisée et sécurisée',
-        'Équipements de protection (EPI) portés',
+        'Équipements de protection individuelle (EPI) portés',
       ],
     },
     team: [],
@@ -308,6 +600,15 @@ export function getEmptyMaintProState(): MaintProState {
     missingParts: [],
     stockParts: [],
     billingDocs: [],
+    sites: [],
+    requests: [],
+    pmPlans: [],
+    inspections: [],
+    suppliers: [],
+    stockMovements: [],
+    documents: [],
+    auditEvents: [],
+    alerts: [],
+    workboardsUpdatedAt: null,
   };
 }
-

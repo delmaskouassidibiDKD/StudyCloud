@@ -696,7 +696,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     </span>
                     <div>
                       <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        Application MaintPro — Maintenance &amp; Atelier (R2 &amp; D1)
+                        StudyCloud Maintenance (MaintPro) — R2 &amp; D1
                       </h3>
                       <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
                         Inclus dans votre consommation globale · Isolé sur votre compte
@@ -719,10 +719,10 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
                         <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Photos, Scans Bons &amp; Vocaux (R2)</span>
+                        <span>Photos, Scans, Vocaux &amp; GED (R2)</span>
                       </div>
                       <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {maintProStorage.taskPhotosCount} photo(s) · {maintProStorage.voucherMediaCount} bon(s)/signature(s) · {maintProStorage.voiceNotesCount} vocal(aux)
+                        {maintProStorage.taskPhotosCount} photo(s) · {maintProStorage.voucherMediaCount} bon(s)/sig. · {maintProStorage.voiceNotesCount} vocal(aux){maintProStorage.documentsCount ? ` · ${maintProStorage.documentsCount} doc(s)` : ''}
                       </p>
                     </div>
                     <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
@@ -735,10 +735,10 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-violet-700 dark:text-violet-400">
                         <Database className="w-3.5 h-3.5 shrink-0" />
-                        <span>Base Atelier — 11 tables (D1)</span>
+                        <span>Base GMAO &amp; Audit (D1)</span>
                       </div>
                       <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {maintProStorage.entities.assets} machine(s) · {maintProStorage.entities.tasks} panne(s) · {maintProStorage.entities.vouchers} bon(s) · {maintProStorage.entities.billingDocs} devis/fact.
+                        {maintProStorage.entities.assets} équipement(s) · {maintProStorage.entities.tasks} OT · {maintProStorage.entities.vouchers} bon(s) · {maintProStorage.entities.billingDocs} devis/fact.
                       </p>
                     </div>
                     <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">

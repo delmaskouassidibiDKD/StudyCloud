@@ -1,14 +1,16 @@
 import React, { useMemo } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
-  Camera,
+  CalendarClock,
   Check,
   CheckSquare,
-  FileSpreadsheet,
-  FileText,
-  Plus,
-  Wrench,
+  Clock,
+  Cog,
+  Inbox,
+  Package,
+  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
@@ -24,13 +26,16 @@ import {
   MaintSection,
   MaintTask,
   addDaysIso,
+  formatFcfa,
   formatFrDate,
   formatIsoDate,
   formatShortFrDate,
+  isTaskClosedStatus,
 } from './types';
 
 interface DashboardViewProps {
   state: MaintProState;
+  selectedSiteId?: string;
   onNavigate: (section: MaintSection) => void;
   onOpenUrgencyModal: () => void;
   onToggleTaskResolved: (taskId: string) => void;
@@ -40,11 +45,10 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
+  selectedSiteId = '',
   onNavigate,
-  onOpenUrgencyModal,
   onToggleTaskResolved,
   onOpenTaskDetail,
-  onExportWeeklyPdf,
 }) => {
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const teamMap = useMemo(
@@ -52,38 +56,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [state.team]
   );
 
-  // Tâches visibles aujourd'hui = prévues aujourd'hui + reportées non résolues des jours précédents
+  const scopedAssets = useMemo(
+    () => state.assets.filter((a) => !selectedSiteId || a.siteId === selectedSiteId),
+    [state.assets, selectedSiteId]
+  );
+  const scopedAssetIds = useMemo(() => new Set(scopedAssets.map((a) => a.id)), [scopedAssets]);
+
+  const scopedTasks = useMemo(
+    () =>
+      state.tasks.filter(
+        (t) => !selectedSiteId || t.siteId === selectedSiteId || scopedAssetIds.has(t.assetId)
+      ),
+    [state.tasks, selectedSiteId, scopedAssetIds]
+  );
+
   const todayTasks = useMemo(() => {
-    return state.tasks
+    return scopedTasks
       .filter((t) => {
+        if (t.status === 'ANNULEE') return false;
         if (t.scheduledDate === todayIso) return true;
-        if (t.scheduledDate < todayIso && t.status !== 'RESOLUE') return true;
+        if (t.scheduledDate < todayIso && !isTaskClosedStatus(t.status)) return true;
         if (t.completedDate === todayIso) return true;
         return false;
       })
       .sort((a, b) => {
-        if (a.status === 'RESOLUE' && b.status !== 'RESOLUE') return 1;
-        if (a.status !== 'RESOLUE' && b.status === 'RESOLUE') return -1;
+        const aDone = isTaskClosedStatus(a.status);
+        const bDone = isTaskClosedStatus(b.status);
+        if (aDone && !bDone) return 1;
+        if (!aDone && bDone) return -1;
         const prioWeight = { URGENTE: 0, HAUTE: 1, NORMALE: 2 };
-        return prioWeight[a.priority] - prioWeight[b.priority];
+        return (prioWeight[a.priority] ?? 2) - (prioWeight[b.priority] ?? 2);
       });
-  }, [state.tasks, todayIso]);
+  }, [scopedTasks, todayIso]);
 
-  const resolvedToday = todayTasks.filter((t) => t.status === 'RESOLUE').length;
-  const carriedOverCount = todayTasks.filter(
-    (t) => t.scheduledDate < todayIso && t.status !== 'RESOLUE'
+  const operationalCount = scopedAssets.filter((a) => a.status === 'EN_MARCHE').length;
+  const stoppedAssets = scopedAssets.filter((a) => a.status === 'A_LARRET');
+  const openTasks = scopedTasks.filter((t) => !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE');
+  const overdueTasks = openTasks.filter((t) => t.dueDate && t.dueDate < todayIso);
+  const availabilityPct = scopedAssets.length > 0 ? Math.round((operationalCount / scopedAssets.length) * 1000) / 10 : null;
+  const duePmCount = state.pmPlans.filter(
+    (p) => p.active && (!selectedSiteId || !p.siteId || p.siteId === selectedSiteId) && p.nextDueDate <= todayIso
   ).length;
-  const stoppedAssets = state.assets.filter((a) => a.status === 'A_LARRET');
-  const pendingVouchers = state.vouchers.filter((v) => v.step !== 'PIECES_RECUPEREES');
-  const availabilityPct = state.assets.length
-    ? Math.round(
-        (state.assets.filter((a) => a.status === 'EN_MARCHE').length / state.assets.length) * 100
-      )
-    : 0;
+  const openRequests = state.requests.filter(
+    (r) =>
+      (!selectedSiteId || !r.siteId || r.siteId === selectedSiteId) &&
+      (r.status === 'SOUMISE' || r.status === 'A_QUALIFIER')
+  );
+  const lowStockCount = state.stockParts.filter((s) => s.quantity <= s.minQuantity).length;
 
-  // Courbe 6 semaines 100% calculée depuis les vraies interventions enregistrées en base D1
+  const mttrMetric = state.kpis?.metrics.mttrMinutes;
+  const mtbfMetric = state.kpis?.metrics.mtbfHours;
+  const periodCost = state.kpis?.metrics.periodCostFcfa?.value ?? scopedTasks.reduce((s, t) => s + (t.estimatedCostFcfa || 0), 0);
+
+  // Graphique 6 semaines depuis les données réelles D1
   const chartData = useMemo(() => {
-    const buckets: Array<{ semaine: string; startIso: string; endIso: string; resolues: number; pannes: number }> = [];
+    const buckets: Array<{ semaine: string; startIso: string; endIso: string; clotures: number; ouverts: number }> = [];
     for (let w = 5; w >= 0; w--) {
       const endIso = addDaysIso(todayIso, -w * 7);
       const startIso = addDaysIso(endIso, -6);
@@ -91,215 +118,182 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         semaine: w === 0 ? 'Actuelle' : `S-${w}`,
         startIso,
         endIso,
-        resolues: 0,
-        pannes: 0,
+        clotures: 0,
+        ouverts: 0,
       });
     }
-
-    for (const t of state.tasks) {
-      const refDate = (t.status === 'RESOLUE' ? t.completedDate || t.scheduledDate : t.scheduledDate) || '';
+    for (const t of scopedTasks) {
+      if (t.status === 'ANNULEE') continue;
+      const closed = isTaskClosedStatus(t.status);
+      const refDate = (closed ? t.completedDate || t.scheduledDate : t.scheduledDate) || '';
       if (!refDate) continue;
       for (const b of buckets) {
         if (refDate >= b.startIso && refDate <= b.endIso) {
-          if (t.status === 'RESOLUE') b.resolues += 1;
-          else b.pannes += 1;
+          if (closed) b.clotures += 1;
+          else b.ouverts += 1;
           break;
         }
       }
     }
-
-    return buckets.map(({ semaine, resolues, pannes }) => ({ semaine, resolues, pannes }));
-  }, [state.tasks, todayIso]);
+    return buckets.map(({ semaine, clotures, ouverts }) => ({ semaine, clotures, ouverts }));
+  }, [scopedTasks, todayIso]);
 
   const hasAnyChartActivity = useMemo(
-    () => chartData.some((b) => b.resolues > 0 || b.pannes > 0),
+    () => chartData.some((b) => b.clotures > 0 || b.ouverts > 0),
     [chartData]
   );
 
-  const statusText = (status: MaintTask['status']) => {
+  const statusBadge = (status: MaintTask['status']) => {
     switch (status) {
       case 'RESOLUE':
-        return { label: 'Résolue', cls: 'text-emerald-700 dark:text-emerald-400' };
+      case 'CLOTUREE':
+        return { label: status === 'CLOTUREE' ? 'Clôturé' : 'Résolu', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30' };
       case 'EN_COURS':
-        return { label: 'En cours', cls: 'text-[#0051c3] dark:text-blue-400' };
+        return { label: 'En cours', cls: 'bg-blue-50 text-[#2457D6] border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30' };
       case 'BLOQUEE_PIECE':
-        return { label: 'Bloquée pièce', cls: 'text-amber-700 dark:text-amber-400' };
+        return { label: 'Attente pièce', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30' };
+      case 'EN_ATTENTE_VALIDATION':
+        return { label: 'À valider', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30' };
+      case 'PLANIFIE':
+        return { label: 'Planifié', cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700' };
       default:
-        return { label: 'À faire', cls: 'text-slate-600 dark:text-slate-300' };
+        return { label: 'À faire', cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700' };
     }
   };
 
   return (
-    <div className="space-y-5">
-      {/* 4 KPIs principaux sur une grille bordée style Moyennes */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className="space-y-4">
+      {/* 6 KPI cards industrielles compactes, sans boutons dupliqués (§6) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <button
           type="button"
-          onClick={() => onNavigate('schedule')}
-          className="text-left p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 hover:border-[#0051c3] dark:hover:border-blue-400 transition-colors cursor-pointer"
+          onClick={() => onNavigate('assets')}
+          title="Formule : (Actifs opérationnels / Total actifs) × 100"
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Programme du jour
-            </span>
-            <CheckSquare className="w-4 h-4 text-[#0051c3] dark:text-blue-400 shrink-0" />
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>Disponibilité</span>
+            <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-2xl font-bold text-slate-900 dark:text-white">
-              {resolvedToday}/{todayTasks.length}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">résolues</span>
+          <div className="mt-1.5 text-xl font-bold tabular-nums">
+            {availabilityPct !== null ? `${availabilityPct}%` : '—'}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {carriedOverCount > 0
-              ? `${carriedOverCount} reportée${carriedOverCount > 1 ? 's' : ''} de la veille`
-              : 'Aucun retard reporté'}
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-[#7E94A6] truncate">
+            {scopedAssets.length > 0
+              ? `${operationalCount}/${scopedAssets.length} opérationnels`
+              : 'Aucun équipement'}
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('assets')}
-          className="text-left p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 hover:border-red-500 dark:hover:border-red-400 transition-colors cursor-pointer"
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-red-500 transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Machines à l’arrêt
-            </span>
-            <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>À l’arrêt</span>
+            <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span
-              className={`text-2xl font-bold ${
-                stoppedAssets.length > 0
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
-              }`}
-            >
-              {stoppedAssets.length}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              sur {state.assets.length} équipements
-            </span>
+          <div
+            className={`mt-1.5 text-xl font-bold tabular-nums ${
+              stoppedAssets.length > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
+            {stoppedAssets.length}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-            {stoppedAssets.length > 0
-              ? stoppedAssets[0].name
-              : state.assets.length === 0
-              ? 'Aucun équipement enregistré'
-              : 'Toutes les machines tournent'}
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-[#7E94A6] truncate">
+            {stoppedAssets.length > 0 ? stoppedAssets[0].name : 'Parc nominal'}
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('vouchers')}
-          className="text-left p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 hover:border-amber-500 dark:hover:border-amber-400 transition-colors cursor-pointer"
+          onClick={() => onNavigate('schedule')}
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-[#2457D6] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Bons reçus & Caisse
-            </span>
-            <FileText className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>OT ouverts</span>
+            <CheckSquare className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-2xl font-bold text-slate-900 dark:text-white">
-              {pendingVouchers.length}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">en cours</span>
+          <div className="mt-1.5 text-xl font-bold tabular-nums">{openTasks.length}</div>
+          <div className={`mt-1 text-[11px] truncate ${overdueTasks.length > 0 ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-500 dark:text-[#7E94A6]'}`}>
+            {overdueTasks.length > 0 ? `${overdueTasks.length} en retard` : 'Aucun retard'}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {state.missingParts.filter((p) => p.status !== 'MONTEE').length} pièce(s) manquante(s)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('preventive')}
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-amber-500 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>Préventifs dus</span>
+            <CalendarClock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-xl font-bold tabular-nums">{duePmCount}</div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-[#7E94A6] truncate">
+            {state.pmPlans.filter((p) => p.active).length} plan(s) actif(s)
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('reports')}
-          className="text-left p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 hover:border-emerald-600 dark:hover:border-emerald-400 transition-colors cursor-pointer"
+          title={mttrMetric?.formula || 'Temps moyen de réparation sur 30 jours'}
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-[#2457D6] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Disponibilité du parc
-            </span>
-            <Wrench className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>MTTR (30j)</span>
+            <Clock className="w-3.5 h-3.5 text-slate-500 dark:text-[#9AAAB6] shrink-0" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-2xl font-bold text-slate-900 dark:text-white">
-              {availabilityPct}%
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {state.assets.length === 0 ? 'aucune machine' : 'opérationnel'}
-            </span>
+          <div className="mt-1.5 text-xl font-bold tabular-nums">
+            {mttrMetric && !mttrMetric.insufficientData && mttrMetric.value !== null
+              ? `${mttrMetric.value} min`
+              : 'N/D'}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {state.billingDocs.length} devis & factures classés
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-[#7E94A6] truncate">
+            {mtbfMetric && !mtbfMetric.insufficientData && mtbfMetric.value !== null
+              ? `MTBF : ${mtbfMetric.value} h`
+              : 'Données insuffisantes'}
           </div>
         </button>
-      </div>
 
-      {/* Actions rapides structurées sur une ligne propre */}
-      <div className="flex flex-wrap items-center gap-2 pb-1">
-        <button
-          type="button"
-          onClick={onOpenUrgencyModal}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <AlertTriangle className="w-3.5 h-3.5" />
-          <span>Signaler une panne urgente</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('schedule')}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-[#0051c3] hover:bg-[#00409c] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Ouvrir le programme du jour</span>
-        </button>
         <button
           type="button"
           onClick={() => onNavigate('vouchers')}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="text-left p-3.5 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] hover:border-[#2457D6] transition-colors cursor-pointer"
         >
-          <Camera className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-          <span>Enregistrer un bon papier</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('billing')}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-          <span>Créer un devis / facture</span>
-        </button>
-        <button
-          type="button"
-          onClick={onExportWeeklyPdf}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ml-auto"
-        >
-          <FileText className="w-3.5 h-3.5 text-[#0051c3] dark:text-blue-400" />
-          <span>Bilan Hebdo PDF</span>
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+            <span>Coût 30j</span>
+            <TrendingUp className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-lg font-bold tabular-nums truncate">
+            {formatFcfa(periodCost, state.settings.currency)}
+          </div>
+          <div className={`mt-1 text-[11px] truncate ${lowStockCount > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-500 dark:text-[#7E94A6]'}`}>
+            {lowStockCount > 0 ? `${lowStockCount} alerte(s) stock` : `${openRequests.length} DI en attente`}
+          </div>
         </button>
       </div>
 
-      {/* Tableau du jour (gauche 7 cols) + Graphique 6 semaines (droite 5 cols) */}
+      {/* Corps principal : Tableau OT du jour (7 cols) + Graphique & Alertes (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-7 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700/90 flex items-center justify-between gap-2">
+        <section className="lg:col-span-7 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] overflow-hidden flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                Pannes & activités du jour
+              <h2 className="text-xs font-bold uppercase tracking-wide">
+                Ordres de travail du jour ({todayTasks.length})
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {formatFrDate(todayIso)} · Cochez directement ce qui est résolu
+              <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] mt-0.5">
+                {formatFrDate(todayIso)} · Inclus les interventions reportées non clôturées
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('schedule')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0051c3] dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
             >
-              <span>Tout gérer</span>
+              <span>Ouvrir les OT</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -307,34 +301,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="overflow-x-auto flex-1">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-700/90 bg-slate-50 dark:bg-[#0d1424] text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <tr className="border-b border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#18222D] text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
                   <th className="py-2.5 pl-4 pr-2 w-10">Fait</th>
-                  <th className="py-2.5 px-2">Machine & panne</th>
+                  <th className="py-2.5 px-2">Ordre & Équipement</th>
                   <th className="py-2.5 px-2 hidden sm:table-cell">Technicien</th>
                   <th className="py-2.5 px-2 whitespace-nowrap">Échéance</th>
                   <th className="py-2.5 pl-2 pr-4 text-right">Statut</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+              <tbody className="divide-y divide-slate-200 dark:divide-[#293746] text-xs">
                 {todayTasks.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-10 px-4 text-center text-slate-500 dark:text-slate-400">
-                      Aucune panne enregistrée pour aujourd’hui.
+                    <td colSpan={5} className="py-10 px-4 text-center text-slate-500 dark:text-[#9AAAB6]">
+                      Aucun ordre de travail planifié ou reporté pour aujourd’hui.
                     </td>
                   </tr>
                 ) : (
                   todayTasks.map((task) => {
-                    const isDone = task.status === 'RESOLUE';
+                    const isDone = isTaskClosedStatus(task.status);
                     const isCarried = task.scheduledDate < todayIso && !isDone;
-                    const st = statusText(task.status);
-                    const techNames = task.technicianIds
-                      .map((id) => teamMap[id])
-                      .filter(Boolean)
-                      .join(', ');
+                    const st = statusBadge(task.status);
+                    const techNames = task.technicianIds.map((id) => teamMap[id]).filter(Boolean).join(', ');
                     return (
                       <tr
                         key={task.id}
-                        className={`hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors ${
+                        className={`hover:bg-slate-50 dark:hover:bg-[#1F2C39]/70 transition-colors ${
                           isDone ? 'opacity-65' : ''
                         }`}
                       >
@@ -342,53 +333,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onToggleTaskResolved(task.id)}
-                            aria-label={isDone ? 'Marquer non résolue' : 'Marquer résolue'}
+                            aria-label={isDone ? 'Rouvrir l’OT' : 'Clôturer l’OT'}
                             className={`w-5 h-5 rounded border flex items-center justify-center transition-colors cursor-pointer ${
                               isDone
                                 ? 'bg-emerald-600 border-emerald-600 text-white'
-                                : 'bg-white dark:bg-[#0b1120] border-slate-400 dark:border-slate-500 hover:border-[#0051c3]'
+                                : 'bg-white dark:bg-[#141E27] border-slate-400 dark:border-[#354857] hover:border-[#2457D6]'
                             }`}
                           >
                             {isDone && <Check className="w-3.5 h-3.5 stroke-[2.8]" />}
                           </button>
                         </td>
-                        <td
-                          onClick={() => onOpenTaskDetail(task)}
-                          className="py-2.5 px-2 cursor-pointer"
-                        >
-                          <div className="font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                        <td onClick={() => onOpenTaskDetail(task)} className="py-2.5 px-2 cursor-pointer">
+                          <div className="font-semibold leading-snug flex items-center gap-1.5">
+                            {task.workOrderNumber && (
+                              <span className="font-mono text-[10.5px] text-[#2457D6] dark:text-blue-400 shrink-0">
+                                {task.workOrderNumber}
+                              </span>
+                            )}
                             <span className={isDone ? 'line-through' : ''}>{task.title}</span>
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
-                            <span className="font-medium text-slate-700 dark:text-slate-300">
-                              {task.assetName}
-                            </span>
+                          <div className="text-[11px] text-slate-500 dark:text-[#9AAAB6] mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                            <span className="font-medium">{task.assetName}</span>
                             {task.priority === 'URGENTE' && !isDone && (
                               <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-semibold text-red-600 dark:text-red-400">
-                                  Urgente
-                                </span>
+                                <span>·</span>
+                                <span className="font-bold text-red-600 dark:text-red-400">Urgente</span>
                               </>
                             )}
                             {isCarried && (
                               <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-medium text-amber-700 dark:text-amber-400">
-                                  Reportée du {formatShortFrDate(task.scheduledDate)}
+                                <span>·</span>
+                                <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                  Reporté du {formatShortFrDate(task.scheduledDate)}
                                 </span>
                               </>
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-2 text-slate-600 dark:text-slate-300 hidden sm:table-cell">
+                        <td className="py-2.5 px-2 text-slate-600 dark:text-[#9AAAB6] hidden sm:table-cell">
                           {techNames || 'Non assigné'}
                         </td>
-                        <td className="py-2.5 px-2 tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-300">
+                        <td className="py-2.5 px-2 tabular-nums whitespace-nowrap text-slate-600 dark:text-[#9AAAB6]">
                           {formatShortFrDate(task.dueDate)}
                         </td>
-                        <td className={`py-2.5 pl-2 pr-4 text-right font-semibold whitespace-nowrap ${st.cls}`}>
-                          {st.label}
+                        <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                          <span className={`inline-flex px-2 py-0.5 rounded border text-[10.5px] font-semibold ${st.cls}`}>
+                            {st.label}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -399,56 +390,101 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </section>
 
-        {/* Graphique Interventions vs Pannes sur 6 semaines */}
-        <section className="lg:col-span-5 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700/90 p-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/90">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                Activité atelier (6 semaines)
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Interventions résolues vs Pannes signalées
-              </p>
+        {/* Colonne droite : Graphique 6 semaines + Alertes & Demandes */}
+        <div className="lg:col-span-5 space-y-4">
+          <section className="rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-4">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-[#293746]">
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wide">Activité atelier (6 semaines)</h2>
+                <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6]">OT clôturés vs OT ouverts</p>
+              </div>
             </div>
-          </div>
+            <div className="min-h-[195px] pt-3">
+              {hasAnyChartActivity ? (
+                <ResponsiveContainer width="100%" height={195}>
+                  <BarChart data={chartData} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
+                    <XAxis dataKey="semaine" tick={{ fontSize: 11, fill: '#7E94A6' }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 11, fill: '#7E94A6' }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#18222D',
+                        border: '1px solid #293746',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        color: '#E7EDF2',
+                      }}
+                    />
+                    <Bar dataKey="clotures" name="Clôturés" fill="#2457D6" radius={[3, 3, 0, 0]} maxBarSize={22} />
+                    <Bar dataKey="ouverts" name="Ouverts" fill="#DC2626" radius={[3, 3, 0, 0]} maxBarSize={22} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-[195px] flex flex-col items-center justify-center text-center px-4 text-xs text-slate-500 dark:text-[#9AAAB6]">
+                  <p className="font-semibold">Aucune activité sur les 6 dernières semaines</p>
+                  <p className="text-[11px] mt-1">Créez votre premier ordre de travail pour alimenter les indicateurs.</p>
+                </div>
+              )}
+            </div>
+          </section>
 
-          <div className="flex-1 min-h-[220px] pt-4">
-            {hasAnyChartActivity ? (
-              <ResponsiveContainer width="100%" height={220}>
-                <BarChart data={chartData} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} vertical={false} />
-                  <XAxis dataKey="semaine" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} allowDecimals={false} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#0f172a',
-                      border: '1px solid #334155',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      color: '#f8fafc',
-                    }}
-                  />
-                  <Bar dataKey="resolues" name="Résolues" fill="#0051c3" radius={[3, 3, 0, 0]} maxBarSize={24} />
-                  <Bar dataKey="pannes" name="Pannes ouvertes" fill="#dc2626" radius={[3, 3, 0, 0]} maxBarSize={24} />
-                </BarChart>
-              </ResponsiveContainer>
+          {/* Panneau Alertes prioritaires & Demandes récentes */}
+          <section className="rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-4 space-y-2.5">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#293746] pb-2">
+              <h2 className="text-xs font-bold uppercase tracking-wide">
+                Alertes & actions requises ({state.alerts.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('requests')}
+                className="text-[11px] font-semibold text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Demandes ({openRequests.length})
+              </button>
+            </div>
+            {state.alerts.length === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-500 dark:text-[#9AAAB6]">
+                Aucune alerte critique, rupture stock ou retard actif.
+              </div>
             ) : (
-              <div className="h-[220px] flex flex-col items-center justify-center text-center px-4 text-xs text-slate-500 dark:text-slate-400">
-                <p className="font-semibold text-slate-700 dark:text-slate-200">
-                  Aucune donnée sur les 6 dernières semaines
-                </p>
-                <p className="mt-1">
-                  Enregistrez vos premières pannes et interventions : le graphique se mettra à jour automatiquement.
-                </p>
+              <div className="space-y-1.5">
+                {state.alerts.slice(0, 5).map((al) => (
+                  <button
+                    key={al.id}
+                    type="button"
+                    onClick={() => onNavigate(al.section)}
+                    className="w-full p-2.5 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#243442] border border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {al.category === 'STOCK' ? (
+                        <Package className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      ) : al.category === 'DEMANDE' ? (
+                        <Inbox className="w-3.5 h-3.5 text-[#2457D6] shrink-0" />
+                      ) : al.category === 'PANNE' ? (
+                        <Cog className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{al.title}</div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] truncate">{al.detail}</div>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                        al.severity === 'CRITIQUE'
+                          ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                      }`}
+                    >
+                      {al.severity}
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
-          </div>
-
-          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-            <span>Bleu : Interventions résolues</span>
-            <span>Rouge : Pannes ouvertes</span>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
     </div>
   );

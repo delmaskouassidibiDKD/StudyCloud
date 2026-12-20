@@ -450,6 +450,112 @@ span.brand-study,
   color: #ea580c !important;
 }
 
+/* ==========================================================================
+   STUDYCLOUD MAINTENANCE (MAINTPRO) — DESIGN SYSTEM CLAIR / SOMBRE ISOLÉ
+   Protège le shell GMAO (style Espace Cloud Pro) contre les overrides globaux
+   .dark header / aside / .bg-white / input / select qui brisaient le contraste,
+   les badges de statut, le canvas de signature et les tableaux 3D.
+   ========================================================================== */
+.maintpro-shell {
+  --mp-bg: #F4F6F9;
+  --mp-surface: #FFFFFF;
+  --mp-surface-alt: #F8FAFC;
+  --mp-sidebar: #FFFFFF;
+  --mp-topbar: #FFFFFF;
+  --mp-border: #E2E8F0;
+  --mp-border-strong: #CBD5E1;
+  --mp-text: #172433;
+  --mp-text-muted: #667487;
+  --mp-accent: #2457D6;
+  --mp-accent-hover: #1D46B3;
+  --mp-accent-soft: #EFF4FF;
+  --mp-brand-orange: #D96B27;
+  background-color: var(--mp-bg);
+  color: var(--mp-text);
+}
+
+.dark .maintpro-shell {
+  --mp-bg: #141E27;
+  --mp-surface: #1B2632;
+  --mp-surface-alt: #1F2C39;
+  --mp-sidebar: #18222D;
+  --mp-topbar: #1B2632;
+  --mp-border: #293746;
+  --mp-border-strong: #354857;
+  --mp-text: #E7EDF2;
+  --mp-text-muted: #9AAAB6;
+  --mp-accent: #3B82F6;
+  --mp-accent-hover: #2563EB;
+  --mp-accent-soft: rgba(59, 130, 246, 0.16);
+  --mp-brand-orange: #E37835;
+  background-color: var(--mp-bg) !important;
+  color: var(--mp-text) !important;
+}
+
+.dark .maintpro-shell header {
+  background-color: var(--mp-topbar) !important;
+  border-color: var(--mp-border) !important;
+}
+
+.dark .maintpro-shell header h1,
+.dark .maintpro-shell header h2,
+.dark .maintpro-shell header h3 {
+  color: var(--mp-text) !important;
+}
+
+.dark .maintpro-shell header p,
+.dark .maintpro-shell header span:not([class*="text-"]) {
+  color: inherit !important;
+}
+
+.dark .maintpro-shell aside {
+  background-color: var(--mp-sidebar) !important;
+  border-color: var(--mp-border) !important;
+}
+
+.dark .maintpro-shell .bg-white,
+.dark .maintpro-shell [class*="bg-white/"] {
+  background-color: var(--mp-surface) !important;
+  border-color: var(--mp-border) !important;
+  color: var(--mp-text) !important;
+}
+
+/* Préserver le canvas blanc de signature tactile, les QR codes imprimables et les tableaux 3D papier en mode sombre */
+.dark .maintpro-shell .mp-preserve-white,
+.dark .maintpro-shell .mp-preserve-white.bg-white,
+.dark .maintpro-shell .mp-preserve-white .bg-white {
+  background-color: #FFFFFF !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+
+.dark .maintpro-shell .mp-preserve-white input:not([type="checkbox"]):not([type="radio"]),
+.dark .maintpro-shell .mp-preserve-white textarea,
+.dark .maintpro-shell .mp-preserve-white select {
+  background-color: transparent !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+
+.dark .maintpro-shell input:not(.mp-preserve-white):not([type="checkbox"]):not([type="radio"]),
+.dark .maintpro-shell textarea:not(.mp-preserve-white),
+.dark .maintpro-shell select:not(.mp-status-select) {
+  background-color: #141E27 !important;
+  color: #E7EDF2 !important;
+  border-color: #293746 !important;
+}
+
+.dark .maintpro-shell select.mp-status-select {
+  background-color: #1F2C39 !important;
+  border-color: #354857 !important;
+  color: inherit !important;
+}
+
+.dark .maintpro-shell input::placeholder,
+.dark .maintpro-shell textarea::placeholder {
+  color: #6C8090 !important;
+}
+
 .brand-cloud,
 .dark .brand-cloud,
 aside .brand-cloud,

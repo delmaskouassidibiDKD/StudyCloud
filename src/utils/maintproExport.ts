@@ -8,6 +8,7 @@ import {
   computeBillingTotals,
   formatFcfa,
   formatFrDate,
+  isTaskClosedStatus,
 } from '../components/maintpro/types';
 
 function cleanPdfText(raw: string | number | undefined | null): string {
@@ -83,10 +84,16 @@ function wrapText(text: string, maxChars: number): string[] {
 }
 
 const STATUS_LABELS: Record<string, string> = {
+  NOUVELLE: 'Nouvelle',
+  PLANIFIEE: 'Planifiee',
   A_FAIRE: 'A faire',
   EN_COURS: 'En cours',
   BLOQUEE_PIECE: 'Bloquee piece',
+  EN_ATTENTE_PIECE: 'Attente piece',
   RESOLUE: 'Resolue',
+  TERMINEE: 'Terminee',
+  CLOTUREE: 'Cloturee',
+  ANNULEE: 'Annulee',
 };
 
 const VOUCHER_STEP_LABELS: Record<string, string> = {
@@ -120,7 +127,7 @@ export async function exportDailySchedulePdf(params: {
     page.drawRectangle({ x: 32, y: pageHeight - 78, width: pageWidth - 64, height: 46, color: rgb(0.95, 0.97, 1), borderColor: rgb(0.8, 0.85, 0.92), borderWidth: 1 });
     page.drawText(cleanPdfText(settings.workshopName.toUpperCase()), { x: 44, y: pageHeight - 50, size: 13, font: fontBold, color: rgb(0, 0.32, 0.76) });
     page.drawText(cleanPdfText(`Emploi du temps des pannes et activites - Journee du ${formatFrDate(dateIso)}`), { x: 44, y: pageHeight - 66, size: 10, font, color: rgb(0.15, 0.2, 0.28) });
-    const doneCount = tasks.filter((t) => t.status === 'RESOLUE').length;
+    const doneCount = tasks.filter((t) => isTaskClosedStatus(t.status)).length;
     page.drawText(cleanPdfText(`Resolues : ${doneCount}/${tasks.length}`), { x: pageWidth - 170, y: pageHeight - 58, size: 10.5, font: fontBold, color: rgb(0.08, 0.14, 0.24) });
     y = pageHeight - 98;
 
@@ -158,7 +165,7 @@ export async function exportDailySchedulePdf(params: {
     const boxX = 43;
     const boxY = y - 11;
     page.drawRectangle({ x: boxX, y: boxY, width: 11, height: 11, borderColor: rgb(0.3, 0.35, 0.45), borderWidth: 1 });
-    if (t.status === 'RESOLUE') {
+    if (isTaskClosedStatus(t.status)) {
       page.drawText('X', { x: boxX + 2.5, y: boxY + 2, size: 8.5, font: fontBold, color: rgb(0.08, 0.55, 0.28) });
     }
 
@@ -175,7 +182,7 @@ export async function exportDailySchedulePdf(params: {
       y: y - 9,
       size: 8.5,
       font: fontBold,
-      color: t.status === 'RESOLUE' ? rgb(0.08, 0.55, 0.28) : t.priority === 'URGENTE' ? rgb(0.8, 0.14, 0.14) : rgb(0.15, 0.22, 0.35),
+      color: isTaskClosedStatus(t.status) ? rgb(0.08, 0.55, 0.28) : t.priority === 'URGENTE' ? rgb(0.8, 0.14, 0.14) : rgb(0.15, 0.22, 0.35),
     });
 
     y -= rowH;
@@ -436,7 +443,9 @@ export async function exportAssetQrSheetPdf(assets: MaintAsset[], settings: Work
     page.drawText(cleanPdfText(asset.code), { x: x + 10, y: y + cardH - 15, size: 9.5, font: fontBold, color: rgb(1, 1, 1) });
     page.drawText(cleanPdfText(asset.category).slice(0, 22), { x: x + cardW - 110, y: y + cardH - 15, size: 7.5, font, color: rgb(0.75, 0.85, 1) });
 
-    const qrPayload = `MAINTPRO://asset/${asset.id}|${asset.code}|${asset.name}`;
+    const qrPayload = asset.qrToken
+      ? `${typeof window !== 'undefined' ? window.location.origin : 'https://studycloud.app'}/?maintpro_qr=${encodeURIComponent(asset.qrToken)}`
+      : `MAINTPRO://asset/${asset.code}|${asset.name}`;
     const qrUrl = await QRCode.toDataURL(qrPayload, { width: 160, margin: 1 });
     const qrImg = await pdf.embedPng(dataUrlToUint8Array(qrUrl));
     const qrSize = Math.min(92, cardH - 36);
@@ -467,14 +476,17 @@ export async function exportWeeklyReportPdf(state: MaintProState): Promise<void>
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const page = pdf.addPage([595.28, 841.89]);
 
-  const totalAssets = state.assets.length || 1;
+  const totalAssets = state.assets.length;
   const runningAssets = state.assets.filter((a) => a.status === 'EN_MARCHE').length;
-  const availabilityPct = Math.round((runningAssets / totalAssets) * 100);
-  const resolvedTasks = state.tasks.filter((t) => t.status === 'RESOLUE');
-  const openTasks = state.tasks.filter((t) => t.status !== 'RESOLUE');
-  const avgMttrMin = resolvedTasks.length
-    ? Math.round(resolvedTasks.reduce((s, t) => s + (t.downtimeMinutes || Math.round(t.elapsedSeconds / 60)), 0) / resolvedTasks.length)
-    : 0;
+  const availabilityLabel = totalAssets > 0 ? `${Math.round((runningAssets / totalAssets) * 100)}%` : 'N/D';
+  const resolvedTasks = state.tasks.filter((t) => isTaskClosedStatus(t.status));
+  const openTasks = state.tasks.filter((t) => !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE');
+  const mttrSamples = resolvedTasks
+    .map((t) => t.downtimeMinutes || Math.round(t.elapsedSeconds / 60))
+    .filter((v) => v > 0);
+  const avgMttrLabel = mttrSamples.length
+    ? `${Math.round(mttrSamples.reduce((s, v) => s + v, 0) / mttrSamples.length)} min`
+    : 'N/D';
   const totalCost = state.tasks.reduce((s, t) => s + (t.estimatedCostFcfa || 0), 0);
 
   page.drawRectangle({ x: 36, y: 744, width: 523, height: 64, color: rgb(0.95, 0.97, 1), borderColor: rgb(0.8, 0.85, 0.92), borderWidth: 1 });
@@ -490,9 +502,9 @@ export async function exportWeeklyReportPdf(state: MaintProState): Promise<void>
 
   // 4 cartes KPI
   const kpis = [
-    { label: 'Disponibilite parc', value: `${availabilityPct}%` },
-    { label: 'Taches resolues', value: `${resolvedTasks.length}/${state.tasks.length}` },
-    { label: 'MTTR moyen', value: `${avgMttrMin} min` },
+    { label: 'Disponibilite parc', value: availabilityLabel },
+    { label: 'OT clotures', value: `${resolvedTasks.length}/${state.tasks.length}` },
+    { label: 'MTTR moyen', value: avgMttrLabel },
     { label: 'Cout estime', value: formatFcfa(totalCost, state.settings.currency) },
   ];
   const cardW = 124;
@@ -631,8 +643,10 @@ export async function exportWorkshopExcel(state: MaintProState): Promise<void> {
 export function buildWhatsAppSummary(state: MaintProState): string {
   const today = new Date().toISOString().slice(0, 10);
   const stopped = state.assets.filter((a) => a.status === 'A_LARRET');
-  const openTasks = state.tasks.filter((t) => t.status !== 'RESOLUE');
-  const resolvedToday = state.tasks.filter((t) => t.status === 'RESOLUE' && (t.completedDate === today || t.scheduledDate === today));
+  const openTasks = state.tasks.filter((t) => !isTaskClosedStatus(t.status) && t.status !== 'ANNULEE');
+  const resolvedToday = state.tasks.filter(
+    (t) => isTaskClosedStatus(t.status) && (t.completedDate === today || t.scheduledDate === today)
+  );
   const pendingVouchers = state.vouchers.filter((v) => v.step !== 'PIECES_RECUPEREES');
 
   const lines = [

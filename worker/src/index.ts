@@ -3440,6 +3440,8 @@ async function isR2KeyStillReferencedAnywhere(
       { table: 'media_thumbnails', urlCol: 'thumbnail_url' },
       { table: 'dp_files' },
       { table: 'dp_file_versions' },
+      { table: 'mp_task_photos' },
+      { table: 'mp_documents' },
     ];
     for (const chk of userTableChecks) {
       try {
@@ -3448,6 +3450,17 @@ async function isR2KeyStillReferencedAnywhere(
           : `SELECT COUNT(*) as c FROM ${chk.table} WHERE r2_key = ? OR r2_key = ?`;
         const binds = chk.urlCol ? [rawKey, decodedKey, encodedLike, rawLike] : [rawKey, decodedKey];
         const row: any = await db.prepare(sql).bind(...binds).first();
+        if ((row?.c || 0) > 0) return true;
+      } catch {}
+    }
+    // Vérification des colonnes R2 spécifiques MaintPro (notes vocales & bons/signatures)
+    const maintProR2Checks: Array<{ sql: string; binds: any[] }> = [
+      { sql: 'SELECT COUNT(*) as c FROM mp_tasks WHERE voice_note_r2_key = ? OR voice_note_r2_key = ?', binds: [rawKey, decodedKey] },
+      { sql: 'SELECT COUNT(*) as c FROM mp_vouchers WHERE photo_r2_key = ? OR photo_r2_key = ? OR signature_r2_key = ? OR signature_r2_key = ?', binds: [rawKey, decodedKey, rawKey, decodedKey] },
+    ];
+    for (const mpChk of maintProR2Checks) {
+      try {
+        const row: any = await db.prepare(mpChk.sql).bind(...mpChk.binds).first();
         if ((row?.c || 0) > 0) return true;
       } catch {}
     }
@@ -6846,6 +6859,11 @@ a:hover{transform:translateY(-2px)}
             'SELECT r2_key AS k FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) AND r2_key IS NOT NULL',
             'SELECT storage_key AS k FROM dp_files WHERE owner_id = ? AND storage_key IS NOT NULL',
             'SELECT storage_key AS k FROM dp_file_versions WHERE owner_id = ? AND storage_key IS NOT NULL',
+            'SELECT r2_key AS k FROM mp_task_photos WHERE user_id = ? AND r2_key IS NOT NULL',
+            'SELECT voice_note_r2_key AS k FROM mp_tasks WHERE user_id = ? AND voice_note_r2_key IS NOT NULL',
+            'SELECT photo_r2_key AS k FROM mp_vouchers WHERE user_id = ? AND photo_r2_key IS NOT NULL',
+            'SELECT signature_r2_key AS k FROM mp_vouchers WHERE user_id = ? AND signature_r2_key IS NOT NULL',
+            'SELECT r2_key AS k FROM mp_documents WHERE user_id = ? AND r2_key IS NOT NULL',
           ];
 
           const allR2Keys = new Set<string>();
@@ -6886,6 +6904,7 @@ a:hover{transform:translateY(-2px)}
             `teacher-student-photos/${sanitizeTeacherSegment(userId)}/`,
             `teacher-school-logos/${sanitizeTeacherSegment(userId)}/`,
             `drive-pro/${userId}/`,
+            `maintpro/${userId}/`,
           ];
 
           for (const b of r2Buckets) {
@@ -7015,6 +7034,26 @@ a:hover{transform:translateY(-2px)}
           'teacher_study_levels',
           'teacher_schools',
           'teacher_school_years',
+          'mp_task_photos',
+          'mp_voucher_lines',
+          'mp_billing_lines',
+          'mp_stock_movements',
+          'mp_documents',
+          'mp_audit_events',
+          'mp_workboards',
+          'mp_inspections',
+          'mp_pm_plans',
+          'mp_requests',
+          'mp_missing_parts',
+          'mp_stock_parts',
+          'mp_vouchers',
+          'mp_billing_docs',
+          'mp_tasks',
+          'mp_assets',
+          'mp_suppliers',
+          'mp_sites',
+          'mp_team_members',
+          'mp_workshops',
         ];
 
         for (const table of tablesWithUserId) {
@@ -7231,6 +7270,12 @@ a:hover{transform:translateY(-2px)}
           corsHeaders,
           jsonResponse,
           errorResponse,
+          isTrustedOrigin,
+          waitUntil: (p: Promise<any>) => {
+            try {
+              ctx?.waitUntil?.(p);
+            } catch {}
+          },
           checkStorageQuota: (uid: string, incomingBytes?: number) =>
             checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
           recalculateUserStorage: (uid: string) =>
