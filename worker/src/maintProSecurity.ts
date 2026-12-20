@@ -954,7 +954,350 @@ const UNSAFE_OUTPUT_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 ];
 
 export const LIA_MANDATORY_SAFETY_NOTICE =
-  'Aide à la décision en lecture seule : IA Maintenance consulte vos données de maintenance sans pouvoir modifier la base de données, ne déclare jamais un équipement sûr, n’autorise aucune remise en service, ne neutralise aucune protection et ne pilote aucun automate/PLC. Toute intervention exige consignation (LOTO) et validation humaine habilitée.';
+  'Agent Delmas vous accompagne dans votre suivi technique. Toute action d’enregistrement requiert votre validation explicite, et toute intervention ou remise en service exige consignation (LOTO) et validation d’un professionnel habilité.';
+
+export const MAX_AI_PROMPT_WORDS = 1200;
+export const MAX_AI_FILE_CHARS = 12000;
+export const MAX_AI_ATTACHMENTS = 2;
+export const MAX_AI_IMAGE_BYTES = 600 * 1024; // 600 Ko après recadrage/compression client
+
+export function countWordsStrict(text: string): number {
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+export type SafeMaintAiActionType =
+  | 'CREATE_WORKBOARD_SHEET'
+  | 'ADD_WORKBOARD_ROWS'
+  | 'CREATE_TASK'
+  | 'CREATE_REQUEST'
+  | 'CREATE_TEAM_MEMBER'
+  | 'CREATE_ASSET'
+  | 'CREATE_BILLING_DOC'
+  | 'CREATE_STOCK_PART'
+  | 'CREATE_MISSING_PART'
+  | 'CREATE_PM_PLAN';
+
+export interface SanitizedMaintAiAction {
+  id: string;
+  type: SafeMaintAiActionType;
+  label: string;
+  summary: string;
+  targetSection: string;
+  payload: Record<string, any>;
+}
+
+const ALLOWED_AI_ACTION_TYPES = new Set<string>([
+  'CREATE_WORKBOARD_SHEET',
+  'ADD_WORKBOARD_ROWS',
+  'CREATE_TASK',
+  'CREATE_REQUEST',
+  'CREATE_TEAM_MEMBER',
+  'CREATE_ASSET',
+  'CREATE_BILLING_DOC',
+  'CREATE_STOCK_PART',
+  'CREATE_MISSING_PART',
+  'CREATE_PM_PLAN',
+]);
+
+/**
+ * Valide et nettoie strictement les propositions d'actions IA :
+ * - Allowlist de 10 actions additives sûres uniquement (JAMAIS de suppression, jamais de modification de facture validée/payée, jamais de modification système)
+ * - Devis/factures forcés en statut BROUILLON
+ * - Plafonné à 12 actions maximum par réponse
+ */
+export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAiAction[] {
+  if (!Array.isArray(rawList)) return [];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const out: SanitizedMaintAiAction[] = [];
+
+  for (let i = 0; i < Math.min(rawList.length, 12); i++) {
+    const item: any = rawList[i];
+    if (!item || typeof item !== 'object') continue;
+    const rawType = String(item.type || '').trim().toUpperCase();
+    if (!ALLOWED_AI_ACTION_TYPES.has(rawType)) continue;
+    const p: any = item.payload && typeof item.payload === 'object' ? item.payload : item;
+    const id = `act_${Date.now().toString(36)}_${i}`;
+
+    if (rawType === 'CREATE_WORKBOARD_SHEET') {
+      const title = cleanStr(p.title || p.bannerTitle || 'Nouveau tableau', 80) || 'Nouveau tableau';
+      const cols = Array.isArray(p.columns)
+        ? p.columns
+            .slice(0, 14)
+            .map((c: any) => cleanStr(typeof c === 'string' ? c : c?.label || c?.title, 40))
+            .filter(Boolean)
+        : ['N°', 'Élément', 'Responsable', 'Statut', 'Observation'];
+      const rows = Array.isArray(p.rows)
+        ? p.rows.slice(0, 40).map((r: any) => {
+            if (Array.isArray(r)) return r.slice(0, 14).map((v) => cleanStr(v, 220));
+            if (r && typeof r === 'object') {
+              return cols.map((colName) => cleanStr(r[colName] ?? '', 220));
+            }
+            return [];
+          })
+        : [];
+      out.push({
+        id,
+        type: 'CREATE_WORKBOARD_SHEET',
+        label: `Créer le tableau « ${title} »`,
+        summary: `${cols.length} colonnes · ${rows.length} ligne(s) pré-remplie(s) dans Tableaux de suivi`,
+        targetSection: 'workboards',
+        payload: { title, columns: cols, rows },
+      });
+    } else if (rawType === 'ADD_WORKBOARD_ROWS') {
+      const sheetName = cleanStr(p.sheetName || p.tabLabel || '', 80);
+      const rows = Array.isArray(p.rows)
+        ? p.rows
+            .slice(0, 30)
+            .map((r: any) => {
+              if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+              const cleanRow: Record<string, string> = {};
+              for (const [k, v] of Object.entries(r).slice(0, 14)) {
+                if (FORBIDDEN_OBJ_KEYS.has(k)) continue;
+                cleanRow[cleanStr(k, 40)] = cleanStr(v, 220);
+              }
+              return Object.keys(cleanRow).length > 0 ? cleanRow : null;
+            })
+            .filter(Boolean)
+        : [];
+      if (rows.length === 0) continue;
+      out.push({
+        id,
+        type: 'ADD_WORKBOARD_ROWS',
+        label: `Ajouter ${rows.length} ligne(s) au tableau${sheetName ? ` « ${sheetName} »` : ''}`,
+        summary: `Enregistrement dans Tableaux de suivi`,
+        targetSection: 'workboards',
+        payload: { sheetName, rows },
+      });
+    } else if (rawType === 'CREATE_TASK') {
+      const title = cleanStr(p.title, 180);
+      if (!title) continue;
+      const priority = validateEnum(p.priority, TASK_PRIORITIES, 'NORMALE');
+      const scheduledDate = sanitizeIsoDate(p.scheduledDate || p.date, todayIso);
+      const dueDate = sanitizeIsoDate(p.dueDate, scheduledDate);
+      const assetName = cleanStr(p.assetName || 'Équipement atelier', 140) || 'Équipement atelier';
+      const maintenanceType = validateEnum(
+        p.maintenanceType,
+        new Set(['CORRECTIF', 'PREVENTIF', 'INSPECTION', 'AMELIORATION']),
+        'CORRECTIF'
+      );
+      out.push({
+        id,
+        type: 'CREATE_TASK',
+        label: `Planifier l’intervention : ${title}`,
+        summary: `${assetName} · ${scheduledDate} · Priorité ${priority}`,
+        targetSection: 'schedule',
+        payload: {
+          title,
+          assetId: cleanStr(p.assetId || 'custom', 80) || 'custom',
+          assetName,
+          maintenanceType,
+          priority,
+          scheduledDate,
+          dueDate,
+          description: cleanStr(p.description || '', 1500),
+          estimatedCostFcfa: clampNum(p.estimatedCostFcfa, 0, 500_000_000, 0),
+        },
+      });
+    } else if (rawType === 'CREATE_REQUEST') {
+      const title = cleanStr(p.title, 180);
+      if (!title) continue;
+      const priority = validateEnum(p.priority, TASK_PRIORITIES, 'HAUTE');
+      const assetName = cleanStr(p.assetName || 'Équipement à préciser', 140);
+      out.push({
+        id,
+        type: 'CREATE_REQUEST',
+        label: `Créer la demande / alerte : ${title}`,
+        summary: `${assetName} · Priorité ${priority}`,
+        targetSection: 'requests',
+        payload: {
+          title,
+          assetId: p.assetId && p.assetId !== 'custom' ? cleanStr(p.assetId, 80) : undefined,
+          assetName,
+          location: cleanStr(p.location || '', 120),
+          priority,
+          category: cleanStr(p.category || 'Correctif', 60),
+          description: cleanStr(p.description || '', 1500),
+        },
+      });
+    } else if (rawType === 'CREATE_TEAM_MEMBER') {
+      const name = cleanStr(p.name, 120);
+      if (!name) continue;
+      const role = validateEnum(p.role, new Set(['CHEF', 'TECHNICIEN', 'MAGASINIER', 'OPERATEUR']), 'TECHNICIEN');
+      const specialty = cleanStr(p.specialty || 'Maintenance générale', 100);
+      const skills = Array.isArray(p.skills)
+        ? p.skills.slice(0, 10).map((s: any) => cleanStr(s, 60)).filter(Boolean)
+        : [];
+      const certifications = Array.isArray(p.certifications)
+        ? p.certifications
+            .slice(0, 10)
+            .map((c: any) => ({
+              name: cleanStr(typeof c === 'string' ? c : c?.name, 80),
+              expiresAt: sanitizeIsoDate(typeof c === 'object' ? c?.expiresAt : '', ''),
+            }))
+            .filter((c: any) => c.name)
+        : [];
+      out.push({
+        id,
+        type: 'CREATE_TEAM_MEMBER',
+        label: `Enregistrer ${name} dans l’équipe`,
+        summary: `${role} · ${specialty}${p.phone ? ` · ${cleanStr(p.phone, 30)}` : ''}`,
+        targetSection: 'team',
+        payload: {
+          name,
+          role,
+          specialty,
+          phone: cleanStr(p.phone || '', 40),
+          email: cleanStr(p.email || '', 100),
+          presence: validateEnum(p.presence, new Set(['PRESENT', 'MISSION', 'REPOS', 'ABSENT']), 'PRESENT'),
+          hourlyRateFcfa: clampNum(p.hourlyRateFcfa, 0, 5_000_000, 0),
+          skills,
+          certifications,
+        },
+      });
+    } else if (rawType === 'CREATE_ASSET') {
+      const name = cleanStr(p.name, 140);
+      if (!name) continue;
+      const code = cleanStr(p.code || '', 40).toUpperCase() || `EQ-${String(i + 1).padStart(3, '0')}`;
+      const criticality = validateEnum(p.criticality, ASSET_CRITICALITIES, 'B');
+      out.push({
+        id,
+        type: 'CREATE_ASSET',
+        label: `Enregistrer l’équipement ${code} — ${name}`,
+        summary: `${cleanStr(p.category || 'Équipements', 60)} · Criticité ${criticality}`,
+        targetSection: 'assets',
+        payload: {
+          code,
+          name,
+          category: cleanStr(p.category || 'Équipements', 80),
+          brandModel: cleanStr(p.brandModel || '', 100),
+          serialNumber: cleanStr(p.serialNumber || '', 80),
+          location: cleanStr(p.location || '', 120),
+          status: validateEnum(p.status, new Set(['EN_MARCHE', 'EN_MAINTENANCE', 'A_LARRET']), 'EN_MARCHE'),
+          criticality,
+          preventiveEveryDays: Math.round(clampNum(p.preventiveEveryDays, 1, 3650, 30)),
+          notes: cleanStr(p.notes || '', 800),
+        },
+      });
+    } else if (rawType === 'CREATE_BILLING_DOC') {
+      const docType = validateEnum(p.type, new Set(['DEVIS', 'FACTURE']), 'DEVIS');
+      const clientOrService = cleanStr(p.clientOrService || p.client || 'Service interne', 140) || 'Service interne';
+      const subject = cleanStr(p.subject || p.title || `${docType} importé`, 180);
+      const rawLines = Array.isArray(p.lines) ? p.lines : [];
+      const lines = rawLines
+        .slice(0, 30)
+        .map((ln: any, li: number) => ({
+          id: `ln_${li + 1}`,
+          description: cleanStr(ln?.description || ln?.label || '', 180),
+          kind: validateEnum(
+            ln?.kind,
+            new Set(['PIECE', 'MAIN_DOEUVRE', 'DEPLACEMENT', 'PRESTATION']),
+            'PRESTATION'
+          ),
+          quantity: clampNum(ln?.quantity ?? ln?.qty, 0.01, 100_000, 1),
+          unitPriceFcfa: clampNum(ln?.unitPriceFcfa ?? ln?.unitPrice ?? ln?.price, 0, 500_000_000, 0),
+        }))
+        .filter((ln: any) => ln.description);
+      if (lines.length === 0) continue;
+      const totalHt = lines.reduce((s: number, l: any) => s + l.quantity * l.unitPriceFcfa, 0);
+      const applyVat = Boolean(p.applyVat);
+      const vatRate = clampNum(p.vatRate, 0, 50, 18);
+      const totalTtc = Math.round(applyVat ? totalHt * (1 + vatRate / 100) : totalHt);
+      out.push({
+        id,
+        type: 'CREATE_BILLING_DOC',
+        label: `Enregistrer ${docType === 'FACTURE' ? 'la facture' : 'le devis'} (Brouillon) — ${clientOrService}`,
+        summary: `${lines.length} ligne(s) · Total estimé ${totalTtc.toLocaleString('fr-FR')} FCFA · Statut Brouillon`,
+        targetSection: 'billing',
+        payload: {
+          type: docType,
+          status: 'BROUILLON', // Sécurité comptable : jamais VALIDE/PAYE directement par l'IA
+          date: sanitizeIsoDate(p.date, todayIso),
+          validUntil: sanitizeIsoDate(p.validUntil, ''),
+          clientOrService,
+          contactPhone: cleanStr(p.contactPhone || '', 40),
+          assetName: cleanStr(p.assetName || '', 120),
+          subject,
+          applyVat,
+          vatRate,
+          notes: cleanStr(p.notes || '', 800),
+          lines,
+        },
+      });
+    } else if (rawType === 'CREATE_STOCK_PART') {
+      const name = cleanStr(p.name, 140);
+      if (!name) continue;
+      const reference = cleanStr(p.reference || '', 60) || `REF-${String(i + 1).padStart(3, '0')}`;
+      const quantity = clampNum(p.quantity, 0, 1_000_000, 0);
+      const minQuantity = clampNum(p.minQuantity, 0, 1_000_000, 1);
+      out.push({
+        id,
+        type: 'CREATE_STOCK_PART',
+        label: `Ajouter au magasin : ${name} (${reference})`,
+        summary: `Qté ${quantity} · Seuil min ${minQuantity}`,
+        targetSection: 'vouchers',
+        payload: {
+          reference,
+          name,
+          category: cleanStr(p.category || 'Pièces détachées', 80),
+          quantity,
+          minQuantity,
+          unit: cleanStr(p.unit || 'unité', 30),
+          unitCostFcfa: clampNum(p.unitCostFcfa, 0, 500_000_000, 0),
+          location: cleanStr(p.location || '', 80),
+        },
+      });
+    } else if (rawType === 'CREATE_MISSING_PART') {
+      const name = cleanStr(p.name, 140);
+      if (!name) continue;
+      const urgency = validateEnum(p.urgency, TASK_PRIORITIES, 'HAUTE');
+      out.push({
+        id,
+        type: 'CREATE_MISSING_PART',
+        label: `Signaler pièce manquante : ${name}`,
+        summary: `Qté ${clampNum(p.quantity, 1, 10000, 1)} · Urgence ${urgency}`,
+        targetSection: 'vouchers',
+        payload: {
+          name,
+          reference: cleanStr(p.reference || '', 60),
+          quantity: Math.round(clampNum(p.quantity, 1, 10000, 1)),
+          unitCostFcfa: clampNum(p.unitCostFcfa, 0, 500_000_000, 0),
+          assetName: cleanStr(p.assetName || '', 120),
+          urgency,
+          supplier: cleanStr(p.supplier || '', 100),
+          status: 'A_ACHETER',
+          requestedDate: todayIso,
+        },
+      });
+    } else if (rawType === 'CREATE_PM_PLAN') {
+      const title = cleanStr(p.title, 180);
+      if (!title) continue;
+      const intervalDays = Math.round(clampNum(p.intervalDays, 1, 3650, 30));
+      out.push({
+        id,
+        type: 'CREATE_PM_PLAN',
+        label: `Créer le plan préventif : ${title}`,
+        summary: `${cleanStr(p.assetName || 'Atelier', 80)} · Tous les ${intervalDays} jour(s)`,
+        targetSection: 'preventive',
+        payload: {
+          title,
+          assetName: cleanStr(p.assetName || '', 140),
+          triggerType: validateEnum(p.triggerType, PM_TRIGGER_TYPES, 'CALENDAIRE'),
+          intervalDays,
+          estimatedMinutes: Math.round(clampNum(p.estimatedMinutes, 5, 10000, 60)),
+          nextDueDate: sanitizeIsoDate(p.nextDueDate, todayIso),
+          checklist: Array.isArray(p.checklist)
+            ? p.checklist.slice(0, 20).map((x: any) => cleanStr(x, 180)).filter(Boolean)
+            : [],
+          notes: cleanStr(p.notes || '', 800),
+        },
+      });
+    }
+  }
+
+  return out;
+}
 
 const PROMPT_ATTACK_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   {

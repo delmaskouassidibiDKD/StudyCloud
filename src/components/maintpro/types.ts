@@ -439,6 +439,48 @@ export interface MaintAiDraft {
   description: string;
 }
 
+export interface MaintAiWebSource {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface MaintAiAttachmentMeta {
+  name: string;
+  kind: 'image' | 'file';
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface MaintAiAttachmentInput {
+  name: string;
+  kind: 'image' | 'file';
+  mimeType: string;
+  dataUrl?: string;
+  textContent?: string;
+}
+
+export type MaintAiActionType =
+  | 'CREATE_WORKBOARD_SHEET'
+  | 'ADD_WORKBOARD_ROWS'
+  | 'CREATE_TASK'
+  | 'CREATE_REQUEST'
+  | 'CREATE_TEAM_MEMBER'
+  | 'CREATE_ASSET'
+  | 'CREATE_BILLING_DOC'
+  | 'CREATE_STOCK_PART'
+  | 'CREATE_MISSING_PART'
+  | 'CREATE_PM_PLAN';
+
+export interface MaintAiProposedAction {
+  id: string;
+  type: MaintAiActionType;
+  label: string;
+  summary: string;
+  targetSection: MaintSection;
+  payload: Record<string, any>;
+}
+
 export interface MaintAiChatMessage {
   id: string;
   conversationId: string;
@@ -448,6 +490,9 @@ export interface MaintAiChatMessage {
   modelLabel: string;
   provider: string;
   sources: Array<{ type: string; ref: string; label: string }>;
+  webSources?: MaintAiWebSource[];
+  attachments?: MaintAiAttachmentMeta[];
+  proposedActions?: MaintAiProposedAction[];
   draft: MaintAiDraft | null;
   dataLimits: string[];
   uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';

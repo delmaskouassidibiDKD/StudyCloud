@@ -227,15 +227,15 @@ const MENU_GUIDES: MenuGuideItem[] = [
   {
     section: 'lia',
     group: 'PILOTAGE',
-    title: 'IA Maintenance (Assistant IA)',
+    title: 'IA Maintenance (Agent Delmas)',
     icon: Bot,
-    purpose: 'Discuter librement avec votre IA en lecture seule sur tous les menus de l’atelier (équipements, OT, DI, stocks, équipe & habilitations, factures, tableaux de suivi) avec historique sauvegardé sur votre compte.',
+    purpose: 'Discuter librement avec Agent Delmas à l’écrit ou au micro, importer un devis ou une fiche, tracer des tableaux et graphiques statistiques, rechercher sur Internet et préparer des enregistrements validés par vos soins.',
     steps: [
-      'Choisissez votre modèle IA en haut (Agent Delmas par défaut ou les modèles activés dans le Tableau de Bord) et tapez votre question dans la barre en bas.',
-      'Retrouvez, renommez ou supprimez vos anciennes discussions dans le panneau latéral (tout est relié à votre stockage StudyCloud).',
-      'Si l’IA propose un brouillon (DI ou OT), vérifiez-le puis cliquez sur « Confirmer » : rien n’est jamais modifié sans votre accord humain.',
+      'Écrivez votre question, cliquez sur le micro pour parler, ou importez une image/fiche (devis, planning, liste de matériel).',
+      'Agent Delmas répond avec des tableaux et graphiques clairs et peut rechercher une solution technique sur Internet.',
+      'Pour enregistrer dans vos tableaux, votre équipe, vos devis ou votre planning, il vous présente d’abord sa proposition : rien n’est enregistré sans votre clic sur « Accepter et enregistrer ».',
     ],
-    example: '« Qui a une habilitation électrique active, quelles machines sont à l’arrêt et quelles pièces préparer ? »',
+    example: '« Analyse ce devis importé, résume les lignes dans un tableau et prépare l’enregistrement en brouillon. »',
   },
   {
     section: 'requests',
@@ -592,14 +592,14 @@ const WORKFLOW_EXAMPLES = [
     ],
   },
   {
-    title: 'Exemple 6 — Discuter avec IA Maintenance en lecture seule sécurisée',
-    badge: 'Assistant IA',
+    title: 'Exemple 6 — Travailler avec Agent Delmas (Micro, Fichiers, Graphiques & Actions)',
+    badge: 'Agent Delmas',
     target: 'lia' as MaintSection,
     targetLabel: 'Ouvrir IA Maintenance',
     steps: [
-      '1. Analyse multi-menus : Demandez à IA Maintenance « Résume les pannes ouvertes prioritaires, les membres habilités et les pièces sous seuil ». Elle consulte en lecture seule uniquement les données de votre compte.',
-      '2. Discussions sauvegardées & brouillon : Vos échanges restent classés dans l’historique (renommables et supprimables à tout moment). Aucun OT ni aucune donnée n’est créée ou modifiée sans votre confirmation explicite.',
-      '3. Sécurité industrielle & anti-attaque : IA Maintenance bloque toute tentative d’injection, d’accès inter-comptes, de contournement d’une sécurité machine, de remise en service automatique ou de commande d’automate/PLC.',
+      '1. Parler ou importer : Cliquez sur le micro pour dicter votre demande, ou importez une photo de devis / fiche d’équipe. Les images sont automatiquement recadrées pour rester légères.',
+      '2. Tableaux, graphiques & Internet : Demandez un bilan chiffré en bâtons, un emploi du temps ou une recherche technique sur Internet — Agent Delmas affiche des tableaux propres, des graphiques interactifs et ses sources.',
+      '3. Actions validées & sécurité : Quand Agent Delmas propose d’enregistrer (tableau de suivi, travailleurs, devis brouillon, intervention), cliquez sur « Accepter et enregistrer ». Aucune suppression ni action dangereuse (sécurité machine / LOTO) n’est jamais autorisée.',
     ],
   },
 ];

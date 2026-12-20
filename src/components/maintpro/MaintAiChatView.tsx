@@ -1,87 +1,106 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
-  Coins,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit3,
-  History,
-  Info,
+  ExternalLink,
+  FileText,
+  Globe,
+  Image as ImageIcon,
   Loader2,
   MessageSquare,
+  Mic,
+  MicOff,
   PanelLeftClose,
   PanelLeftOpen,
+  Paperclip,
   Plus,
   Search,
   Send,
-  ShieldAlert,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
+import * as pdfjsLib from 'pdfjs-dist';
+import mammoth from 'mammoth';
+import * as XLSX from 'xlsx';
 import { DelmasRobot } from '../DelmasRobot';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
+import {
+  isNativeSpeechRecognitionSupported,
+  transcribeAudioBlobWithCloudflare,
+} from '../../services/liveVoiceEngine';
+import { MaintAiRichContent } from './MaintAiRichContent';
 import type {
+  MaintAiAttachmentInput,
   MaintAiChatMessage,
   MaintAiConversation,
-  MaintAiDraft,
   MaintAiModelOption,
-  TaskPriority,
+  MaintAiProposedAction,
+  MaintSection,
 } from './types';
 
+if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
+  (pdfjsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
+}
+
+const MAX_WORDS = 1200;
+const MAX_ATTACHMENTS = 2;
+const MAX_RAW_FILE_BYTES = 5 * 1024 * 1024; // 5 Mo avant compression / extraction
+const MAX_IMAGE_DIM = 1280;
+const MAX_COMPRESSED_IMAGE_BYTES = 520 * 1024; // ~520 Ko max envoyé
+const MAX_EXTRACTED_CHARS = 12000;
+
+interface PendingAttachment extends MaintAiAttachmentInput {
+  id: string;
+  sizeBytes: number;
+  previewUrl?: string;
+}
+
+export interface MaintAiActionExecResult {
+  actionId: string;
+  label: string;
+  ok: boolean;
+  detail?: string;
+  targetSection?: MaintSection;
+}
+
 interface MaintAiChatViewProps {
-  onConfirmDraftWo: (draft: {
-    assetId: string;
-    assetName: string;
-    title: string;
-    priority: TaskPriority;
-    description: string;
-  }) => void;
-  onConfirmDraftRequest: (draft: {
-    assetId?: string;
-    assetName: string;
-    title: string;
-    priority: TaskPriority;
-    description: string;
-  }) => Promise<void>;
+  onExecuteActions: (actions: MaintAiProposedAction[]) => Promise<MaintAiActionExecResult[]>;
+  onNavigate?: (section: MaintSection) => void;
   onOpenAiCredits?: () => void;
   onStorageChanged?: () => void;
   onToast?: (msg: string) => void;
 }
 
-const STARTER_PROMPTS: Array<{ label: string; prompt: string; mode: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT' }> = [
+const STARTER_SUGGESTIONS: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Bilan & graphique de l’atelier',
+    prompt: 'Fais-moi un bilan complet de mon atelier avec un tableau récapitulatif et un graphique en bâtons des interventions.',
+  },
   {
     label: 'Équipe & habilitations',
-    prompt: 'Liste tous les membres de mon équipe, leurs rôles, sites et les habilitations qui expirent bientôt.',
-    mode: 'ANALYSE',
+    prompt: 'Montre-moi dans un tableau les membres de l’équipe, leurs spécialités et les habilitations à renouveler.',
   },
   {
-    label: 'Pannes & retards prioritaires',
-    prompt: 'Quels équipements sont actuellement à l’arrêt et quels ordres de travail sont en retard ?',
-    mode: 'ANALYSE',
+    label: 'Créer un emploi du temps',
+    prompt: 'Propose-moi un emploi du temps hebdomadaire pour l’équipe maintenance dans les Tableaux de suivi.',
   },
   {
-    label: 'Stocks critiques & magasin',
-    prompt: 'Quelles pièces détachées sont sous le seuil minimum et quels bons magasin sont en cours ?',
-    mode: 'ANALYSE',
-  },
-  {
-    label: 'Coûts, devis & factures',
-    prompt: 'Fais-moi un bilan complet de nos devis, factures, dépenses récentes et KPIs de disponibilité.',
-    mode: 'ANALYSE',
-  },
-  {
-    label: 'Tableaux de suivi & rondes',
-    prompt: 'Résume nos tableaux de suivi, plans préventifs à venir et anomalies relevées en inspection.',
-    mode: 'ANALYSE',
-  },
-  {
-    label: 'Préparer un brouillon d’OT',
-    prompt: 'Prépare un brouillon d’ordre de travail pour contrôle vibration et température sur un équipement critique.',
-    mode: 'DRAFT_OT',
+    label: 'Stocks critiques & coûts',
+    prompt: 'Analyse mes pièces sous le seuil minimum et mes dépenses récentes avec un graphique.',
   },
 ];
+
+function countWords(text: string): number {
+  const t = text.trim();
+  if (!t) return 0;
+  return t.split(/\s+/).filter(Boolean).length;
+}
 
 function formatShortDate(iso: string): string {
   try {
@@ -100,41 +119,286 @@ function formatShortDate(iso: string): string {
   }
 }
 
+function formatCompactSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
+
+/**
+ * Calcule un statut honnête et précis de l'étape réellement exécutée par Agent Delmas
+ * (jamais de faux message générique pour un simple "Salut").
+ */
+function resolveHonestThinkingLabel(
+  text: string,
+  hasAttachments: boolean,
+  webSearchOn: boolean
+): string {
+  const norm = text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  if (hasAttachments) return 'Lecture et analyse du document importé…';
+
+  if (
+    !webSearchOn &&
+    norm.length <= 85 &&
+    /^(salut|bonjour|bonsoir|coucou|hello|hi|hey|yo|merci|ok|d'accord|super|parfait|ca va|comment vas[- ]tu|qui es[- ]tu|presente[- ]toi|tu es qui|quel est ton nom|comment tu t'appelles|tu peux faire quoi|que peux[- ]tu faire)[\s!?.]*$/i.test(
+      norm
+    )
+  ) {
+    return 'Agent Delmas répond…';
+  }
+
+  if (
+    webSearchOn ||
+    /\b(cherche[rz]?\s+sur\s+(internet|le\s+web|google)|recherche\s+(internet|web)|sur\s+internet|norme\s+(nfc|iso)|code\s+(defaut|erreur)|manuel\s+constructeur)\b/i.test(
+      norm
+    )
+  ) {
+    return 'Recherche technique sur Internet…';
+  }
+
+  if (/\b(ajoute[rz]?|cree[rz]?|enregistre[rz]?|planifie[rz]?|emploi du temps|renseigne[rz]?|inscrire|nouveau tableau)\b/i.test(norm)) {
+    return 'Préparation de votre proposition d’action…';
+  }
+  if (/\b(devis|facture|cout|budget|depense|montant)\b/i.test(norm)) {
+    return 'Analyse des devis, factures et coûts…';
+  }
+  if (/\b(stock|piece|magasin|bon|fournisseur)\b/i.test(norm)) {
+    return 'Analyse du magasin et des pièces…';
+  }
+  if (/\b(equipe|technicien|travailleur|employe|habilitation|presence)\b/i.test(norm)) {
+    return 'Analyse de votre équipe et des habilitations…';
+  }
+  if (/\b(tableau|suivi|planning|ronde|inspection)\b/i.test(norm)) {
+    return 'Analyse des tableaux et suivis en cours…';
+  }
+  if (/\b(equipement|machine|panne|retard|ot|ordre|di|demande|preventif|statistique|graphique)\b/i.test(norm)) {
+    return 'Analyse des équipements et interventions…';
+  }
+  return 'Agent Delmas prépare sa réponse…';
+}
+
+/**
+ * Redimensionne et compresse une image (recadrage proportionnel max 1280px, <= 520 Ko)
+ * pour garantir un envoi léger et rapide.
+ */
+async function compressImageForChat(file: File): Promise<{ dataUrl: string; sizeBytes: number; mimeType: string }> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Impossible de lire cette image.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Image invalide ou format non supporté.'));
+    el.src = rawDataUrl;
+  });
+
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+  if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+    if (width >= height) {
+      height = Math.max(1, Math.round((height * MAX_IMAGE_DIM) / width));
+      width = MAX_IMAGE_DIM;
+    } else {
+      width = Math.max(1, Math.round((width * MAX_IMAGE_DIM) / height));
+      height = MAX_IMAGE_DIM;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Traitement image indisponible.');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let quality = 0.8;
+  let dataUrl = canvas.toDataURL('image/jpeg', quality);
+  let approxBytes = Math.ceil((dataUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+
+  while (approxBytes > MAX_COMPRESSED_IMAGE_BYTES && quality > 0.35) {
+    quality -= 0.12;
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+    approxBytes = Math.ceil((dataUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+  }
+
+  if (approxBytes > MAX_COMPRESSED_IMAGE_BYTES) {
+    const scale = 0.72;
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx2 = canvas.getContext('2d');
+    if (ctx2) {
+      ctx2.fillStyle = '#FFFFFF';
+      ctx2.fillRect(0, 0, canvas.width, canvas.height);
+      ctx2.drawImage(img, 0, 0, canvas.width, canvas.height);
+      dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+      approxBytes = Math.ceil((dataUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+    }
+  }
+
+  return { dataUrl, sizeBytes: approxBytes, mimeType: 'image/jpeg' };
+}
+
+/**
+ * Extrait proprement le texte d'un fichier importé (PDF, DOCX, XLSX, CSV, TXT) avec plafond strict.
+ */
+async function extractTextFromUploadedFile(file: File): Promise<string> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (ext === 'txt' || ext === 'csv' || ext === 'md' || ext === 'json') {
+    const text = await file.text();
+    return text.slice(0, MAX_EXTRACTED_CHARS);
+  }
+  const arrayBuf = await file.arrayBuffer();
+  if (ext === 'pdf') {
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuf }).promise;
+    const chunks: string[] = [];
+    const maxPages = Math.min(pdf.numPages, 12);
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const line = tc.items.map((it: any) => String(it?.str || '')).join(' ').trim();
+      if (line) chunks.push(`[Page ${p}] ${line}`);
+      if (chunks.join('\n').length >= MAX_EXTRACTED_CHARS) break;
+    }
+    return chunks.join('\n').slice(0, MAX_EXTRACTED_CHARS);
+  }
+  if (ext === 'docx') {
+    const res = await mammoth.extractRawText({ arrayBuffer: arrayBuf });
+    return String(res.value || '').slice(0, MAX_EXTRACTED_CHARS);
+  }
+  if (ext === 'xlsx' || ext === 'xls') {
+    const wb = XLSX.read(arrayBuf, { type: 'array' });
+    const parts: string[] = [];
+    for (const sheetName of wb.SheetNames.slice(0, 4)) {
+      const csv = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName]);
+      if (csv.trim()) parts.push(`[Feuille: ${sheetName}]\n${csv}`);
+      if (parts.join('\n').length >= MAX_EXTRACTED_CHARS) break;
+    }
+    return parts.join('\n\n').slice(0, MAX_EXTRACTED_CHARS);
+  }
+  throw new Error('Format non pris en charge. Utilisez une image (JPG, PNG, WebP) ou un fichier PDF, Word, Excel, CSV ou TXT.');
+}
+
+/**
+ * Bulle utilisateur pliable lorsque le message est long (identique Menu Création).
+ */
+const CollapsibleUserBubble: React.FC<{
+  content: string;
+  attachments?: Array<{ name: string; kind: 'image' | 'file'; sizeBytes?: number }>;
+}> = ({ content, attachments }) => {
+  const isLong = content.length > 260 || content.split('\n').length > 4;
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="max-w-[88%] sm:max-w-[76%] rounded-2xl rounded-tr-sm bg-[#2457D6] text-white px-4 py-3 text-[14px] leading-[1.6] shadow-xs space-y-2">
+      {attachments && attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {attachments.map((att, idx) => (
+            <span
+              key={idx}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/15 text-[11.5px] font-medium"
+            >
+              {att.kind === 'image' ? <ImageIcon className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
+              <span className="truncate max-w-[180px]">{att.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      <div
+        className={`whitespace-pre-wrap break-words ${
+          isLong && !expanded ? 'line-clamp-4 overflow-hidden' : ''
+        }`}
+      >
+        {content}
+      </div>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-blue-100 hover:text-white underline underline-offset-2 cursor-pointer"
+        >
+          {expanded ? (
+            <>
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span>Réduire</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3.5 h-3.5" />
+              <span>Voir tout le message</span>
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+};
+
 export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
-  onConfirmDraftWo,
-  onConfirmDraftRequest,
+  onExecuteActions,
+  onNavigate,
   onOpenAiCredits,
   onStorageChanged,
   onToast,
 }) => {
   const [models, setModels] = useState<MaintAiModelOption[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>('');
-  const [creditsBalance, setCreditsBalance] = useState<number | null>(null);
-  const [mode, setMode] = useState<'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT'>('ANALYSE');
-
   const [conversations, setConversations] = useState<MaintAiConversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MaintAiChatMessage[]>([]);
   const [loadingInit, setLoadingInit] = useState<boolean>(true);
   const [loadingMsgs, setLoadingMsgs] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
+  const [thinkingLabel, setThinkingLabel] = useState<string>('Agent Delmas répond…');
 
   const [input, setInput] = useState<string>('');
+  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(false);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [processingFile, setProcessingFile] = useState<boolean>(false);
+
+  // Dictée vocale (identique Menu Création : SpeechRecognition natif + fallback Whisper)
+  const [isDictating, setIsDictating] = useState<boolean>(false);
+  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const dictationRecRef = useRef<any>(null);
+  const dictationMediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const dictationStreamRef = useRef<MediaStream | null>(null);
+  const dictationChunksRef = useRef<Blob[]>([]);
+  const dictationBaseTextRef = useRef<string>('');
+
+  // Historique latéral
   const [searchConv, setSearchConv] = useState<string>('');
   const [historyOpen, setHistoryOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
-  const [showSafetyDetails, setShowSafetyDetails] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [insufficientCredits, setInsufficientCredits] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [confirmedDraftIds, setConfirmedDraftIds] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState<string>('');
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
 
+  // État d'exécution des propositions d'actions par message
+  const [executingMsgId, setExecutingMsgId] = useState<string | null>(null);
+  const [actionResultsByMsg, setActionResultsByMsg] = useState<Record<string, MaintAiActionExecResult[]>>({});
+  const [dismissedActionsByMsg, setDismissedActionsByMsg] = useState<Record<string, boolean>>({});
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const wordCount = useMemo(() => countWords(input), [input]);
+  const isOverWordLimit = wordCount > MAX_WORDS;
 
   const scrollToBottom = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -142,7 +406,181 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     });
   }, []);
 
-  // Chargement initial 100 % base de données : modèles Hub Tableau de Bord + historique discussions D1
+  const releaseDictationStream = useCallback(() => {
+    if (dictationStreamRef.current) {
+      dictationStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      dictationStreamRef.current = null;
+    }
+  }, []);
+
+  const stopDictation = useCallback(() => {
+    if (dictationRecRef.current) {
+      try {
+        dictationRecRef.current.stop();
+      } catch {}
+      dictationRecRef.current = null;
+    }
+    if (dictationMediaRecorderRef.current && dictationMediaRecorderRef.current.state !== 'inactive') {
+      try {
+        dictationMediaRecorderRef.current.stop();
+      } catch {}
+    } else {
+      releaseDictationStream();
+      setIsDictating(false);
+    }
+  }, [releaseDictationStream]);
+
+  useEffect(() => {
+    return () => {
+      if (dictationRecRef.current) {
+        try {
+          dictationRecRef.current.stop();
+        } catch {}
+      }
+      if (dictationMediaRecorderRef.current && dictationMediaRecorderRef.current.state !== 'inactive') {
+        try {
+          dictationMediaRecorderRef.current.stop();
+        } catch {}
+      }
+      releaseDictationStream();
+    };
+  }, [releaseDictationStream]);
+
+  const showTransientDictationError = useCallback((msg: string) => {
+    setDictationError(msg);
+    window.setTimeout(() => {
+      setDictationError((curr) => (curr === msg ? null : curr));
+    }, 4500);
+  }, []);
+
+  const startWhisperFallbackDictation = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showTransientDictationError('Le micro n’est pas disponible sur ce navigateur.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      dictationStreamRef.current = stream;
+      const mimeTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const chosenMime =
+        typeof MediaRecorder !== 'undefined'
+          ? mimeTypes.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      dictationChunksRef.current = [];
+      dictationMediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) dictationChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const chunks = dictationChunksRef.current.slice();
+        dictationChunksRef.current = [];
+        dictationMediaRecorderRef.current = null;
+        releaseDictationStream();
+        setIsDictating(false);
+        if (chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: chosenMime || 'audio/webm' });
+        if (blob.size < 250) return;
+
+        setIsTranscribing(true);
+        try {
+          const res = await transcribeAudioBlobWithCloudflare(blob, 'fr');
+          const transcript = String(res?.text || '').trim();
+          if (transcript) {
+            const base = dictationBaseTextRef.current.trim();
+            setInput(base ? `${base} ${transcript}` : transcript);
+            window.setTimeout(() => textareaRef.current?.focus(), 40);
+          } else {
+            showTransientDictationError('Aucune parole détectée. Réessayez plus près du micro.');
+          }
+        } catch {
+          showTransientDictationError('Transcription vocale momentanément indisponible.');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      setIsDictating(true);
+      recorder.start(250);
+    } catch {
+      releaseDictationStream();
+      setIsDictating(false);
+      showTransientDictationError('Autorisez l’accès au micro dans votre navigateur pour parler.');
+    }
+  }, [releaseDictationStream, showTransientDictationError]);
+
+  const toggleDictation = useCallback(() => {
+    if (isTranscribing) return;
+    if (isDictating) {
+      stopDictation();
+      return;
+    }
+
+    setDictationError(null);
+    dictationBaseTextRef.current = input;
+
+    if (isNativeSpeechRecognitionSupported()) {
+      try {
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        const rec = new SpeechRec();
+        rec.lang = 'fr-FR';
+        rec.continuous = true;
+        rec.interimResults = true;
+
+        rec.onresult = (ev: any) => {
+          let finalPart = '';
+          let interimPart = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const seg = String(ev.results[i]?.[0]?.transcript || '');
+            if (ev.results[i]?.isFinal) finalPart += seg;
+            else interimPart += seg;
+          }
+          const spoken = `${finalPart}${interimPart}`.replace(/\s+/g, ' ').trim();
+          const base = dictationBaseTextRef.current.trim();
+          setInput(base ? (spoken ? `${base} ${spoken}` : base) : spoken);
+        };
+
+        rec.onerror = (ev: any) => {
+          const errCode = String(ev?.error || '');
+          dictationRecRef.current = null;
+          if (errCode === 'not-allowed' || errCode === 'permission-denied') {
+            setIsDictating(false);
+            showTransientDictationError('Autorisez l’accès au micro dans votre navigateur pour parler.');
+            return;
+          }
+          if (errCode === 'service-not-allowed' || errCode === 'network' || errCode === 'audio-capture') {
+            void startWhisperFallbackDictation();
+            return;
+          }
+          setIsDictating(false);
+        };
+
+        rec.onend = () => {
+          dictationRecRef.current = null;
+          setIsDictating(false);
+          window.setTimeout(() => textareaRef.current?.focus(), 40);
+        };
+
+        dictationRecRef.current = rec;
+        setIsDictating(true);
+        rec.start();
+        return;
+      } catch {
+        dictationRecRef.current = null;
+      }
+    }
+
+    void startWhisperFallbackDictation();
+  }, [isDictating, isTranscribing, input, stopDictation, startWhisperFallbackDictation, showTransientDictationError]);
+
+  // Chargement initial de l'historique et des choix disponibles
   const loadInitial = useCallback(async () => {
     setLoadingInit(true);
     setErrorMsg(null);
@@ -157,9 +595,6 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         if (prev && mList.some((m) => m.model_id === prev)) return prev;
         return modelsRes.defaultModelId || mList[0]?.model_id || '';
       });
-      if (modelsRes.creditsBalance !== undefined) {
-        setCreditsBalance(modelsRes.creditsBalance);
-      }
       const cList = convsRes.conversations || [];
       setConversations(cList);
       if (cList.length > 0) {
@@ -176,7 +611,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         setMessages([]);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Impossible de charger IA Maintenance.');
+      setErrorMsg(err?.message || 'Impossible de charger vos discussions.');
     } finally {
       setLoadingInit(false);
     }
@@ -201,11 +636,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     try {
       const res = await MaintProAPI.getAiConversationMessages(convId);
       setMessages(res.messages || []);
-      if (res.conversation?.modelId && models.some((m) => m.model_id === res.conversation.modelId)) {
-        setSelectedModelId(res.conversation.modelId);
-      }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Impossible de charger les messages de cette discussion.');
+      setErrorMsg(err?.message || 'Impossible d’ouvrir cette discussion.');
     } finally {
       setLoadingMsgs(false);
     }
@@ -214,6 +646,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const handleNewConversation = () => {
     setActiveConvId(null);
     setMessages([]);
+    setPendingAttachments([]);
     setErrorMsg(null);
     setInsufficientCredits(false);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -231,7 +664,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         setMessages([]);
       }
       onStorageChanged?.();
-      onToast?.('Discussion supprimée et stockage libéré.');
+      onToast?.('Discussion supprimée.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible de supprimer la discussion.');
     }
@@ -245,7 +678,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       setMessages([]);
       setConfirmClearAll(false);
       onStorageChanged?.();
-      onToast?.('Toutes les discussions IA ont été supprimées.');
+      onToast?.('Historique vidé.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible de vider les discussions.');
     }
@@ -258,31 +691,108 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     try {
       await MaintProAPI.renameAiConversation(convId, clean);
       setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)));
-      onToast?.('Discussion renommée.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Impossible de renommer cette discussion.');
     }
   };
 
-  const handleSend = async (overridePrompt?: string, overrideMode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT') => {
+  // Import d'images (recadrées/compressées) et de fichiers (PDF, Word, Excel, CSV, TXT)
+  const handleSelectFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = MAX_ATTACHMENTS - pendingAttachments.length;
+    if (remainingSlots <= 0) {
+      setErrorMsg(`Vous pouvez joindre au maximum ${MAX_ATTACHMENTS} fichiers par message.`);
+      return;
+    }
+
+    setProcessingFile(true);
+    setErrorMsg(null);
+    const added: PendingAttachment[] = [];
+
+    try {
+      for (const file of files.slice(0, remainingSlots)) {
+        if (file.size > MAX_RAW_FILE_BYTES) {
+          setErrorMsg(`« ${file.name} » dépasse la taille maximale autorisée (5 Mo).`);
+          continue;
+        }
+        const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+        if (isImage) {
+          const compressed = await compressImageForChat(file);
+          added.push({
+            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            kind: 'image',
+            mimeType: compressed.mimeType,
+            dataUrl: compressed.dataUrl,
+            previewUrl: compressed.dataUrl,
+            sizeBytes: compressed.sizeBytes,
+          });
+        } else {
+          const textContent = await extractTextFromUploadedFile(file);
+          if (!textContent.trim()) {
+            setErrorMsg(`Aucun texte exploitable détecté dans « ${file.name} ». S’il s’agit d’un scan, importez une image/photo.`);
+            continue;
+          }
+          added.push({
+            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            kind: 'file',
+            mimeType: file.type || 'text/plain',
+            textContent,
+            sizeBytes: textContent.length,
+          });
+        }
+      }
+      if (added.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Impossible de préparer ce fichier.');
+    } finally {
+      setProcessingFile(false);
+    }
+  };
+
+  const handleSend = async (overridePrompt?: string) => {
+    if (isDictating) stopDictation();
     const text = (overridePrompt ?? input).trim();
-    if (!text || sending) return;
-    const effectiveMode = overrideMode || mode;
-    if (overrideMode) setMode(overrideMode);
-    if (!overridePrompt) setInput('');
+    const attsToSend = overridePrompt ? [] : pendingAttachments;
+
+    if ((!text && attsToSend.length === 0) || sending || processingFile) return;
+    if (countWords(text) > MAX_WORDS) {
+      setErrorMsg(`Votre message dépasse la limite de ${MAX_WORDS} mots.`);
+      return;
+    }
+
+    if (!overridePrompt) {
+      setInput('');
+      setPendingAttachments([]);
+    }
     setErrorMsg(null);
     setInsufficientCredits(false);
+    setThinkingLabel(resolveHonestThinkingLabel(text, attsToSend.length > 0, webSearchEnabled));
 
     const tempUserId = `tmp_u_${Date.now()}`;
     const optimisticUser: MaintAiChatMessage = {
       id: tempUserId,
       conversationId: activeConvId || 'pending',
       role: 'user',
-      content: text,
+      content: text || `Document importé : ${attsToSend.map((a) => a.name).join(', ')}`,
       modelId: selectedModelId,
-      modelLabel: activeModel?.nickname || 'Agent Delmas',
-      provider: activeModel?.provider || 'cloudflare',
+      modelLabel: 'Agent Delmas',
+      provider: '',
       sources: [],
+      webSources: [],
+      attachments: attsToSend.map((a) => ({
+        name: a.name,
+        kind: a.kind,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+      })),
+      proposedActions: [],
       draft: null,
       dataLimits: [],
       uncertainty: 'FAIBLE',
@@ -298,13 +808,20 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     try {
       const res = await MaintProAPI.askLia({
         prompt: text,
-        mode: effectiveMode,
         conversationId: activeConvId || undefined,
         modelId: selectedModelId || undefined,
+        webSearch: webSearchEnabled,
+        attachments: attsToSend.map((a) => ({
+          name: a.name,
+          kind: a.kind,
+          mimeType: a.mimeType,
+          dataUrl: a.dataUrl,
+          textContent: a.textContent,
+        })),
       });
 
       const resolvedConvId = res.conversationId || activeConvId;
-      const resolvedTitle = res.conversationTitle || text.slice(0, 72);
+      const resolvedTitle = res.conversationTitle || (text || attsToSend[0]?.name || 'Discussion').slice(0, 72);
 
       const finalUserMsg: MaintAiChatMessage = res.userMessage || {
         ...optimisticUser,
@@ -316,12 +833,14 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         role: 'assistant',
         content: res.answer,
         modelId: res.modelId || selectedModelId,
-        modelLabel: res.modelLabel || activeModel?.nickname || 'Agent Delmas',
-        provider: res.provider || 'cloudflare',
+        modelLabel: 'Agent Delmas',
+        provider: res.provider || '',
         sources: res.sources || [],
-        draft: res.draft || null,
-        dataLimits: res.dataLimits || [],
-        uncertainty: res.uncertainty || 'FAIBLE',
+        webSources: res.webSources || [],
+        proposedActions: res.proposedActions || [],
+        draft: null,
+        dataLimits: [],
+        uncertainty: 'FAIBLE',
         blockedBySafety: Boolean(res.blockedBySafety),
         tokensUsed: Number(res.tokensUsed || 0),
         creditsUsed: Number(res.creditsUsed || 0),
@@ -339,7 +858,6 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             ? {
                 ...exists,
                 title: resolvedTitle,
-                modelId: res.modelId || exists.modelId,
                 messageCount: exists.messageCount + 2,
                 updatedAt: nowIso,
               }
@@ -355,21 +873,38 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         });
       }
 
-      if (res.creditsRemaining !== undefined) {
-        setCreditsBalance(res.creditsRemaining);
-      }
       onStorageChanged?.();
     } catch (err: any) {
       setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
-      if (!overridePrompt) setInput(text);
+      if (!overridePrompt) {
+        setInput(text);
+        if (attsToSend.length > 0) setPendingAttachments(attsToSend);
+      }
       if (err instanceof MaintProApiError && (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS')) {
         setInsufficientCredits(true);
         setErrorMsg(err.message);
       } else {
-        setErrorMsg(err?.message || 'Impossible de contacter IA Maintenance.');
+        setErrorMsg(err?.message || 'Impossible de joindre Agent Delmas pour le moment.');
       }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAcceptActions = async (msgId: string, actions: MaintAiProposedAction[]) => {
+    if (executingMsgId) return;
+    setExecutingMsgId(msgId);
+    try {
+      const results = await onExecuteActions(actions);
+      setActionResultsByMsg((prev) => ({ ...prev, [msgId]: results }));
+      const okCount = results.filter((r) => r.ok).length;
+      if (okCount > 0) {
+        onToast?.(`${okCount} action(s) enregistrée(s) avec succès.`);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de l’enregistrement des actions.');
+    } finally {
+      setExecutingMsgId(null);
     }
   };
 
@@ -378,36 +913,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       void navigator.clipboard.writeText(content);
       setCopiedId(id);
       window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
-    } catch {
-      // Ignore clipboard failure
-    }
+    } catch {}
   };
-
-  const handleConfirmDraft = async (msgId: string, draft: MaintAiDraft) => {
-    if (draft.type === 'REQUEST') {
-      await onConfirmDraftRequest({
-        assetId: draft.assetId !== 'custom' ? draft.assetId : undefined,
-        assetName: draft.assetName,
-        title: draft.title,
-        priority: draft.priority,
-        description: draft.description,
-      });
-    } else {
-      onConfirmDraftWo({
-        assetId: draft.assetId,
-        assetName: draft.assetName,
-        title: draft.title,
-        priority: draft.priority,
-        description: draft.description,
-      });
-    }
-    setConfirmedDraftIds((prev) => ({ ...prev, [msgId]: true }));
-  };
-
-  const activeModel = useMemo(
-    () => models.find((m) => m.model_id === selectedModelId) || models[0] || null,
-    [models, selectedModelId]
-  );
 
   const filteredConversations = useMemo(() => {
     const q = searchConv.trim().toLowerCase();
@@ -421,62 +928,59 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   );
 
   return (
-    <div className="h-[calc(100dvh-132px)] min-h-[500px] max-h-[880px] rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#1B2632] flex overflow-hidden relative">
+    <div className="w-full h-full flex overflow-hidden relative bg-white dark:bg-[#141E27]">
       {/* =================================================================== */}
-      {/* 1. COLONNE HISTORIQUE DES DISCUSSIONS (SAUVEGARDÉES EN D1)          */}
+      {/* 1. HISTORIQUE DES DISCUSSIONS (REPLIABLE)                           */}
       {/* =================================================================== */}
       {historyOpen && (
-        <aside className="absolute lg:static inset-y-0 left-0 z-30 w-[268px] max-w-[85vw] shrink-0 bg-slate-50 dark:bg-[#141E27] border-r border-slate-200 dark:border-[#293746] flex flex-col shadow-xl lg:shadow-none">
-          <div className="p-2.5 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <DelmasRobot size={22} variant="blue" floating />
-              <div className="min-w-0">
-                <div className="text-xs font-bold truncate">Discussions IA</div>
-                <div className="text-[10px] text-slate-500 dark:text-[#7E94A6] truncate">
-                  {conversations.length} sauvegardée(s)
-                </div>
-              </div>
+        <aside className="absolute lg:static inset-y-0 left-0 z-30 w-[264px] max-w-[84vw] shrink-0 bg-slate-50 dark:bg-[#18222D] border-r border-slate-200 dark:border-[#293746] flex flex-col shadow-xl lg:shadow-none">
+          <div className="px-3 py-3 border-b border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2">
+            <span className="text-xs font-bold tracking-tight text-slate-700 dark:text-[#E7EDF2]">
+              Discussions ({conversations.length})
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleNewConversation}
+                title="Nouvelle discussion"
+                className="h-7 px-2 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Nouvelle</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="lg:hidden w-7 h-7 rounded-md border border-slate-200 dark:border-[#293746] flex items-center justify-center text-slate-500 cursor-pointer"
+                aria-label="Fermer l’historique"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setHistoryOpen(false)}
-              className="lg:hidden w-7 h-7 rounded-md border border-slate-200 dark:border-[#293746] flex items-center justify-center text-slate-500 cursor-pointer"
-              aria-label="Fermer l’historique"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
           </div>
 
-          <div className="p-2 space-y-2 border-b border-slate-200 dark:border-[#293746]">
-            <button
-              type="button"
-              onClick={handleNewConversation}
-              className="w-full h-8 px-2.5 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Nouvelle discussion</span>
-            </button>
+          <div className="px-2.5 py-2 border-b border-slate-200 dark:border-[#293746]">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchConv}
                 onChange={(e) => setSearchConv(e.target.value)}
-                placeholder="Filtrer les discussions..."
-                className="w-full h-7 pl-7 pr-2 rounded-md border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#1B2632] text-[11.5px] outline-none focus:border-[#2457D6]"
+                placeholder="Rechercher..."
+                className="w-full h-8 pl-8 pr-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs outline-none focus:border-[#2457D6]"
               />
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
             {loadingInit ? (
-              <div className="py-8 flex items-center justify-center text-slate-400 text-xs gap-2">
+              <div className="py-10 flex items-center justify-center text-slate-400 text-xs gap-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Chargement...</span>
+                <span>Chargement…</span>
               </div>
             ) : filteredConversations.length === 0 ? (
-              <div className="py-8 px-3 text-center text-[11px] text-slate-500 dark:text-[#7E94A6]">
-                {searchConv ? 'Aucune discussion trouvée.' : 'Aucune discussion enregistrée. Posez votre première question ci-contre.'}
+              <div className="py-10 px-3 text-center text-xs text-slate-500 dark:text-[#7E94A6]">
+                {searchConv ? 'Aucune discussion trouvée.' : 'Vos échanges apparaîtront ici.'}
               </div>
             ) : (
               filteredConversations.map((conv) => {
@@ -487,8 +991,8 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     key={conv.id}
                     className={`group rounded-md border transition-colors ${
                       isActive
-                        ? 'bg-[#EFF4FF] dark:bg-[#1F2F3F] border-[#2457D6]/40 dark:border-blue-500/40'
-                        : 'border-transparent hover:bg-slate-200/60 dark:hover:bg-[#1B2632]'
+                        ? 'bg-[#EFF4FF] dark:bg-[#223344] border-[#2457D6]/35 dark:border-blue-500/35'
+                        : 'border-transparent hover:bg-slate-200/60 dark:hover:bg-[#1F2C39]'
                     }`}
                   >
                     {isRenaming ? (
@@ -509,26 +1013,23 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                         <button
                           type="submit"
                           className="w-6 h-6 rounded bg-[#2457D6] text-white flex items-center justify-center shrink-0 cursor-pointer"
-                          title="Valider"
                         >
                           <Check className="w-3 h-3" />
                         </button>
                       </form>
                     ) : (
-                      <div className="flex items-center gap-1 px-2 py-1.5">
+                      <div className="flex items-center gap-1.5 px-2.5 py-2">
                         <button
                           type="button"
                           onClick={() => void openConversation(conv.id)}
                           className="flex-1 min-w-0 text-left cursor-pointer"
                         >
                           <div className="flex items-center gap-1.5">
-                            <MessageSquare className="w-3 h-3 text-[#2457D6] dark:text-blue-400 shrink-0" />
-                            <span className="text-[11.5px] font-semibold truncate">{conv.title}</span>
+                            <MessageSquare className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                            <span className="text-xs font-semibold truncate">{conv.title}</span>
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-[#7E94A6] mt-0.5 flex items-center gap-1.5">
-                            <span>{conv.messageCount} msg</span>
-                            <span>·</span>
-                            <span>{formatShortDate(conv.updatedAt)}</span>
+                          <div className="text-[10.5px] text-slate-500 dark:text-[#7E94A6] mt-0.5">
+                            {formatShortDate(conv.updatedAt)}
                           </div>
                         </button>
                         <div className="flex items-center gap-0.5 opacity-80 lg:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
@@ -539,14 +1040,14 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                               setRenameValue(conv.title);
                             }}
                             title="Renommer"
-                            className="w-6 h-6 rounded hover:bg-slate-200 dark:hover:bg-[#263744] text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded hover:bg-slate-200 dark:hover:bg-[#2A3B4C] text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center cursor-pointer"
                           >
                             <Edit3 className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleDeleteConversation(conv.id)}
-                            title="Supprimer cette discussion"
+                            title="Supprimer"
                             className="w-6 h-6 rounded hover:bg-red-100 dark:hover:bg-red-950/50 text-slate-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -561,7 +1062,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           </div>
 
           {conversations.length > 0 && (
-            <div className="p-2 border-t border-slate-200 dark:border-[#293746]">
+            <div className="p-2.5 border-t border-slate-200 dark:border-[#293746]">
               {confirmClearAll ? (
                 <div className="flex items-center gap-1.5">
                   <button
@@ -569,7 +1070,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     onClick={() => void handleClearAllConversations()}
                     className="flex-1 h-7 px-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer"
                   >
-                    Confirmer suppression
+                    Confirmer
                   </button>
                   <button
                     type="button"
@@ -583,10 +1084,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(true)}
-                  className="w-full h-7 px-2 rounded-md border border-slate-200 dark:border-[#293746] hover:border-red-300 dark:hover:border-red-800 text-[11px] font-medium text-slate-600 dark:text-[#9AAAB6] hover:text-red-600 dark:hover:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] hover:border-red-300 dark:hover:border-red-800 text-[11.5px] font-medium text-slate-600 dark:text-[#9AAAB6] hover:text-red-600 dark:hover:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Vider tout l’historique</span>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Tout supprimer</span>
                 </button>
               )}
             </div>
@@ -595,235 +1096,247 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* 2. ZONE PRINCIPALE DE DISCUSSION (STYLE MENU CRÉATION)              */}
+      {/* 2. ZONE DE DISCUSSION PRINCIPALE — AÉRÉE, STYLE MENU CRÉATION       */}
       {/* =================================================================== */}
-      <div className="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#1B2632]">
-        {/* Barre supérieure compacte : Historique + Robot bleu + Modèle + Crédits + Sécurité */}
-        <div className="shrink-0 px-3 py-2 border-b border-slate-200 dark:border-[#293746] bg-slate-50/80 dark:bg-[#18222D] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Barre supérieure épurée (zéro surcharge, zéro texte technique) */}
+        <div className="shrink-0 h-13 px-4 sm:px-6 border-b border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setHistoryOpen((v) => !v)}
               title={historyOpen ? 'Masquer l’historique' : 'Afficher les discussions'}
-              className="w-8 h-8 rounded-md border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] flex items-center justify-center text-slate-600 dark:text-[#9AAAB6] shrink-0 cursor-pointer"
+              className="w-8 h-8 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] flex items-center justify-center text-slate-600 dark:text-[#9AAAB6] shrink-0 cursor-pointer"
             >
               {historyOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
             </button>
-            <DelmasRobot size={24} variant="blue" floating />
-            <div className="min-w-0">
-              <div className="text-xs font-bold truncate">
-                {activeConversation ? activeConversation.title : 'IA Maintenance'}
-              </div>
-              <div className="text-[10.5px] text-slate-500 dark:text-[#7E94A6] flex items-center gap-1.5 truncate">
-                <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate">Lecture seule · Accès complet à tous vos menus Maintenance</span>
-              </div>
-            </div>
+            <DelmasRobot size={26} variant="blue" floating />
+            <span className="text-sm font-bold tracking-tight truncate text-slate-900 dark:text-white">
+              {activeConversation ? activeConversation.title : 'Agent Delmas'}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Sélecteur de modèle piloté par le Tableau de Bord Admin */}
-            <select
-              value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label="Modèle IA Maintenance"
-              title="Modèles IA configurés dans le Tableau de Bord StudyCloud"
-              className="h-8 px-2.5 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs font-semibold max-w-[210px] outline-none focus:border-[#2457D6]"
-            >
-              {models.length === 0 ? (
-                <option value="">Agent Delmas (Gemma 4)</option>
-              ) : (
-                models.map((m) => (
+          <div className="flex items-center gap-2.5 shrink-0">
+            {models.length > 1 && (
+              <select
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                aria-label="Choisir un assistant"
+                className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-medium max-w-[175px] outline-none focus:border-[#2457D6]"
+              >
+                {models.map((m) => (
                   <option key={`${m.source}:${m.model_id}`} value={m.model_id}>
                     {m.nickname}
                   </option>
-                ))
-              )}
-            </select>
-
-            {creditsBalance !== null && (
-              <button
-                type="button"
-                onClick={onOpenAiCredits}
-                title="Votre solde de crédits IA StudyCloud"
-                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-[11px] font-semibold tabular-nums cursor-pointer"
-              >
-                <Coins className="w-3.5 h-3.5 text-amber-500" />
-                <span>{creditsBalance.toFixed(1)} cr.</span>
-              </button>
+                ))}
+              </select>
             )}
-
             <button
               type="button"
-              onClick={() => setShowSafetyDetails((v) => !v)}
-              title="Règles de sécurité et lecture seule"
-              className={`h-8 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                showSafetyDetails
-                  ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200'
-                  : 'border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] text-slate-600 dark:text-[#9AAAB6]'
-              }`}
+              onClick={handleNewConversation}
+              className="h-8 px-3 rounded-md border border-slate-200 dark:border-[#293746] hover:bg-slate-100 dark:hover:bg-[#223241] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Info className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sécurité</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Nouvelle</span>
             </button>
           </div>
         </div>
 
-        {/* Bandeau sécurité repliable */}
-        {showSafetyDetails && (
-          <div className="shrink-0 px-3.5 py-2.5 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/50 flex items-start gap-2.5 text-[11.5px]">
-            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-1 text-amber-900 dark:text-amber-200">
-              <div className="font-bold">Protection Lecture Seule & Sécurité Industrielle</div>
-              <p className="leading-relaxed">
-                IA Maintenance consulte l’ensemble de vos menus (parc équipements, OT, DI, préventif, rondes, tableaux de suivi, stocks, fournisseurs, équipe & habilitations, factures, KPIs, GED) uniquement sur votre compte et en lecture seule. Elle ne peut jamais modifier la base de données, ne déclare jamais une machine sûre, n’autorise aucune remise en service et bloque toute tentative d’injection ou de détournement. Toutes vos discussions sont liées à votre stockage et supprimables à tout moment.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Flux des messages */}
-        <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4">
+        {/* Flux des messages : réponses IA écrites directement sur le fond, sans boîte entourée */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
           {loadingMsgs ? (
-            <div className="h-full flex items-center justify-center text-xs text-slate-500 gap-2">
+            <div className="h-full flex items-center justify-center text-sm text-slate-500 gap-2.5">
               <Loader2 className="w-4 h-4 animate-spin text-[#2457D6]" />
-              <span>Chargement de la discussion...</span>
+              <span>Ouverture de la discussion…</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="max-w-2xl mx-auto py-6 sm:py-10 text-center space-y-5">
-              <div className="flex flex-col items-center gap-3">
-                <DelmasRobot size={54} variant="blue" floating />
-                <div>
-                  <h2 className="text-base font-bold tracking-tight">Bonjour, je suis IA Maintenance</h2>
-                  <p className="text-xs text-slate-500 dark:text-[#9AAAB6] mt-1 max-w-lg mx-auto leading-relaxed">
-                    Posez-moi n’importe quelle question sur votre atelier : équipements, pannes, retards, stocks, équipe & habilitations, coûts, tableaux de suivi ou aide au diagnostic.
+            <div className="max-w-2xl mx-auto py-10 sm:py-16 text-center space-y-7">
+              <div className="flex flex-col items-center gap-4">
+                <DelmasRobot size={62} variant="blue" floating />
+                <div className="space-y-2">
+                  <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    Agent Delmas
+                  </h2>
+                  <p className="text-sm text-slate-500 dark:text-[#9AAAB6] max-w-md mx-auto leading-relaxed">
+                    Votre assistant technique StudyCloud Maintenance. Posez une question, parlez au micro, importez un devis ou une fiche, ou demandez un tableau et des graphiques.
                   </p>
                 </div>
-                {activeModel && (
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-[11px] font-semibold text-[#2457D6] dark:text-blue-300">
-                    <span>Moteur actif : {activeModel.nickname}</span>
-                  </div>
-                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
-                {STARTER_PROMPTS.map((sp) => (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+                {STARTER_SUGGESTIONS.map((s) => (
                   <button
-                    key={sp.label}
+                    key={s.label}
                     type="button"
-                    onClick={() => void handleSend(sp.prompt, sp.mode)}
-                    className="p-3 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50/70 dark:bg-[#141E27] hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer space-y-1"
+                    onClick={() => void handleSend(s.prompt)}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-[#293746] bg-slate-50/60 dark:bg-[#1B2632]/70 hover:border-[#2457D6] dark:hover:border-blue-400 transition-colors cursor-pointer space-y-1"
                   >
-                    <div className="text-xs font-bold text-slate-800 dark:text-[#E7EDF2]">{sp.label}</div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#9AAAB6] line-clamp-2">{sp.prompt}</div>
+                    <div className="text-[13px] font-bold text-slate-800 dark:text-[#E7EDF2]">{s.label}</div>
+                    <div className="text-xs text-slate-500 dark:text-[#9AAAB6] line-clamp-2 leading-relaxed">
+                      {s.prompt}
+                    </div>
                   </button>
                 ))}
               </div>
             </div>
           ) : (
-            <div className="max-w-3xl mx-auto space-y-4">
+            <div className="max-w-3xl mx-auto space-y-8 pb-4">
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
+                if (isUser) {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <CollapsibleUserBubble content={msg.content} attachments={msg.attachments} />
+                    </div>
+                  );
+                }
+
+                const proposed = msg.proposedActions || [];
+                const execResults = actionResultsByMsg[msg.id];
+                const isDismissed = Boolean(dismissedActionsByMsg[msg.id]);
+
                 return (
-                  <div
-                    key={msg.id}
-                    className={`flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start items-start'}`}
-                  >
-                    {!isUser && (
-                      <div className="pt-0.5 shrink-0">
-                        <DelmasRobot size={26} variant="blue" />
+                  <div key={msg.id} className="space-y-2.5">
+                    {/* En-tête épuré : Robot bleu + Agent Delmas SEULEMENT */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <DelmasRobot size={24} variant="blue" />
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          Agent Delmas
+                        </span>
                       </div>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer transition-colors"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Copié</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copier</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
 
-                    <div
-                      className={`max-w-[88%] sm:max-w-[82%] rounded-lg px-3.5 py-2.5 text-xs space-y-2.5 ${
-                        isUser
-                          ? 'bg-[#2457D6] text-white'
-                          : msg.blockedBySafety
-                          ? 'bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 text-slate-800 dark:text-red-100'
-                          : 'bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] text-slate-800 dark:text-[#E7EDF2]'
-                      }`}
-                    >
-                      {!isUser && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-[#293746]">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-[11px] text-[#2457D6] dark:text-blue-400">
-                              IA Maintenance
-                            </span>
-                            {msg.modelLabel && (
-                              <span className="px-1.5 py-0.5 rounded bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] text-[10px] font-medium text-slate-600 dark:text-[#9AAAB6]">
-                                {msg.modelLabel}
-                              </span>
-                            )}
-                            {msg.creditsUsed > 0 && (
-                              <span className="text-[10px] text-slate-400 tabular-nums">
-                                −{msg.creditsUsed.toFixed(2)} cr.
-                              </span>
-                            )}
+                    {/* Texte de réponse écrit directement sur le fond (AUCUN cadre entouré) */}
+                    <div className="pl-0 sm:pl-8 space-y-4">
+                      <MaintAiRichContent
+                        content={msg.content}
+                        isSafetyBlocked={msg.blockedBySafety}
+                      />
+
+                      {/* Sources Internet si une recherche web a été effectuée */}
+                      {msg.webSources && msg.webSources.length > 0 && (
+                        <div className="pt-2 space-y-1.5">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                            <Globe className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
+                            <span>Sources Internet consultées</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
-                          >
-                            {copiedId === msg.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-600" />
-                                <span>Copié</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copier</span>
-                              </>
-                            )}
-                          </button>
+                          <div className="flex flex-wrap gap-2">
+                            {msg.webSources.map((ws, wi) => (
+                              <a
+                                key={wi}
+                                href={ws.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] hover:border-[#2457D6] text-xs text-slate-700 dark:text-[#C6D4DF] max-w-[280px]"
+                              >
+                                <span className="truncate">{ws.title}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0 text-[#2457D6] dark:text-blue-400" />
+                              </a>
+                            ))}
+                          </div>
                         </div>
                       )}
 
-                      <div className="whitespace-pre-wrap leading-relaxed break-words">{msg.content}</div>
-
-                      {!isUser && msg.sources && msg.sources.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10.5px]">
-                          <span className="font-semibold text-slate-500 dark:text-[#7E94A6]">Sources atelier :</span>
-                          {msg.sources.map((s, idx) => (
-                            <span
-                              key={idx}
-                              className="px-1.5 py-0.5 rounded bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] text-slate-600 dark:text-[#C6D4DF]"
-                            >
-                              {s.type} · {s.ref} — {s.label}
+                      {/* Proposition d'actions avec accord explicite de l'utilisateur */}
+                      {proposed.length > 0 && !isDismissed && (
+                        <div className="rounded-xl border border-[#2457D6]/30 dark:border-blue-500/35 bg-blue-50/60 dark:bg-[#1B2A3C] p-4 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-bold text-[#1D46B3] dark:text-blue-300">
+                              Proposition d’enregistrement ({proposed.length} action{proposed.length > 1 ? 's' : ''})
                             </span>
-                          ))}
-                        </div>
-                      )}
+                          </div>
 
-                      {!isUser && msg.draft && (
-                        <div className="rounded-md bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-700/60 p-3 space-y-2">
-                          <div className="text-[11px] font-bold text-[#1D46B3] dark:text-blue-300">
-                            Brouillon préparé (validation humaine obligatoire) —{' '}
-                            {msg.draft.type === 'REQUEST' ? 'Demande d’intervention (DI)' : 'Ordre de travail (OT)'}
+                          <div className="space-y-2">
+                            {proposed.map((act) => {
+                              const resItem = execResults?.find((r) => r.actionId === act.id);
+                              return (
+                                <div
+                                  key={act.id}
+                                  className="p-2.5 rounded-lg bg-white/90 dark:bg-[#141E27] border border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-3"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-[13px] font-semibold text-slate-800 dark:text-[#E7EDF2]">
+                                      {act.label}
+                                    </div>
+                                    <div className="text-xs text-slate-500 dark:text-[#9AAAB6]">
+                                      {resItem ? resItem.detail || act.summary : act.summary}
+                                    </div>
+                                  </div>
+                                  {resItem && (
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                          resItem.ok
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-red-600 dark:text-red-400'
+                                        }`}
+                                      >
+                                        {resItem.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                                        <span>{resItem.ok ? 'Enregistré' : 'Échec'}</span>
+                                      </span>
+                                      {resItem.ok && onNavigate && resItem.targetSection && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onNavigate(resItem.targetSection!)}
+                                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] text-xs font-semibold text-[#2457D6] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-[#1B2632] cursor-pointer"
+                                        >
+                                          <span>Voir</span>
+                                          <ArrowRight className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                          <div className="text-[11.5px]">
-                            <strong>{msg.draft.title}</strong> · {msg.draft.assetName} · Priorité {msg.draft.priority}
-                          </div>
-                          {confirmedDraftIds[msg.id] ? (
-                            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Confirmé et transmis au formulaire.</span>
+
+                          {!execResults && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={executingMsgId === msg.id}
+                                onClick={() => void handleAcceptActions(msg.id, proposed)}
+                                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+                              >
+                                {executingMsgId === msg.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-4 h-4" />
+                                )}
+                                <span>
+                                  {executingMsgId === msg.id ? 'Enregistrement…' : 'Accepter et enregistrer'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={executingMsgId === msg.id}
+                                onClick={() =>
+                                  setDismissedActionsByMsg((prev) => ({ ...prev, [msg.id]: true }))
+                                }
+                                className="h-9 px-3.5 rounded-md border border-slate-300 dark:border-[#354857] bg-white dark:bg-[#141E27] hover:bg-slate-50 dark:hover:bg-[#1F2C39] text-xs font-semibold text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                              >
+                                Refuser
+                              </button>
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void handleConfirmDraft(msg.id, msg.draft!)}
-                              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-[11px] font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>
-                                {msg.draft.type === 'REQUEST'
-                                  ? 'Confirmer et créer cette DI'
-                                  : 'Confirmer et créer cet OT'}
-                              </span>
-                            </button>
                           )}
                         </div>
                       )}
@@ -832,12 +1345,16 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 );
               })}
 
+              {/* Indicateur d'étape honnête pendant le traitement */}
               {sending && (
-                <div className="flex items-start gap-2.5">
-                  <DelmasRobot size={26} variant="blue" floating />
-                  <div className="rounded-lg px-3.5 py-2.5 bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] text-xs text-slate-600 dark:text-[#9AAAB6] inline-flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2457D6]" />
-                    <span>Analyse en cours sur vos données Maintenance...</span>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <DelmasRobot size={24} variant="blue" floating />
+                    <span className="text-sm font-bold text-slate-900 dark:text-white">Agent Delmas</span>
+                  </div>
+                  <div className="pl-0 sm:pl-8 inline-flex items-center gap-2.5 text-sm text-slate-500 dark:text-[#9AAAB6]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#2457D6] dark:text-blue-400" />
+                    <span>{thinkingLabel}</span>
                   </div>
                 </div>
               )}
@@ -848,87 +1365,188 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         </div>
 
         {/* =================================================================== */}
-        {/* 3. BARRE D'ENVOI FIXE EN BAS (IDENTIQUE MENU CRÉATION)              */}
+        {/* 3. CHAMP D'ENVOI FIXE EN BAS : FICHIERS + WEB + MICRO + ENVOYER     */}
         {/* =================================================================== */}
-        <div className="shrink-0 border-t border-slate-200 dark:border-[#293746] bg-slate-50/90 dark:bg-[#18222D] p-2.5 sm:p-3 space-y-2">
-          {errorMsg && (
-            <div className="rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>{errorMsg}</span>
-              </span>
-              {insufficientCredits && onOpenAiCredits && (
-                <button
-                  type="button"
-                  onClick={onOpenAiCredits}
-                  className="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer"
-                >
-                  Recharger mes crédits IA
-                </button>
-              )}
-            </div>
-          )}
+        <div className="shrink-0 px-3 sm:px-6 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#293746] bg-white dark:bg-[#141E27]">
+          <div className="max-w-3xl mx-auto space-y-2">
+            {(errorMsg || dictationError) && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 px-3.5 py-2 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{errorMsg || dictationError}</span>
+                </span>
+                {insufficientCredits && onOpenAiCredits && (
+                  <button
+                    type="button"
+                    onClick={onOpenAiCredits}
+                    className="h-7 px-3 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Recharger mes crédits
+                  </button>
+                )}
+              </div>
+            )}
 
-          {/* Modes rapides */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  { id: 'ANALYSE', label: 'Discussion & Analyse' },
-                  { id: 'DIAGNOSTIC', label: 'Diagnostic panne' },
-                  { id: 'DRAFT_OT', label: 'Brouillon DI / OT' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setMode(tab.id)}
-                  className={`h-7 px-2.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
-                    mode === tab.id
-                      ? 'bg-[#2457D6] text-white border-[#2457D6]'
-                      : 'bg-white dark:bg-[#141E27] border-slate-200 dark:border-[#293746] text-slate-600 dark:text-[#9AAAB6] hover:border-slate-300'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="hidden sm:flex items-center gap-1.5 text-[10.5px] text-slate-500 dark:text-[#7E94A6]">
-              <History className="w-3 h-3" />
-              <span>Sauvegardé sur votre compte</span>
-            </div>
-          </div>
+            {/* Aperçu des images recadrées ou fichiers prêts à envoyer */}
+            {pendingAttachments.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {pendingAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs"
+                  >
+                    {att.previewUrl ? (
+                      <img
+                        src={att.previewUrl}
+                        alt={att.name}
+                        className="w-8 h-8 rounded object-cover border border-slate-200 dark:border-[#293746]"
+                      />
+                    ) : (
+                      <FileText className="w-4 h-4 text-[#2457D6] dark:text-blue-400 shrink-0" />
+                    )}
+                    <div className="min-w-0 max-w-[160px]">
+                      <div className="font-semibold truncate text-[11.5px]">{att.name}</div>
+                      <div className="text-[10px] text-slate-500">{formatCompactSize(att.sizeBytes)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                      }
+                      className="w-5 h-5 rounded hover:bg-slate-200 dark:hover:bg-[#293746] flex items-center justify-center text-slate-500 cursor-pointer"
+                      aria-label="Retirer ce fichier"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSend();
-            }}
-            className="flex items-end gap-2"
-          >
-            <textarea
-              ref={textareaRef}
-              rows={2}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSend();
               }}
-              placeholder="Posez votre question à IA Maintenance (ex : Qui a une habilitation électrique ? Quels OT sont en retard ?)..."
-              className="flex-1 min-h-[44px] max-h-32 px-3 py-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#141E27] text-xs outline-none focus:border-[#2457D6] dark:focus:border-blue-400 resize-y"
-            />
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              className="h-11 px-4 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+              className="rounded-xl border border-slate-300 dark:border-[#2F4152] bg-slate-50/70 dark:bg-[#1B2632] focus-within:border-[#2457D6] dark:focus-within:border-blue-400 transition-colors p-2.5 space-y-2"
             >
-              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              <span className="hidden sm:inline">Envoyer</span>
-            </button>
-          </form>
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={
+                  isDictating
+                    ? 'Parlez maintenant, votre voix est transcrite en direct…'
+                    : isTranscribing
+                    ? 'Transcription de votre voix en cours…'
+                    : 'Écrivez ou parlez à Agent Delmas… (ex : analyse un devis, crée un emploi du temps, trace un graphique)'
+                }
+                className="w-full min-h-[44px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-[#293746]">
+                <div className="flex items-center gap-1.5">
+                  {/* Importer image / fichier (recadré automatiquement) */}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt"
+                    onChange={(e) => void handleSelectFiles(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={processingFile || pendingAttachments.length >= MAX_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Importer une image (devis, fiche) ou un document (PDF, Word, Excel, CSV)"
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
+                  >
+                    {processingFile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">Fichier / Image</span>
+                  </button>
+
+                  {/* Recherche sur Internet */}
+                  <button
+                    type="button"
+                    onClick={() => setWebSearchEnabled((v) => !v)}
+                    title="Activer ou désactiver la recherche sur Internet"
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                      webSearchEnabled
+                        ? 'bg-[#EFF4FF] dark:bg-blue-500/20 border-[#2457D6] dark:border-blue-400 text-[#2457D6] dark:text-blue-300'
+                        : 'border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] text-slate-600 dark:text-[#9AAAB6]'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Internet</span>
+                  </button>
+
+                  {wordCount > 800 && (
+                    <span
+                      className={`text-[11px] font-medium tabular-nums px-1.5 ${
+                        isOverWordLimit ? 'text-red-600 dark:text-red-400 font-bold' : 'text-slate-400'
+                      }`}
+                    >
+                      {wordCount}/{MAX_WORDS} mots
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {/* Micro dictée vocale (comme dans le Menu Création) */}
+                  <button
+                    type="button"
+                    disabled={isTranscribing}
+                    onClick={toggleDictation}
+                    title={isDictating ? 'Arrêter la dictée vocale' : 'Parler au micro pour écrire'}
+                    aria-label={isDictating ? 'Arrêter la dictée vocale' : 'Dictée vocale'}
+                    className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      isDictating
+                        ? 'bg-red-600 hover:bg-red-700 border-red-600 text-white animate-pulse'
+                        : 'border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] text-slate-700 dark:text-[#C6D4DF]'
+                    }`}
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isDictating ? (
+                      <MicOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {isTranscribing ? 'Transcription…' : isDictating ? 'Arrêter' : 'Micro'}
+                    </span>
+                  </button>
+
+                  {/* Envoyer */}
+                  <button
+                    type="submit"
+                    disabled={
+                      sending ||
+                      processingFile ||
+                      isOverWordLimit ||
+                      (!input.trim() && pendingAttachments.length === 0)
+                    }
+                    className="h-8 px-3.5 rounded-lg bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>Envoyer</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
     </div>

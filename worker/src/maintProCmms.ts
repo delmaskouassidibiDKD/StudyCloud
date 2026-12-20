@@ -359,6 +359,10 @@ export async function ensureMaintProCmmsSchema(db: any): Promise<void> {
     ensureColumn(db, 'mp_workshops', 'annual_budget_fcfa', "REAL NOT NULL DEFAULT 0"),
     ensureColumn(db, 'mp_workshops', 'notifications_enabled', "INTEGER NOT NULL DEFAULT 1"),
     ensureColumn(db, 'mp_workshops', 'dismissed_alerts_json', "TEXT NOT NULL DEFAULT '[]'"),
+
+    ensureColumn(db, 'mp_ai_messages', 'actions_json', "TEXT NOT NULL DEFAULT '[]'"),
+    ensureColumn(db, 'mp_ai_messages', 'web_sources_json', "TEXT NOT NULL DEFAULT '[]'"),
+    ensureColumn(db, 'mp_ai_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'"),
   ]);
 
   try {

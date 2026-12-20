@@ -9,10 +9,13 @@ import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
   BillingDocument,
+  MaintAiAttachmentInput,
   MaintAiChatMessage,
   MaintAiConversation,
   MaintAiDraft,
   MaintAiModelOption,
+  MaintAiProposedAction,
+  MaintAiWebSource,
   MaintAsset,
   MaintAuditEvent,
   MaintDocument,
@@ -43,6 +46,7 @@ export interface LiaAssistResponse {
   success: boolean;
   aiGenerated: boolean;
   blockedBySafety: boolean;
+  intent?: string;
   conversationId?: string;
   conversationTitle?: string;
   modelId?: string;
@@ -55,6 +59,8 @@ export interface LiaAssistResponse {
   safetyNotice: string;
   uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';
   sources: Array<{ type: string; ref: string; label: string }>;
+  webSources?: MaintAiWebSource[];
+  proposedActions?: MaintAiProposedAction[];
   dataLimits: string[];
   draft: MaintAiDraft | null;
   userMessage?: MaintAiChatMessage;
@@ -693,12 +699,14 @@ export const MaintProAPI = {
     });
   },
 
-  // Envoi d'un message IA Maintenance (lecture seule complète + historique D1 + crédits IA)
+  // Envoi d'un message à Agent Delmas (Maintenance)
   askLia(payload: {
     prompt: string;
     mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
     conversationId?: string;
     modelId?: string;
+    webSearch?: boolean;
+    attachments?: MaintAiAttachmentInput[];
   }): Promise<LiaAssistResponse> {
     return mpRequest('/api/maintpro/ai/assist', {
       method: 'POST',

@@ -13,6 +13,7 @@ import {
   validateTechnicalDocumentStrict,
   checkBillingDocMutationAllowed,
   computeMaintProKpis,
+  countWordsStrict,
   detectPromptAttackOrExfiltration,
   detectUnsafeIndustrialOutput,
   detectUnsafeIndustrialPrompt,
@@ -20,10 +21,15 @@ import {
   readJsonBodyLimited,
   sanitizeCsvImportStr,
   sanitizeHseChecks,
+  sanitizeProposedMaintActions,
   sanitizeWorkboardPayload,
   stripPromptInjectionDelimiters,
   validateMaintAiProviderUrl,
 } from '../worker/src/maintProSecurity';
+import {
+  classifyMaintAiIntent,
+  extractAndStripProposedActions,
+} from '../worker/src/maintProAi';
 import { handleMaintProRoutes, MaintProWorkerDeps } from '../worker/src/maintPro';
 import { computeBillingTotals } from '../src/components/maintpro/types';
 import {
@@ -586,4 +592,81 @@ test('10. Mobile logo unique SVG IDs, zero localStorage in MaintPro, D1 notifica
   const dashView = fs.readFileSync(path.join(maintproDir, 'DashboardView.tsx'), 'utf8');
   assert.ok(dashView.includes('onDeleteNotification'), 'DashboardView must allow deleting individual notifications');
   assert.ok(dashView.includes('onClearAllNotifications'), 'DashboardView must allow clearing all notifications');
+});
+
+test('11. Agent Delmas fast intent routing, safe additive actions, zero technical jargon, voice mic, image compression & charts', async () => {
+  // 11a. Fast intent routing (greetings never waste DB scan)
+  assert.equal(classifyMaintAiIntent({ prompt: 'Salut' }), 'SMALL_TALK');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Qui es-tu ?' }), 'SMALL_TALK');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Bonjour !' }), 'SMALL_TALK');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Analyse ce devis', hasAttachments: true }), 'DOCUMENT_ANALYSIS');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Cherche sur internet le code défaut E04 variateur' }), 'WEB_SEARCH');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Question libre', forceWebSearch: true }), 'WEB_SEARCH');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Crée un emploi du temps dans les tableaux de suivi' }), 'ACTION_PROPOSAL');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Ajoute le technicien Kouassi dans l équipe' }), 'ACTION_PROPOSAL');
+  assert.equal(classifyMaintAiIntent({ prompt: 'Fais-moi les statistiques de pannes ce mois' }), 'WORKSHOP_ANALYSIS');
+
+  // 11b. Strict word counter
+  assert.equal(countWordsStrict(''), 0);
+  assert.equal(countWordsStrict('Bonjour Agent Delmas maintenance'), 4);
+
+  // 11c. Action sanitizer: allows safe additive actions, blocks destructive ones, forces BROUILLON on invoices
+  const rawActions = [
+    { type: 'DELETE_ASSET', payload: { id: 'a1' } },
+    { type: 'DROP_TABLE', payload: { table: 'mp_tasks' } },
+    {
+      type: 'CREATE_BILLING_DOC',
+      payload: {
+        type: 'FACTURE',
+        status: 'PAYE', // Must be forcibly downgraded to BROUILLON!
+        clientOrService: 'Atelier Nord',
+        lines: [{ description: 'Roulement SKF', quantity: 2, unitPriceFcfa: 15000 }],
+      },
+    },
+    {
+      type: 'CREATE_TEAM_MEMBER',
+      payload: { name: 'Kouassi Jean', role: 'TECHNICIEN', specialty: 'Électricité' },
+    },
+    {
+      type: 'CREATE_WORKBOARD_SHEET',
+      payload: { title: 'Emploi du temps', columns: ['Jour', 'Tâche'], rows: [['Lundi', 'Contrôle pompe']] },
+    },
+  ];
+  const safeActions = sanitizeProposedMaintActions(rawActions);
+  assert.equal(safeActions.length, 3, 'Only the 3 safe additive actions must survive allowlist');
+  assert.equal(safeActions[0].type, 'CREATE_BILLING_DOC');
+  assert.equal(safeActions[0].payload.status, 'BROUILLON', 'AI must NEVER create PAYE/VALIDE invoices directly');
+  assert.equal(safeActions[1].type, 'CREATE_TEAM_MEMBER');
+  assert.equal(safeActions[2].type, 'CREATE_WORKBOARD_SHEET');
+
+  // 11d. Action block extraction strips raw JSON fences from visible AI answer
+  const extracted = extractAndStripProposedActions(
+    'Voici votre proposition :\n\n```actions\n[{"type":"CREATE_REQUEST","payload":{"title":"Fuite pompe P-01","priority":"HAUTE"}}]\n```'
+  );
+  assert.equal(extracted.cleanAnswer.includes('```actions'), false);
+  assert.equal(extracted.proposedActions.length, 1);
+  assert.equal(extracted.proposedActions[0].type, 'CREATE_REQUEST');
+
+  // 11e. Zero technical jargon in MaintAiChatView, MaintProApp & MaintGuideView visible strings
+  const maintproDir = path.join(ROOT, 'src', 'components', 'maintpro');
+  const chatSrc = fs.readFileSync(path.join(maintproDir, 'MaintAiChatView.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(maintproDir, 'MaintProApp.tsx'), 'utf8');
+  const guideSrc = fs.readFileSync(path.join(maintproDir, 'MaintGuideView.tsx'), 'utf8');
+  const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  for (const [name, src] of [
+    ['MaintAiChatView.tsx', stripComments(chatSrc)],
+    ['MaintProApp.tsx', stripComments(appSrc)],
+    ['MaintGuideView.tsx', stripComments(guideSrc)],
+  ]) {
+    assert.equal(/multi-mod[èe]les|connect[ée] au Tableau de Bord|lecture seule int[ée]grale/i.test(src), false, `Technical jargon found in ${name}`);
+  }
+
+  // 11f. Voice mic, compressed image upload, Web toggle, collapsible user bubble & rich charts wired
+  assert.ok(chatSrc.includes('transcribeAudioBlobWithCloudflare'), 'MaintAiChatView must wire Whisper fallback mic');
+  assert.ok(chatSrc.includes('isNativeSpeechRecognitionSupported'), 'MaintAiChatView must wire native speech mic');
+  assert.ok(chatSrc.includes('compressImageForChat'), 'MaintAiChatView must compress & resize uploaded images');
+  assert.ok(chatSrc.includes('MaintAiRichContent'), 'MaintAiChatView must render Markdown tables & Recharts charts');
+  assert.ok(chatSrc.includes('CollapsibleUserBubble'), 'MaintAiChatView must collapse long user messages');
+  assert.ok(chatSrc.includes('webSearchEnabled'), 'MaintAiChatView must support Web search toggle');
+  assert.ok(fs.existsSync(path.join(maintproDir, 'MaintAiRichContent.tsx')), 'MaintAiRichContent.tsx must exist');
 });

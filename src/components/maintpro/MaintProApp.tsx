@@ -56,6 +56,7 @@ import {
   BillingDocument,
   DocCategory,
   InspectionPoint,
+  MaintAiProposedAction,
   MaintAsset,
   MaintInspection,
   MaintPmPlan,
@@ -77,6 +78,14 @@ import {
   getEmptyMaintProState,
   isTaskClosedStatus,
 } from './types';
+import {
+  createDefaultWorkbook,
+  makeWorkBoardId,
+  sanitizeLoadedWorkbook,
+  type WorkBoardColumn,
+  type WorkBoardRow,
+  type WorkBoardSheet,
+} from './workBoardsTypes';
 import { MaintPro3DIcon } from './MaintPro3DIcon';
 import { DashboardView } from './DashboardView';
 import { DailyScheduleView } from './DailyScheduleView';
@@ -95,7 +104,7 @@ import {
   DocumentsAuditView,
   SuppliersView,
 } from './CmmsEnterpriseViews';
-import { MaintAiChatView } from './MaintAiChatView';
+import { MaintAiChatView, type MaintAiActionExecResult } from './MaintAiChatView';
 import { MaintGuideView } from './MaintGuideView';
 import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
@@ -1208,6 +1217,315 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
     }
   };
 
+  /**
+   * Exécute UNIQUEMENT après clic explicite "Accepter et enregistrer" les actions additives sûres
+   * proposées par Agent Delmas (tableaux de suivi, planning/OT, travailleurs, équipements, devis brouillon, stocks, alertes).
+   */
+  const handleExecuteAiActions = async (
+    actions: MaintAiProposedAction[]
+  ): Promise<MaintAiActionExecResult[]> => {
+    const results: MaintAiActionExecResult[] = [];
+    let mutated = false;
+
+    const normKey = (s: string) =>
+      String(s || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    for (const act of actions) {
+      try {
+        const p = act.payload || {};
+        if (act.type === 'CREATE_WORKBOARD_SHEET') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          const colLabels: string[] =
+            Array.isArray(p.columns) && p.columns.length > 0
+              ? p.columns.map((c: any) => String(c || '').trim()).filter(Boolean).slice(0, 14)
+              : ['N°', 'Élément', 'Responsable', 'Statut', 'Observation'];
+          const columns: WorkBoardColumn[] = colLabels.map((lbl, idx) => ({
+            id: makeWorkBoardId('col'),
+            key: `col_${idx + 1}`,
+            label: lbl,
+            width: idx === 0 && lbl.length <= 4 ? 58 : 155,
+            align: idx === 0 && lbl.length <= 4 ? 'center' : 'left',
+          }));
+          const rawRows: any[] = Array.isArray(p.rows) ? p.rows : [];
+          const rows: WorkBoardRow[] = (rawRows.length > 0 ? rawRows : [[]]).map((r) => {
+            const cells: Record<string, string> = {};
+            columns.forEach((col, ci) => {
+              const val = Array.isArray(r) ? r[ci] : r?.[col.label] ?? '';
+              cells[col.id] = String(val ?? '');
+            });
+            return { id: makeWorkBoardId('row'), cells, styles: {} };
+          });
+          const title = String(p.title || 'Tableau Agent Delmas').trim().slice(0, 80);
+          const newSheet: WorkBoardSheet = {
+            id: makeWorkBoardId('sheet'),
+            kind: 'weekly',
+            tabLabel: title.slice(0, 26),
+            bannerTitle: title,
+            leftTag: 'SUIVI',
+            rightTag: todayIso,
+            columns,
+            rows,
+            footerNotes: '',
+            updatedAt: new Date().toISOString(),
+          };
+          const nextWb = {
+            ...currentWb,
+            activeSheetId: newSheet.id,
+            sheets: [...currentWb.sheets, newSheet],
+          };
+          await MaintProAPI.saveWorkboards(nextWb);
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Tableau « ${title} » créé (${rows.length} ligne(s)).`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'ADD_WORKBOARD_ROWS') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          const targetName = normKey(String(p.sheetName || ''));
+          const targetSheet =
+            (targetName
+              ? currentWb.sheets.find(
+                  (s) => normKey(s.tabLabel).includes(targetName) || normKey(s.bannerTitle).includes(targetName)
+                )
+              : null) ||
+            currentWb.sheets.find((s) => s.id === currentWb.activeSheetId) ||
+            currentWb.sheets[0];
+
+          const rawRows: Array<Record<string, string>> = Array.isArray(p.rows) ? p.rows : [];
+          const addedRows: WorkBoardRow[] = rawRows.map((rowObj, rIdx) => {
+            const cells: Record<string, string> = {};
+            const objEntries = Object.entries(rowObj || {}).map(([k, v]) => [normKey(k), String(v ?? '')] as const);
+            targetSheet.columns.forEach((col, cIdx) => {
+              const cNorm = normKey(col.label);
+              const kNorm = normKey(col.key);
+              const found = objEntries.find(
+                ([ek]) => ek === cNorm || ek === kNorm || (cNorm.length >= 3 && (ek.includes(cNorm) || cNorm.includes(ek)))
+              );
+              if (found) {
+                cells[col.id] = found[1];
+              } else if (cIdx === 0 && (cNorm === 'n' || cNorm === 'no' || kNorm === 'num')) {
+                cells[col.id] = String(targetSheet.rows.length + rIdx + 1);
+              } else {
+                cells[col.id] = '';
+              }
+            });
+            return { id: makeWorkBoardId('row'), cells, styles: {} };
+          });
+          const nextSheets = currentWb.sheets.map((s) =>
+            s.id === targetSheet.id
+              ? { ...s, rows: [...s.rows, ...addedRows], updatedAt: new Date().toISOString() }
+              : s
+          );
+          await MaintProAPI.saveWorkboards({
+            ...currentWb,
+            activeSheetId: targetSheet.id,
+            sheets: nextSheets,
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `${addedRows.length} ligne(s) ajoutée(s) dans « ${targetSheet.tabLabel} ».`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'CREATE_TASK') {
+          const res = await MaintProAPI.createTask({
+            scheduledDate: p.scheduledDate || todayIso,
+            dueDate: p.dueDate || p.scheduledDate || todayIso,
+            assetId: p.assetId || 'custom',
+            assetName: p.assetName || 'Équipement atelier',
+            maintenanceType: p.maintenanceType || 'CORRECTIF',
+            title: p.title,
+            description: p.description || '',
+            priority: p.priority || 'NORMALE',
+            status: 'A_FAIRE',
+            technicianIds: [],
+            hseChecks: {},
+            timerRunning: false,
+            elapsedSeconds: 0,
+            downtimeMinutes: 0,
+            estimatedCostFcfa: Number(p.estimatedCostFcfa || 0),
+            photos: [],
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Ordre de travail ${res.workOrderNumber || ''} créé.`,
+            targetSection: 'schedule',
+          });
+        } else if (act.type === 'CREATE_REQUEST') {
+          const res = await MaintProAPI.createRequest({
+            assetId: p.assetId,
+            assetName: p.assetName || 'Équipement à préciser',
+            location: p.location || '',
+            title: p.title,
+            category: p.category || 'Correctif',
+            priority: p.priority || 'HAUTE',
+            description: p.description || '',
+            requesterName: displayName,
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Demande ${res.item?.number || ''} enregistrée.`,
+            targetSection: 'requests',
+          });
+        } else if (act.type === 'CREATE_TEAM_MEMBER') {
+          await MaintProAPI.createTeamMember({
+            name: p.name,
+            role: p.role || 'TECHNICIEN',
+            specialty: p.specialty || 'Maintenance générale',
+            phone: p.phone || '',
+            email: p.email || '',
+            presence: p.presence || 'PRESENT',
+            hourlyRateFcfa: Number(p.hourlyRateFcfa || 0),
+            skills: Array.isArray(p.skills) ? p.skills : [],
+            certifications: Array.isArray(p.certifications) ? p.certifications : [],
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `${p.name} ajouté(e) dans l’équipe.`,
+            targetSection: 'team',
+          });
+        } else if (act.type === 'CREATE_ASSET') {
+          await MaintProAPI.createAsset({
+            code: p.code || 'EQ-NEW',
+            name: p.name,
+            category: p.category || 'Équipements',
+            brandModel: p.brandModel || '',
+            serialNumber: p.serialNumber || '',
+            location: p.location || '',
+            status: p.status || 'EN_MARCHE',
+            criticality: p.criticality || 'B',
+            preventiveEveryDays: Number(p.preventiveEveryDays || 30),
+            lastMaintenanceDate: '',
+            notes: p.notes || '',
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Équipement ${p.code || ''} enregistré.`,
+            targetSection: 'assets',
+          });
+        } else if (act.type === 'CREATE_BILLING_DOC') {
+          const res = await MaintProAPI.createBillingDoc({
+            type: p.type === 'FACTURE' ? 'FACTURE' : 'DEVIS',
+            status: 'BROUILLON',
+            number: '',
+            date: p.date || todayIso,
+            validUntil: p.validUntil || undefined,
+            clientOrService: p.clientOrService || 'Service interne',
+            contactPhone: p.contactPhone || '',
+            assetName: p.assetName || '',
+            subject: p.subject || 'Document importé',
+            applyVat: Boolean(p.applyVat),
+            vatRate: Number(p.vatRate ?? state.settings.defaultVatRate ?? 18),
+            notes: p.notes || '',
+            lines: Array.isArray(p.lines) ? p.lines : [],
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Document ${res.number || ''} enregistré en Brouillon.`,
+            targetSection: 'billing',
+          });
+        } else if (act.type === 'CREATE_STOCK_PART') {
+          await MaintProAPI.createStockPart({
+            reference: p.reference || 'REF-NEW',
+            name: p.name,
+            category: p.category || 'Pièces détachées',
+            quantity: Number(p.quantity || 0),
+            minQuantity: Number(p.minQuantity || 1),
+            unit: p.unit || 'unité',
+            unitCostFcfa: Number(p.unitCostFcfa || 0),
+            location: p.location || '',
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Pièce « ${p.name} » ajoutée au magasin.`,
+            targetSection: 'vouchers',
+          });
+        } else if (act.type === 'CREATE_MISSING_PART') {
+          await MaintProAPI.createMissingPart({
+            name: p.name,
+            reference: p.reference || '',
+            quantity: Number(p.quantity || 1),
+            unitCostFcfa: Number(p.unitCostFcfa || 0),
+            assetName: p.assetName || '',
+            urgency: p.urgency || 'HAUTE',
+            status: 'A_ACHETER',
+            requestedDate: todayIso,
+            supplier: p.supplier || '',
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Pièce manquante « ${p.name} » enregistrée.`,
+            targetSection: 'vouchers',
+          });
+        } else if (act.type === 'CREATE_PM_PLAN') {
+          const res = await MaintProAPI.createPmPlan({
+            title: p.title,
+            assetName: p.assetName || '',
+            triggerType: p.triggerType || 'CALENDAIRE',
+            intervalDays: Number(p.intervalDays || 30),
+            estimatedMinutes: Number(p.estimatedMinutes || 60),
+            nextDueDate: p.nextDueDate || todayIso,
+            checklist: Array.isArray(p.checklist) ? p.checklist : [],
+            notes: p.notes || '',
+          });
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Plan préventif ${res.code || ''} créé.`,
+            targetSection: 'preventive',
+          });
+        }
+      } catch (err: any) {
+        results.push({
+          actionId: act.id,
+          label: act.label,
+          ok: false,
+          detail: err?.message || 'Erreur lors de l’enregistrement.',
+          targetSection: act.targetSection,
+        });
+      }
+    }
+
+    if (mutated) {
+      await loadFromCloud(true);
+    }
+    return results;
+  };
+
   /* ------------------------------------------------------------------------ */
   /* ARCHITECTURE DE NAVIGATION PROFESSIONNELLE EN 5 RUBRIQUES (§4)          */
   /* ------------------------------------------------------------------------ */
@@ -1269,7 +1587,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
     },
     lia: {
       title: 'IA Maintenance',
-      subtitle: 'Assistant GMAO multi-modèles connecté au Tableau de Bord · Discussions sauvegardées en lecture seule intégrale',
+      subtitle: 'Agent Delmas — Votre assistant technique StudyCloud Maintenance',
     },
     requests: {
       title: 'Demandes d’intervention (DI)',
@@ -1726,7 +2044,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             <button
               type="button"
               onClick={() => selectSection('lia')}
-              title="Ouvrir IA Maintenance — discussion intelligente en lecture seule sur tous vos menus"
+              title="Ouvrir IA Maintenance — Agent Delmas"
               aria-label="Ouvrir IA Maintenance"
               className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeSection === 'lia'
@@ -2119,6 +2437,16 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
           <main className="flex-1 min-h-0 overflow-hidden">
             <WorkBoards3DView state={state} userId={user?.id} onToast={showToast} />
           </main>
+        ) : activeSection === 'lia' && !isLoading && !loadError ? (
+          <main className="flex-1 min-h-0 overflow-hidden">
+            <MaintAiChatView
+              onExecuteActions={handleExecuteAiActions}
+              onNavigate={selectSection}
+              onOpenAiCredits={onOpenPricing ? () => onOpenPricing('ai') : undefined}
+              onStorageChanged={() => void loadFromCloud(true)}
+              onToast={showToast}
+            />
+          </main>
         ) : (
           <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">
             <div className="max-w-[1440px] mx-auto pb-8 space-y-4">
@@ -2186,45 +2514,6 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                       onDeleteNotification={(id) => void handleDeleteNotification(id)}
                       onClearAllNotifications={() => void handleClearAllNotifications()}
                       onRestoreNotifications={() => void handleRestoreNotifications()}
-                    />
-                  )}
-
-                  {activeSection === 'lia' && (
-                    <MaintAiChatView
-                      onConfirmDraftWo={(draft) => {
-                        handleAddTask({
-                          scheduledDate: todayIso,
-                          dueDate: todayIso,
-                          assetId: draft.assetId || 'custom',
-                          assetName: draft.assetName,
-                          maintenanceType: 'CORRECTIF',
-                          title: draft.title,
-                          description: draft.description,
-                          priority: draft.priority,
-                          status: 'A_FAIRE',
-                          technicianIds: [],
-                          hseChecks: {},
-                          timerRunning: false,
-                          elapsedSeconds: 0,
-                          downtimeMinutes: 0,
-                          estimatedCostFcfa: 0,
-                          photos: [],
-                        });
-                        showToast('Brouillon confirmé et enregistré en Ordre de Travail.');
-                      }}
-                      onConfirmDraftRequest={async (draft) => {
-                        await handleCreateRequest({
-                          assetId: draft.assetId,
-                          assetName: draft.assetName,
-                          title: draft.title,
-                          priority: draft.priority,
-                          description: draft.description,
-                          requesterName: `${displayName} (via IA Maintenance)`,
-                        });
-                      }}
-                      onOpenAiCredits={onOpenPricing ? () => onOpenPricing('ai') : undefined}
-                      onStorageChanged={() => void loadFromCloud(true)}
-                      onToast={showToast}
                     />
                   )}
 
