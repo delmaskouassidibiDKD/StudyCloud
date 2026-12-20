@@ -59,6 +59,7 @@ const OnboardingPage = lazyWithRetry(() => import('./components/auth/OnboardingP
 const GoogleSecuritySetupPage = lazyWithRetry(() => import('./components/auth/GoogleSecuritySetupPage').then(m => ({ default: m.GoogleSecuritySetupPage })), 'GoogleSecuritySetupPage');
 const NotificationsView = lazyWithRetry(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })), 'NotificationsView');
 const TeacherClassesView = lazyWithRetry(() => import('./components/teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })), 'TeacherClassesView');
+const SchoolDropPortalView = lazyWithRetry(() => import('./components/teacher/schools/SchoolDropPortalView').then(m => ({ default: m.SchoolDropPortalView })), 'SchoolDropPortalView');
 
 const AppViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
@@ -96,6 +97,29 @@ export default function App() {
       }
     } catch { }
   }, []);
+
+  // Détecter un lien public de dépôt NoteFlow (?noteflow_depot=<token> ou /noteflow-depot/<token>)
+  const [noteflowDepotToken, setNoteflowDepotToken] = useState<string | null>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const qTok = p.get('noteflow_depot')?.trim();
+      if (qTok && /^[a-f0-9]{16,80}$/i.test(qTok)) return qTok;
+      const pathMatch = window.location.pathname.match(/^\/noteflow-depot\/([a-f0-9]{16,80})\/?$/i);
+      if (pathMatch) return pathMatch[1];
+    } catch {}
+    return null;
+  });
+
+  // Si l'utilisateur vient du portail de dépôt et vient de se connecter, ouvrir directement NoteFlow
+  useEffect(() => {
+    if (!isAuthenticated || noteflowDepotToken) return;
+    try {
+      const pending = window.sessionStorage.getItem('studycloud_noteflow_pending_depot_token');
+      if (pending) {
+        setCurrentTab('teacher-classes');
+      }
+    } catch {}
+  }, [isAuthenticated, noteflowDepotToken]);
 
   // Détecter immédiatement à l'initialisation si l'URL contient un retour Google OAuth ou une confirmation email
   const [isProcessingAuth, setIsProcessingAuth] = useState<string | null>(() => {
@@ -2680,6 +2704,27 @@ export default function App() {
           folder={targetFolder}
           onBackToApp={clearSharePortalState}
           onIncrementDownload={handleIncrementDownload}
+        />
+      </React.Suspense>
+    );
+  }
+
+  // Portail public de dépôt rapide NoteFlow (accessible sans compte StudyCloud)
+  if (noteflowDepotToken) {
+    return (
+      <React.Suspense fallback={<AppViewFallback />}>
+        <SchoolDropPortalView
+          dropToken={noteflowDepotToken}
+          onOpenInNoteFlow={(tok) => {
+            try {
+              window.sessionStorage.setItem('studycloud_noteflow_pending_depot_token', tok);
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            setNoteflowDepotToken(null);
+            if (isAuthenticated) {
+              setCurrentTab('teacher-classes');
+            }
+          }}
         />
       </React.Suspense>
     );

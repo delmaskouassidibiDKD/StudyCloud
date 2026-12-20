@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
 
 export interface GradebookExportDataset {
   /** Base filename without extension (auto-sanitized) */
@@ -801,3 +802,212 @@ export async function copyGradebookToClipboard(dataset: GradebookExportDataset):
     return false;
   }
 }
+
+/**
+ * Convertit un Uint8Array en chaîne base64 sans débordement de pile.
+ */
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function sanitizeSheetName(raw: string, fallback = 'Feuille'): string {
+  const cleaned = String(raw || fallback)
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || fallback).slice(0, 31);
+}
+
+/**
+ * Génère un vrai classeur Microsoft Excel (.xlsx) avec en-tête officiel et largeurs de colonnes adaptées.
+ */
+export function buildGradebookXlsxBytes(dataset: GradebookExportDataset): Uint8Array {
+  const aoa: Array<Array<string | number>> = [];
+  aoa.push([dataset.title || 'RELEVÉ DE MOYENNES']);
+  const sub = [dataset.schoolName, dataset.subtitle].filter(Boolean).join(' • ');
+  if (sub) aoa.push([sub]);
+  if (dataset.metaBadges && dataset.metaBadges.length > 0) {
+    aoa.push([dataset.metaBadges.join('  •  ')]);
+  }
+  aoa.push([]);
+  aoa.push(dataset.headers);
+
+  for (const r of dataset.rows) {
+    aoa.push(
+      dataset.headers.map((_, idx) => {
+        const val = String(r[idx] ?? '').trim();
+        if (idx !== dataset.nameColumnIndex && /^-?\d+([.,]\d+)?$/.test(val)) {
+          const parsed = Number(val.replace(',', '.'));
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return val;
+      })
+    );
+  }
+
+  if (dataset.footerRow && dataset.footerRow.length > 0) {
+    aoa.push(dataset.headers.map((_, idx) => String(dataset.footerRow?.[idx] ?? '')));
+  }
+  if (dataset.summaryNote) {
+    aoa.push([]);
+    aoa.push([dataset.summaryNote]);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = dataset.headers.map((h, idx) => {
+    let maxLen = h.length + 2;
+    for (const r of dataset.rows) {
+      const cellLen = String(r[idx] ?? '').length + 2;
+      if (cellLen > maxLen) maxLen = cellLen;
+    }
+    return { wch: Math.min(40, Math.max(idx === dataset.nameColumnIndex ? 24 : 10, maxLen)) };
+  });
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(dataset.fileBaseName, 'Notes'));
+  const arrBuf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Uint8Array(arrBuf as ArrayBuffer);
+}
+
+export function exportGradebookToExcel(dataset: GradebookExportDataset): void {
+  const bytes = buildGradebookXlsxBytes(dataset);
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, `${sanitizeExportFileName(dataset.fileBaseName)}.xlsx`);
+}
+
+/**
+ * Construit automatiquement le pack officiel complet PDF + Word (.docx) + Excel (.xlsx)
+ * prêt à être transmis en un clic à l'établissement.
+ */
+export async function buildGradebookMultiFormatPack(dataset: GradebookExportDataset): Promise<{
+  pdfBase64: string;
+  wordBase64: string;
+  excelBase64: string;
+  totalBytes: number;
+}> {
+  const [pdfBytes, wordBytes] = await Promise.all([
+    buildGradebookPdfBytes(dataset),
+    buildGradebookDocxBytes(dataset),
+  ]);
+  const excelBytes = buildGradebookXlsxBytes(dataset);
+  return {
+    pdfBase64: uint8ArrayToBase64(pdfBytes),
+    wordBase64: uint8ArrayToBase64(wordBytes),
+    excelBase64: uint8ArrayToBase64(excelBytes),
+    totalBytes: pdfBytes.byteLength + wordBytes.byteLength + excelBytes.byteLength,
+  };
+}
+
+/**
+ * Exporte un fichier CSV UTF-8 avec BOM (format compatible Excel et plateformes étatiques/ministérielles).
+ */
+export function exportOfficialCsvFile(dataset: GradebookExportDataset): void {
+  const escapeCsv = (v: unknown) => {
+    const s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+    if (s.includes(';') || s.includes('"') || s.includes(',')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  const lines = [
+    dataset.headers.map(escapeCsv).join(';'),
+    ...dataset.rows.map((r) => dataset.headers.map((_, idx) => escapeCsv(r[idx])).join(';')),
+  ];
+  if (dataset.footerRow && dataset.footerRow.length > 0) {
+    lines.push(dataset.headers.map((_, idx) => escapeCsv(dataset.footerRow?.[idx])).join(';'));
+  }
+  const csvContent = '\uFEFF' + lines.join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  triggerBlobDownload(blob, `${sanitizeExportFileName(dataset.fileBaseName)}.csv`);
+}
+
+export interface OfficialConsolidatedExportInput {
+  fileBaseName: string;
+  summarySheetName?: string;
+  summaryDataset: GradebookExportDataset;
+  subjectSheets: Array<{
+    sheetName: string;
+    dataset: GradebookExportDataset;
+  }>;
+}
+
+/**
+ * Construit un classeur Excel multi-onglets officiel (1 onglet Synthèse consolidée + 1 onglet par matière validée)
+ * pour transmission directe à l'administration / État.
+ */
+export function buildOfficialConsolidatedXlsxBytes(input: OfficialConsolidatedExportInput): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>();
+
+  const appendDatasetSheet = (ds: GradebookExportDataset, rawName: string) => {
+    const aoa: Array<Array<string | number>> = [];
+    aoa.push([ds.title]);
+    const sub = [ds.schoolName, ds.subtitle].filter(Boolean).join(' • ');
+    if (sub) aoa.push([sub]);
+    if (ds.metaBadges && ds.metaBadges.length > 0) aoa.push([ds.metaBadges.join('  •  ')]);
+    aoa.push([]);
+    aoa.push(ds.headers);
+    for (const r of ds.rows) {
+      aoa.push(
+        ds.headers.map((_, idx) => {
+          const val = String(r[idx] ?? '').trim();
+          if (idx !== ds.nameColumnIndex && /^-?\d+([.,]\d+)?$/.test(val)) {
+            const n = Number(val.replace(',', '.'));
+            if (Number.isFinite(n)) return n;
+          }
+          return val;
+        })
+      );
+    }
+    if (ds.footerRow && ds.footerRow.length > 0) {
+      aoa.push(ds.headers.map((_, idx) => String(ds.footerRow?.[idx] ?? '')));
+    }
+    if (ds.summaryNote) {
+      aoa.push([]);
+      aoa.push([ds.summaryNote]);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = ds.headers.map((h, idx) => {
+      let maxLen = h.length + 2;
+      for (const r of ds.rows) {
+        const len = String(r[idx] ?? '').length + 2;
+        if (len > maxLen) maxLen = len;
+      }
+      return { wch: Math.min(38, Math.max(idx === ds.nameColumnIndex ? 24 : 11, maxLen)) };
+    });
+
+    let base = sanitizeSheetName(rawName, 'Feuille');
+    let finalName = base;
+    let suffix = 2;
+    while (usedNames.has(finalName.toLowerCase())) {
+      finalName = `${base.slice(0, 27)}_${suffix++}`;
+    }
+    usedNames.add(finalName.toLowerCase());
+    XLSX.utils.book_append_sheet(wb, ws, finalName);
+  };
+
+  appendDatasetSheet(input.summaryDataset, input.summarySheetName || 'Synthese_Officielle');
+  for (const s of input.subjectSheets) {
+    appendDatasetSheet(s.dataset, s.sheetName);
+  }
+
+  const arrBuf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Uint8Array(arrBuf as ArrayBuffer);
+}
+
+export function exportOfficialConsolidatedWorkbook(input: OfficialConsolidatedExportInput): void {
+  const bytes = buildOfficialConsolidatedXlsxBytes(input);
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, `${sanitizeExportFileName(input.fileBaseName)}.xlsx`);
+}
+

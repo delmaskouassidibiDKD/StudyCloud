@@ -62,6 +62,7 @@ import {
 } from './TeacherDelmasAssistantDrawer';
 import { useTablePinchZoom } from '../../hooks/useTablePinchZoom';
 import { GradebookDownloadMenu } from './GradebookDownloadMenu';
+import { SendToSchoolTriggerButton } from './schools/SendToSchoolModal';
 import {
   exportGradebookToPdf,
   exportGradebookToWord,
@@ -7028,6 +7029,29 @@ export const SubjectGradebookView: React.FC<SubjectGradebookViewProps> = ({
           <GradebookDownloadMenu
             getDataset={buildSubjectExportDataset}
             onExportExcel={handleExportExcel}
+          />
+
+          <SendToSchoolTriggerButton
+            getExportDataset={buildSubjectExportDataset}
+            getDefaultContext={() => ({
+              academicYear: schoolYear?.label || '2026 - 2027',
+              levelName: schoolClass?.level || 'Général',
+              className: schoolClass?.name || '',
+              termLabel: term?.name || customPeriodBadge || 'Trimestre 1',
+              subjectName: subject?.name || '',
+              subjectCoefficient: subject?.coefficient ?? null,
+              gradingScale: effectiveAverageScale,
+              submissionType: 'subject',
+              students: studentsWithStats
+                .filter((s) => s.name.trim().length > 0)
+                .map((s) => ({
+                  name: s.name.trim(),
+                  matricule: s.matricule || '',
+                  average: s.hasInvalidNote ? null : Number.isFinite(s.average) ? s.average : null,
+                  rank: s.rank || '',
+                  mention: s.mention || '',
+                })),
+            })}
           />
 
           {(cloudSaveStatus === 'error' || cloudSaveStatus === 'offline') && (

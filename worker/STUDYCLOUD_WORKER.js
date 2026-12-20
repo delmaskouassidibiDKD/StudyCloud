@@ -19609,6 +19609,1707 @@ async function dispatchTeacherGradebookRoutes(request, url, path, method, userId
   return errorResponse2(`Route enseignant non trouv\xE9e : ${method} ${path}`, 404, origin);
 }
 
+// worker/src/noteflowSchools.ts
+var initializedNoteFlowDbs = /* @__PURE__ */ new WeakSet();
+var MAX_LOGO_BYTES = 600 * 1024;
+var MAX_DOC_BYTES = 8 * 1024 * 1024;
+var MAX_FAILED_ATTEMPTS = 5;
+var LOCKOUT_MS = 15 * 60 * 1e3;
+var SIGNED_MEDIA_TTL_SEC = 12 * 3600;
+var DROP_SESSION_TTL_SEC = 2 * 3600;
+async function ensureNoteFlowSchoolTables(db) {
+  if (!db || initializedNoteFlowDbs.has(db)) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS nf_school_spaces (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL,
+      school_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      short_name TEXT DEFAULT '',
+      motto TEXT DEFAULT '',
+      country TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      district TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      ministry_code TEXT DEFAULT '',
+      active_academic_year TEXT NOT NULL DEFAULT '2026 - 2027',
+      grading_scale REAL NOT NULL DEFAULT 20,
+      logo_r2_key TEXT DEFAULT NULL,
+      logo_size_bytes INTEGER NOT NULL DEFAULT 0,
+      brand_color TEXT NOT NULL DEFAULT '#00313d',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_schools_owner ON nf_school_spaces(owner_user_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_schools_code ON nf_school_spaces(school_code)`,
+    `CREATE TABLE IF NOT EXISTS nf_school_members (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      member_email TEXT NOT NULL DEFAULT '',
+      member_name TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'secretary',
+      status TEXT NOT NULL DEFAULT 'active',
+      added_by_user_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(school_space_id, user_id),
+      FOREIGN KEY (school_space_id) REFERENCES nf_school_spaces(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_members_user ON nf_school_members(user_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_members_school ON nf_school_members(school_space_id, status)`,
+    `CREATE TABLE IF NOT EXISTS nf_school_structure (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      academic_year TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      parent_id TEXT DEFAULT NULL,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      coefficient REAL DEFAULT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (school_space_id) REFERENCES nf_school_spaces(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_structure_school_year ON nf_school_structure(school_space_id, academic_year, kind, sort_order)`,
+    `CREATE TABLE IF NOT EXISTS nf_school_teachers (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      speciality TEXT DEFAULT '',
+      assigned_classes_json TEXT NOT NULL DEFAULT '[]',
+      assigned_subjects_json TEXT NOT NULL DEFAULT '[]',
+      secret_code_hash TEXT NOT NULL,
+      secret_code_salt TEXT NOT NULL,
+      secret_code_hint TEXT NOT NULL DEFAULT '',
+      drop_link_token TEXT NOT NULL UNIQUE,
+      drop_link_active INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active',
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER DEFAULT NULL,
+      linked_user_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (school_space_id) REFERENCES nf_school_spaces(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_teachers_school ON nf_school_teachers(school_space_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_teachers_linked_user ON nf_school_teachers(linked_user_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_teachers_token ON nf_school_teachers(drop_link_token)`,
+    `CREATE TABLE IF NOT EXISTS nf_grade_submissions (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      teacher_id TEXT NOT NULL,
+      teacher_name TEXT NOT NULL DEFAULT '',
+      sender_user_id TEXT DEFAULT NULL,
+      academic_year TEXT NOT NULL,
+      level_name TEXT NOT NULL DEFAULT '',
+      class_id TEXT DEFAULT NULL,
+      class_name TEXT NOT NULL,
+      term_label TEXT NOT NULL,
+      subject_name TEXT NOT NULL,
+      subject_coefficient REAL DEFAULT NULL,
+      grading_scale REAL NOT NULL DEFAULT 20,
+      submission_type TEXT NOT NULL DEFAULT 'subject',
+      version INTEGER NOT NULL DEFAULT 1,
+      structured_data_json TEXT NOT NULL DEFAULT '{}',
+      pdf_r2_key TEXT DEFAULT NULL,
+      pdf_size_bytes INTEGER NOT NULL DEFAULT 0,
+      word_r2_key TEXT DEFAULT NULL,
+      word_size_bytes INTEGER NOT NULL DEFAULT 0,
+      excel_r2_key TEXT DEFAULT NULL,
+      excel_size_bytes INTEGER NOT NULL DEFAULT 0,
+      extra_file_name TEXT DEFAULT NULL,
+      extra_r2_key TEXT DEFAULT NULL,
+      extra_size_bytes INTEGER NOT NULL DEFAULT 0,
+      teacher_note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'submitted',
+      review_comment TEXT DEFAULT '',
+      reviewed_by_user_id TEXT DEFAULT NULL,
+      reviewed_by_name TEXT DEFAULT NULL,
+      reviewed_at INTEGER DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (school_space_id) REFERENCES nf_school_spaces(id) ON DELETE CASCADE,
+      FOREIGN KEY (teacher_id) REFERENCES nf_school_teachers(id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_subs_school_tree ON nf_grade_submissions(school_space_id, academic_year, level_name, class_name, term_label, subject_name, version)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_subs_sender ON nf_grade_submissions(sender_user_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_subs_teacher ON nf_grade_submissions(teacher_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS nf_submission_audit_logs (
+      id TEXT PRIMARY KEY,
+      school_space_id TEXT NOT NULL,
+      actor_user_id TEXT DEFAULT NULL,
+      actor_label TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      target_id TEXT DEFAULT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_nf_audit_school ON nf_submission_audit_logs(school_space_id, created_at)`
+  ];
+  for (const sql of statements) {
+    await db.prepare(sql).run();
+  }
+  initializedNoteFlowDbs.add(db);
+}
+function getPrimaryBucket(rawEnv) {
+  return rawEnv?.BUCKET || rawEnv?.MON_R2_STUDYCLOUD || rawEnv?.BUCKET_DOCUMENTS || null;
+}
+function toHex(bytes) {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function randomHex(byteCount) {
+  const arr = new Uint8Array(byteCount);
+  crypto.getRandomValues(arr);
+  return toHex(arr);
+}
+function constantTimeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+function normalizeSecretCodeInput(raw) {
+  return String(raw || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+function generateReadableSecretCode() {
+  const digits = "23456789";
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const buf = new Uint8Array(7);
+  crypto.getRandomValues(buf);
+  const part1 = Array.from(buf.slice(0, 4), (b) => digits[b % digits.length]).join("");
+  const part2 = Array.from(buf.slice(4, 7), (b) => chars[b % chars.length]).join("");
+  return `NF-${part1}-${part2}`;
+}
+function generateSchoolCode(name) {
+  const clean = String(name || "ECOLE").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(3, "X");
+  const buf = new Uint8Array(4);
+  crypto.getRandomValues(buf);
+  const digits = Array.from(buf, (b) => String(b % 10)).join("");
+  return `SC-${clean}-${digits}`;
+}
+async function hashSecretCode(plainCode, saltHex) {
+  const normalized = normalizeSecretCodeInput(plainCode);
+  const salt = saltHex || randomHex(16);
+  const enc = new TextEncoder();
+  const keyMat = await crypto.subtle.importKey("raw", enc.encode(normalized), "PBKDF2", false, ["deriveBits"]);
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations: 6e4 },
+    keyMat,
+    256
+  );
+  const hash = toHex(new Uint8Array(derived));
+  const hint = normalized.length >= 3 ? `\u2022\u2022\u2022${normalized.slice(-3)}` : "\u2022\u2022\u2022";
+  return { hash, salt, hint };
+}
+async function verifySecretCode(plainCode, salt, expectedHash) {
+  if (!plainCode || !salt || !expectedHash) return false;
+  const computed = await hashSecretCode(plainCode, salt);
+  return constantTimeEqual(computed.hash, expectedHash);
+}
+async function hmacSignHex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return toHex(new Uint8Array(sig));
+}
+async function createSignedMediaPath(r2Key, jwtSecret, fileName) {
+  if (!r2Key) return null;
+  const exp = Math.floor(Date.now() / 1e3) + SIGNED_MEDIA_TTL_SEC;
+  const sig = await hmacSignHex(jwtSecret, `nf-media:${r2Key}:${exp}`);
+  const params = new URLSearchParams({ key: r2Key, exp: String(exp), sig });
+  if (fileName) params.set("name", fileName);
+  return `/api/noteflow/media?${params.toString()}`;
+}
+async function createDropSessionToken(teacherId, schoolSpaceId, dropToken, jwtSecret) {
+  const exp = Math.floor(Date.now() / 1e3) + DROP_SESSION_TTL_SEC;
+  const payload = `${teacherId}|${schoolSpaceId}|${dropToken}|${exp}`;
+  const sig = await hmacSignHex(jwtSecret, `nf-drop-sess:${payload}`);
+  return btoa(`${payload}|${sig}`);
+}
+async function verifyDropSessionToken(rawToken, expectedDropToken, jwtSecret) {
+  try {
+    const decoded = atob(String(rawToken || "").trim());
+    const parts = decoded.split("|");
+    if (parts.length !== 5) return null;
+    const [teacherId, schoolSpaceId, dropToken, expStr, sig] = parts;
+    if (dropToken !== expectedDropToken) return null;
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) return null;
+    const expectedSig = await hmacSignHex(jwtSecret, `nf-drop-sess:${teacherId}|${schoolSpaceId}|${dropToken}|${expStr}`);
+    if (!constantTimeEqual(sig, expectedSig)) return null;
+    return { teacherId, schoolSpaceId };
+  } catch {
+    return null;
+  }
+}
+function decodeBase64ToBytes(rawInput) {
+  if (!rawInput || typeof rawInput !== "string") return null;
+  try {
+    const stripped = rawInput.includes(",") ? rawInput.split(",")[1] : rawInput;
+    const cleaned = stripped.replace(/\s+/g, "");
+    const binary = atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+function detectImageMime(bytes) {
+  if (bytes.length < 12) return null;
+  if (bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) return "image/png";
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
+  if (bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70) return "image/gif";
+  if (bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) {
+    return "image/webp";
+  }
+  return null;
+}
+function isValidPdfBytes(bytes) {
+  return bytes.length >= 5 && bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70 && bytes[4] === 45;
+}
+function isValidOfficeZipBytes(bytes) {
+  return bytes.length >= 4 && bytes[0] === 80 && bytes[1] === 75 && (bytes[2] === 3 || bytes[2] === 5) && (bytes[3] === 4 || bytes[3] === 6);
+}
+function sanitizeSafeFileName(raw, fallback) {
+  const cleaned = String(raw || fallback).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/_+/g, "_").slice(0, 96);
+  return cleaned || fallback;
+}
+function parseJsonArray(raw) {
+  if (Array.isArray(raw)) return raw.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 60);
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 60);
+    } catch {
+    }
+  }
+  return [];
+}
+async function logAudit(db, schoolSpaceId, actorUserId, actorLabel, action, targetId, details = {}) {
+  try {
+    await db.prepare(
+      `INSERT INTO nf_submission_audit_logs (id, school_space_id, actor_user_id, actor_label, action, target_id, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      `nfa_${crypto.randomUUID()}`,
+      schoolSpaceId,
+      actorUserId,
+      String(actorLabel || "Syst\xE8me").slice(0, 120),
+      action,
+      targetId,
+      JSON.stringify(details).slice(0, 2e3),
+      Date.now()
+    ).run();
+  } catch {
+  }
+}
+async function getMemberRole(db, schoolSpaceId, userId) {
+  const row = await db.prepare(
+    `SELECT role FROM nf_school_members
+       WHERE school_space_id = ? AND user_id = ? AND status = 'active'
+       LIMIT 1`
+  ).bind(schoolSpaceId, userId).first().catch(() => null);
+  if (row?.role && ["director", "censor", "secretary"].includes(String(row.role))) {
+    return row.role;
+  }
+  const ownerRow = await db.prepare(`SELECT owner_user_id FROM nf_school_spaces WHERE id = ? LIMIT 1`).bind(schoolSpaceId).first().catch(() => null);
+  if (ownerRow && String(ownerRow.owner_user_id) === String(userId)) {
+    return "director";
+  }
+  return null;
+}
+async function formatSubmissionRow(row, jwtSecret) {
+  const safeBase = sanitizeSafeFileName(`${row.class_name}_${row.subject_name}_${row.term_label}_v${row.version}`, "Releve");
+  let structuredData = {};
+  try {
+    structuredData = row.structured_data_json ? JSON.parse(String(row.structured_data_json)) : {};
+  } catch {
+    structuredData = {};
+  }
+  const [pdfUrl, wordUrl, excelUrl, extraUrl] = await Promise.all([
+    createSignedMediaPath(row.pdf_r2_key, jwtSecret, `${safeBase}.pdf`),
+    createSignedMediaPath(row.word_r2_key, jwtSecret, `${safeBase}.docx`),
+    createSignedMediaPath(row.excel_r2_key, jwtSecret, `${safeBase}.xlsx`),
+    createSignedMediaPath(row.extra_r2_key, jwtSecret, row.extra_file_name || `${safeBase}.bin`)
+  ]);
+  return {
+    id: row.id,
+    schoolSpaceId: row.school_space_id,
+    schoolName: row.school_name || void 0,
+    schoolCode: row.school_code || void 0,
+    teacherId: row.teacher_id,
+    teacherName: row.teacher_name,
+    senderUserId: row.sender_user_id,
+    academicYear: row.academic_year,
+    levelName: row.level_name || "G\xE9n\xE9ral",
+    classId: row.class_id,
+    className: row.class_name,
+    termLabel: row.term_label,
+    subjectName: row.subject_name,
+    subjectCoefficient: row.subject_coefficient != null ? Number(row.subject_coefficient) : null,
+    gradingScale: Number(row.grading_scale || 20),
+    submissionType: row.submission_type || "subject",
+    version: Number(row.version || 1),
+    structuredData,
+    files: {
+      pdfUrl,
+      pdfSizeBytes: Number(row.pdf_size_bytes || 0),
+      wordUrl,
+      wordSizeBytes: Number(row.word_size_bytes || 0),
+      excelUrl,
+      excelSizeBytes: Number(row.excel_size_bytes || 0),
+      extraFileName: row.extra_file_name || null,
+      extraUrl,
+      extraSizeBytes: Number(row.extra_size_bytes || 0)
+    },
+    teacherNote: row.teacher_note || "",
+    status: row.status || "submitted",
+    reviewComment: row.review_comment || "",
+    reviewedByUserId: row.reviewed_by_user_id || null,
+    reviewedByName: row.reviewed_by_name || null,
+    reviewedAt: row.reviewed_at || null,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0)
+  };
+}
+async function computeNoteFlowSchoolsStorageForOwner(db, ownerUserId) {
+  if (!db || !ownerUserId) return { r2Bytes: 0, d1Bytes: 0, filesCount: 0 };
+  try {
+    await ensureNoteFlowSchoolTables(db);
+    const logoStats = await db.prepare(`SELECT COUNT(logo_r2_key) AS cnt, COALESCE(SUM(logo_size_bytes), 0) AS bytes FROM nf_school_spaces WHERE owner_user_id = ?`).bind(ownerUserId).first().catch(() => null);
+    const subStats = await db.prepare(
+      `SELECT
+           COUNT(*) AS subCnt,
+           COALESCE(SUM(pdf_size_bytes + word_size_bytes + excel_size_bytes + extra_size_bytes), 0) AS r2Bytes,
+           COALESCE(SUM(LENGTH(COALESCE(structured_data_json, '')) + 512), 0) AS d1Bytes
+         FROM nf_grade_submissions s
+         INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+         WHERE sp.owner_user_id = ?`
+    ).bind(ownerUserId).first().catch(() => null);
+    return {
+      r2Bytes: Number(logoStats?.bytes || 0) + Number(subStats?.r2Bytes || 0),
+      d1Bytes: Number(subStats?.d1Bytes || 0),
+      filesCount: Number(logoStats?.cnt || 0) + Number(subStats?.subCnt || 0)
+    };
+  } catch {
+    return { r2Bytes: 0, d1Bytes: 0, filesCount: 0 };
+  }
+}
+async function processGradeSubmission(params) {
+  const { deps, school, teacher, senderUserId, body, origin } = params;
+  const { db, rawEnv, jwtSecret, jsonResponse: jsonResponse2, errorResponse: errorResponse2, checkStorageQuota, recalculateUserStorage } = deps;
+  const academicYear = String(body.academicYear || school.active_academic_year || "2026 - 2027").trim().slice(0, 40);
+  const levelName = String(body.levelName || "G\xE9n\xE9ral").trim().slice(0, 60);
+  const classId = body.classId ? String(body.classId).trim().slice(0, 80) : null;
+  const className = String(body.className || "").trim().slice(0, 80);
+  const termLabel = String(body.termLabel || "Trimestre 1").trim().slice(0, 60);
+  const subjectName = String(body.subjectName || "").trim().slice(0, 90);
+  const subjectCoefficient = body.subjectCoefficient !== null && body.subjectCoefficient !== void 0 && body.subjectCoefficient !== "" ? Number(body.subjectCoefficient) : null;
+  const gradingScale = Math.max(5, Math.min(100, Number(body.gradingScale || school.grading_scale || 20) || 20));
+  const submissionType = ["subject", "term_average", "annual_average", "external_upload"].includes(String(body.submissionType)) ? String(body.submissionType) : "subject";
+  const teacherNote = String(body.teacherNote || "").trim().slice(0, 1e3);
+  if (!className || !subjectName) {
+    return errorResponse2("Veuillez pr\xE9ciser au minimum la classe et la mati\xE8re pour classer le relev\xE9.", 400, origin);
+  }
+  const assignedClasses = parseJsonArray(teacher.assigned_classes_json);
+  const assignedSubjects = parseJsonArray(teacher.assigned_subjects_json);
+  const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  if (assignedClasses.length > 0 && !assignedClasses.some((c) => norm(c) === norm(className))) {
+    return errorResponse2(
+      `Votre acc\xE8s professeur est autoris\xE9 uniquement pour : ${assignedClasses.join(", ")}.`,
+      403,
+      origin
+    );
+  }
+  if (assignedSubjects.length > 0 && submissionType === "subject" && !assignedSubjects.some((s) => norm(s) === norm(subjectName))) {
+    return errorResponse2(
+      `Votre acc\xE8s professeur est autoris\xE9 uniquement pour les mati\xE8res : ${assignedSubjects.join(", ")}.`,
+      403,
+      origin
+    );
+  }
+  const structuredData = body.structuredData && typeof body.structuredData === "object" ? body.structuredData : {};
+  const structuredJson = JSON.stringify(structuredData);
+  if (structuredJson.length > 45e4) {
+    return errorResponse2("Les donn\xE9es structur\xE9es d\xE9passent la taille maximale autoris\xE9e (450 Ko).", 413, origin);
+  }
+  const uploads = [];
+  if (body.pdfBase64) {
+    const bytes = decodeBase64ToBytes(body.pdfBase64);
+    if (!bytes || bytes.byteLength > MAX_DOC_BYTES || !isValidPdfBytes(bytes)) {
+      return errorResponse2("Fichier PDF invalide ou trop volumineux (max 8 Mo).", 400, origin);
+    }
+    uploads.push({ slot: "pdf", bytes, contentType: "application/pdf", ext: "pdf" });
+  }
+  if (body.wordBase64) {
+    const bytes = decodeBase64ToBytes(body.wordBase64);
+    if (!bytes || bytes.byteLength > MAX_DOC_BYTES || !isValidOfficeZipBytes(bytes)) {
+      return errorResponse2("Fichier Word (.docx) invalide ou trop volumineux (max 8 Mo).", 400, origin);
+    }
+    uploads.push({
+      slot: "word",
+      bytes,
+      contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ext: "docx"
+    });
+  }
+  if (body.excelBase64) {
+    const bytes = decodeBase64ToBytes(body.excelBase64);
+    if (!bytes || bytes.byteLength > MAX_DOC_BYTES || !isValidOfficeZipBytes(bytes)) {
+      return errorResponse2("Fichier Excel (.xlsx) invalide ou trop volumineux (max 8 Mo).", 400, origin);
+    }
+    uploads.push({
+      slot: "excel",
+      bytes,
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ext: "xlsx"
+    });
+  }
+  if (body.extraFileBase64 && body.extraFileName) {
+    const bytes = decodeBase64ToBytes(body.extraFileBase64);
+    const safeName = sanitizeSafeFileName(body.extraFileName, "document");
+    const lower = safeName.toLowerCase();
+    const isPdf = lower.endsWith(".pdf") && bytes && isValidPdfBytes(bytes);
+    const isDocx = lower.endsWith(".docx") && bytes && isValidOfficeZipBytes(bytes);
+    const isXlsx = lower.endsWith(".xlsx") && bytes && isValidOfficeZipBytes(bytes);
+    if (!bytes || bytes.byteLength > MAX_DOC_BYTES || !isPdf && !isDocx && !isXlsx) {
+      return errorResponse2("Seuls les fichiers PDF, Word (.docx) et Excel (.xlsx) de 8 Mo maximum sont accept\xE9s.", 400, origin);
+    }
+    const ct = isPdf ? "application/pdf" : isDocx ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const ext = isPdf ? "pdf" : isDocx ? "docx" : "xlsx";
+    uploads.push({ slot: "extra", bytes, contentType: ct, ext, name: safeName });
+  }
+  const hasRows = Array.isArray(structuredData?.students) && structuredData.students.length > 0;
+  const hasTableRows = Array.isArray(structuredData?.rows) && structuredData.rows.length > 0;
+  if (!hasRows && !hasTableRows && uploads.length === 0) {
+    return errorResponse2("Veuillez inclure au moins des notes structur\xE9es ou un fichier PDF/Word/Excel.", 400, origin);
+  }
+  const totalIncomingBytes = uploads.reduce((acc, u) => acc + u.bytes.byteLength, 0) + new TextEncoder().encode(structuredJson).byteLength + 512;
+  if (checkStorageQuota && school.owner_user_id) {
+    const quota = await checkStorageQuota(String(school.owner_user_id), totalIncomingBytes);
+    if (!quota.allowed) {
+      return errorResponse2(
+        quota.error || "L'espace de stockage de l'\xE9tablissement est plein. Contactez la direction de l'\xE9cole.",
+        413,
+        origin,
+        { code: "STORAGE_QUOTA_EXCEEDED" }
+      );
+    }
+  }
+  const prevVersionRow = await db.prepare(
+    `SELECT MAX(version) AS maxVer
+       FROM nf_grade_submissions
+       WHERE school_space_id = ? AND academic_year = ? AND LOWER(TRIM(class_name)) = LOWER(TRIM(?))
+         AND LOWER(TRIM(term_label)) = LOWER(TRIM(?)) AND LOWER(TRIM(subject_name)) = LOWER(TRIM(?))`
+  ).bind(school.id, academicYear, className, termLabel, subjectName).first().catch(() => null);
+  const nextVersion = Number(prevVersionRow?.maxVer || 0) + 1;
+  const subId = `nfsub_${crypto.randomUUID()}`;
+  const bucket = getPrimaryBucket(rawEnv);
+  const r2Keys = { pdf: null, word: null, excel: null, extra: null };
+  const r2Sizes = { pdf: 0, word: 0, excel: 0, extra: 0 };
+  let extraFileName = null;
+  if (uploads.length > 0 && !bucket) {
+    return errorResponse2("Stockage de fichiers temporairement indisponible.", 503, origin);
+  }
+  for (const u of uploads) {
+    const key = `noteflow-schools/${school.id}/submissions/${subId}/${u.slot}.${u.ext}`;
+    await bucket.put(key, u.bytes, {
+      httpMetadata: { contentType: u.contentType },
+      customMetadata: { schoolSpaceId: school.id, submissionId: subId, teacherId: teacher.id }
+    });
+    r2Keys[u.slot] = key;
+    r2Sizes[u.slot] = u.bytes.byteLength;
+    if (u.slot === "extra") extraFileName = u.name || `document.${u.ext}`;
+  }
+  const now = Date.now();
+  await db.prepare(
+    `INSERT INTO nf_grade_submissions (
+        id, school_space_id, teacher_id, teacher_name, sender_user_id,
+        academic_year, level_name, class_id, class_name, term_label, subject_name,
+        subject_coefficient, grading_scale, submission_type, version,
+        structured_data_json,
+        pdf_r2_key, pdf_size_bytes, word_r2_key, word_size_bytes, excel_r2_key, excel_size_bytes,
+        extra_file_name, extra_r2_key, extra_size_bytes,
+        teacher_note, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?)`
+  ).bind(
+    subId,
+    school.id,
+    teacher.id,
+    teacher.full_name,
+    senderUserId,
+    academicYear,
+    levelName,
+    classId,
+    className,
+    termLabel,
+    subjectName,
+    Number.isFinite(subjectCoefficient) ? subjectCoefficient : null,
+    gradingScale,
+    submissionType,
+    nextVersion,
+    structuredJson,
+    r2Keys.pdf,
+    r2Sizes.pdf,
+    r2Keys.word,
+    r2Sizes.word,
+    r2Keys.excel,
+    r2Sizes.excel,
+    extraFileName,
+    r2Keys.extra,
+    r2Sizes.extra,
+    teacherNote,
+    now,
+    now
+  ).run();
+  await logAudit(db, school.id, senderUserId, teacher.full_name, "submission_created", subId, {
+    academicYear,
+    levelName,
+    className,
+    termLabel,
+    subjectName,
+    version: nextVersion,
+    formats: uploads.map((u) => u.slot)
+  });
+  if (recalculateUserStorage && school.owner_user_id) {
+    recalculateUserStorage(String(school.owner_user_id)).catch(() => {
+    });
+  }
+  const savedRow = await db.prepare(
+    `SELECT s.*, sp.name AS school_name, sp.school_code AS school_code
+       FROM nf_grade_submissions s
+       INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+       WHERE s.id = ? LIMIT 1`
+  ).bind(subId).first();
+  return jsonResponse2(
+    {
+      success: true,
+      submission: await formatSubmissionRow(savedRow, jwtSecret),
+      message: `Relev\xE9 envoy\xE9 avec succ\xE8s \xE0 ${school.name} (Version v${nextVersion}, en attente de validation).`
+    },
+    201,
+    origin
+  );
+}
+async function handleNoteFlowSchoolRoutes(request, url, path, method, deps) {
+  if (!path.startsWith("/api/noteflow/")) return null;
+  const { db, rawEnv, origin, jwtSecret, getAuthUser, corsHeaders: corsHeaders2, jsonResponse: jsonResponse2, errorResponse: errorResponse2, checkStorageQuota, recalculateUserStorage } = deps;
+  if (!db) {
+    return errorResponse2("Base de donn\xE9es StudyCloud indisponible.", 503, origin);
+  }
+  await ensureNoteFlowSchoolTables(db);
+  if (path === "/api/noteflow/media" && method === "GET") {
+    const key = url.searchParams.get("key") || "";
+    const expStr = url.searchParams.get("exp") || "";
+    const sig = url.searchParams.get("sig") || "";
+    const dlName = url.searchParams.get("name") || "";
+    const forceDownload = url.searchParams.get("dl") === "1";
+    if (!key.startsWith("noteflow-schools/") || key.includes("..")) {
+      return errorResponse2("Cl\xE9 m\xE9dia invalide.", 400, origin);
+    }
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) {
+      return errorResponse2("Lien m\xE9dia expir\xE9. Rechargez la page.", 403, origin);
+    }
+    const expectedSig = await hmacSignHex(jwtSecret, `nf-media:${key}:${expStr}`);
+    if (!constantTimeEqual(sig, expectedSig)) {
+      return errorResponse2("Signature m\xE9dia invalide.", 403, origin);
+    }
+    const bucket = getPrimaryBucket(rawEnv);
+    if (!bucket) return errorResponse2("Stockage R2 indisponible.", 503, origin);
+    const obj = await bucket.get(key);
+    if (!obj) return errorResponse2("Fichier introuvable.", 404, origin);
+    const headers = {
+      ...corsHeaders2(origin),
+      "Content-Type": obj.httpMetadata?.contentType || "application/octet-stream",
+      "Cache-Control": "private, max-age=3600"
+    };
+    if (forceDownload || dlName) {
+      const safeName = sanitizeSafeFileName(dlName || key.split("/").pop() || "document", "document");
+      headers["Content-Disposition"] = `${forceDownload ? "attachment" : "inline"}; filename="${safeName}"`;
+    }
+    return new Response(obj.body, { status: 200, headers });
+  }
+  const publicDropMatch = path.match(/^\/api\/noteflow\/public\/drop\/([a-f0-9]{16,80})(?:\/(verify|submit))?$/i);
+  if (publicDropMatch) {
+    const dropToken = publicDropMatch[1];
+    const subAction = publicDropMatch[2] || "";
+    const teacher = await db.prepare(`SELECT * FROM nf_school_teachers WHERE drop_link_token = ? LIMIT 1`).bind(dropToken).first();
+    if (!teacher) {
+      return errorResponse2("Ce lien de d\xE9p\xF4t est introuvable ou a \xE9t\xE9 r\xE9voqu\xE9 par l'\xE9tablissement.", 404, origin);
+    }
+    if (teacher.status !== "active" || Number(teacher.drop_link_active || 0) !== 1) {
+      return errorResponse2("Ce lien de d\xE9p\xF4t a \xE9t\xE9 suspendu par la direction de l'\xE9cole.", 403, origin);
+    }
+    const school = await db.prepare(`SELECT * FROM nf_school_spaces WHERE id = ? AND status = 'active' LIMIT 1`).bind(teacher.school_space_id).first();
+    if (!school) {
+      return errorResponse2("L'espace \xE9tablissement associ\xE9 n'est plus actif.", 404, origin);
+    }
+    if (method === "GET" && !subAction) {
+      const logoUrl2 = await createSignedMediaPath(school.logo_r2_key, jwtSecret);
+      return jsonResponse2(
+        {
+          success: true,
+          school: {
+            id: school.id,
+            name: school.name,
+            shortName: school.short_name,
+            schoolCode: school.school_code,
+            motto: school.motto,
+            city: school.city,
+            country: school.country,
+            activeAcademicYear: school.active_academic_year,
+            gradingScale: Number(school.grading_scale || 20),
+            brandColor: school.brand_color || "#00313d",
+            logoUrl: logoUrl2
+          },
+          teacherPreview: {
+            fullName: teacher.full_name,
+            speciality: teacher.speciality || "",
+            secretCodeHint: teacher.secret_code_hint || ""
+          }
+        },
+        200,
+        origin
+      );
+    }
+    if (method === "POST" && subAction === "verify") {
+      const body = await request.json().catch(() => ({}));
+      const secretCode = normalizeSecretCodeInput(body.secretCode || "");
+      if (!secretCode) {
+        return errorResponse2("Veuillez saisir votre identifiant secret personnel.", 400, origin);
+      }
+      const now = Date.now();
+      if (teacher.locked_until && Number(teacher.locked_until) > now) {
+        const mins = Math.ceil((Number(teacher.locked_until) - now) / 6e4);
+        return errorResponse2(
+          `Trop de tentatives incorrectes. R\xE9essayez dans ${mins} minute(s) ou demandez un nouveau code \xE0 votre \xE9cole.`,
+          429,
+          origin
+        );
+      }
+      const ok = await verifySecretCode(secretCode, teacher.secret_code_salt, teacher.secret_code_hash);
+      if (!ok) {
+        const nextFails = Number(teacher.failed_attempts || 0) + 1;
+        const lockUntil = nextFails >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_MS : null;
+        await db.prepare(`UPDATE nf_school_teachers SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`).bind(nextFails, lockUntil, now, teacher.id).run();
+        const remaining = Math.max(0, MAX_FAILED_ATTEMPTS - nextFails);
+        return errorResponse2(
+          remaining > 0 ? `Identifiant secret incorrect (${remaining} tentative(s) restante(s)).` : "Trop de tentatives incorrectes. Acc\xE8s temporairement bloqu\xE9 pendant 15 minutes.",
+          401,
+          origin
+        );
+      }
+      if (Number(teacher.failed_attempts || 0) > 0 || teacher.locked_until) {
+        await db.prepare(`UPDATE nf_school_teachers SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?`).bind(now, teacher.id).run();
+      }
+      const [structureRes, pastSubsRes, dropSessionToken, logoUrl2] = await Promise.all([
+        db.prepare(
+          `SELECT * FROM nf_school_structure WHERE school_space_id = ? ORDER BY academic_year DESC, kind ASC, sort_order ASC, name ASC`
+        ).bind(school.id).all(),
+        db.prepare(
+          `SELECT s.*, sp.name AS school_name, sp.school_code AS school_code
+             FROM nf_grade_submissions s
+             INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+             WHERE s.teacher_id = ?
+             ORDER BY s.created_at DESC
+             LIMIT 30`
+        ).bind(teacher.id).all(),
+        createDropSessionToken(teacher.id, school.id, dropToken, jwtSecret),
+        createSignedMediaPath(school.logo_r2_key, jwtSecret)
+      ]);
+      const submissions = await Promise.all(
+        (pastSubsRes?.results || []).map((r) => formatSubmissionRow(r, jwtSecret))
+      );
+      return jsonResponse2(
+        {
+          success: true,
+          dropSessionToken,
+          school: {
+            id: school.id,
+            name: school.name,
+            shortName: school.short_name,
+            schoolCode: school.school_code,
+            city: school.city,
+            country: school.country,
+            activeAcademicYear: school.active_academic_year,
+            gradingScale: Number(school.grading_scale || 20),
+            brandColor: school.brand_color || "#00313d",
+            logoUrl: logoUrl2
+          },
+          teacher: {
+            id: teacher.id,
+            fullName: teacher.full_name,
+            speciality: teacher.speciality || "",
+            assignedClasses: parseJsonArray(teacher.assigned_classes_json),
+            assignedSubjects: parseJsonArray(teacher.assigned_subjects_json)
+          },
+          structure: structureRes?.results || [],
+          submissions
+        },
+        200,
+        origin
+      );
+    }
+    if (method === "POST" && subAction === "submit") {
+      const body = await request.json().catch(() => ({}));
+      let verified = false;
+      if (body.dropSessionToken) {
+        const sess = await verifyDropSessionToken(body.dropSessionToken, dropToken, jwtSecret);
+        if (sess && sess.teacherId === teacher.id && sess.schoolSpaceId === school.id) {
+          verified = true;
+        }
+      }
+      if (!verified && body.secretCode) {
+        const now = Date.now();
+        if (teacher.locked_until && Number(teacher.locked_until) > now) {
+          return errorResponse2("Acc\xE8s temporairement verrouill\xE9 suite \xE0 plusieurs codes erron\xE9s.", 429, origin);
+        }
+        verified = await verifySecretCode(body.secretCode, teacher.secret_code_salt, teacher.secret_code_hash);
+      }
+      if (!verified) {
+        return errorResponse2("Session expir\xE9e ou identifiant secret invalide. Veuillez vous r\xE9-identifier.", 401, origin);
+      }
+      const authUser2 = await getAuthUser(request).catch(() => null);
+      return await processGradeSubmission({
+        deps,
+        school,
+        teacher,
+        senderUserId: authUser2?.userId || teacher.linked_user_id || null,
+        body,
+        origin
+      });
+    }
+    return errorResponse2("M\xE9thode non autoris\xE9e.", 405, origin);
+  }
+  const authUser = await getAuthUser(request);
+  if (!authUser?.userId) {
+    return errorResponse2("Authentification StudyCloud requise.", 401, origin);
+  }
+  const userId = String(authUser.userId);
+  const actorLabel = authUser.name || authUser.email || "Utilisateur StudyCloud";
+  if (path === "/api/noteflow/teacher/search-schools" && method === "GET") {
+    const q = String(url.searchParams.get("q") || "").trim().slice(0, 80);
+    let rows = [];
+    if (q.length >= 2) {
+      const pattern = `%${q.toLowerCase()}%`;
+      const res = await db.prepare(
+        `SELECT id, school_code, name, short_name, city, country, active_academic_year, grading_scale, logo_r2_key, brand_color
+           FROM nf_school_spaces
+           WHERE status = 'active'
+             AND (LOWER(name) LIKE ? OR LOWER(short_name) LIKE ? OR LOWER(school_code) LIKE ? OR LOWER(city) LIKE ? OR LOWER(ministry_code) LIKE ?)
+           ORDER BY updated_at DESC
+           LIMIT 25`
+      ).bind(pattern, pattern, pattern, pattern, pattern).all();
+      rows = res?.results || [];
+    } else {
+      const res = await db.prepare(
+        `SELECT id, school_code, name, short_name, city, country, active_academic_year, grading_scale, logo_r2_key, brand_color
+           FROM nf_school_spaces
+           WHERE status = 'active'
+           ORDER BY updated_at DESC
+           LIMIT 15`
+      ).all();
+      rows = res?.results || [];
+    }
+    const schools = await Promise.all(
+      rows.map(async (s) => ({
+        id: s.id,
+        schoolCode: s.school_code,
+        name: s.name,
+        shortName: s.short_name || "",
+        city: s.city || "",
+        country: s.country || "",
+        activeAcademicYear: s.active_academic_year,
+        gradingScale: Number(s.grading_scale || 20),
+        brandColor: s.brand_color || "#00313d",
+        logoUrl: await createSignedMediaPath(s.logo_r2_key, jwtSecret)
+      }))
+    );
+    return jsonResponse2({ success: true, schools }, 200, origin);
+  }
+  if (path === "/api/noteflow/teacher/my-links" && method === "GET") {
+    const res = await db.prepare(
+      `SELECT t.id AS teacher_id, t.full_name, t.speciality, t.assigned_classes_json, t.assigned_subjects_json, t.status AS teacher_status,
+                sp.id AS school_id, sp.school_code, sp.name AS school_name, sp.short_name, sp.city, sp.country,
+                sp.active_academic_year, sp.grading_scale, sp.logo_r2_key, sp.brand_color
+         FROM nf_school_teachers t
+         INNER JOIN nf_school_spaces sp ON sp.id = t.school_space_id
+         WHERE t.linked_user_id = ? AND t.status = 'active' AND sp.status = 'active'
+         ORDER BY sp.name ASC`
+    ).bind(userId).all();
+    const links = await Promise.all(
+      (res?.results || []).map(async (r) => {
+        const structRes = await db.prepare(
+          `SELECT * FROM nf_school_structure WHERE school_space_id = ? ORDER BY academic_year DESC, kind ASC, sort_order ASC, name ASC`
+        ).bind(r.school_id).all();
+        return {
+          teacherId: r.teacher_id,
+          teacherName: r.full_name,
+          speciality: r.speciality || "",
+          assignedClasses: parseJsonArray(r.assigned_classes_json),
+          assignedSubjects: parseJsonArray(r.assigned_subjects_json),
+          school: {
+            id: r.school_id,
+            schoolCode: r.school_code,
+            name: r.school_name,
+            shortName: r.short_name || "",
+            city: r.city || "",
+            country: r.country || "",
+            activeAcademicYear: r.active_academic_year,
+            gradingScale: Number(r.grading_scale || 20),
+            brandColor: r.brand_color || "#00313d",
+            logoUrl: await createSignedMediaPath(r.logo_r2_key, jwtSecret)
+          },
+          structure: structRes?.results || []
+        };
+      })
+    );
+    return jsonResponse2({ success: true, links }, 200, origin);
+  }
+  if (path === "/api/noteflow/teacher/my-submissions" && method === "GET") {
+    const res = await db.prepare(
+      `SELECT s.*, sp.name AS school_name, sp.school_code AS school_code
+         FROM nf_grade_submissions s
+         INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+         LEFT JOIN nf_school_teachers t ON t.id = s.teacher_id
+         WHERE s.sender_user_id = ? OR t.linked_user_id = ?
+         ORDER BY s.created_at DESC
+         LIMIT 120`
+    ).bind(userId, userId).all();
+    const submissions = await Promise.all(
+      (res?.results || []).map((r) => formatSubmissionRow(r, jwtSecret))
+    );
+    return jsonResponse2({ success: true, submissions }, 200, origin);
+  }
+  if (path === "/api/noteflow/teacher/verify-access" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const rawDropToken = String(body.dropToken || "").trim();
+    const schoolSpaceId = String(body.schoolSpaceId || "").trim();
+    const secretCode = normalizeSecretCodeInput(body.secretCode || "");
+    const rememberLink = body.rememberLink !== false;
+    if (!secretCode) {
+      return errorResponse2("Veuillez saisir votre identifiant secret professeur.", 400, origin);
+    }
+    let matchedTeacher = null;
+    let school = null;
+    const now = Date.now();
+    if (rawDropToken) {
+      const tokenClean = rawDropToken.includes("noteflow_depot=") ? new URL(rawDropToken.startsWith("http") ? rawDropToken : `https://x.local/${rawDropToken}`).searchParams.get("noteflow_depot") || "" : rawDropToken.split("/").pop() || rawDropToken;
+      const t = await db.prepare(`SELECT * FROM nf_school_teachers WHERE drop_link_token = ? LIMIT 1`).bind(tokenClean.trim()).first();
+      if (!t || t.status !== "active" || Number(t.drop_link_active || 0) !== 1) {
+        return errorResponse2("Lien de d\xE9p\xF4t invalide ou suspendu par l'\xE9cole.", 404, origin);
+      }
+      if (t.locked_until && Number(t.locked_until) > now) {
+        const mins = Math.ceil((Number(t.locked_until) - now) / 6e4);
+        return errorResponse2(`Acc\xE8s verrouill\xE9 pour encore ${mins} minute(s) apr\xE8s trop d'essais erron\xE9s.`, 429, origin);
+      }
+      const ok = await verifySecretCode(secretCode, t.secret_code_salt, t.secret_code_hash);
+      if (!ok) {
+        const nextFails = Number(t.failed_attempts || 0) + 1;
+        await db.prepare(`UPDATE nf_school_teachers SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?`).bind(nextFails, nextFails >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_MS : null, now, t.id).run();
+        return errorResponse2("Identifiant secret incorrect pour ce lien.", 401, origin);
+      }
+      matchedTeacher = t;
+      school = await db.prepare(`SELECT * FROM nf_school_spaces WHERE id = ? AND status = 'active' LIMIT 1`).bind(t.school_space_id).first();
+    } else if (schoolSpaceId) {
+      school = await db.prepare(`SELECT * FROM nf_school_spaces WHERE id = ? AND status = 'active' LIMIT 1`).bind(schoolSpaceId).first();
+      if (!school) {
+        return errorResponse2("\xC9tablissement introuvable ou inactif.", 404, origin);
+      }
+      const teachersRes = await db.prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active'`).bind(school.id).all();
+      const candidates = teachersRes?.results || [];
+      for (const cand of candidates) {
+        if (cand.locked_until && Number(cand.locked_until) > now) continue;
+        if (await verifySecretCode(secretCode, cand.secret_code_salt, cand.secret_code_hash)) {
+          matchedTeacher = cand;
+          break;
+        }
+      }
+      if (!matchedTeacher) {
+        return errorResponse2("Identifiant secret non reconnu dans cet \xE9tablissement. V\xE9rifiez le code remis par la direction.", 401, origin);
+      }
+    } else {
+      return errorResponse2("S\xE9lectionnez une \xE9cole ou collez le lien re\xE7u de l'\xE9cole.", 400, origin);
+    }
+    if (!school || !matchedTeacher) {
+      return errorResponse2("\xC9tablissement ou professeur introuvable.", 404, origin);
+    }
+    await db.prepare(
+      `UPDATE nf_school_teachers
+         SET failed_attempts = 0, locked_until = NULL, linked_user_id = CASE WHEN ? = 1 THEN ? ELSE linked_user_id END, updated_at = ?
+         WHERE id = ?`
+    ).bind(rememberLink ? 1 : 0, userId, now, matchedTeacher.id).run();
+    const [structureRes, logoUrl2] = await Promise.all([
+      db.prepare(
+        `SELECT * FROM nf_school_structure WHERE school_space_id = ? ORDER BY academic_year DESC, kind ASC, sort_order ASC, name ASC`
+      ).bind(school.id).all(),
+      createSignedMediaPath(school.logo_r2_key, jwtSecret)
+    ]);
+    return jsonResponse2(
+      {
+        success: true,
+        school: {
+          id: school.id,
+          schoolCode: school.school_code,
+          name: school.name,
+          shortName: school.short_name || "",
+          city: school.city || "",
+          country: school.country || "",
+          activeAcademicYear: school.active_academic_year,
+          gradingScale: Number(school.grading_scale || 20),
+          brandColor: school.brand_color || "#00313d",
+          logoUrl: logoUrl2
+        },
+        teacher: {
+          id: matchedTeacher.id,
+          fullName: matchedTeacher.full_name,
+          speciality: matchedTeacher.speciality || "",
+          assignedClasses: parseJsonArray(matchedTeacher.assigned_classes_json),
+          assignedSubjects: parseJsonArray(matchedTeacher.assigned_subjects_json)
+        },
+        structure: structureRes?.results || []
+      },
+      200,
+      origin
+    );
+  }
+  if (path === "/api/noteflow/teacher/submit" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const schoolSpaceId = String(body.schoolSpaceId || "").trim();
+    const teacherId = String(body.teacherId || "").trim();
+    const secretCode = normalizeSecretCodeInput(body.secretCode || "");
+    if (!schoolSpaceId) {
+      return errorResponse2("Identifiant \xE9tablissement requis.", 400, origin);
+    }
+    const school = await db.prepare(`SELECT * FROM nf_school_spaces WHERE id = ? AND status = 'active' LIMIT 1`).bind(schoolSpaceId).first();
+    if (!school) {
+      return errorResponse2("\xC9tablissement introuvable ou inactif.", 404, origin);
+    }
+    let teacher = null;
+    if (teacherId) {
+      const candidate = await db.prepare(`SELECT * FROM nf_school_teachers WHERE id = ? AND school_space_id = ? AND status = 'active' LIMIT 1`).bind(teacherId, school.id).first();
+      if (candidate) {
+        const isAlreadyLinked = candidate.linked_user_id && String(candidate.linked_user_id) === userId;
+        const isCodeValid = secretCode ? await verifySecretCode(secretCode, candidate.secret_code_salt, candidate.secret_code_hash) : false;
+        if (isAlreadyLinked || isCodeValid) {
+          teacher = candidate;
+        }
+      }
+    } else if (secretCode) {
+      const res = await db.prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? AND status = 'active'`).bind(school.id).all();
+      for (const cand of res?.results || []) {
+        if (await verifySecretCode(secretCode, cand.secret_code_salt, cand.secret_code_hash)) {
+          teacher = cand;
+          break;
+        }
+      }
+    }
+    if (!teacher) {
+      return errorResponse2("Acc\xE8s professeur non v\xE9rifi\xE9 ou r\xE9voqu\xE9. Saisissez \xE0 nouveau votre code secret.", 401, origin);
+    }
+    return await processGradeSubmission({
+      deps,
+      school,
+      teacher,
+      senderUserId: userId,
+      body,
+      origin
+    });
+  }
+  if (path === "/api/noteflow/schools" && method === "GET") {
+    const res = await db.prepare(
+      `SELECT sp.*, m.role AS my_role,
+           (SELECT COUNT(*) FROM nf_school_teachers t WHERE t.school_space_id = sp.id AND t.status = 'active') AS teachers_count,
+           (SELECT COUNT(*) FROM nf_school_structure st WHERE st.school_space_id = sp.id AND st.kind = 'class') AS classes_count,
+           (SELECT COUNT(*) FROM nf_grade_submissions sub WHERE sub.school_space_id = sp.id AND sub.status = 'submitted') AS pending_count,
+           (SELECT COUNT(*) FROM nf_grade_submissions sub WHERE sub.school_space_id = sp.id AND sub.status = 'validated') AS validated_count,
+           (SELECT COUNT(*) FROM nf_grade_submissions sub WHERE sub.school_space_id = sp.id AND sub.status = 'needs_revision') AS revision_count
+         FROM nf_school_spaces sp
+         INNER JOIN nf_school_members m ON m.school_space_id = sp.id AND m.user_id = ? AND m.status = 'active'
+         WHERE sp.status = 'active'
+         ORDER BY sp.created_at DESC`
+    ).bind(userId).all();
+    const schools = await Promise.all(
+      (res?.results || []).map(async (s) => ({
+        id: s.id,
+        ownerUserId: s.owner_user_id,
+        schoolCode: s.school_code,
+        name: s.name,
+        shortName: s.short_name || "",
+        motto: s.motto || "",
+        country: s.country || "",
+        city: s.city || "",
+        district: s.district || "",
+        address: s.address || "",
+        phone: s.phone || "",
+        email: s.email || "",
+        ministryCode: s.ministry_code || "",
+        activeAcademicYear: s.active_academic_year,
+        gradingScale: Number(s.grading_scale || 20),
+        brandColor: s.brand_color || "#00313d",
+        logoUrl: await createSignedMediaPath(s.logo_r2_key, jwtSecret),
+        myRole: s.my_role,
+        stats: {
+          teachersCount: Number(s.teachers_count || 0),
+          classesCount: Number(s.classes_count || 0),
+          pendingCount: Number(s.pending_count || 0),
+          validatedCount: Number(s.validated_count || 0),
+          revisionCount: Number(s.revision_count || 0)
+        },
+        createdAt: Number(s.created_at || 0),
+        updatedAt: Number(s.updated_at || 0)
+      }))
+    );
+    return jsonResponse2({ success: true, schools }, 200, origin);
+  }
+  if (path === "/api/noteflow/schools" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const name = String(body.name || "").trim().slice(0, 140);
+    if (name.length < 2) {
+      return errorResponse2("Le nom de l'\xE9tablissement doit contenir au moins 2 caract\xE8res.", 400, origin);
+    }
+    const schoolId = `nfsch_${crypto.randomUUID()}`;
+    let schoolCode = generateSchoolCode(name);
+    const activeAcademicYear = String(body.activeAcademicYear || "2026 - 2027").trim().slice(0, 40) || "2026 - 2027";
+    const gradingScale = Math.max(5, Math.min(100, Number(body.gradingScale || 20) || 20));
+    const brandColor = /^#[0-9a-fA-F]{6}$/.test(String(body.brandColor || "")) ? String(body.brandColor) : "#00313d";
+    let logoR2Key = null;
+    let logoSizeBytes = 0;
+    if (body.logoBase64) {
+      const bytes = decodeBase64ToBytes(body.logoBase64);
+      const mime = bytes ? detectImageMime(bytes) : null;
+      if (!bytes || !mime || bytes.byteLength > MAX_LOGO_BYTES) {
+        return errorResponse2("Logo invalide (PNG, JPG ou WebP, 600 Ko maximum).", 400, origin);
+      }
+      if (checkStorageQuota) {
+        const quota = await checkStorageQuota(userId, bytes.byteLength);
+        if (!quota.allowed) {
+          return errorResponse2(quota.error || "Espace de stockage StudyCloud insuffisant pour ce logo.", 413, origin, {
+            code: "STORAGE_QUOTA_EXCEEDED"
+          });
+        }
+      }
+      const bucket = getPrimaryBucket(rawEnv);
+      if (bucket) {
+        const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+        logoR2Key = `noteflow-schools/${schoolId}/logo.${ext}`;
+        await bucket.put(logoR2Key, bytes, { httpMetadata: { contentType: mime } });
+        logoSizeBytes = bytes.byteLength;
+      }
+    }
+    const collision = await db.prepare(`SELECT id FROM nf_school_spaces WHERE school_code = ? LIMIT 1`).bind(schoolCode).first().catch(() => null);
+    if (collision) schoolCode = generateSchoolCode(name + randomHex(2));
+    const now = Date.now();
+    await db.prepare(
+      `INSERT INTO nf_school_spaces (
+          id, owner_user_id, school_code, name, short_name, motto,
+          country, city, district, address, phone, email, ministry_code,
+          active_academic_year, grading_scale, logo_r2_key, logo_size_bytes, brand_color,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+    ).bind(
+      schoolId,
+      userId,
+      schoolCode,
+      name,
+      String(body.shortName || "").trim().slice(0, 32),
+      String(body.motto || "").trim().slice(0, 140),
+      String(body.country || "").trim().slice(0, 80),
+      String(body.city || "").trim().slice(0, 80),
+      String(body.district || "").trim().slice(0, 80),
+      String(body.address || "").trim().slice(0, 180),
+      String(body.phone || "").trim().slice(0, 40),
+      String(body.email || "").trim().slice(0, 120),
+      String(body.ministryCode || "").trim().slice(0, 60),
+      activeAcademicYear,
+      gradingScale,
+      logoR2Key,
+      logoSizeBytes,
+      brandColor,
+      now,
+      now
+    ).run();
+    await db.prepare(
+      `INSERT INTO nf_school_members (id, school_space_id, user_id, member_email, member_name, role, status, added_by_user_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'director', 'active', ?, ?, ?)`
+    ).bind(
+      `nfmem_${crypto.randomUUID()}`,
+      schoolId,
+      userId,
+      String(authUser.email || "").toLowerCase(),
+      String(authUser.name || "Directeur").slice(0, 120),
+      userId,
+      now,
+      now
+    ).run();
+    if (body.seedDefaultStructure !== false) {
+      const defaultTerms = ["Trimestre 1", "Trimestre 2", "Trimestre 3"];
+      const defaultLevels = Array.isArray(body.initialLevels) && body.initialLevels.length > 0 ? body.initialLevels.map((l) => String(l).trim()).filter(Boolean).slice(0, 12) : ["6e", "5e", "4e", "3e", "2nde", "1\xE8re", "Terminale"];
+      const defaultSubjects = Array.isArray(body.initialSubjects) && body.initialSubjects.length > 0 ? body.initialSubjects.map((s) => String(s).trim()).filter(Boolean).slice(0, 20) : ["Math\xE9matiques", "Fran\xE7ais", "Physique-Chimie", "SVT", "Anglais", "Histoire-G\xE9ographie"];
+      let idx = 0;
+      for (const t of defaultTerms) {
+        await db.prepare(
+          `INSERT INTO nf_school_structure (id, school_space_id, academic_year, kind, parent_id, name, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, 'term', NULL, ?, ?, ?, ?)`
+        ).bind(`nfst_${crypto.randomUUID()}`, schoolId, activeAcademicYear, t, idx++, now, now).run();
+      }
+      idx = 0;
+      for (const lvl of defaultLevels) {
+        await db.prepare(
+          `INSERT INTO nf_school_structure (id, school_space_id, academic_year, kind, parent_id, name, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, 'level', NULL, ?, ?, ?, ?)`
+        ).bind(`nfst_${crypto.randomUUID()}`, schoolId, activeAcademicYear, lvl, idx++, now, now).run();
+      }
+      idx = 0;
+      for (const subj of defaultSubjects) {
+        await db.prepare(
+          `INSERT INTO nf_school_structure (id, school_space_id, academic_year, kind, parent_id, name, coefficient, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, 'subject', NULL, ?, 1, ?, ?, ?)`
+        ).bind(`nfst_${crypto.randomUUID()}`, schoolId, activeAcademicYear, subj, idx++, now, now).run();
+      }
+    }
+    await logAudit(db, schoolId, userId, actorLabel, "school_created", schoolId, { name, schoolCode });
+    if (recalculateUserStorage && logoSizeBytes > 0) recalculateUserStorage(userId).catch(() => {
+    });
+    return jsonResponse2(
+      {
+        success: true,
+        school: {
+          id: schoolId,
+          schoolCode,
+          name,
+          activeAcademicYear,
+          myRole: "director",
+          logoUrl: await createSignedMediaPath(logoR2Key, jwtSecret)
+        }
+      },
+      201,
+      origin
+    );
+  }
+  const schoolMatch = path.match(/^\/api\/noteflow\/schools\/([a-zA-Z0-9_-]+)(?:\/(.*))?$/);
+  if (schoolMatch) {
+    const schoolId = schoolMatch[1];
+    const subPath = schoolMatch[2] || "";
+    const role = await getMemberRole(db, schoolId, userId);
+    if (!role) {
+      return errorResponse2("Acc\xE8s refus\xE9 : vous n'\xEAtes pas membre administrateur de cet \xE9tablissement.", 403, origin);
+    }
+    const school = await db.prepare(`SELECT * FROM nf_school_spaces WHERE id = ? AND status = 'active' LIMIT 1`).bind(schoolId).first();
+    if (!school) {
+      return errorResponse2("\xC9tablissement introuvable.", 404, origin);
+    }
+    if (!subPath && method === "PUT") {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Seul le Directeur ou le Censeur peut modifier les informations de l\u2019\xE9cole.", 403, origin);
+      }
+      const body = await request.json().catch(() => ({}));
+      let logoR2Key = school.logo_r2_key;
+      let logoSizeBytes = Number(school.logo_size_bytes || 0);
+      if (body.removeLogo) {
+        const bucket = getPrimaryBucket(rawEnv);
+        if (bucket && logoR2Key) await bucket.delete(logoR2Key).catch(() => {
+        });
+        logoR2Key = null;
+        logoSizeBytes = 0;
+      } else if (body.logoBase64) {
+        const bytes = decodeBase64ToBytes(body.logoBase64);
+        const mime = bytes ? detectImageMime(bytes) : null;
+        if (!bytes || !mime || bytes.byteLength > MAX_LOGO_BYTES) {
+          return errorResponse2("Logo invalide (PNG, JPG ou WebP, 600 Ko maximum).", 400, origin);
+        }
+        if (checkStorageQuota) {
+          const delta = Math.max(0, bytes.byteLength - logoSizeBytes);
+          if (delta > 0) {
+            const quota = await checkStorageQuota(String(school.owner_user_id), delta);
+            if (!quota.allowed) {
+              return errorResponse2(quota.error || "Espace de stockage insuffisant.", 413, origin, { code: "STORAGE_QUOTA_EXCEEDED" });
+            }
+          }
+        }
+        const bucket = getPrimaryBucket(rawEnv);
+        if (bucket) {
+          const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+          const nextKey = `noteflow-schools/${schoolId}/logo_${Date.now()}.${ext}`;
+          await bucket.put(nextKey, bytes, { httpMetadata: { contentType: mime } });
+          if (logoR2Key && logoR2Key !== nextKey) await bucket.delete(logoR2Key).catch(() => {
+          });
+          logoR2Key = nextKey;
+          logoSizeBytes = bytes.byteLength;
+        }
+      }
+      const nextName = body.name !== void 0 ? String(body.name).trim().slice(0, 140) : school.name;
+      if (nextName.length < 2) return errorResponse2("Nom \xE9tablissement invalide.", 400, origin);
+      const nextColor = body.brandColor && /^#[0-9a-fA-F]{6}$/.test(String(body.brandColor)) ? String(body.brandColor) : school.brand_color;
+      await db.prepare(
+        `UPDATE nf_school_spaces
+           SET name = ?, short_name = ?, motto = ?, country = ?, city = ?, district = ?,
+               address = ?, phone = ?, email = ?, ministry_code = ?, active_academic_year = ?,
+               grading_scale = ?, logo_r2_key = ?, logo_size_bytes = ?, brand_color = ?, updated_at = ?
+           WHERE id = ?`
+      ).bind(
+        nextName,
+        body.shortName !== void 0 ? String(body.shortName).trim().slice(0, 32) : school.short_name,
+        body.motto !== void 0 ? String(body.motto).trim().slice(0, 140) : school.motto,
+        body.country !== void 0 ? String(body.country).trim().slice(0, 80) : school.country,
+        body.city !== void 0 ? String(body.city).trim().slice(0, 80) : school.city,
+        body.district !== void 0 ? String(body.district).trim().slice(0, 80) : school.district,
+        body.address !== void 0 ? String(body.address).trim().slice(0, 180) : school.address,
+        body.phone !== void 0 ? String(body.phone).trim().slice(0, 40) : school.phone,
+        body.email !== void 0 ? String(body.email).trim().slice(0, 120) : school.email,
+        body.ministryCode !== void 0 ? String(body.ministryCode).trim().slice(0, 60) : school.ministry_code,
+        body.activeAcademicYear !== void 0 ? String(body.activeAcademicYear).trim().slice(0, 40) : school.active_academic_year,
+        body.gradingScale !== void 0 ? Math.max(5, Math.min(100, Number(body.gradingScale) || 20)) : school.grading_scale,
+        logoR2Key,
+        logoSizeBytes,
+        nextColor,
+        Date.now(),
+        schoolId
+      ).run();
+      await logAudit(db, schoolId, userId, actorLabel, "school_updated", schoolId, { nextName });
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {
+      });
+      return jsonResponse2({ success: true, logoUrl: await createSignedMediaPath(logoR2Key, jwtSecret) }, 200, origin);
+    }
+    if (!subPath && method === "DELETE") {
+      if (role !== "director") {
+        return errorResponse2("Seul le Directeur principal peut supprimer l'espace \xE9tablissement.", 403, origin);
+      }
+      const bucket = getPrimaryBucket(rawEnv);
+      if (bucket) {
+        if (school.logo_r2_key) await bucket.delete(school.logo_r2_key).catch(() => {
+        });
+        const subFiles = await db.prepare(`SELECT pdf_r2_key, word_r2_key, excel_r2_key, extra_r2_key FROM nf_grade_submissions WHERE school_space_id = ?`).bind(schoolId).all().catch(() => ({ results: [] }));
+        for (const sf of subFiles?.results || []) {
+          for (const k of [sf.pdf_r2_key, sf.word_r2_key, sf.excel_r2_key, sf.extra_r2_key]) {
+            if (k) await bucket.delete(k).catch(() => {
+            });
+          }
+        }
+      }
+      await db.prepare(`DELETE FROM nf_grade_submissions WHERE school_space_id = ?`).bind(schoolId).run();
+      await db.prepare(`DELETE FROM nf_school_teachers WHERE school_space_id = ?`).bind(schoolId).run();
+      await db.prepare(`DELETE FROM nf_school_structure WHERE school_space_id = ?`).bind(schoolId).run();
+      await db.prepare(`DELETE FROM nf_school_members WHERE school_space_id = ?`).bind(schoolId).run();
+      await db.prepare(`DELETE FROM nf_submission_audit_logs WHERE school_space_id = ?`).bind(schoolId).run();
+      await db.prepare(`DELETE FROM nf_school_spaces WHERE id = ?`).bind(schoolId).run();
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {
+      });
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (subPath === "workspace" && method === "GET") {
+      const [membersRes, structureRes, teachersRes, subsRes, logsRes, logoUrl2] = await Promise.all([
+        db.prepare(`SELECT * FROM nf_school_members WHERE school_space_id = ? AND status = 'active' ORDER BY created_at ASC`).bind(schoolId).all(),
+        db.prepare(
+          `SELECT * FROM nf_school_structure WHERE school_space_id = ? ORDER BY academic_year DESC, kind ASC, sort_order ASC, name ASC`
+        ).bind(schoolId).all(),
+        db.prepare(`SELECT * FROM nf_school_teachers WHERE school_space_id = ? ORDER BY created_at DESC`).bind(schoolId).all(),
+        db.prepare(
+          `SELECT s.*, sp.name AS school_name, sp.school_code AS school_code
+             FROM nf_grade_submissions s
+             INNER JOIN nf_school_spaces sp ON sp.id = s.school_space_id
+             WHERE s.school_space_id = ?
+             ORDER BY s.created_at DESC
+             LIMIT 400`
+        ).bind(schoolId).all(),
+        db.prepare(`SELECT * FROM nf_submission_audit_logs WHERE school_space_id = ? ORDER BY created_at DESC LIMIT 60`).bind(schoolId).all(),
+        createSignedMediaPath(school.logo_r2_key, jwtSecret)
+      ]);
+      const submissions = await Promise.all(
+        (subsRes?.results || []).map((r) => formatSubmissionRow(r, jwtSecret))
+      );
+      const teachers = (teachersRes?.results || []).map((t) => ({
+        id: t.id,
+        schoolSpaceId: t.school_space_id,
+        fullName: t.full_name,
+        email: t.email || "",
+        phone: t.phone || "",
+        speciality: t.speciality || "",
+        assignedClasses: parseJsonArray(t.assigned_classes_json),
+        assignedSubjects: parseJsonArray(t.assigned_subjects_json),
+        secretCodeHint: t.secret_code_hint || "\u2022\u2022\u2022",
+        dropLinkToken: role === "secretary" ? null : t.drop_link_token,
+        dropLinkActive: Number(t.drop_link_active || 0) === 1,
+        status: t.status || "active",
+        isLinkedToAccount: Boolean(t.linked_user_id),
+        createdAt: Number(t.created_at || 0),
+        updatedAt: Number(t.updated_at || 0)
+      }));
+      return jsonResponse2(
+        {
+          success: true,
+          myRole: role,
+          school: {
+            id: school.id,
+            ownerUserId: school.owner_user_id,
+            schoolCode: school.school_code,
+            name: school.name,
+            shortName: school.short_name || "",
+            motto: school.motto || "",
+            country: school.country || "",
+            city: school.city || "",
+            district: school.district || "",
+            address: school.address || "",
+            phone: school.phone || "",
+            email: school.email || "",
+            ministryCode: school.ministry_code || "",
+            activeAcademicYear: school.active_academic_year,
+            gradingScale: Number(school.grading_scale || 20),
+            brandColor: school.brand_color || "#00313d",
+            logoUrl: logoUrl2,
+            createdAt: Number(school.created_at || 0)
+          },
+          members: (membersRes?.results || []).map((m) => ({
+            id: m.id,
+            userId: m.user_id,
+            email: m.member_email,
+            name: m.member_name,
+            role: m.role,
+            createdAt: Number(m.created_at || 0)
+          })),
+          structure: structureRes?.results || [],
+          teachers,
+          submissions,
+          auditLogs: (logsRes?.results || []).map((l) => ({
+            id: l.id,
+            actorLabel: l.actor_label,
+            action: l.action,
+            targetId: l.target_id,
+            details: (() => {
+              try {
+                return JSON.parse(l.details_json || "{}");
+              } catch {
+                return {};
+              }
+            })(),
+            createdAt: Number(l.created_at || 0)
+          }))
+        },
+        200,
+        origin
+      );
+    }
+    if (subPath === "members" && method === "POST") {
+      if (role !== "director") {
+        return errorResponse2("Seul le Directeur principal peut inviter des collaborateurs administratifs.", 403, origin);
+      }
+      const body = await request.json().catch(() => ({}));
+      const memberEmail = String(body.email || "").trim().toLowerCase();
+      const memberRole = ["censor", "secretary", "director"].includes(String(body.role)) ? String(body.role) : "secretary";
+      if (!memberEmail || !memberEmail.includes("@")) {
+        return errorResponse2("Adresse email StudyCloud valide requise.", 400, origin);
+      }
+      const foundUser = await db.prepare(`SELECT id, name, email FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`).bind(memberEmail).first().catch(() => null);
+      if (!foundUser?.id) {
+        return errorResponse2(
+          "Aucun compte StudyCloud trouv\xE9 avec cette adresse email. Le collaborateur doit d'abord cr\xE9er son compte StudyCloud.",
+          404,
+          origin
+        );
+      }
+      const now = Date.now();
+      const memId = `nfmem_${crypto.randomUUID()}`;
+      await db.prepare(
+        `INSERT INTO nf_school_members (id, school_space_id, user_id, member_email, member_name, role, status, added_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+           ON CONFLICT(school_space_id, user_id) DO UPDATE SET
+             role = excluded.role,
+             status = 'active',
+             member_name = excluded.member_name,
+             updated_at = excluded.updated_at`
+      ).bind(memId, schoolId, foundUser.id, foundUser.email, foundUser.name || memberEmail, memberRole, userId, now, now).run();
+      await logAudit(db, schoolId, userId, actorLabel, "member_added", foundUser.id, { email: foundUser.email, role: memberRole });
+      return jsonResponse2(
+        {
+          success: true,
+          member: { id: memId, userId: foundUser.id, email: foundUser.email, name: foundUser.name || memberEmail, role: memberRole }
+        },
+        201,
+        origin
+      );
+    }
+    const memberIdMatch = subPath.match(/^members\/([a-zA-Z0-9_-]+)$/);
+    if (memberIdMatch) {
+      if (role !== "director") {
+        return errorResponse2("Seul le Directeur principal peut modifier l'\xE9quipe.", 403, origin);
+      }
+      const memberId = memberIdMatch[1];
+      const existing = await db.prepare(`SELECT * FROM nf_school_members WHERE id = ? AND school_space_id = ? LIMIT 1`).bind(memberId, schoolId).first();
+      if (!existing) return errorResponse2("Collaborateur introuvable.", 404, origin);
+      if (String(existing.user_id) === String(school.owner_user_id)) {
+        return errorResponse2("Impossible de retirer ou r\xE9trograder le Directeur cr\xE9ateur de l\u2019\xE9tablissement.", 400, origin);
+      }
+      if (method === "PUT") {
+        const body = await request.json().catch(() => ({}));
+        const nextRole = ["director", "censor", "secretary"].includes(String(body.role)) ? String(body.role) : existing.role;
+        await db.prepare(`UPDATE nf_school_members SET role = ?, updated_at = ? WHERE id = ?`).bind(nextRole, Date.now(), memberId).run();
+        await logAudit(db, schoolId, userId, actorLabel, "member_role_updated", memberId, { nextRole });
+        return jsonResponse2({ success: true }, 200, origin);
+      }
+      if (method === "DELETE") {
+        await db.prepare(`DELETE FROM nf_school_members WHERE id = ? AND school_space_id = ?`).bind(memberId, schoolId).run();
+        await logAudit(db, schoolId, userId, actorLabel, "member_removed", memberId, { email: existing.member_email });
+        return jsonResponse2({ success: true }, 200, origin);
+      }
+    }
+    if (subPath === "structure" && method === "POST") {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Permissions insuffisantes pour modifier la structure scolaire.", 403, origin);
+      }
+      const body = await request.json().catch(() => ({}));
+      const items = Array.isArray(body.items) ? body.items : [body];
+      const created = [];
+      const now = Date.now();
+      for (const item of items.slice(0, 40)) {
+        const kind = String(item.kind || "").trim();
+        const name = String(item.name || "").trim().slice(0, 90);
+        if (!["level", "class", "term", "subject"].includes(kind) || !name) continue;
+        const academicYear = String(item.academicYear || school.active_academic_year || "2026 - 2027").trim().slice(0, 40);
+        const parentId = item.parentId ? String(item.parentId).trim().slice(0, 80) : null;
+        const coeff = item.coefficient !== void 0 && item.coefficient !== null && item.coefficient !== "" ? Math.max(0.5, Math.min(20, Number(item.coefficient) || 1)) : null;
+        const id = `nfst_${crypto.randomUUID()}`;
+        await db.prepare(
+          `INSERT INTO nf_school_structure (id, school_space_id, academic_year, kind, parent_id, name, code, coefficient, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(id, schoolId, academicYear, kind, parentId, name, String(item.code || "").slice(0, 24), coeff, Number(item.sortOrder || 0), now, now).run();
+        created.push({ id, school_space_id: schoolId, academic_year: academicYear, kind, parent_id: parentId, name, coefficient: coeff });
+      }
+      if (created.length === 0) return errorResponse2("Aucun \xE9l\xE9ment valide \xE0 enregistrer.", 400, origin);
+      return jsonResponse2({ success: true, items: created }, 201, origin);
+    }
+    const structIdMatch = subPath.match(/^structure\/([a-zA-Z0-9_-]+)$/);
+    if (structIdMatch && method === "DELETE") {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Permissions insuffisantes.", 403, origin);
+      }
+      const itemId = structIdMatch[1];
+      await db.prepare(`DELETE FROM nf_school_structure WHERE (id = ? OR parent_id = ?) AND school_space_id = ?`).bind(itemId, itemId, schoolId).run();
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+    if (subPath === "teachers" && method === "POST") {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Seul le Directeur ou le Censeur peut ajouter un professeur.", 403, origin);
+      }
+      const body = await request.json().catch(() => ({}));
+      const fullName = String(body.fullName || "").trim().slice(0, 120);
+      if (fullName.length < 2) {
+        return errorResponse2("Le nom complet du professeur est requis.", 400, origin);
+      }
+      const rawCustomCode = body.customSecretCode ? normalizeSecretCodeInput(body.customSecretCode) : "";
+      if (rawCustomCode && rawCustomCode.length < 6) {
+        return errorResponse2("L'identifiant secret personnalis\xE9 doit comporter au moins 6 caract\xE8res.", 400, origin);
+      }
+      const plainSecretCode = rawCustomCode || generateReadableSecretCode();
+      const { hash, salt, hint } = await hashSecretCode(plainSecretCode);
+      const dropLinkToken = randomHex(24);
+      const teacherId = `nftch_${crypto.randomUUID()}`;
+      const assignedClasses = parseJsonArray(body.assignedClasses);
+      const assignedSubjects = parseJsonArray(body.assignedSubjects);
+      const now = Date.now();
+      await db.prepare(
+        `INSERT INTO nf_school_teachers (
+            id, school_space_id, full_name, email, phone, speciality,
+            assigned_classes_json, assigned_subjects_json,
+            secret_code_hash, secret_code_salt, secret_code_hint,
+            drop_link_token, drop_link_active, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)`
+      ).bind(
+        teacherId,
+        schoolId,
+        fullName,
+        String(body.email || "").trim().slice(0, 120),
+        String(body.phone || "").trim().slice(0, 40),
+        String(body.speciality || "").trim().slice(0, 90),
+        JSON.stringify(assignedClasses),
+        JSON.stringify(assignedSubjects),
+        hash,
+        salt,
+        hint,
+        dropLinkToken,
+        now,
+        now
+      ).run();
+      await logAudit(db, schoolId, userId, actorLabel, "teacher_created", teacherId, { fullName });
+      return jsonResponse2(
+        {
+          success: true,
+          teacher: {
+            id: teacherId,
+            schoolSpaceId: schoolId,
+            fullName,
+            email: String(body.email || "").trim(),
+            phone: String(body.phone || "").trim(),
+            speciality: String(body.speciality || "").trim(),
+            assignedClasses,
+            assignedSubjects,
+            secretCodeHint: hint,
+            dropLinkToken,
+            dropLinkActive: true,
+            status: "active",
+            isLinkedToAccount: false,
+            createdAt: now
+          },
+          /** Affiché UNE SEULE FOIS à la création pour remise au professeur */
+          issuedSecretCode: plainSecretCode
+        },
+        201,
+        origin
+      );
+    }
+    const teacherIdMatch = subPath.match(/^teachers\/([a-zA-Z0-9_-]+)$/);
+    if (teacherIdMatch) {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Seul le Directeur ou le Censeur peut modifier un professeur.", 403, origin);
+      }
+      const teacherId = teacherIdMatch[1];
+      const existing = await db.prepare(`SELECT * FROM nf_school_teachers WHERE id = ? AND school_space_id = ? LIMIT 1`).bind(teacherId, schoolId).first();
+      if (!existing) return errorResponse2("Professeur introuvable.", 404, origin);
+      if (method === "PUT") {
+        const body = await request.json().catch(() => ({}));
+        const now = Date.now();
+        let nextHash = existing.secret_code_hash;
+        let nextSalt = existing.secret_code_salt;
+        let nextHint = existing.secret_code_hint;
+        let issuedSecretCode = null;
+        let nextLinkedUserId = existing.linked_user_id;
+        if (body.rotateSecretCode || body.customSecretCode) {
+          const custom = body.customSecretCode ? normalizeSecretCodeInput(body.customSecretCode) : "";
+          if (custom && custom.length < 6) {
+            return errorResponse2("L'identifiant secret doit contenir au moins 6 caract\xE8res.", 400, origin);
+          }
+          issuedSecretCode = custom || generateReadableSecretCode();
+          const hashed = await hashSecretCode(issuedSecretCode);
+          nextHash = hashed.hash;
+          nextSalt = hashed.salt;
+          nextHint = hashed.hint;
+          nextLinkedUserId = null;
+        }
+        const nextDropToken = body.rotateDropLink ? randomHex(24) : existing.drop_link_token;
+        const nextDropActive = body.dropLinkActive !== void 0 ? body.dropLinkActive ? 1 : 0 : Number(existing.drop_link_active || 1);
+        const nextStatus = body.status && ["active", "suspended"].includes(String(body.status)) ? String(body.status) : existing.status;
+        if (nextStatus === "suspended") nextLinkedUserId = null;
+        const nextClasses = body.assignedClasses !== void 0 ? JSON.stringify(parseJsonArray(body.assignedClasses)) : existing.assigned_classes_json;
+        const nextSubjects = body.assignedSubjects !== void 0 ? JSON.stringify(parseJsonArray(body.assignedSubjects)) : existing.assigned_subjects_json;
+        await db.prepare(
+          `UPDATE nf_school_teachers
+             SET full_name = ?, email = ?, phone = ?, speciality = ?,
+                 assigned_classes_json = ?, assigned_subjects_json = ?,
+                 secret_code_hash = ?, secret_code_salt = ?, secret_code_hint = ?,
+                 drop_link_token = ?, drop_link_active = ?, status = ?,
+                 failed_attempts = 0, locked_until = NULL, linked_user_id = ?, updated_at = ?
+             WHERE id = ? AND school_space_id = ?`
+        ).bind(
+          body.fullName !== void 0 ? String(body.fullName).trim().slice(0, 120) : existing.full_name,
+          body.email !== void 0 ? String(body.email).trim().slice(0, 120) : existing.email,
+          body.phone !== void 0 ? String(body.phone).trim().slice(0, 40) : existing.phone,
+          body.speciality !== void 0 ? String(body.speciality).trim().slice(0, 90) : existing.speciality,
+          nextClasses,
+          nextSubjects,
+          nextHash,
+          nextSalt,
+          nextHint,
+          nextDropToken,
+          nextDropActive,
+          nextStatus,
+          nextLinkedUserId,
+          now,
+          teacherId,
+          schoolId
+        ).run();
+        await logAudit(db, schoolId, userId, actorLabel, issuedSecretCode ? "teacher_secret_rotated" : "teacher_updated", teacherId, {
+          fullName: existing.full_name,
+          rotatedLink: Boolean(body.rotateDropLink),
+          status: nextStatus
+        });
+        return jsonResponse2(
+          {
+            success: true,
+            issuedSecretCode,
+            dropLinkToken: nextDropToken,
+            secretCodeHint: nextHint
+          },
+          200,
+          origin
+        );
+      }
+      if (method === "DELETE") {
+        await db.prepare(`DELETE FROM nf_school_teachers WHERE id = ? AND school_space_id = ?`).bind(teacherId, schoolId).run();
+        await logAudit(db, schoolId, userId, actorLabel, "teacher_deleted", teacherId, { fullName: existing.full_name });
+        return jsonResponse2({ success: true }, 200, origin);
+      }
+    }
+    const reviewMatch = subPath.match(/^submissions\/([a-zA-Z0-9_-]+)\/review$/);
+    if (reviewMatch && method === "PUT") {
+      if (role !== "director" && role !== "censor") {
+        return errorResponse2("Seul le Directeur ou le Censeur peut valider ou demander une correction.", 403, origin);
+      }
+      const subId = reviewMatch[1];
+      const body = await request.json().catch(() => ({}));
+      const nextStatus = String(body.status || "").trim();
+      if (!["validated", "needs_revision", "submitted"].includes(nextStatus)) {
+        return errorResponse2("Statut de validation invalide.", 400, origin);
+      }
+      const reviewComment = String(body.reviewComment || "").trim().slice(0, 1e3);
+      if (nextStatus === "needs_revision" && reviewComment.length < 3) {
+        return errorResponse2("Indiquez bri\xE8vement ce que le professeur doit corriger.", 400, origin);
+      }
+      const existing = await db.prepare(`SELECT * FROM nf_grade_submissions WHERE id = ? AND school_space_id = ? LIMIT 1`).bind(subId, schoolId).first();
+      if (!existing) return errorResponse2("Relev\xE9 introuvable.", 404, origin);
+      const now = Date.now();
+      await db.prepare(
+        `UPDATE nf_grade_submissions
+           SET status = ?, review_comment = ?, reviewed_by_user_id = ?, reviewed_by_name = ?, reviewed_at = ?, updated_at = ?
+           WHERE id = ? AND school_space_id = ?`
+      ).bind(nextStatus, reviewComment, userId, actorLabel, now, now, subId, schoolId).run();
+      await logAudit(db, schoolId, userId, actorLabel, `submission_${nextStatus}`, subId, {
+        className: existing.class_name,
+        subjectName: existing.subject_name,
+        version: existing.version,
+        reviewComment
+      });
+      return jsonResponse2({ success: true, status: nextStatus, reviewComment, reviewedAt: now }, 200, origin);
+    }
+    const delSubMatch = subPath.match(/^submissions\/([a-zA-Z0-9_-]+)$/);
+    if (delSubMatch && method === "DELETE") {
+      if (role !== "director") {
+        return errorResponse2("Seul le Directeur principal peut supprimer d\xE9finitivement un relev\xE9 re\xE7u.", 403, origin);
+      }
+      const subId = delSubMatch[1];
+      const existing = await db.prepare(`SELECT * FROM nf_grade_submissions WHERE id = ? AND school_space_id = ? LIMIT 1`).bind(subId, schoolId).first();
+      if (!existing) return errorResponse2("Relev\xE9 introuvable.", 404, origin);
+      const bucket = getPrimaryBucket(rawEnv);
+      if (bucket) {
+        for (const k of [existing.pdf_r2_key, existing.word_r2_key, existing.excel_r2_key, existing.extra_r2_key]) {
+          if (k) await bucket.delete(k).catch(() => {
+          });
+        }
+      }
+      await db.prepare(`DELETE FROM nf_grade_submissions WHERE id = ? AND school_space_id = ?`).bind(subId, schoolId).run();
+      await logAudit(db, schoolId, userId, actorLabel, "submission_deleted", subId, {
+        className: existing.class_name,
+        subjectName: existing.subject_name
+      });
+      if (recalculateUserStorage) recalculateUserStorage(String(school.owner_user_id)).catch(() => {
+      });
+      return jsonResponse2({ success: true }, 200, origin);
+    }
+  }
+  return errorResponse2("Route NoteFlow \xC9tablissements introuvable.", 404, origin);
+}
+
 // worker/src/cloudMediaSecurity.ts
 var SERVER_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 var SERVER_MAX_SVG_INSPECT_BYTES = 2 * 1024 * 1024;
@@ -23898,7 +25599,7 @@ async function handleMaintProCmmsRoutes(request, url, path, method, ctx) {
     errorResponse: errorResponse2,
     enforceQuota,
     syncBillingStorage,
-    getPrimaryBucket: getPrimaryBucket3,
+    getPrimaryBucket: getPrimaryBucket4,
     deleteR2KeySafe: deleteR2KeySafe2,
     generateId: generateId2,
     estimateJsonBytes: estimateJsonBytes2,
@@ -24789,7 +26490,7 @@ async function handleMaintProCmmsRoutes(request, url, path, method, ctx) {
     if (!valid.ok) return errorResponse2(valid.reason || "Format de document non autoris\xE9.", 400, origin);
     const quotaErr = await enforceQuota(decoded.bytes.byteLength + 512);
     if (quotaErr) return quotaErr;
-    const bucket = getPrimaryBucket3();
+    const bucket = getPrimaryBucket4();
     if (!bucket) return errorResponse2("Espace de stockage temporairement indisponible.", 503, origin);
     const docId = generateId2("doc");
     const r2Key = `maintpro/${userId}/documents/${docId}.${valid.ext}`;
@@ -25247,7 +26948,7 @@ async function ensureMaintProTables(db) {
   await ensureMaintProCmmsSchema(db);
   initializedMaintProDbs.add(db);
 }
-function getPrimaryBucket(rawEnv) {
+function getPrimaryBucket2(rawEnv) {
   return rawEnv?.BUCKET || rawEnv?.MON_R2_STUDYCLOUD || null;
 }
 function generateId(prefix) {
@@ -25274,7 +26975,7 @@ function estimateJsonBytes(val) {
 }
 async function deleteR2KeySafe(rawEnv, key, userId) {
   if (!key || !isSafeUserR2Key(key, userId)) return;
-  const bucket = getPrimaryBucket(rawEnv);
+  const bucket = getPrimaryBucket2(rawEnv);
   if (!bucket) return;
   try {
     await bucket.delete(key);
@@ -25561,7 +27262,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     if (!resolvedKey) {
       return errorResponse2("Acc\xE8s refus\xE9 ou lien m\xE9dia expir\xE9.", 403, origin);
     }
-    const bucket = getPrimaryBucket(rawEnv);
+    const bucket = getPrimaryBucket2(rawEnv);
     if (!bucket) return errorResponse2("Service de fichiers temporairement indisponible.", 503, origin);
     const obj = await bucket.get(resolvedKey);
     if (!obj) return errorResponse2("Fichier introuvable.", 404, origin);
@@ -26425,7 +28126,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     if (!valid.ok) return errorResponse2(valid.reason || "Format image non autoris\xE9.", 400, origin);
     const quotaErr = await enforceQuota(decoded.bytes.byteLength + 256);
     if (quotaErr) return quotaErr;
-    const bucket = getPrimaryBucket(rawEnv);
+    const bucket = getPrimaryBucket2(rawEnv);
     if (!bucket) return errorResponse2("Espace de stockage temporairement indisponible.", 503, origin);
     const photoId = generateId("mph");
     const r2Key = `maintpro/${userId}/tasks/${taskId}/${photoId}.${valid.ext}`;
@@ -26486,7 +28187,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
       if (!valid.ok) return errorResponse2(valid.reason || "Format audio non support\xE9.", 400, origin);
       const quotaErr = await enforceQuota(decoded.bytes.byteLength + 128);
       if (quotaErr) return quotaErr;
-      const bucket = getPrimaryBucket(rawEnv);
+      const bucket = getPrimaryBucket2(rawEnv);
       if (!bucket) return errorResponse2("Espace de stockage temporairement indisponible.", 503, origin);
       const oldKey = task.voice_note_r2_key;
       const r2Key = `maintpro/${userId}/voice/${taskId}_${Date.now()}.${valid.ext}`;
@@ -26639,7 +28340,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     const body = await request.json().catch(() => ({}));
     const id = generateId("vch");
     const now = Date.now();
-    const bucket = getPrimaryBucket(rawEnv);
+    const bucket = getPrimaryBucket2(rawEnv);
     if (body.assetId && !await verifyOwnedRef(db, "mp_assets", cleanStr(body.assetId, 100), userId)) {
       return errorResponse2("\xC9quipement r\xE9f\xE9renc\xE9 introuvable.", 400, origin);
     }
@@ -26744,7 +28445,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
       const existing = await db.prepare("SELECT * FROM mp_vouchers WHERE id = ? AND user_id = ?").bind(voucherId, userId).first();
       if (!existing) return errorResponse2("Bon introuvable.", 404, origin);
       const body = await request.json().catch(() => ({}));
-      const bucket = getPrimaryBucket(rawEnv);
+      const bucket = getPrimaryBucket2(rawEnv);
       const oldSigKey = existing.signature_r2_key;
       let sigR2Key = oldSigKey;
       let sigSize = Number(existing.signature_size_bytes || 0);
@@ -27416,7 +29117,7 @@ async function handleMaintProRoutes(request, url, path, method, deps) {
     errorResponse: errorResponse2,
     enforceQuota,
     syncBillingStorage,
-    getPrimaryBucket: () => getPrimaryBucket(rawEnv),
+    getPrimaryBucket: () => getPrimaryBucket2(rawEnv),
     deleteR2KeySafe: (key) => deleteR2KeySafe(rawEnv, key, userId),
     generateId,
     estimateJsonBytes,
@@ -27732,7 +29433,7 @@ function parseStoredFolderStyle(rawJson, fallbackColor = "#F4B94F") {
 function normalizeIdentityName(input) {
   return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
 }
-function getPrimaryBucket2(rawEnv) {
+function getPrimaryBucket3(rawEnv) {
   return rawEnv?.BUCKET || rawEnv?.MON_R2_STUDYCLOUD || null;
 }
 function genId(prefix) {
@@ -27873,7 +29574,7 @@ async function sha256HexBytes(data) {
 async function sha256HexText(input) {
   return sha256HexBytes(new TextEncoder().encode(input));
 }
-function constantTimeEqual(a, b) {
+function constantTimeEqual2(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -27911,11 +29612,11 @@ async function verifySharePassword(password, storedHash) {
   const [ver, salt, expected] = parts;
   if (ver === "v2") {
     const actual = await derivePbkdf2Hex(password, salt, 1e5);
-    return constantTimeEqual(actual, expected);
+    return constantTimeEqual2(actual, expected);
   }
   if (ver === "v1") {
     const actual = await sha256HexText(`dp_pwd_v1:${salt}:${password}`);
-    return constantTimeEqual(actual, expected);
+    return constantTimeEqual2(actual, expected);
   }
   return false;
 }
@@ -27954,7 +29655,7 @@ async function verifySignedFileUrl(params) {
   if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) return false;
   const payload = `${params.fileId}|${params.versionId}|${params.storageKey}|${params.disposition}|${exp}`;
   const expected = await signPayload(payload, params.jwtSecret);
-  return constantTimeEqual(expected, params.sig);
+  return constantTimeEqual2(expected, params.sig);
 }
 function escapeHtml(raw) {
   return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -28358,7 +30059,7 @@ async function handleDriveProRoutes(request, url, path, method, deps) {
     return errorResponse2("Base de donn\xE9es StudyCloud indisponible.", 503, origin);
   }
   await ensureDriveProTables(db);
-  const bucket = getPrimaryBucket2(rawEnv);
+  const bucket = getPrimaryBucket3(rawEnv);
   const workerOrigin = url.origin;
   if (path.startsWith("/drive-share/")) {
     const parts = path.split("/").filter(Boolean);
@@ -30764,7 +32465,7 @@ async function getDriveProShareImportEnabled(db, userId) {
 async function importSharedFilesIntoDrivePro(params) {
   const { db, rawEnv, userId, shareId, shareTitle, items, checkStorageQuota, recalculateUserStorage } = params;
   await ensureDriveProTables(db);
-  const bucket = getPrimaryBucket2(rawEnv);
+  const bucket = getPrimaryBucket3(rawEnv);
   const parentFolderName = "Partages re\xE7us";
   const cleanChildTitle = sanitizeItemName(shareTitle || "Partage StudyCloud").slice(0, 120) || "Partage StudyCloud";
   if (!bucket || typeof bucket.put !== "function") {
@@ -31018,7 +32719,7 @@ function safeJsonParse2(raw, fallback) {
     return fallback;
   }
 }
-function constantTimeEqual2(a, b) {
+function constantTimeEqual3(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) {
@@ -31031,7 +32732,7 @@ function verifyModerationAdminAuth(request, rawEnv) {
   if (!secret) return false;
   const provided = String(request.headers.get("X-Admin-Key") || request.headers.get("x-admin-key") || "").trim();
   if (!provided) return false;
-  return constantTimeEqual2(provided, secret);
+  return constantTimeEqual3(provided, secret);
 }
 function validateSupportImageUpload(bytes, declaredMime, fileName) {
   if (!bytes || bytes.byteLength === 0) {
@@ -37593,7 +39294,7 @@ function escapeHtml2(text) {
 function byteLengthUtf8(str) {
   return new TextEncoder().encode(str || "").byteLength;
 }
-function constantTimeEqual3(a, b) {
+function constantTimeEqual4(a, b) {
   const enc = new TextEncoder();
   const ab = enc.encode(String(a || ""));
   const bb = enc.encode(String(b || ""));
@@ -37951,7 +39652,7 @@ async function handleDkdStudioRoutes(request, url, path, method, deps) {
       if (!providedKey) {
         providedKey = String(url.searchParams.get("key") || "").trim();
       }
-      if (!providedKey || !constantTimeEqual3(providedKey, String(site.access_key))) {
+      if (!providedKey || !constantTimeEqual4(providedKey, String(site.access_key))) {
         return new Response(renderPrivateKeyGateHtml(site.title || slug, site.logo || "\u{1F512}", providedKey.length > 0), {
           status: 401,
           headers: {
@@ -52194,7 +53895,8 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       teacherStorage,
       studyMarketStorage,
       maintProStorage,
-      driveProStorage
+      driveProStorage,
+      noteFlowSchoolsStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -52276,7 +53978,9 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
       // 13. Module MaintPro (11 tables D1 + photos pannes, scans bons, signatures & vocaux R2 dédupliqués)
       computeMaintProStorageUsage(db, userId, rawEnv),
       // 14. Module Espace Cloud Pro / StudyCloud Drive (8 tables D1 + fichiers & versions R2 privés)
-      computeDriveProStorageUsage(db, userId, rawEnv)
+      computeDriveProStorageUsage(db, userId, rawEnv),
+      // 15. Module NoteFlow Établissements (logos écoles + relevés PDF/Word/Excel reçus en R2 + JSON D1)
+      computeNoteFlowSchoolsStorageForOwner(db, userId)
     ]);
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
     const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
@@ -52286,14 +53990,16 @@ async function recalculateAndSaveUserStorage(db, userId, rawEnv) {
     const mpR2FilesCount = Number(maintProStorage?.r2FilesCount || 0);
     const dpR2Bytes = Number(driveProStorage?.r2Bytes || 0);
     const dpR2FilesCount = Number(driveProStorage?.r2FilesCount || 0);
+    const nfSchoolR2Bytes = Number(noteFlowSchoolsStorage?.r2Bytes || 0);
+    const nfSchoolR2FilesCount = Number(noteFlowSchoolsStorage?.filesCount || 0);
     const smProductMediaBytes = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
     const smProductMediaCount = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
-    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount;
+    const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + Number(studyFileStats?.cnt || 0) + Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) + Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount + nfSchoolR2FilesCount;
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + Number(classeurStats?.compBytes || 0) + Number(matiereFileStats?.compBytes || 0) + Number(studyFileStats?.compBytes || 0) + Number(downloadStats?.compBytes || 0) + Number(secureStats?.compBytes || 0) + Number(trashStats?.compBytes || 0) + Number(sharedFilesStats?.r2Bytes || 0) + Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0) + Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes;
-    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(dkdStudioStorage?.d1TextBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0) + Number(maintProStorage?.d1TextBytes || 0) + Number(driveProStorage?.d1TextBytes || 0);
-    const totalD1Rows = totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(dkdStudioStorage?.d1RowsCount || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0) + Number(maintProStorage?.d1RowsCount || 0) + Number(driveProStorage?.d1RowsCount || 0);
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes;
+    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) + Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) + Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) + Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) + Number(matiereMetaStats?.textBytes || 0) + Number(favStats?.textBytes || 0) + Number(pinnedStats?.textBytes || 0) + Number(sharedFolderStats?.textBytes || 0) + Number(sharedFilesStats?.textBytes || 0) + Number(secureConfigStats?.textBytes || 0) + Number(userProfileStats?.textBytes || 0) + Number(userPrefsStats?.textBytes || 0) + Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) + Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) + Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) + Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) + Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) + Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) + Number(dkdStudioStorage?.d1TextBytes || 0) + Number(teacherStorage?.d1TextBytes || 0) + Number(studyMarketStorage?.d1TextBytes || 0) + Number(maintProStorage?.d1TextBytes || 0) + Number(driveProStorage?.d1TextBytes || 0) + Number(noteFlowSchoolsStorage?.d1Bytes || 0);
+    const totalD1Rows = totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount - nfSchoolR2FilesCount + Number(folderCount?.cnt || 0) + Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) + Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) + Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) + Number(scheduleConfigStats?.cnt || 0) + Number(scheduleStats?.cnt || 0) + Number(matiereMetaStats?.cnt || 0) + Number(favStats?.cnt || 0) + Number(pinnedStats?.cnt || 0) + Number(sharedFolderStats?.cnt || 0) + Number(sharedFilesStats?.cnt || 0) + Number(secureConfigStats?.cnt || 0) + Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) + Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) + Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) + Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) + Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) + Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) + Number(dkdStudioStorage?.d1RowsCount || 0) + Number(teacherStorage?.d1RowsCount || 0) + Number(studyMarketStorage?.d1RowsCount || 0) + Number(maintProStorage?.d1RowsCount || 0) + Number(driveProStorage?.d1RowsCount || 0);
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + totalD1Rows * 160);
     const creationR2FilesCount = Number(studyImportedStats?.cnt || 0);
     const creationR2Bytes = Number(studyImportedStats?.compBytes || 0);
@@ -54405,6 +56111,21 @@ a:hover{transform:translateY(-2px)}
           recalculateUserStorage: (uid) => recalculateAndSaveUserStorage(env.DB, uid, rawEnv)
         });
         if (teacherRes) return teacherRes;
+      }
+      if (path.startsWith("/api/noteflow/")) {
+        const nfSchoolRes = await handleNoteFlowSchoolRoutes(request, url, path, method, {
+          db: env.DB,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid, incomingBytes) => checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid) => recalculateAndSaveUserStorage(env.DB, uid, rawEnv)
+        });
+        if (nfSchoolRes) return nfSchoolRes;
       }
       if (path.startsWith("/api/drive-pro/") || path.startsWith("/drive-share/")) {
         const dpRes = await handleDriveProRoutes(request, url, path, method, {

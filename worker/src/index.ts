@@ -8,6 +8,10 @@ import {
   sanitizeSegment as sanitizeTeacherSegment,
 } from './teacherGradebook';
 import {
+  handleNoteFlowSchoolRoutes,
+  computeNoteFlowSchoolsStorageForOwner,
+} from './noteflowSchools';
+import {
   handleMaintProRoutes,
   computeMaintProStorageUsage,
 } from './maintPro';
@@ -6897,7 +6901,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       teacherStorage,
       studyMarketStorage,
       maintProStorage,
-      driveProStorage
+      driveProStorage,
+      noteFlowSchoolsStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -6997,7 +7002,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       computeMaintProStorageUsage(db, userId, rawEnv),
 
       // 14. Module Espace Cloud Pro / StudyCloud Drive (8 tables D1 + fichiers & versions R2 privés)
-      computeDriveProStorageUsage(db, userId, rawEnv)
+      computeDriveProStorageUsage(db, userId, rawEnv),
+
+      // 15. Module NoteFlow Établissements (logos écoles + relevés PDF/Word/Excel reçus en R2 + JSON D1)
+      computeNoteFlowSchoolsStorageForOwner(db, userId)
     ]);
 
     const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
@@ -7008,6 +7016,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
     const mpR2FilesCount = Number(maintProStorage?.r2FilesCount || 0);
     const dpR2Bytes = Number(driveProStorage?.r2Bytes || 0);
     const dpR2FilesCount = Number(driveProStorage?.r2FilesCount || 0);
+    const nfSchoolR2Bytes = Number(noteFlowSchoolsStorage?.r2Bytes || 0);
+    const nfSchoolR2FilesCount = Number(noteFlowSchoolsStorage?.filesCount || 0);
     const smProductMediaBytes =
       Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
       Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
@@ -7020,7 +7030,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount;
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount + studioR2FilesCount + mpR2FilesCount + dpR2FilesCount + nfSchoolR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -7033,7 +7043,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
     const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
-    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes;
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes;
 
     const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
@@ -7054,9 +7064,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0) +
                              Number(maintProStorage?.d1TextBytes || 0) +
-                             Number(driveProStorage?.d1TextBytes || 0);
+                             Number(driveProStorage?.d1TextBytes || 0) +
+                             Number(noteFlowSchoolsStorage?.d1Bytes || 0);
 
-    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount) + Number(folderCount?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount - studioR2FilesCount - mpR2FilesCount - dpR2FilesCount - nfSchoolR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -9526,6 +9537,27 @@ a:hover{transform:translateY(-2px)}
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
         if (teacherRes) return teacherRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE NOTEFLOW ÉTABLISSEMENTS (ÉCOLES, PROFESSEURS, RÉCEPTIONS & EXPORTS ÉTAT)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/noteflow/')) {
+        const nfSchoolRes = await handleNoteFlowSchoolRoutes(request, url, path, method, {
+          db: env.DB,
+          rawEnv,
+          origin,
+          jwtSecret: JWT_SECRET,
+          getAuthUser,
+          corsHeaders,
+          jsonResponse,
+          errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+        if (nfSchoolRes) return nfSchoolRes;
       }
 
       // ----------------------------------------------------------------------

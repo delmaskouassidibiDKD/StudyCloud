@@ -1,10 +1,10 @@
 export type TeacherDashboardTab =
   | 'dashboard'
-  | 'trainees'
-  | 'classes'
-  | 'discussions'
-  | 'groups'
-  | 'library';
+  | 'schools'
+  | 'teachers'
+  | 'submissions'
+  | 'teacher_dispatch'
+  | 'official_exports';
 
 export const TEACHER_SCHOOLS_GRID_COLUMNS = 4;
 export const TEACHER_SCHOOLS_GRID_ROWS = 3;
@@ -33,11 +33,11 @@ export function getTeacherSchoolPageForIndex(schoolIndex: number): number {
 
 const VALID_DASHBOARD_TABS: readonly TeacherDashboardTab[] = [
   'dashboard',
-  'trainees',
-  'classes',
-  'discussions',
-  'groups',
-  'library',
+  'schools',
+  'teachers',
+  'submissions',
+  'teacher_dispatch',
+  'official_exports',
 ];
 
 function sanitizeDashboardTab(v: unknown): TeacherDashboardTab {

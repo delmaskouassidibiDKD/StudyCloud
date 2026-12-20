@@ -61,6 +61,7 @@ import {
 } from './TeacherDelmasAssistantDrawer';
 import { useTablePinchZoom } from '../../hooks/useTablePinchZoom';
 import { GradebookDownloadMenu } from './GradebookDownloadMenu';
+import { SendToSchoolTriggerButton } from './schools/SendToSchoolModal';
 import {
   exportGradebookToPdf,
   exportGradebookToWord,
@@ -3109,6 +3110,20 @@ export const AnnualGeneralAverageView: React.FC<AnnualGeneralAverageViewProps> =
           <GradebookDownloadMenu
             getDataset={buildAnnualExportDataset}
             onExportExcel={handleExportExcel}
+          />
+
+          <SendToSchoolTriggerButton
+            getExportDataset={buildAnnualExportDataset}
+            getDefaultContext={() => ({
+              academicYear: schoolYear?.label || '2026 - 2027',
+              levelName: schoolClass?.level || 'Général',
+              className: schoolClass?.name || '',
+              termLabel: 'Annuel',
+              subjectName: "Moyenne Générale de l'Année",
+              subjectCoefficient: 1,
+              gradingScale: effectiveAverageScale,
+              submissionType: 'annual_average',
+            })}
           />
 
           <div className="flex items-center gap-1 sm:gap-1.5 md:pl-1 md:border-l md:border-slate-300 shrink-0">

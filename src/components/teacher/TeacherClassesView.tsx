@@ -34,8 +34,16 @@ import {
   CloudOff,
   Loader2,
   WifiOff,
-  CheckCircle2
+  CheckCircle2,
+  Inbox,
+  Send,
+  Landmark
 } from 'lucide-react';
+import { SchoolProfileAndStructureView } from './schools/SchoolProfileAndStructureView';
+import { SchoolTeachersView } from './schools/SchoolTeachersView';
+import { SchoolSubmissionsInboxView } from './schools/SchoolSubmissionsInboxView';
+import { TeacherMySubmissionsView } from './schools/TeacherMySubmissionsView';
+import { SchoolOfficialExportsView } from './schools/SchoolOfficialExportsView';
 import { ViewerSuperExpandButton } from '../ViewerSuperExpandButton';
 import { DnaLogo } from '../DnaLogo';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../../utils/viewerExpandManager';
@@ -805,8 +813,18 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
   }, [authUserId]);
 
   // 1. Accueil par défaut de cette application : le bouton "Tableau de bord" (restauré si quitté ailleurs)
+  const [pendingDropToken, setPendingDropToken] = useState<string | null>(() => {
+    try {
+      const tok = window.sessionStorage.getItem('studycloud_noteflow_pending_depot_token');
+      if (tok) {
+        window.sessionStorage.removeItem('studycloud_noteflow_pending_depot_token');
+        return tok;
+      }
+    } catch {}
+    return null;
+  });
   const [activeNavTab, setActiveNavTab] = useState<TeacherDashboardTab>(
-    () => initialResolvedNav.activeNavTab
+    () => (pendingDropToken ? 'teacher_dispatch' : initialResolvedNav.activeNavTab)
   );
 
   // Pagination horizontale des établissements scolaires (3 lignes x 4 colonnes = 12 cases : 1 bouton "+" + 11 écoles / page)
@@ -2786,14 +2804,14 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
     );
   };
 
-  const navItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'trainees', label: 'Trainees', icon: Users },
-    { id: 'classes', label: 'Classes', icon: GraduationCap },
-    { id: 'discussions', label: 'Discussions', icon: MessageSquare },
-    { id: 'groups', label: 'Groups', icon: Users2 },
-    { id: 'library', label: 'Library', icon: Layers },
-  ] as const;
+  const navItems: ReadonlyArray<{ id: TeacherDashboardTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'dashboard', label: 'Mon Espace', icon: LayoutDashboard },
+    { id: 'schools', label: 'École', icon: Building2 },
+    { id: 'teachers', label: 'Professeurs', icon: Users },
+    { id: 'submissions', label: 'Réceptions', icon: Inbox },
+    { id: 'teacher_dispatch', label: 'Mes Envois', icon: Send },
+    { id: 'official_exports', label: 'Exports État', icon: Landmark },
+  ];
 
   const currentSelectedYear = schoolYears.find(y => y.id === selectedYearId) || schoolYears[0];
   const currentYearSchools = schools.filter(s => s.yearId === currentSelectedYear?.id);
@@ -3584,6 +3602,21 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
       {/* 2. ESPACE PRINCIPAL DE TRAVAIL AVEC FOND ANIMÉ DOUX ET CONTINU            */}
       {/* ========================================================================= */}
       <main ref={mainContainerRef} className="relative flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-[#051220]">
+        {activeNavTab !== 'dashboard' ? (
+          <div className="relative z-10 flex-1 flex flex-col h-full min-h-0 overflow-hidden pb-16 md:pb-0">
+            {activeNavTab === 'schools' && <SchoolProfileAndStructureView />}
+            {activeNavTab === 'teachers' && <SchoolTeachersView />}
+            {activeNavTab === 'submissions' && <SchoolSubmissionsInboxView />}
+            {activeNavTab === 'teacher_dispatch' && (
+              <TeacherMySubmissionsView
+                initialDropToken={pendingDropToken}
+                onGoToDashboard={() => setActiveNavTab('dashboard')}
+              />
+            )}
+            {activeNavTab === 'official_exports' && <SchoolOfficialExportsView />}
+          </div>
+        ) : (
+        <>
         {/* Fond animé continu, lent et cohérent (100 % vectoriel & Canvas 60 FPS) */}
         <TeacherAnimatedBackground />
 
@@ -4560,6 +4593,8 @@ export const TeacherClassesView: React.FC<TeacherClassesViewProps> = ({ onBack, 
           )}
         </section>
         </div>
+        </>
+        )}
       </main>
 
       {/* ========================================================================= */}

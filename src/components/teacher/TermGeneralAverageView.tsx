@@ -61,6 +61,7 @@ import {
 } from './TeacherDelmasAssistantDrawer';
 import { useTablePinchZoom } from '../../hooks/useTablePinchZoom';
 import { GradebookDownloadMenu } from './GradebookDownloadMenu';
+import { SendToSchoolTriggerButton } from './schools/SendToSchoolModal';
 import {
   exportGradebookToPdf,
   exportGradebookToWord,
@@ -3130,6 +3131,20 @@ export const TermGeneralAverageView: React.FC<TermGeneralAverageViewProps> = ({
           <GradebookDownloadMenu
             getDataset={buildTermExportDataset}
             onExportExcel={handleExportExcel}
+          />
+
+          <SendToSchoolTriggerButton
+            getExportDataset={buildTermExportDataset}
+            getDefaultContext={() => ({
+              academicYear: schoolYear?.label || '2026 - 2027',
+              levelName: schoolClass?.level || 'Général',
+              className: schoolClass?.name || '',
+              termLabel: term?.name || averageCard?.title || 'Trimestre 1',
+              subjectName: `Moyenne Générale (${term?.name || 'Trimestre'})`,
+              subjectCoefficient: 1,
+              gradingScale: effectiveAverageScale,
+              submissionType: 'term_average',
+            })}
           />
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
