@@ -2324,7 +2324,24 @@ export default function App() {
       console.error(err);
     }
   };
+  const [shareImportMode, setShareImportMode] = useState<boolean>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const code = (sp.get('shareImport') || '').trim();
+      return /^[a-zA-Z0-9_-]{4,128}$/.test(code);
+    } catch {
+      return false;
+    }
+  });
+
   const [shareId, setShareId] = useState<string | null>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const importCode = (sp.get('shareImport') || '').trim();
+      if (/^[a-zA-Z0-9_-]{4,128}$/.test(importCode)) {
+        return importCode;
+      }
+    } catch {}
     const hash = window.location.hash;
     if (hash.startsWith('#share=')) {
       const id = hash.replace('#share=', '').trim();
@@ -2350,13 +2367,13 @@ export default function App() {
           const workerUrl = getWorkerApiUrl().replace(/\/+$/, '');
           window.location.replace(`${workerUrl}/s/${encodeURIComponent(id)}`);
         }
-      } else {
+      } else if (!shareImportMode) {
         setShareId(null);
       }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [shareImportMode]);
 
   // Récupération automatique du dossier partagé depuis Cloudflare D1/R2 si absent localement
   useEffect(() => {
@@ -2367,7 +2384,7 @@ export default function App() {
       return;
     }
 
-    const localFolder = folders.find((f) => f.id === shareId);
+    const localFolder = folders.find((f) => f.id === shareId || f.shareCode === shareId);
     if (localFolder) {
       setRemoteSharedFolder(localFolder);
       return;
@@ -2615,8 +2632,20 @@ export default function App() {
     );
   }
 
-  // If viewing a share link (e.g. #share=folder-id)
-  if (shareId) {
+  // If viewing a share link (e.g. #share=folder-id or ?shareImport=code once authenticated)
+  if (shareId && (!shareImportMode || isAuthenticated)) {
+    const clearSharePortalState = () => {
+      try {
+        if (window.location.search.includes('shareImport=')) {
+          window.history.replaceState({}, '', window.location.pathname || '/');
+        }
+      } catch {}
+      window.location.hash = '';
+      setShareImportMode(false);
+      setShareId(null);
+      setRemoteSharedFolder(null);
+    };
+
     if (isLoadingRemoteShare) {
       return (
         <div className="min-h-dvh bg-[#FDFBF7] flex items-center justify-center p-4">
@@ -2628,19 +2657,15 @@ export default function App() {
         </div>
       );
     }
-    const targetFolder = remoteSharedFolder || folders.find((f) => f.id === shareId);
+    const targetFolder = remoteSharedFolder || folders.find((f) => f.id === shareId || f.shareCode === shareId);
     if (!targetFolder || remoteShareError) {
       return (
         <div className="min-h-dvh bg-[#FDFBF7] flex items-center justify-center p-4">
           <div className="bg-[#F5F1E9] border-3 border-stone-800 rounded-2xl p-8 max-w-md text-center shadow-[6px_6px_0px_0px_#1c1917]">
             <h2 className="text-xl font-extrabold text-stone-900 mb-2">Dossier introuvable</h2>
-            <p className="text-sm text-stone-600 mb-6">Le lien de partage est invalide ou le dossier a été supprimé par l'étudiant.</p>
+            <p className="text-sm text-stone-600 mb-6">Le lien de partage est invalide ou le dossier a été supprimé.</p>
             <button
-              onClick={() => {
-                window.location.hash = '';
-                setShareId(null);
-                setRemoteSharedFolder(null);
-              }}
+              onClick={clearSharePortalState}
               className="bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs px-6 py-3 rounded-xl border-2 border-stone-800 shadow-[3px_3px_0px_0px_#1c1917] cursor-pointer"
             >
               Retourner à l'accueil
@@ -2653,11 +2678,7 @@ export default function App() {
       <React.Suspense fallback={<AppViewFallback />}>
         <SharePortalView
           folder={targetFolder}
-          onBackToApp={() => {
-            window.location.hash = '';
-            setShareId(null);
-            setRemoteSharedFolder(null);
-          }}
+          onBackToApp={clearSharePortalState}
           onIncrementDownload={handleIncrementDownload}
         />
       </React.Suspense>

@@ -19,6 +19,7 @@ import {
   ZoomOut,
   FileDown,
   RotateCw,
+  CloudUpload,
 } from 'lucide-react';
 import { SharedFolder, SharedFile } from '../types';
 import JSZip from 'jszip';
@@ -121,6 +122,28 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
   const [pendingDownload, setPendingDownload] = useState<{
     type: 'zip' | 'separate' | 'single';
     file?: SharedFile;
+  } | null>(null);
+
+  // Import direct sécurisé vers Espace Cloud Pro (3 états : non connecté / désactivé / actif)
+  const verifiedPinRef = useRef<string>('');
+  const [dpCapability, setDpCapability] = useState<{
+    checked: boolean;
+    authenticated: boolean;
+    importEnabled: boolean;
+    displayFirstName: string | null;
+    csrfToken: string | null;
+  }>({
+    checked: false,
+    authenticated: false,
+    importEnabled: false,
+    displayFirstName: null,
+    csrfToken: null,
+  });
+  const [dpImporting, setDpImporting] = useState(false);
+  const [dpImportReport, setDpImportReport] = useState<{
+    kind: 'ok' | 'warn' | 'err';
+    headline: string;
+    failed: Array<{ fileName: string; error?: string }>;
   } | null>(null);
 
   // Réinitialiser proprement quand on change de partage
@@ -513,12 +536,122 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewIdx, unlockedFiles.length]);
 
+  const refreshDriveProCapability = async () => {
+    if (!folder.id || !isDownloadAllowed) return;
+    const cap = await StudyCloudAPI.getShareImportCapability(folder.id);
+    setDpCapability({
+      checked: true,
+      authenticated: cap.authenticated,
+      importEnabled: cap.importEnabled,
+      displayFirstName: cap.displayFirstName,
+      csrfToken: cap.csrfToken,
+    });
+  };
+
+  useEffect(() => {
+    setDpImportReport(null);
+    if (!unlocked || !isDownloadAllowed || !folder.id) return;
+    let active = true;
+    StudyCloudAPI.getShareImportCapability(folder.id).then((cap) => {
+      if (!active) return;
+      setDpCapability({
+        checked: true,
+        authenticated: cap.authenticated,
+        importEnabled: cap.importEnabled,
+        displayFirstName: cap.displayFirstName,
+        csrfToken: cap.csrfToken,
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [folder.id, unlocked, isDownloadAllowed]);
+
+  const handleImportToDrivePro = async (retried = false): Promise<void> => {
+    if (!isDownloadAllowed || !dpCapability.authenticated || !dpCapability.importEnabled || dpImporting) return;
+    if (selectedIds.length === 0) {
+      showToast('Veuillez sélectionner au moins un fichier à importer.');
+      return;
+    }
+    setDpImporting(true);
+    try {
+      const res = await StudyCloudAPI.importShareToDrivePro(folder.id, {
+        fileIds: selectedIds,
+        pin: verifiedPinRef.current || undefined,
+        csrfToken: dpCapability.csrfToken || '',
+      });
+      if (res.status === 403 && res.code === 'INVALID_CSRF_TOKEN' && !retried) {
+        const cap = await StudyCloudAPI.getShareImportCapability(folder.id);
+        setDpCapability({
+          checked: true,
+          authenticated: cap.authenticated,
+          importEnabled: cap.importEnabled,
+          displayFirstName: cap.displayFirstName,
+          csrfToken: cap.csrfToken,
+        });
+        if (cap.csrfToken) {
+          setDpImporting(false);
+          return await handleImportToDrivePro(true);
+        }
+      }
+      const failed = (res.results || [])
+        .filter((r) => !r.ok)
+        .map((r) => ({ fileName: r.fileName, error: r.error }));
+
+      if (res.success) {
+        try {
+          window.dispatchEvent(new CustomEvent('studycloud_refresh_storage_quota'));
+        } catch {}
+        if (failed.length > 0) {
+          setDpImportReport({
+            kind: 'warn',
+            headline:
+              res.message || `${res.importedCount} fichier(s) importé(s), ${failed.length} refusé(s) :`,
+            failed,
+          });
+          showToast(`${res.importedCount} importé(s), ${failed.length} non importé(s).`);
+        } else {
+          setDpImportReport({
+            kind: 'ok',
+            headline:
+              res.message ||
+              `${res.importedCount} fichier(s) importé(s) dans votre Espace Cloud Pro !`,
+            failed: [],
+          });
+          showToast('Fichiers importés dans votre Espace Cloud Pro !');
+        }
+      } else {
+        if (res.code === 'DRIVE_PRO_IMPORT_DISABLED') {
+          setDpCapability((prev) => ({ ...prev, importEnabled: false, csrfToken: null }));
+        } else if (res.status === 401) {
+          setDpCapability((prev) => ({ ...prev, authenticated: false, importEnabled: false, csrfToken: null }));
+        }
+        setDpImportReport({
+          kind: 'err',
+          headline: res.error || res.message || 'Impossible d’importer dans votre Espace Cloud Pro.',
+          failed,
+        });
+        showToast('Échec de l’import vers Espace Cloud Pro.');
+      }
+    } catch {
+      setDpImportReport({
+        kind: 'err',
+        headline: 'Erreur réseau lors de l’import. Aucun fichier n’a été modifié.',
+        failed: [],
+      });
+      showToast('Erreur réseau lors de l’import.');
+    } finally {
+      setDpImporting(false);
+    }
+  };
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     try {
       const res = await StudyCloudAPI.verifySharePin(folder.id, inputPassword);
       if (res.success) {
+        verifiedPinRef.current = inputPassword;
         if (res.data?.files && Array.isArray(res.data.files)) {
           const mapped: SharedFile[] = res.data.files.map((f: any) => ({
             id: f.id || f.file_id || crypto.randomUUID(),
@@ -531,6 +664,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
           setSelectedIds(mapped.map((f) => f.id));
         }
         setUnlocked(true);
+        void refreshDriveProCapability();
         return;
       }
       setErrorMsg((res as any).error || 'Mot de passe incorrect. Veuillez réessayer.');
@@ -755,7 +889,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-3.5 sm:px-6 py-5 pb-28 space-y-4">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-3.5 sm:px-6 py-5 pb-48 space-y-4">
         {!unlocked ? (
           <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 max-w-md mx-auto my-8 text-center shadow-sm space-y-5">
             <div className="w-14 h-14 bg-orange-50 dark:bg-orange-500/15 border border-orange-200 dark:border-orange-500/30 rounded-2xl flex items-center justify-center mx-auto text-orange-600">
@@ -876,11 +1010,11 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
               </div>
             </section>
 
-            {/* Compact Files Grid / List with real thumbnails */}
+            {/* Compact Files Grid / List with real thumbnails (réduit PC + mobile) */}
             <section
               className={
                 viewMode === 'grid'
-                  ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3'
+                  ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-2.5'
                   : 'flex flex-col gap-2'
               }
             >
@@ -931,7 +1065,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                         }
                       }}
                       className={`relative bg-slate-100 dark:bg-slate-900 overflow-hidden cursor-pointer flex items-center justify-center group ${
-                        viewMode === 'list' ? 'w-11 h-11 rounded-lg shrink-0' : 'w-full aspect-[4/3]'
+                        viewMode === 'list' ? 'w-11 h-11 rounded-lg shrink-0' : 'w-full aspect-[16/10] md:max-h-[98px]'
                       }`}
                       title={`Aperçu / Lire ${file.name}`}
                     >
@@ -951,14 +1085,14 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                         <>
                           <video src={`${file.url}#t=0.5`} preload="metadata" muted playsInline className="w-full h-full object-cover bg-black" />
                           <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                            <div className={`${viewMode === 'list' ? 'w-6 h-6' : 'w-9 h-9'} rounded-full bg-black/75 text-white flex items-center justify-center`}>
-                              <Play className={`${viewMode === 'list' ? 'w-3 h-3' : 'w-4 h-4'} fill-current ml-0.5`} />
+                            <div className={`${viewMode === 'list' ? 'w-6 h-6' : 'w-8 h-8'} rounded-full bg-black/75 text-white flex items-center justify-center`}>
+                              <Play className={`${viewMode === 'list' ? 'w-3 h-3' : 'w-3.5 h-3.5'} fill-current ml-0.5`} />
                             </div>
                           </div>
                         </>
                       ) : (
                         <div className="flex flex-col items-center justify-center gap-1">
-                          <FileIconBadge fileName={file.name} size={viewMode === 'list' ? 30 : 40} />
+                          <FileIconBadge fileName={file.name} size={viewMode === 'list' ? 28 : 32} />
                         </div>
                       )}
 
@@ -1043,31 +1177,108 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
       {unlocked && (
         <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3.5 py-2.5 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
           {isDownloadAllowed ? (
-            <div className="max-w-2xl mx-auto flex items-center gap-2.5">
-              <button
-                type="button"
-                disabled={zipping || selectedIds.length === 0}
-                onClick={() => setPendingDownload({ type: 'zip' })}
-                className="flex-1 h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 text-slate-900 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                <Package className="w-4 h-4 shrink-0" />
-                <span className="truncate">{zipping ? zipProgressLabel || 'ZIP...' : 'Télécharger en ZIP'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={selectedIds.length === 0}
-                onClick={() => setPendingDownload({ type: 'separate' })}
-                className="flex-1 h-11 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
-              >
-                <FileDown className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {selectedIds.length === 0
-                    ? 'Sélectionner'
-                    : selectedIds.length === 1
-                      ? 'Télécharger (1 fichier)'
-                      : `Fichiers séparés (${selectedIds.length})`}
-                </span>
-              </button>
+            <div className="max-w-3xl mx-auto space-y-2">
+              {dpImportReport && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`rounded-xl border px-3 py-2 text-xs max-h-40 overflow-y-auto ${
+                    dpImportReport.kind === 'ok'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                      : dpImportReport.kind === 'warn'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                        : 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-700 text-red-800 dark:text-red-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2 font-bold">
+                    <span>{dpImportReport.headline}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDpImportReport(null)}
+                      className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                      aria-label="Fermer le rapport d’import"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {dpImportReport.failed.length > 0 && (
+                    <ul className="mt-1.5 list-disc pl-4 space-y-0.5 text-[11px]">
+                      {dpImportReport.failed.map((it, idx) => (
+                        <li key={idx} className="break-words">
+                          <strong>{it.fileName}</strong> : {it.error || 'Non importé'}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Bandeau Espace Cloud Pro (3 états : non connecté / option désactivée / actif) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    disabled={
+                      !dpCapability.checked ||
+                      !dpCapability.authenticated ||
+                      !dpCapability.importEnabled ||
+                      dpImporting ||
+                      selectedIds.length === 0
+                    }
+                    onClick={() => void handleImportToDrivePro()}
+                    className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition ${
+                      dpCapability.checked && dpCapability.authenticated && dpCapability.importEnabled
+                        ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {dpImporting
+                        ? 'Import sécurisé...'
+                        : dpCapability.authenticated && dpCapability.importEnabled && selectedIds.length > 0
+                          ? `Importer vers Espace Cloud Pro (${selectedIds.length})`
+                          : 'Importer vers Espace Cloud Pro'}
+                    </span>
+                  </button>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    {!dpCapability.checked
+                      ? 'Vérification de votre session StudyCloud...'
+                      : !dpCapability.authenticated
+                        ? 'Connectez-vous à votre compte StudyCloud et activez cette option dans Espace Cloud Pro → Paramètres.'
+                        : !dpCapability.importEnabled
+                          ? `Pour importer dans votre Espace Cloud Pro (${dpCapability.displayFirstName || 'votre compte'}), activez cette fonctionnalité dans Espace Cloud Pro → Paramètres.`
+                          : `Compte connecté : ${dpCapability.displayFirstName || 'Mon compte'} • Classé dans « Partages reçus ».`}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={zipping || selectedIds.length === 0}
+                  onClick={() => setPendingDownload({ type: 'zip' })}
+                  className="flex-1 h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 text-slate-900 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Package className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{zipping ? zipProgressLabel || 'ZIP...' : 'Télécharger en ZIP'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setPendingDownload({ type: 'separate' })}
+                  className="flex-1 h-11 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <FileDown className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {selectedIds.length === 0
+                      ? 'Sélectionner'
+                      : selectedIds.length === 1
+                        ? 'Télécharger (1 fichier)'
+                        : `Fichiers séparés (${selectedIds.length})`}
+                  </span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="max-w-2xl mx-auto text-center text-xs font-bold text-slate-500 py-1.5">

@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   handleDriveProRoutes,
   computeDriveProStorageUsage,
+  getDriveProShareImportEnabled,
+  importSharedFilesIntoDrivePro,
   DriveProWorkerDeps,
 } from '../worker/src/drivePro';
 
@@ -1074,4 +1076,108 @@ test('11. Personnalisation des modèles de dossiers 3D (D1, réinitialisation, i
   const resetFolder = (await resetRes.json()).folder;
   assert.equal(resetFolder.color, '#F4B94F');
   assert.equal(resetFolder.folderStyle, null);
+});
+
+test('12. Import direct depuis liens partagés (opt-in D1 isolé, classement auto, anti-malware, quota & rapport par fichier)', async () => {
+  const h = createDriveProHarness();
+
+  // 1) Par défaut, allowShareImport est STRICTEMENT DÉSACTIVÉ (false) pour tous les utilisateurs
+  const bootDefault = await (await h.callApi('/api/drive-pro/bootstrap', { token: 'token-alice' })).json();
+  assert.equal(bootDefault.preferences.allowShareImport, false);
+  assert.equal(await getDriveProShareImportEnabled(h.db, 'user_alice'), false);
+  assert.equal(await getDriveProShareImportEnabled(h.db, 'user_bob'), false);
+
+  // 2) Alice active l'option dans ses paramètres -> activée UNIQUEMENT pour Alice (jamais pour Bob !)
+  const enableRes = await h.callApi('/api/drive-pro/preferences', {
+    method: 'PUT',
+    token: 'token-alice',
+    json: { allowShareImport: true },
+  });
+  assert.equal(enableRes.status, 200);
+  const enableData = await enableRes.json();
+  assert.equal(enableData.preferences.allowShareImport, true);
+  assert.equal(await getDriveProShareImportEnabled(h.db, 'user_alice'), true);
+  assert.equal(await getDriveProShareImportEnabled(h.db, 'user_bob'), false);
+
+  // 3) Import d'un lot mixte : PNG valide + PDF authentique + exécutable .exe + faux PDF HTML + SVG XSS + fichier vide
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).buffer;
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF').buffer;
+  const exeBytes = new TextEncoder().encode('MZ\x90\x00FAKE_EXE_PAYLOAD').buffer;
+  const fakePdfHtml = new TextEncoder().encode('<!DOCTYPE html><script>alert(1)</script>').buffer;
+  const xssSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').buffer;
+
+  const summary = await importSharedFilesIntoDrivePro({
+    db: h.db,
+    rawEnv: { BUCKET: h.bucket },
+    userId: 'user_alice',
+    shareId: 'share_test_99',
+    shareTitle: 'Cours <script>Physique</script> 2026',
+    items: [
+      { fileId: 'f1', name: 'schema.png', mimeType: 'image/png', bytes: pngBytes },
+      { fileId: 'f2', name: 'chapitre1.pdf', mimeType: 'application/pdf', bytes: pdfBytes },
+      { fileId: 'f3', name: 'malware.exe', mimeType: 'application/octet-stream', bytes: exeBytes },
+      { fileId: 'f4', name: 'piege.pdf', mimeType: 'application/pdf', bytes: fakePdfHtml },
+      { fileId: 'f5', name: 'xss.svg', mimeType: 'image/svg+xml', bytes: xssSvg },
+      { fileId: 'f6', name: 'manquant.jpg', mimeType: 'image/jpeg', bytes: null, missingReason: 'Objet R2 absent' },
+    ],
+    checkStorageQuota: async () => ({
+      allowed: true,
+      totalAllowedBytes: 100 * 1024 * 1024,
+      totalUsedBytes: 0,
+      remainingBytes: 100 * 1024 * 1024,
+      totalAllowedMb: 100,
+      totalUsedMb: 0,
+    }),
+  });
+
+  // Seuls les 2 fichiers sains doivent être importés ; les 4 fichiers dangereux/manquants sont explicitement signalés
+  assert.equal(summary.importedCount, 2);
+  assert.equal(summary.failedCount, 4);
+  assert.equal(summary.parentFolderName, 'Partages reçus');
+  assert.ok(!summary.folderName.includes('<') && !summary.folderName.includes('>'), 'Folder name must be sanitized against XSS');
+
+  const resById = new Map(summary.results.map((r) => [r.fileId, r]));
+  assert.equal(resById.get('f1')?.ok, true);
+  assert.equal(resById.get('f1')?.categoryTag, 'images');
+  assert.equal(resById.get('f2')?.ok, true);
+  assert.equal(resById.get('f2')?.categoryTag, 'documents');
+  assert.equal(resById.get('f3')?.ok, false);
+  assert.equal(resById.get('f3')?.code, 'BLOCKED_EXTENSION');
+  assert.equal(resById.get('f4')?.ok, false);
+  assert.equal(resById.get('f4')?.code, 'SECURITY_BLOCKED');
+  assert.equal(resById.get('f5')?.ok, false);
+  assert.equal(resById.get('f5')?.code, 'SECURITY_BLOCKED');
+  assert.equal(resById.get('f6')?.ok, false);
+  assert.equal(resById.get('f6')?.code, 'SOURCE_MISSING');
+
+  // 4) Isolation stricte multi-comptes : les fichiers importés n'apparaissent QUE chez Alice, ZERO chez Bob !
+  const aliceImages = await (await h.callApi('/api/drive-pro/items?scope=files&category=images', { token: 'token-alice' })).json();
+  assert.equal(aliceImages.files.some((f: any) => f.name === 'schema.png'), true);
+  const bobItems = await (await h.callApi('/api/drive-pro/items?scope=files&category=files', { token: 'token-bob' })).json();
+  assert.equal(bobItems.files.length, 0);
+  assert.equal(bobItems.folders.length, 0);
+
+  // 5) Contrôle strict du quota : si le quota est insuffisant, refus propre + aucune écriture R2 orpheline
+  const r2CountBefore = h.bucket.objects.size;
+  const quotaBlocked = await importSharedFilesIntoDrivePro({
+    db: h.db,
+    rawEnv: { BUCKET: h.bucket },
+    userId: 'user_alice',
+    shareId: 'share_test_100',
+    shareTitle: 'Gros Dossier',
+    items: [{ fileId: 'f7', name: 'autre.pdf', mimeType: 'application/pdf', bytes: pdfBytes }],
+    checkStorageQuota: async () => ({
+      allowed: false,
+      totalAllowedBytes: 100,
+      totalUsedBytes: 100,
+      remainingBytes: 0,
+      totalAllowedMb: 1,
+      totalUsedMb: 1,
+      error: 'Espace de stockage saturé',
+    }),
+  });
+  assert.equal(quotaBlocked.importedCount, 0);
+  assert.equal(quotaBlocked.failedCount, 1);
+  assert.equal(quotaBlocked.results[0].code, 'STORAGE_QUOTA_EXCEEDED');
+  assert.equal(h.bucket.objects.size, r2CountBefore);
 });

@@ -56,6 +56,7 @@ export interface DriveProPreferences {
   sortDir: DriveProSortDir;
   notificationsEnabled?: boolean;
   cardScale?: number;
+  allowShareImport?: boolean;
 }
 
 export type DriveProFolderIconType =
@@ -285,6 +286,7 @@ export function formatDriveActionLabel(action: string): string {
   const map: Record<string, string> = {
     upload: 'Fichier importé',
     upload_version: 'Nouvelle version importée',
+    import_from_share: 'Importé depuis un lien partagé',
     create_folder: 'Dossier créé',
     download: 'Fichier téléchargé',
     preview: 'Fichier consulté',

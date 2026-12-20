@@ -889,6 +889,42 @@ export const DriveProSettingsView: React.FC<{
             )}
           </button>
         </div>
+
+        {/* Import direct depuis les liens partagés StudyCloud (désactivé par défaut pour la sécurité) */}
+        <div className="pt-3 border-t border-[#293746] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-medium text-[#E7EDF2]">
+                Import direct depuis les liens partagés
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                  preferences.allowShareImport
+                    ? 'bg-[#18C76A]/15 text-[#18C76A]'
+                    : 'bg-[#293746] text-[#9AAAB6]'
+                }`}
+              >
+                {preferences.allowShareImport ? 'Actif' : 'Désactivé'}
+              </span>
+            </div>
+            <div className="text-[11.5px] text-[#7E94A6] leading-relaxed">
+              Active le bouton « Importer vers mon Espace Cloud Pro » sur les pages de téléchargement de liens partagés. Les fichiers validés sont copiés de façon isolée sur votre propre compte, rangés dans « Partages reçus » et classés automatiquement par type (Images, Documents, Fichiers).
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => savePref({ allowShareImport: !preferences.allowShareImport })}
+            className={`inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md border text-[12px] font-medium cursor-pointer transition-colors shrink-0 self-start sm:self-auto whitespace-nowrap disabled:opacity-60 ${
+              preferences.allowShareImport
+                ? 'bg-[#18C76A]/15 border-[#18C76A]/40 text-[#18C76A]'
+                : 'bg-[#141E27] border-[#293746] text-[#9AAAB6] hover:border-[#364B5A] hover:text-[#E7EDF2]'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>{preferences.allowShareImport ? 'Activé' : 'Activer'}</span>
+          </button>
+        </div>
       </section>
 
       {/* Stockage & Abonnement */}

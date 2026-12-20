@@ -14,6 +14,8 @@ import {
 import {
   handleDriveProRoutes,
   computeDriveProStorageUsage,
+  getDriveProShareImportEnabled,
+  importSharedFilesIntoDrivePro,
 } from './drivePro';
 import {
   SERVER_MAX_UPLOAD_BYTES,
@@ -232,7 +234,7 @@ function securityHeaders(): Record<string, string> {
 function corsHeaders(origin = '*'): Record<string, string> {
   const base: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, X-StudyCloud-Import-Token, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
     'Vary': 'Origin',
     ...securityHeaders(),
   };
@@ -241,6 +243,65 @@ function corsHeaders(origin = '*'): Record<string, string> {
     base['Access-Control-Allow-Credentials'] = 'true';
   }
   return base;
+}
+
+const STRICT_STUDYCLOUD_IMPORT_ORIGINS: RegExp[] = [
+  /^https:\/\/studycloud\.dkd-technologies\.com$/i,
+  /^https:\/\/api-worker\.dkd-technologies\.com$/i,
+  /^https:\/\/studycloud\.delmaskouassidibi\.workers\.dev$/i,
+  /^https:\/\/studycloud-worker\.delmaskouassidibi\.workers\.dev$/i,
+  /^https?:\/\/localhost(:\d+)?$/i,
+  /^https?:\/\/127\.0\.0\.1(:\d+)?$/i,
+];
+
+export function isStrictStudyCloudOrigin(reqOrigin: string | null | undefined, workerOrigin?: string): boolean {
+  const cleaned = String(reqOrigin || '').trim();
+  if (!cleaned || cleaned === '*') return false;
+  if (workerOrigin && cleaned.toLowerCase() === workerOrigin.trim().toLowerCase()) return true;
+  return STRICT_STUDYCLOUD_IMPORT_ORIGINS.some((re) => re.test(cleaned));
+}
+
+async function hmacShareImportPayload(payload: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  const bytes = new Uint8Array(sig);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export async function createShareImportCsrfToken(
+  userId: string,
+  shareId: string,
+  secret: string,
+  ttlSec = 900
+): Promise<string> {
+  if (!userId || !shareId || !secret) return '';
+  const exp = Math.floor(Date.now() / 1000) + Math.max(60, Math.min(3600, ttlSec));
+  const payload = `v1|share-import|${userId}|${shareId}|${exp}`;
+  const sig = await hmacShareImportPayload(payload, secret);
+  return `${exp}.${sig}`;
+}
+
+export async function verifyShareImportCsrfToken(
+  token: string | null | undefined,
+  userId: string,
+  shareId: string,
+  secret: string
+): Promise<boolean> {
+  if (!token || !userId || !shareId || !secret) return false;
+  const parts = String(token).trim().split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  const providedSig = parts[1];
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000) || !providedSig) return false;
+  const payload = `v1|share-import|${userId}|${shareId}|${exp}`;
+  const expectedSig = await hmacShareImportPayload(payload, secret);
+  if (expectedSig.length !== providedSig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expectedSig.length; i++) diff |= expectedSig.charCodeAt(i) ^ providedSig.charCodeAt(i);
+  return diff === 0;
 }
 
 function buildSessionCookie(token: string, maxAgeSec = 30 * 24 * 3600): string {
@@ -1176,7 +1237,7 @@ function renderShareLandingHtml(
       max-width: 1040px;
       width: 100%;
       margin: 0 auto;
-      padding: 18px 14px 112px;
+      padding: 18px 14px 176px;
       display: flex;
       flex-direction: column;
       gap: 16px;
@@ -1364,28 +1425,28 @@ function renderShareLandingHtml(
     }
     .btn-toggle-all:hover { background: var(--accent-soft); border-color: #fdba74; }
 
-    /* FILES GRID (COMPACT CARDS WITH REAL THUMBNAILS) */
+    /* FILES GRID (COMPACT CARDS WITH REAL THUMBNAILS — RÉDUIT PC + MOBILE) */
     .files-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
+      gap: 8px;
       width: 100%;
     }
-    @media (min-width: 480px) {
-      .files-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+    @media (min-width: 520px) {
+      .files-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
     }
     @media (min-width: 768px) {
-      .files-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+      .files-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
     }
     @media (min-width: 1024px) {
-      .files-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 13px; }
+      .files-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
     }
 
     .file-card {
       position: relative;
       background: var(--surface);
       border: 1.5px solid var(--border);
-      border-radius: 13px;
+      border-radius: 11px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -1394,24 +1455,27 @@ function renderShareLandingHtml(
     }
     .file-card:hover {
       border-color: #cbd5e1;
-      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07);
+      box-shadow: 0 5px 14px rgba(15, 23, 42, 0.07);
     }
     .file-card.selected {
       border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.16), 0 4px 12px rgba(234, 88, 12, 0.08);
+      box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.16), 0 3px 10px rgba(234, 88, 12, 0.08);
     }
 
-    /* THUMBNAIL AREA */
+    /* THUMBNAIL AREA (COMPACT SUR MOBILE ET ORDINATEUR) */
     .file-thumb-box {
       position: relative;
       width: 100%;
-      aspect-ratio: 4 / 3;
+      aspect-ratio: 16 / 10;
       background: #f1f5f9;
       overflow: hidden;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+    @media (min-width: 768px) {
+      .file-thumb-box { max-height: 98px; }
     }
     .thumb-shimmer {
       position: absolute;
@@ -1478,69 +1542,69 @@ function renderShareLandingHtml(
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 4px;
       position: relative;
     }
     .thumb-doc-icon {
-      width: 40px;
-      height: 48px;
-      filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.1));
+      width: 32px;
+      height: 38px;
+      filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.1));
     }
     .thumb-doc-icon svg { width: 100%; height: 100%; }
     .thumb-doc-badge {
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 800;
       letter-spacing: 0.04em;
       color: #ffffff;
-      padding: 2px 7px;
-      border-radius: 5px;
+      padding: 1.5px 6px;
+      border-radius: 4px;
     }
     .audio-waves {
       display: flex;
       align-items: flex-end;
-      gap: 4px;
-      height: 30px;
+      gap: 3px;
+      height: 24px;
     }
     .audio-waves span {
-      width: 5px;
+      width: 4px;
       border-radius: 99px;
       background: linear-gradient(180deg, #ec4899, #7c3aed);
     }
-    .audio-waves span:nth-child(1) { height: 12px; }
-    .audio-waves span:nth-child(2) { height: 24px; }
-    .audio-waves span:nth-child(3) { height: 30px; }
-    .audio-waves span:nth-child(4) { height: 18px; }
-    .audio-waves span:nth-child(5) { height: 14px; }
+    .audio-waves span:nth-child(1) { height: 10px; }
+    .audio-waves span:nth-child(2) { height: 19px; }
+    .audio-waves span:nth-child(3) { height: 24px; }
+    .audio-waves span:nth-child(4) { height: 15px; }
+    .audio-waves span:nth-child(5) { height: 11px; }
 
     .thumb-ext-pill {
       position: absolute;
-      bottom: 6px;
-      left: 6px;
+      bottom: 5px;
+      left: 5px;
       z-index: 3;
       background: rgba(15, 23, 42, 0.72);
       backdrop-filter: blur(4px);
       color: #ffffff;
-      font-size: 9.5px;
+      font-size: 8.5px;
       font-weight: 800;
-      padding: 2px 6px;
-      border-radius: 5px;
+      padding: 1.5px 5px;
+      border-radius: 4px;
       letter-spacing: 0.04em;
     }
     .thumb-read-chip {
       position: absolute;
-      bottom: 6px;
-      right: 6px;
+      bottom: 5px;
+      right: 5px;
       z-index: 3;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       background: rgba(255, 255, 255, 0.92);
       color: #0f172a;
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
-      padding: 3px 7px;
-      border-radius: 6px;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+      padding: 2px 6px;
+      border-radius: 5px;
+      box-shadow: 0 2px 5px rgba(15, 23, 42, 0.14);
       opacity: 0.94;
       transition: transform 0.15s, background 0.15s;
     }
@@ -1553,20 +1617,20 @@ function renderShareLandingHtml(
     /* CHECKBOX BADGE TOP-RIGHT */
     .file-select-btn {
       position: absolute;
-      top: 6px;
-      right: 6px;
+      top: 5px;
+      right: 5px;
       z-index: 4;
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      border: 2px solid rgba(255, 255, 255, 0.95);
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      border: 1.8px solid rgba(255, 255, 255, 0.95);
       background: rgba(15, 23, 42, 0.45);
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       transition: all 0.15s;
-      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
     }
     .file-card.selected .file-select-btn {
       background: var(--accent);
@@ -1576,11 +1640,11 @@ function renderShareLandingHtml(
 
     /* CARD FOOTER */
     .file-card-body {
-      padding: 8px 9px;
+      padding: 6px 7px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 5px;
       border-top: 1px solid #f1f5f9;
       background: var(--surface);
     }
@@ -1589,13 +1653,13 @@ function renderShareLandingHtml(
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
     }
     .file-name {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
       color: var(--text-main);
-      line-height: 1.25;
+      line-height: 1.22;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
@@ -1603,20 +1667,20 @@ function renderShareLandingHtml(
       word-break: break-word;
     }
     .file-size {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       color: var(--text-muted);
     }
     .file-card-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
     }
     .card-mini-btn {
-      width: 26px;
-      height: 26px;
-      border-radius: 7px;
+      width: 23px;
+      height: 23px;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: #f8fafc;
       color: #334155;
@@ -1804,6 +1868,127 @@ function renderShareLandingHtml(
       box-shadow: 0 4px 14px rgba(234, 88, 12, 0.28);
     }
     .btn-bottom-action:hover:not(:disabled) { background: var(--accent-hover); }
+
+    /* ESPACE CLOUD PRO — IMPORT DIRECT 3 ÉTATS + RAPPORT PAR FICHIER */
+    .bottom-bar-stack {
+      max-width: 820px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .bottom-bar-inner {
+      width: 100%;
+      max-width: 820px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dp-import-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .dp-import-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+    .dp-import-btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid #0284c7;
+      background: #0284c7;
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+      flex-shrink: 0;
+    }
+    .dp-import-btn:hover:not(:disabled) { background: #0369a1; border-color: #0369a1; }
+    .dp-import-btn:disabled,
+    .dp-import-btn.locked {
+      background: #e2e8f0;
+      border-color: #cbd5e1;
+      color: #64748b;
+      cursor: not-allowed;
+    }
+    .dp-import-hint {
+      font-size: 11px;
+      color: #475569;
+      line-height: 1.3;
+      min-width: 0;
+    }
+    .dp-import-open-app {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .dp-import-open-app:hover { background: #f1f5f9; }
+    .dp-import-result {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.4;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .dp-import-result.show { display: block; }
+    .dp-import-result.ok { background: #f0fdf4; border-color: #86efac; color: #166534; }
+    .dp-import-result.warn { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+    .dp-import-result.err { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+    .dp-import-res-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 700;
+    }
+    .dp-import-res-close {
+      background: transparent;
+      border: none;
+      color: inherit;
+      font-weight: 800;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 0 4px;
+    }
+    .dp-import-res-list {
+      margin-top: 6px;
+      padding-left: 16px;
+      font-size: 11.5px;
+    }
+    .dp-import-res-list li { margin-bottom: 2px; word-break: break-word; }
 
     /* READER / PREVIEW LIGHTBOX MODAL */
     .preview-overlay {
@@ -2328,16 +2513,31 @@ function renderShareLandingHtml(
   </main>
 
   ${isLocked ? '' : allowDownload ? `<div class="bottom-bar">
-    <div class="bottom-bar-inner">
-      <button type="button" id="btnDownloadZip" onclick="handleDownloadZip()" class="btn-bottom btn-bottom-zip" title="Télécharger la sélection en archive ZIP">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-        <span id="btnZipText" class="btn-zip-full">Télécharger en archive ZIP</span>
-        <span id="btnZipTextShort" class="btn-zip-short">Format ZIP</span>
-      </button>
-      <button type="button" id="btnDownloadAction" onclick="handleDownloadAction()" class="btn-bottom btn-bottom-action" title="Télécharger les fichiers séparément">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-        <span id="btnDownloadActionText">Télécharger (fichiers directs)</span>
-      </button>
+    <div class="bottom-bar-stack">
+      <div id="dpImportResultBox" class="dp-import-result" role="status" aria-live="polite"></div>
+      <div id="dpImportRow" class="dp-import-row">
+        <div class="dp-import-left">
+          <button type="button" id="btnImportDrivePro" onclick="handleImportToDrivePro()" class="dp-import-btn locked" disabled title="Importer la sélection vers votre Espace Cloud Pro">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path><polyline points="12 13 12 19"></polyline><polyline points="9 16 12 13 15 16"></polyline></svg>
+            <span id="btnImportDriveProText">Importer vers Espace Cloud Pro</span>
+          </button>
+          <span id="dpImportHint" class="dp-import-hint">Vérification de votre session StudyCloud...</span>
+        </div>
+        <a id="dpImportOpenAppLink" href="${siteUrl}/?shareImport=${encodeURIComponent(String(folder.share_code || folder.id || ''))}" target="_blank" rel="noopener noreferrer" class="dp-import-open-app" style="display:none;">
+          Ouvrir dans StudyCloud
+        </a>
+      </div>
+      <div class="bottom-bar-inner">
+        <button type="button" id="btnDownloadZip" onclick="handleDownloadZip()" class="btn-bottom btn-bottom-zip" title="Télécharger la sélection en archive ZIP">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span id="btnZipText" class="btn-zip-full">Télécharger en archive ZIP</span>
+          <span id="btnZipTextShort" class="btn-zip-short">Format ZIP</span>
+        </button>
+        <button type="button" id="btnDownloadAction" onclick="handleDownloadAction()" class="btn-bottom btn-bottom-action" title="Télécharger les fichiers séparément">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span id="btnDownloadActionText">Télécharger (fichiers directs)</span>
+        </button>
+      </div>
     </div>
   </div>` : `<div class="bottom-bar"><div class="bottom-bar-inner" style="justify-content:center;color:#475569;font-size:13px;font-weight:700;">Mode lecture seule : cliquez sur un fichier pour le consulter. Le téléchargement a été désactivé par l’auteur.</div></div>`}
 
@@ -3423,6 +3623,196 @@ function renderShareLandingHtml(
       }
     }
 
+    /* ================= IMPORT DIRECT SÉCURISÉ VERS ESPACE CLOUD PRO (3 ÉTATS) ================= */
+    window.__DP_IMPORT_STATE__ = {
+      checked: false,
+      authenticated: false,
+      importEnabled: false,
+      displayFirstName: '',
+      csrfToken: '',
+      busy: false,
+    };
+
+    function renderDriveProImportUi() {
+      var btn = document.getElementById('btnImportDrivePro');
+      var btnTxt = document.getElementById('btnImportDriveProText');
+      var hint = document.getElementById('dpImportHint');
+      var openLink = document.getElementById('dpImportOpenAppLink');
+      if (!btn || !btnTxt || !hint) return;
+      var st = window.__DP_IMPORT_STATE__;
+      var selCount = window.__SELECTED_FILES__ ? window.__SELECTED_FILES__.size : 0;
+
+      if (!st.checked) {
+        btn.disabled = true;
+        btn.classList.add('locked');
+        btnTxt.textContent = 'Importer vers Espace Cloud Pro';
+        hint.textContent = 'Vérification de votre session StudyCloud...';
+        if (openLink) openLink.style.display = 'none';
+        return;
+      }
+
+      if (!st.authenticated) {
+        btn.disabled = true;
+        btn.classList.add('locked');
+        btnTxt.textContent = 'Importer vers Espace Cloud Pro';
+        hint.textContent = 'Connectez-vous à votre compte StudyCloud et activez cette option dans Espace Cloud Pro → Paramètres.';
+        if (openLink) openLink.style.display = 'inline-flex';
+        return;
+      }
+
+      if (!st.importEnabled) {
+        btn.disabled = true;
+        btn.classList.add('locked');
+        btnTxt.textContent = 'Importer vers Espace Cloud Pro';
+        hint.textContent = 'Pour importer dans votre Espace Cloud Pro (' + (st.displayFirstName || 'votre compte') + '), activez cette fonctionnalité dans Espace Cloud Pro → Paramètres.';
+        if (openLink) openLink.style.display = 'none';
+        return;
+      }
+
+      if (openLink) openLink.style.display = 'none';
+      btn.classList.remove('locked');
+      btn.disabled = st.busy || selCount === 0;
+      if (st.busy) {
+        btnTxt.textContent = 'Import sécurisé en cours...';
+        hint.textContent = 'Copie privée et vérification de sécurité en cours vers votre compte (' + (st.displayFirstName || 'Mon compte') + ')...';
+      } else {
+        btnTxt.textContent = selCount > 0
+          ? 'Importer vers Espace Cloud Pro (' + selCount + ')'
+          : 'Importer vers Espace Cloud Pro';
+        hint.textContent = 'Compte connecté : ' + (st.displayFirstName || 'Mon compte') + ' • Rangement automatique dans « Partages reçus ».';
+      }
+    }
+
+    function showDriveProImportResult(kind, headline, failedItems) {
+      var box = document.getElementById('dpImportResultBox');
+      if (!box) return;
+      box.className = 'dp-import-result show ' + (kind || 'ok');
+      box.innerHTML = '';
+
+      var head = document.createElement('div');
+      head.className = 'dp-import-res-head';
+      var titleSpan = document.createElement('span');
+      titleSpan.textContent = String(headline || '');
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'dp-import-res-close';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'Fermer');
+      closeBtn.onclick = function() { box.className = 'dp-import-result'; };
+      head.appendChild(titleSpan);
+      head.appendChild(closeBtn);
+      box.appendChild(head);
+
+      if (Array.isArray(failedItems) && failedItems.length > 0) {
+        var ul = document.createElement('ul');
+        ul.className = 'dp-import-res-list';
+        failedItems.forEach(function(it) {
+          var li = document.createElement('li');
+          li.textContent = String(it.fileName || 'Fichier') + ' : ' + String(it.error || 'Non importé');
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+    }
+
+    async function loadDriveProImportCapability() {
+      if (!window.__ALLOW_DOWNLOAD__ || !window.__SHARE_ID__) return;
+      try {
+        var res = await fetch('/api/shares/import-capability?shareId=' + encodeURIComponent(window.__SHARE_ID__), {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        var data = await res.json().catch(function() { return {}; });
+        window.__DP_IMPORT_STATE__.checked = true;
+        window.__DP_IMPORT_STATE__.authenticated = Boolean(data && data.authenticated);
+        window.__DP_IMPORT_STATE__.importEnabled = Boolean(data && data.importEnabled);
+        window.__DP_IMPORT_STATE__.displayFirstName = String((data && data.displayFirstName) || '');
+        window.__DP_IMPORT_STATE__.csrfToken = String((data && data.csrfToken) || '');
+      } catch (e) {
+        window.__DP_IMPORT_STATE__.checked = true;
+        window.__DP_IMPORT_STATE__.authenticated = false;
+        window.__DP_IMPORT_STATE__.importEnabled = false;
+        window.__DP_IMPORT_STATE__.csrfToken = '';
+      }
+      renderDriveProImportUi();
+    }
+
+    async function handleImportToDrivePro(retried) {
+      var st = window.__DP_IMPORT_STATE__;
+      if (!window.__ALLOW_DOWNLOAD__ || !st.authenticated || !st.importEnabled || st.busy) return;
+      var selectedIds = Array.from(window.__SELECTED_FILES__ || []);
+      if (selectedIds.length === 0) {
+        showToast('Veuillez sélectionner au moins un fichier à importer.');
+        return;
+      }
+      st.busy = true;
+      renderDriveProImportUi();
+      try {
+        var res = await fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/import-to-drive-pro', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-StudyCloud-Import-Token': st.csrfToken || '',
+          },
+          body: JSON.stringify({ fileIds: selectedIds }),
+        });
+        var data = await res.json().catch(function() { return {}; });
+        if (res.status === 403 && data && data.code === 'INVALID_CSRF_TOKEN' && !retried) {
+          st.busy = false;
+          await loadDriveProImportCapability();
+          if (window.__DP_IMPORT_STATE__.csrfToken) {
+            return handleImportToDrivePro(true);
+          }
+        }
+        var results = Array.isArray(data && data.results) ? data.results : [];
+        var failed = results.filter(function(r) { return !r.ok; });
+        if (res.ok && data && data.success) {
+          if (failed.length > 0) {
+            showDriveProImportResult(
+              'warn',
+              data.message || (data.importedCount + ' fichier(s) importé(s), ' + failed.length + ' refusé(s) :'),
+              failed
+            );
+            showToast(data.importedCount + ' importé(s), ' + failed.length + ' non importé(s).');
+          } else {
+            showDriveProImportResult(
+              'ok',
+              data.message || (data.importedCount + ' fichier(s) importé(s) dans votre Espace Cloud Pro !'),
+              []
+            );
+            showToast('Fichiers importés dans votre Espace Cloud Pro !');
+          }
+        } else {
+          if (data && data.code === 'DRIVE_PRO_IMPORT_DISABLED') {
+            st.importEnabled = false;
+          } else if (res.status === 401) {
+            st.authenticated = false;
+            st.importEnabled = false;
+          }
+          showDriveProImportResult(
+            'err',
+            (data && (data.error || data.message)) || 'Import impossible dans votre Espace Cloud Pro.',
+            failed
+          );
+          showToast('Échec de l’import vers Espace Cloud Pro.');
+        }
+      } catch (err) {
+        showDriveProImportResult('err', 'Erreur réseau lors de l’import. Aucun fichier n’a été modifié.', []);
+        showToast('Erreur réseau lors de l’import.');
+      } finally {
+        st.busy = false;
+        renderDriveProImportUi();
+      }
+    }
+
+    var __origUpdateActionButtons = updateActionButtons;
+    updateActionButtons = function() {
+      __origUpdateActionButtons();
+      renderDriveProImportUi();
+    };
+
     document.addEventListener('keydown', function(ev) {
       if (window.__PREVIEW_IDX__ < 0) return;
       if (ev.key === 'Escape') closeFilePreview();
@@ -3431,6 +3821,7 @@ function renderShareLandingHtml(
     });
 
     updateActionButtons();
+    loadDriveProImportCapability();
   </script>
 </body>
 </html>`;
@@ -9132,7 +9523,19 @@ a:hover{transform:translateY(-2px)}
           recalculateUserStorage: (uid: string) =>
             recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
         });
-        if (dpRes) return dpRes;
+        if (dpRes) {
+          // Synchroniser automatiquement le cookie HttpOnly sc_session lorsque l'utilisateur met à jour ses préférences DrivePro
+          if (path === '/api/drive-pro/preferences' && method === 'PUT' && dpRes.status === 200) {
+            const authHdr = request.headers.get('Authorization') || '';
+            const bearerTok = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+            if (bearerTok && !dpRes.headers.has('Set-Cookie')) {
+              const syncedHeaders = new Headers(dpRes.headers);
+              syncedHeaders.set('Set-Cookie', buildSessionCookie(bearerTok));
+              return new Response(dpRes.body, { status: dpRes.status, headers: syncedHeaders });
+            }
+          }
+          return dpRes;
+        }
       }
 
       // ----------------------------------------------------------------------
@@ -19690,6 +20093,87 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, message: 'Dossier partagé et fichiers supprimés' }, 200, origin);
       }
 
+      // GET /api/shares/import-capability — Détection sécurisée de session & réglage Espace Cloud Pro (zéro fuite d'email/userId/JWT)
+      if (path === '/api/shares/import-capability' && method === 'GET') {
+        const reqOrigin = request.headers.get('Origin');
+        const secFetchSite = String(request.headers.get('Sec-Fetch-Site') || '').toLowerCase();
+        const hasBearer = (request.headers.get('Authorization') || '').startsWith('Bearer ');
+        const originAllowed = !reqOrigin || isStrictStudyCloudOrigin(reqOrigin, url.origin);
+        const safeNoCacheHeaders = (allowOrigin: boolean): Record<string, string> => ({
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Vary': 'Origin, Cookie',
+          ...(allowOrigin && reqOrigin && isStrictStudyCloudOrigin(reqOrigin, url.origin)
+            ? {
+                'Access-Control-Allow-Origin': reqOrigin,
+                'Access-Control-Allow-Credentials': 'true',
+              }
+            : {}),
+          ...securityHeaders(),
+        });
+
+        const unauthPayload = {
+          success: true,
+          authenticated: false,
+          importEnabled: false,
+          displayFirstName: null,
+          csrfToken: null,
+        };
+
+        if (!originAllowed || (secFetchSite === 'cross-site' && !hasBearer)) {
+          return new Response(JSON.stringify(unauthPayload), {
+            status: 200,
+            headers: safeNoCacheHeaders(false),
+          });
+        }
+
+        const userId = await extractRequestUserId();
+        if (!userId || userId === 'default-user' || !env.DB) {
+          return new Response(JSON.stringify(unauthPayload), {
+            status: 200,
+            headers: safeNoCacheHeaders(true),
+          });
+        }
+
+        const userRow: any = await env.DB.prepare('SELECT id, name, is_blocked FROM users WHERE id = ? LIMIT 1')
+          .bind(userId)
+          .first()
+          .catch(() => null);
+        if (!userRow || Number(userRow.is_blocked || 0) === 1) {
+          return new Response(JSON.stringify(unauthPayload), {
+            status: 200,
+            headers: safeNoCacheHeaders(true),
+          });
+        }
+
+        const importEnabled = await getDriveProShareImportEnabled(env.DB, userId).catch(() => false);
+        const rawName = String(userRow.name || '').replace(/[\x00-\x1f<>"]/g, '').trim();
+        const displayFirstName = (rawName.split(/\s+/)[0] || 'Mon compte').slice(0, 28);
+        const shareIdParam = String(url.searchParams.get('shareId') || '').trim();
+        const validShareId = /^[a-zA-Z0-9_-]{4,128}$/.test(shareIdParam) && !shareIdParam.startsWith('staging_')
+          ? shareIdParam
+          : '';
+        const csrfToken =
+          importEnabled && validShareId
+            ? await createShareImportCsrfToken(userId, validShareId, JWT_SECRET, 900)
+            : null;
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            authenticated: true,
+            importEnabled,
+            displayFirstName,
+            csrfToken,
+          }),
+          {
+            status: 200,
+            headers: safeNoCacheHeaders(true),
+          }
+        );
+      }
+
       if (path.startsWith('/api/shares/') && method === 'GET') {
         let shareId = '';
         try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
@@ -20077,6 +20561,237 @@ a:hover{transform:translateY(-2px)}
           matiereName: folderTitle,
           matiereId: matiere.id
         }, 200, origin);
+      }
+
+      // POST /api/shares/:id/import-to-drive-pro — Import direct sécurisé vers l'Espace Cloud Pro du destinataire connecté
+      // Sécurité multi-couches : Origin strict + Sec-Fetch-Site + JWT/cookie HttpOnly + jeton CSRF HMAC lié (userId, shareId)
+      // + vérification D1 allow_share_import=1 + rate-limit + unlock cookie/PIN + validation binaire/quota par fichier !
+      if (path.startsWith('/api/shares/') && path.endsWith('/import-to-drive-pro') && method === 'POST') {
+        const reqOrigin = request.headers.get('Origin');
+        const secFetchSite = String(request.headers.get('Sec-Fetch-Site') || '').toLowerCase();
+        const hasBearer = (request.headers.get('Authorization') || '').startsWith('Bearer ');
+        if (reqOrigin && !isStrictStudyCloudOrigin(reqOrigin, url.origin)) {
+          return errorResponse('Origine non autorisée pour l’import Espace Cloud Pro.', 403, origin);
+        }
+        if (secFetchSite === 'cross-site' && !hasBearer) {
+          return errorResponse('Requête cross-site bloquée par sécurité (anti-CSRF).', 403, origin);
+        }
+
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
+        if (!shareId || shareId.length > 128 || shareId.startsWith('staging_')) {
+          return errorResponse('Dossier partagé introuvable.', 404, origin);
+        }
+
+        const userId = await extractRequestUserId();
+        if (!userId || userId === 'default-user') {
+          return jsonResponse({
+            success: false,
+            code: 'AUTH_REQUIRED',
+            error: 'Connectez-vous à votre compte StudyCloud pour importer ces fichiers dans votre Espace Cloud Pro.',
+          }, 401, origin);
+        }
+
+        const recipientUser: any = await env.DB.prepare('SELECT id, name, is_blocked FROM users WHERE id = ? LIMIT 1')
+          .bind(userId)
+          .first()
+          .catch(() => null);
+        if (!recipientUser || Number(recipientUser.is_blocked || 0) === 1) {
+          return errorResponse('Compte StudyCloud inactif ou suspendu.', 403, origin);
+        }
+
+        const importBody: any = await request.json().catch(() => ({}));
+        const folder: any = await env.DB.prepare(
+          "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC LIMIT 1"
+        ).bind(shareId, shareId, shareId).first();
+        if (!folder) {
+          return errorResponse('Dossier partagé introuvable ou supprimé.', 404, origin);
+        }
+        const canonicalShareId = String(folder.id);
+
+        // Vérification obligatoire du jeton CSRF signé HMAC lié à (userId, shareId)
+        const csrfHeader = request.headers.get('X-StudyCloud-Import-Token') || String(importBody?.csrfToken || '');
+        const csrfValid =
+          (await verifyShareImportCsrfToken(csrfHeader, userId, canonicalShareId, JWT_SECRET)) ||
+          (shareId !== canonicalShareId && (await verifyShareImportCsrfToken(csrfHeader, userId, shareId, JWT_SECRET)));
+        if (!csrfValid) {
+          return jsonResponse({
+            success: false,
+            code: 'INVALID_CSRF_TOKEN',
+            error: 'Jeton de sécurité expiré ou invalide. Rechargez la page et réessayez.',
+          }, 403, origin);
+        }
+
+        // Vérification obligatoire du consentement opt-in en base D1 (Espace Cloud Pro → Paramètres)
+        const importEnabled = await getDriveProShareImportEnabled(env.DB, userId);
+        if (!importEnabled) {
+          return jsonResponse({
+            success: false,
+            code: 'DRIVE_PRO_IMPORT_DISABLED',
+            error: 'Pour importer dans votre Espace Cloud Pro, activez l’option « Import direct depuis les liens partagés » dans vos Paramètres Espace Cloud Pro.',
+          }, 403, origin);
+        }
+
+        // Anti-abus / rate-limit D1 par compte utilisateur
+        const dpImportRateKey = `share_dp_import_${userId}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, dpImportRateKey, 15, { failClosed: true }))) {
+          return errorResponse('Trop d’imports successifs. Veuillez patienter quelques minutes.', 429, origin);
+        }
+        if (env.DB) await recordRateLimitHitD1(env.DB, dpImportRateKey, 10 * 60 * 1000);
+
+        const isOwner = Boolean(folder.user_id && String(folder.user_id) === userId);
+        if (!isOwner) {
+          if (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')) {
+            return errorResponse('Ce partage a été désactivé par la modération.', 403, origin);
+          }
+          if (isShareFolderExpired(folder)) {
+            return errorResponse('Ce lien de partage a expiré.', 410, origin);
+          }
+          if (folder.allow_download !== undefined && folder.allow_download !== null && Number(folder.allow_download) === 0) {
+            return errorResponse('L’auteur de ce partage n’autorise pas l’import ni le téléchargement (mode lecture seule).', 403, origin);
+          }
+          if (Number(folder.is_password_protected || 0) === 1) {
+            let unlocked = await hasValidShareUnlockCookie(request, canonicalShareId, folder.password_hash);
+            if (!unlocked) {
+              const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+              const dpPinRateKey = `share_pin_${canonicalShareId}_${clientIp}`;
+              if (env.DB && (await isRateLimitedD1(env.DB, dpPinRateKey, 5, { failClosed: true }))) {
+                return errorResponse('Trop de tentatives incorrectes. Veuillez patienter 10 minutes.', 429, origin);
+              }
+              const providedPin = String(importBody?.pin || '').trim();
+              const storedPin = String(folder.password_hash || '');
+              if (providedPin && storedPin) {
+                unlocked = await verifyPassword(providedPin, storedPin);
+                if (!unlocked) {
+                  let looksLikePbkdf2 = false;
+                  try {
+                    const p = JSON.parse(atob(storedPin));
+                    if (p && Array.isArray(p.salt) && Array.isArray(p.hash)) looksLikePbkdf2 = true;
+                  } catch {}
+                  if (!looksLikePbkdf2 && storedPin.length === providedPin.length) {
+                    let diff = 0;
+                    for (let i = 0; i < storedPin.length; i++) diff |= storedPin.charCodeAt(i) ^ providedPin.charCodeAt(i);
+                    unlocked = diff === 0;
+                  }
+                }
+              }
+              if (!unlocked) {
+                if (env.DB) await recordRateLimitHitD1(env.DB, dpPinRateKey, 10 * 60 * 1000);
+                return errorResponse('Veuillez d’abord déverrouiller ce partage protégé par mot de passe.', 403, origin);
+              }
+              if (env.DB) await clearRateLimitD1(env.DB, dpPinRateKey);
+            }
+          }
+        }
+
+        const { results: rawSharedFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?')
+          .bind(canonicalShareId)
+          .all<any>();
+        const requestedFileIds = Array.isArray(importBody?.fileIds) && importBody.fileIds.length > 0
+          ? new Set(importBody.fileIds.slice(0, 60).map((x: any) => String(x)))
+          : null;
+        const selectedSharedFiles = (requestedFileIds
+          ? (rawSharedFiles || []).filter((sf: any) => requestedFileIds.has(String(sf.id || '')) || requestedFileIds.has(String(sf.file_id || '')))
+          : (rawSharedFiles || [])
+        ).slice(0, 50);
+
+        if (selectedSharedFiles.length === 0) {
+          return errorResponse('Aucun fichier sélectionné ou disponible dans ce partage.', 400, origin);
+        }
+
+        // Lire physiquement chaque fichier depuis R2 (anti-IDOR : uniquement les clés rattachées à ce partage, jamais /secure/ ni ..)
+        const itemsToImport = [];
+        for (const sf of selectedSharedFiles) {
+          const sfId = String(sf.id || sf.file_id || '');
+          const sfName = String(sf.name || 'document');
+          const sfMime = String(sf.type || 'application/octet-stream');
+          const srcKey = String(sf.r2_key || '').trim() || (extractR2Keys('', sf.file_url || '')[0] || '');
+          if (!srcKey || srcKey.includes('/secure/') || srcKey.includes('..') || srcKey.includes('\0')) {
+            itemsToImport.push({
+              fileId: sfId,
+              name: sfName,
+              mimeType: sfMime,
+              bytes: null,
+              missingReason: 'Objet source protégé ou indisponible.',
+            });
+            continue;
+          }
+
+          let buf: ArrayBuffer | null = null;
+          let missingReason: string | undefined;
+          try {
+            const srcObjFound = await getObjectFromAnyBucket(rawEnv, 'documents', srcKey);
+            const srcObj = srcObjFound?.object || (env.BUCKET ? await env.BUCKET.get(srcKey) : null);
+            if (!srcObj) {
+              missingReason = 'Fichier introuvable sur le serveur de stockage.';
+            } else if (typeof srcObj.size === 'number' && srcObj.size > SERVER_MAX_UPLOAD_BYTES) {
+              missingReason = 'Fichier trop volumineux (limite maximale : 100 Mo).';
+            } else {
+              buf = await srcObj.arrayBuffer();
+              if (!buf || buf.byteLength <= 0) {
+                buf = null;
+                missingReason = 'Fichier source vide (0 octet).';
+              }
+            }
+          } catch {
+            missingReason = 'Erreur de lecture du fichier source.';
+          }
+
+          itemsToImport.push({
+            fileId: sfId,
+            name: sfName,
+            mimeType: sfMime,
+            bytes: buf,
+            missingReason,
+          });
+        }
+
+        const summary = await importSharedFilesIntoDrivePro({
+          db: env.DB,
+          rawEnv,
+          userId,
+          shareId: canonicalShareId,
+          shareTitle: String(folder.title || 'Partage StudyCloud'),
+          items: itemsToImport,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+        });
+
+        if (summary.importedCount > 0) {
+          await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?')
+            .bind(canonicalShareId)
+            .run()
+            .catch(() => {});
+        }
+
+        const allQuotaFailed =
+          summary.importedCount === 0 &&
+          summary.results.length > 0 &&
+          summary.results.every((r) => r.code === 'STORAGE_QUOTA_EXCEEDED');
+        const status = summary.importedCount > 0 ? 200 : allQuotaFailed ? 413 : 400;
+
+        return jsonResponse(
+          {
+            success: summary.importedCount > 0,
+            partial: summary.importedCount > 0 && summary.failedCount > 0,
+            importedCount: summary.importedCount,
+            failedCount: summary.failedCount,
+            parentFolderName: summary.parentFolderName,
+            folderId: summary.folderId,
+            folderName: summary.folderName,
+            results: summary.results,
+            message:
+              summary.importedCount > 0 && summary.failedCount === 0
+                ? `${summary.importedCount} fichier(s) importé(s) dans Espace Cloud Pro → ${summary.parentFolderName} / ${summary.folderName}.`
+                : summary.importedCount > 0
+                  ? `${summary.importedCount} fichier(s) importé(s), mais ${summary.failedCount} fichier(s) ont été refusés ou ont échoué.`
+                  : summary.results[0]?.error || 'Aucun fichier n’a pu être importé dans votre Espace Cloud Pro.',
+          },
+          status,
+          origin
+        );
       }
 
       // Comptabiliser un téléchargement d'appareil (avec anti-spam D1 et validation d'existence/droits M-1)

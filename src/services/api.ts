@@ -2287,6 +2287,108 @@ export const StudyCloudAPI = {
     );
   },
 
+  async getShareImportCapability(shareId: string): Promise<{
+    success: boolean;
+    authenticated: boolean;
+    importEnabled: boolean;
+    displayFirstName: string | null;
+    csrfToken: string | null;
+  }> {
+    const token =
+      localStorage.getItem('sc_auth_token') ||
+      localStorage.getItem('unifolder_auth_token') ||
+      localStorage.getItem('auth_token') ||
+      '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    try {
+      const resp = await fetch(
+        `${base}/api/shares/import-capability?shareId=${encodeURIComponent(shareId)}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      return {
+        success: Boolean(data?.success),
+        authenticated: Boolean(data?.authenticated),
+        importEnabled: Boolean(data?.importEnabled),
+        displayFirstName: data?.displayFirstName ? String(data.displayFirstName) : null,
+        csrfToken: data?.csrfToken ? String(data.csrfToken) : null,
+      };
+    } catch {
+      return {
+        success: false,
+        authenticated: false,
+        importEnabled: false,
+        displayFirstName: null,
+        csrfToken: null,
+      };
+    }
+  },
+
+  async importShareToDrivePro(
+    shareId: string,
+    payload: { fileIds?: string[]; pin?: string; csrfToken: string }
+  ): Promise<{
+    success: boolean;
+    status: number;
+    partial?: boolean;
+    code?: string;
+    importedCount: number;
+    failedCount: number;
+    parentFolderName?: string;
+    folderId?: string | null;
+    folderName?: string;
+    message?: string;
+    error?: string;
+    results: Array<{
+      fileId: string;
+      fileName: string;
+      ok: boolean;
+      storedName?: string;
+      error?: string;
+      code?: string;
+    }>;
+  }> {
+    const token =
+      localStorage.getItem('sc_auth_token') ||
+      localStorage.getItem('unifolder_auth_token') ||
+      localStorage.getItem('auth_token') ||
+      '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const resp = await fetch(`${base}/api/shares/${encodeURIComponent(shareId)}/import-to-drive-pro`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-StudyCloud-Import-Token': payload.csrfToken || '',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        fileIds: payload.fileIds,
+        pin: payload.pin,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return {
+      success: Boolean(resp.ok && data?.success),
+      status: resp.status,
+      partial: Boolean(data?.partial),
+      code: data?.code,
+      importedCount: Number(data?.importedCount || 0),
+      failedCount: Number(data?.failedCount || 0),
+      parentFolderName: data?.parentFolderName,
+      folderId: data?.folderId ?? null,
+      folderName: data?.folderName,
+      message: data?.message,
+      error: data?.error,
+      results: Array.isArray(data?.results) ? data.results : [],
+    };
+  },
+
   async stageShareFile(fileData: {
     userId: string;
     id: string;

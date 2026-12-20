@@ -161,6 +161,7 @@ export const DriveProApp: React.FC<DriveProAppProps> = ({ onBack, onOpenPricing,
       sortDir: 'desc',
       notificationsEnabled: true,
       cardScale: savedScale,
+      allowShareImport: false,
     };
   });
   const [activitiesVersion, setActivitiesVersion] = useState(0);

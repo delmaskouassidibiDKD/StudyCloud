@@ -13,6 +13,8 @@
  * ============================================================================
  */
 
+import { detectForbiddenUploadStrict } from './cloudMediaSecurity';
+
 export interface DriveProQuotaCheckResult {
   allowed: boolean;
   totalAllowedBytes: number;
@@ -288,6 +290,7 @@ async function ensureDriveProTables(db: any): Promise<void> {
       notifications_enabled INTEGER NOT NULL DEFAULT 1,
       activities_cleared_before INTEGER NOT NULL DEFAULT 0,
       card_scale INTEGER NOT NULL DEFAULT 100,
+      allow_share_import INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     )`,
 
@@ -299,7 +302,7 @@ async function ensureDriveProTables(db: any): Promise<void> {
   ];
 
   await db.batch(statements.map((sql) => db.prepare(sql)));
-  // Migrations douces pour les bases déjà créées avant l'ajout de notifications_enabled / activities_cleared_before / card_scale
+  // Migrations douces pour les bases déjà créées avant l'ajout de notifications_enabled / activities_cleared_before / card_scale / allow_share_import
   await db
     .prepare('ALTER TABLE dp_user_preferences ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1')
     .run()
@@ -310,6 +313,10 @@ async function ensureDriveProTables(db: any): Promise<void> {
     .catch(() => {});
   await db
     .prepare('ALTER TABLE dp_user_preferences ADD COLUMN card_scale INTEGER NOT NULL DEFAULT 100')
+    .run()
+    .catch(() => {});
+  await db
+    .prepare('ALTER TABLE dp_user_preferences ADD COLUMN allow_share_import INTEGER NOT NULL DEFAULT 0')
     .run()
     .catch(() => {});
   await db
@@ -1746,7 +1753,7 @@ export async function handleDriveProRoutes(
           .first()
           .catch(() => null),
         db
-          .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before, card_scale FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+          .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, activities_cleared_before, card_scale, allow_share_import FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
           .bind(userId)
           .first()
           .catch(() => null),
@@ -1882,6 +1889,7 @@ export async function handleDriveProRoutes(
           sortDir: prefsRow?.sort_dir === 'asc' ? 'asc' : 'desc',
           notificationsEnabled: prefsRow?.notifications_enabled !== 0,
           cardScale: Math.min(100, Math.max(50, Number.isFinite(Number(prefsRow?.card_scale)) ? Math.round(Number(prefsRow.card_scale)) : 100)),
+          allowShareImport: Number(prefsRow?.allow_share_import || 0) === 1,
         },
         stats: {
           activeFiles: Number(countsRow?.activeFiles || 0),
@@ -4457,7 +4465,7 @@ export async function handleDriveProRoutes(
   if (path === '/api/drive-pro/preferences' && method === 'PUT') {
     const body: any = await request.json().catch(() => ({}));
     const existingPref: any = await db
-      .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+      .prepare('SELECT view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale, allow_share_import FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
       .bind(userId)
       .first()
       .catch(() => null);
@@ -4489,12 +4497,16 @@ export async function handleDriveProRoutes(
     const cardScale = Number.isFinite(rawCardScale)
       ? Math.min(100, Math.max(50, Math.round(rawCardScale)))
       : 100;
+    const allowShareImport =
+      body?.allowShareImport !== undefined
+        ? Boolean(body.allowShareImport)
+        : Number(existingPref?.allow_share_import || 0) === 1;
     const now = Date.now();
 
     await db
       .prepare(
-        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO dp_user_preferences (user_id, view_mode, language, sort_by, sort_dir, notifications_enabled, card_scale, allow_share_import, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            view_mode = excluded.view_mode,
            language = excluded.language,
@@ -4502,9 +4514,10 @@ export async function handleDriveProRoutes(
            sort_dir = excluded.sort_dir,
            notifications_enabled = excluded.notifications_enabled,
            card_scale = excluded.card_scale,
+           allow_share_import = excluded.allow_share_import,
            updated_at = excluded.updated_at`
       )
-      .bind(userId, viewMode, language, sortBy, sortDir, notificationsEnabled ? 1 : 0, cardScale, now)
+      .bind(userId, viewMode, language, sortBy, sortDir, notificationsEnabled ? 1 : 0, cardScale, allowShareImport ? 1 : 0, now)
       .run();
 
     if (deps.recalculateUserStorage) {
@@ -4512,11 +4525,352 @@ export async function handleDriveProRoutes(
     }
 
     return jsonResponse(
-      { success: true, preferences: { viewMode, language, sortBy, sortDir, notificationsEnabled, cardScale } },
+      { success: true, preferences: { viewMode, language, sortBy, sortDir, notificationsEnabled, cardScale, allowShareImport } },
       200,
       origin
     );
   }
 
   return errorResponse('Route Espace Cloud Pro introuvable.', 404, origin);
+}
+
+// ============================================================================
+// 7. IMPORT DIRECT SÉCURISÉ DEPUIS UN LIEN DE PARTAGE VERS ESPACE CLOUD PRO
+// ============================================================================
+
+export async function getDriveProShareImportEnabled(db: any, userId: string): Promise<boolean> {
+  if (!db || !userId || userId === 'default-user') return false;
+  await ensureDriveProTables(db);
+  const row: any = await db
+    .prepare('SELECT allow_share_import FROM dp_user_preferences WHERE user_id = ? LIMIT 1')
+    .bind(userId)
+    .first()
+    .catch(() => null);
+  return Number(row?.allow_share_import || 0) === 1;
+}
+
+export interface DriveProShareImportItemInput {
+  fileId: string;
+  name: string;
+  mimeType: string;
+  bytes: ArrayBuffer | null;
+  missingReason?: string;
+}
+
+export interface DriveProShareImportFileResult {
+  fileId: string;
+  fileName: string;
+  ok: boolean;
+  storedFileId?: string;
+  storedName?: string;
+  categoryTag?: string;
+  sizeBytes?: number;
+  error?: string;
+  code?: string;
+}
+
+export interface DriveProShareImportSummary {
+  importedCount: number;
+  failedCount: number;
+  parentFolderId: string | null;
+  parentFolderName: string;
+  folderId: string | null;
+  folderName: string;
+  results: DriveProShareImportFileResult[];
+}
+
+export async function importSharedFilesIntoDrivePro(params: {
+  db: any;
+  rawEnv: any;
+  userId: string;
+  shareId: string;
+  shareTitle: string;
+  items: DriveProShareImportItemInput[];
+  checkStorageQuota?: (userId: string, incomingBytes?: number) => Promise<DriveProQuotaCheckResult>;
+  recalculateUserStorage?: (userId: string) => Promise<any>;
+}): Promise<DriveProShareImportSummary> {
+  const { db, rawEnv, userId, shareId, shareTitle, items, checkStorageQuota, recalculateUserStorage } = params;
+  await ensureDriveProTables(db);
+  const bucket = getPrimaryBucket(rawEnv);
+
+  const parentFolderName = 'Partages reçus';
+  const cleanChildTitle = sanitizeItemName(shareTitle || 'Partage StudyCloud').slice(0, 120) || 'Partage StudyCloud';
+
+  if (!bucket || typeof bucket.put !== 'function') {
+    return {
+      importedCount: 0,
+      failedCount: items.length,
+      parentFolderId: null,
+      parentFolderName,
+      folderId: null,
+      folderName: cleanChildTitle,
+      results: items.map((it) => ({
+        fileId: it.fileId,
+        fileName: String(it.name || 'Fichier'),
+        ok: false,
+        code: 'STORAGE_UNAVAILABLE',
+        error: 'Stockage Espace Cloud Pro temporairement indisponible.',
+      })),
+    };
+  }
+
+  const nowBase = Date.now();
+
+  // 1. Créer ou réutiliser le dossier racine "Partages reçus" appartenant STRICTEMENT à userId
+  let parentRow: any = await db
+    .prepare('SELECT id FROM dp_folders WHERE owner_id = ? AND parent_folder_id IS NULL AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+    .bind(userId, parentFolderName)
+    .first()
+    .catch(() => null);
+  let parentFolderId: string;
+  if (parentRow?.id) {
+    parentFolderId = String(parentRow.id);
+  } else {
+    parentFolderId = genId('fld');
+    await db
+      .prepare(
+        `INSERT INTO dp_folders (id, owner_id, parent_folder_id, name, category_tag, color, created_at, updated_at, deleted_at)
+         VALUES (?, ?, NULL, ?, 'general', '#29B8D7', ?, ?, NULL)`
+      )
+      .bind(parentFolderId, userId, parentFolderName, nowBase, nowBase)
+      .run();
+  }
+
+  // 2. Créer ou réutiliser le sous-dossier "<Nom du partage>" dans "Partages reçus"
+  let targetRow: any = await db
+    .prepare('SELECT id, name FROM dp_folders WHERE owner_id = ? AND parent_folder_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+    .bind(userId, parentFolderId, cleanChildTitle)
+    .first()
+    .catch(() => null);
+  let targetFolderId: string;
+  let finalFolderName = cleanChildTitle;
+  if (targetRow?.id) {
+    targetFolderId = String(targetRow.id);
+    finalFolderName = String(targetRow.name || cleanChildTitle);
+  } else {
+    targetFolderId = genId('fld');
+    await db
+      .prepare(
+        `INSERT INTO dp_folders (id, owner_id, parent_folder_id, name, category_tag, color, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, 'general', '#F4B94F', ?, ?, NULL)`
+      )
+      .bind(targetFolderId, userId, parentFolderId, cleanChildTitle, nowBase, nowBase)
+      .run();
+  }
+
+  const results: DriveProShareImportFileResult[] = [];
+  let importedCount = 0;
+  let failedCount = 0;
+  let cumulativeImportedBytes = 0;
+
+  for (const item of items) {
+    const rawName = String(item.name || '').trim() || 'document';
+    const safeName = sanitizeItemName(rawName);
+    if (!safeName) {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: rawName,
+        ok: false,
+        code: 'INVALID_FILENAME',
+        error: 'Nom de fichier invalide ou interdit.',
+      });
+      continue;
+    }
+
+    if (!item.bytes || item.bytes.byteLength <= 0) {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'SOURCE_MISSING',
+        error: item.missingReason || 'Fichier source introuvable ou vide (0 octet).',
+      });
+      continue;
+    }
+
+    const sizeBytes = item.bytes.byteLength;
+    if (sizeBytes > MAX_UPLOAD_BYTES) {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'FILE_TOO_LARGE',
+        error: `Fichier trop volumineux (${formatBytesHuman(sizeBytes)}). Limite : 100 Mo.`,
+      });
+      continue;
+    }
+
+    // Contrôle double sécurité : extensions interdites DrivePro + inspection binaire stricte (magic bytes, macros Office, SVG/HTML XSS)
+    const blockedExt = hasBlockedExtension(safeName);
+    if (blockedExt) {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'BLOCKED_EXTENSION',
+        error: `Format non autorisé par sécurité (.${blockedExt}).`,
+      });
+      continue;
+    }
+
+    const mimeType = String(item.mimeType || 'application/octet-stream').slice(0, 120);
+    const strictCheck = detectForbiddenUploadStrict(safeName, mimeType, item.bytes);
+    if (strictCheck.blocked) {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'SECURITY_BLOCKED',
+        error: strictCheck.reason || `Fichier bloqué par sécurité (${strictCheck.label}).`,
+      });
+      continue;
+    }
+
+    // Contrôle strict du quota StudyCloud en tenant compte des octets déjà importés dans ce lot
+    if (checkStorageQuota) {
+      const quota = await checkStorageQuota(userId, cumulativeImportedBytes + sizeBytes);
+      if (quota && !quota.allowed) {
+        failedCount++;
+        results.push({
+          fileId: item.fileId,
+          fileName: safeName,
+          ok: false,
+          code: 'STORAGE_QUOTA_EXCEEDED',
+          error: quota.error || 'Quota de stockage StudyCloud insuffisant pour importer ce fichier.',
+        });
+        continue;
+      }
+    }
+
+    const ext = extractExtension(safeName);
+    const categoryTag = inferCategoryTagFromFile(safeName, mimeType);
+    const checksum = await sha256HexBytes(item.bytes);
+    const now = Date.now();
+
+    // Déduplication propre si un fichier du même nom existe déjà dans ce sous-dossier
+    let finalName = safeName;
+    const dupFirst: any = await db
+      .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id = ? AND LOWER(original_name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+      .bind(userId, targetFolderId, safeName)
+      .first()
+      .catch(() => null);
+    if (dupFirst) {
+      let foundUnique = false;
+      for (let i = 2; i <= 99; i++) {
+        const candidate = appendSuffixBeforeExt(safeName, i);
+        const dup = await db
+          .prepare('SELECT id FROM dp_files WHERE owner_id = ? AND folder_id = ? AND LOWER(original_name) = LOWER(?) AND deleted_at IS NULL LIMIT 1')
+          .bind(userId, targetFolderId, candidate)
+          .first()
+          .catch(() => null);
+        if (!dup) {
+          finalName = candidate;
+          foundUnique = true;
+          break;
+        }
+      }
+      if (!foundUnique) {
+        finalName = appendSuffixBeforeExt(safeName, (Date.now() % 90000) + 100);
+      }
+    }
+
+    const newFileId = genId('fil');
+    const versionId = genId('ver');
+    const storageKey = `drive-pro/${userId}/${newFileId}/${versionId}`;
+
+    try {
+      await bucket.put(storageKey, item.bytes, {
+        httpMetadata: { contentType: mimeType },
+        customMetadata: {
+          ownerId: userId,
+          fileId: newFileId,
+          versionId,
+          checksum,
+          sourceShareId: String(shareId || '').slice(0, 128),
+        },
+      });
+    } catch {
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'R2_WRITE_FAILED',
+        error: 'Échec de l’enregistrement sécurisé du fichier dans votre espace.',
+      });
+      continue;
+    }
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO dp_files (
+              id, owner_id, folder_id, original_name, storage_key, mime_type, extension, category_tag,
+              size_bytes, checksum, version_id, version_number, created_at, updated_at, deleted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)`
+          )
+          .bind(newFileId, userId, targetFolderId, finalName, storageKey, mimeType, ext, categoryTag, sizeBytes, checksum, versionId, now, now),
+        db
+          .prepare(
+            `INSERT INTO dp_file_versions (
+              id, file_id, owner_id, version_number, storage_key, original_name, mime_type, size_bytes, checksum, created_by, created_at
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(versionId, newFileId, userId, storageKey, finalName, mimeType, sizeBytes, checksum, userId, now),
+      ]);
+    } catch {
+      await bucket.delete(storageKey).catch(() => {});
+      failedCount++;
+      results.push({
+        fileId: item.fileId,
+        fileName: safeName,
+        ok: false,
+        code: 'DB_WRITE_FAILED',
+        error: 'Impossible d’enregistrer ce fichier dans la base Espace Cloud Pro.',
+      });
+      continue;
+    }
+
+    cumulativeImportedBytes += sizeBytes;
+    importedCount++;
+    results.push({
+      fileId: item.fileId,
+      fileName: safeName,
+      ok: true,
+      storedFileId: newFileId,
+      storedName: finalName,
+      categoryTag,
+      sizeBytes,
+    });
+
+    await logActivity(db, {
+      actorId: userId,
+      ownerId: userId,
+      action: 'import_from_share',
+      resourceType: 'file',
+      resourceId: newFileId,
+      resourceName: finalName,
+      metadata: { sizeBytes, mimeType, sourceShareId: shareId, folderName: finalFolderName },
+    });
+  }
+
+  if (importedCount > 0 && recalculateUserStorage) {
+    await recalculateUserStorage(userId).catch(() => {});
+  }
+
+  return {
+    importedCount,
+    failedCount,
+    parentFolderId,
+    parentFolderName,
+    folderId: targetFolderId,
+    folderName: finalFolderName,
+    results,
+  };
 }

@@ -264,3 +264,73 @@ test('6. Authentic cross-device readers (PDF/Word/Excel/PPT/Image), List Mode se
   assert.ok(appSrc.includes('looksLikeErrorPayload'), 'App.tsx share fetch must guard against HTML/JSON error responses');
   assert.ok(appSrc.includes("respCt.includes('text/html')"), 'App.tsx share fetch must reject text/html error payloads');
 });
+
+test('7. Direct Import to Espace Cloud Pro: anti-CSRF HMAC, strict Origin allowlist, opt-in D1 guard, compact cards & ?shareImport= flow', async () => {
+  const workerSrc = fs.readFileSync(path.join(ROOT, 'worker/src/index.ts'), 'utf8');
+  const portalSrc = fs.readFileSync(path.join(ROOT, 'src/components/SharePortalView.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/components/drive-pro/DriveProSecondaryViews.tsx'), 'utf8');
+
+  // 7a. Strict Origin allowlist blocks third-party pages.dev / run.app / evil.com
+  const strictOriginMatch = workerSrc.match(/const STRICT_STUDYCLOUD_IMPORT_ORIGINS:[\s\S]*?\];/);
+  assert.ok(strictOriginMatch, 'STRICT_STUDYCLOUD_IMPORT_ORIGINS must exist');
+  assert.equal(strictOriginMatch![0].includes('pages\\.dev'), false, 'Strict import origins must NOT trust arbitrary pages.dev');
+  assert.equal(strictOriginMatch![0].includes('run\\.app'), false, 'Strict import origins must NOT trust arbitrary run.app');
+  assert.ok(workerSrc.includes('export function isStrictStudyCloudOrigin('), 'isStrictStudyCloudOrigin must be exported');
+
+  // 7b. Verify HMAC CSRF token binding logic directly (userId + shareId + expiry)
+  const {
+    isStrictStudyCloudOrigin,
+    createShareImportCsrfToken,
+    verifyShareImportCsrfToken,
+  } = await import('../worker/src/index');
+
+  assert.equal(isStrictStudyCloudOrigin('https://studycloud.dkd-technologies.com'), true);
+  assert.equal(isStrictStudyCloudOrigin('https://api-worker.dkd-technologies.com'), true);
+  assert.equal(isStrictStudyCloudOrigin('https://evil.pages.dev'), false);
+  assert.equal(isStrictStudyCloudOrigin('https://phishing.example.com'), false);
+  assert.equal(isStrictStudyCloudOrigin('*'), false);
+
+  const secret = 'test-hmac-secret-32-chars-minimum-12345';
+  const tokAlice = await createShareImportCsrfToken('user_alice', 'share_001', secret, 300);
+  assert.ok(tokAlice.includes('.'), 'CSRF token must have exp.sig structure');
+  assert.equal(await verifyShareImportCsrfToken(tokAlice, 'user_alice', 'share_001', secret), true);
+  // Anti-account-hijack: Alice's token must NEVER validate for Bob
+  assert.equal(await verifyShareImportCsrfToken(tokAlice, 'user_bob', 'share_001', secret), false);
+  // Anti-cross-share replay: token for share_001 must NEVER validate for share_002
+  assert.equal(await verifyShareImportCsrfToken(tokAlice, 'user_alice', 'share_002', secret), false);
+  // Anti-tampering
+  assert.equal(await verifyShareImportCsrfToken(tokAlice + 'x', 'user_alice', 'share_001', secret), false);
+  assert.equal(await verifyShareImportCsrfToken('', 'user_alice', 'share_001', secret), false);
+
+  // 7c. /api/shares/import-capability precedes generic /api/shares/:id GET and leaks zero email/userId/JWT
+  const capIdx = workerSrc.indexOf("if (path === '/api/shares/import-capability' && method === 'GET')");
+  const getShareIdx = workerSrc.indexOf("if (path.startsWith('/api/shares/') && method === 'GET')");
+  assert.ok(capIdx > 0 && getShareIdx > capIdx, 'import-capability must be routed BEFORE generic GET /api/shares/:id');
+  const capSlice = workerSrc.slice(capIdx, getShareIdx);
+  assert.ok(capSlice.includes('isStrictStudyCloudOrigin'), 'import-capability must check strict origin');
+  assert.ok(capSlice.includes("secFetchSite === 'cross-site'"), 'import-capability must block cross-site probing');
+  assert.equal(capSlice.includes('email:'), false, 'import-capability must never expose user email');
+
+  // 7d. POST /api/shares/:id/import-to-drive-pro enforces all 7 security layers
+  const impIdx = workerSrc.indexOf("if (path.startsWith('/api/shares/') && path.endsWith('/import-to-drive-pro') && method === 'POST')");
+  assert.ok(impIdx > 0, 'import-to-drive-pro endpoint must exist');
+  const impSlice = workerSrc.slice(impIdx, impIdx + 12000);
+  assert.ok(impSlice.includes('isStrictStudyCloudOrigin'), 'import-to-drive-pro must enforce strict Origin');
+  assert.ok(impSlice.includes("secFetchSite === 'cross-site'"), 'import-to-drive-pro must enforce Sec-Fetch-Site');
+  assert.ok(impSlice.includes('verifyShareImportCsrfToken'), 'import-to-drive-pro must verify HMAC CSRF token');
+  assert.ok(impSlice.includes('getDriveProShareImportEnabled'), 'import-to-drive-pro must re-verify D1 opt-in preference');
+  assert.ok(impSlice.includes('DRIVE_PRO_IMPORT_DISABLED'), 'import-to-drive-pro must return explicit code when disabled');
+  assert.ok(impSlice.includes('isRateLimitedD1'), 'import-to-drive-pro must rate-limit imports in D1');
+  assert.ok(impSlice.includes('hasValidShareUnlockCookie'), 'import-to-drive-pro must enforce password unlock on protected shares');
+  assert.ok(impSlice.includes("srcKey.includes('/secure/')"), 'import-to-drive-pro must block reading /secure/ keys');
+
+  // 7e. Compact desktop/mobile cards & 3-state UI & DrivePro Settings toggle & ?shareImport= deep link
+  assert.ok(workerSrc.includes('grid-template-columns: repeat(6, minmax(0, 1fr))'), '/s/:code desktop cards must be compact (6 columns)');
+  assert.ok(workerSrc.includes('aspect-ratio: 16 / 10;'), '/s/:code thumbnail ratio must be compact');
+  assert.ok(workerSrc.includes('handleImportToDrivePro'), '/s/:code must wire Espace Cloud Pro 3-state import UI');
+  assert.ok(portalSrc.includes('lg:grid-cols-6'), 'SharePortalView desktop cards must be compact (6 columns)');
+  assert.ok(portalSrc.includes('handleImportToDrivePro'), 'SharePortalView must wire Espace Cloud Pro 3-state import UI');
+  assert.ok(settingsSrc.includes('allowShareImport'), 'DrivePro Settings UI must expose the allowShareImport opt-in toggle');
+  assert.ok(appSrc.includes("sp.get('shareImport')"), 'App.tsx must support authenticated ?shareImport= deep links');
+});
