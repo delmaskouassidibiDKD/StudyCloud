@@ -1066,8 +1066,16 @@ export default function App() {
         }
         if (!fileBlob && fileUrl) {
           try {
-            const resp = await fetch(fileUrl);
-            if (resp.ok) fileBlob = await resp.blob();
+            const resp = await fetch(fileUrl, { credentials: 'include' });
+            const respCt = (resp.headers.get('content-type') || '').toLowerCase();
+            const isExpectedWebText = /\.(json|html?|txt|csv|md)$/i.test(String(item.name || ''));
+            const looksLikeErrorPayload = !isExpectedWebText && (respCt.includes('application/json') || respCt.includes('text/html'));
+            if (resp.ok && !looksLikeErrorPayload) {
+              const candidateBlob = await resp.blob();
+              if (candidateBlob && candidateBlob.size > 0) {
+                fileBlob = candidateBlob;
+              }
+            }
           } catch (fetchErr) {
             console.warn('Sync fetch blob pour partage externe:', fetchErr);
           }
@@ -1191,8 +1199,14 @@ export default function App() {
               }
               if (!fileBlob && fileUrl) {
                 try {
-                  const resp = await fetch(fileUrl);
-                  if (resp.ok) fileBlob = await resp.blob();
+                  const resp = await fetch(fileUrl, { credentials: 'include' });
+                  const respCt = (resp.headers.get('content-type') || '').toLowerCase();
+                  const isExpectedWebText = /\.(json|html?|txt|csv|md)$/i.test(String(item.name || ''));
+                  const looksLikeErrorPayload = !isExpectedWebText && (respCt.includes('application/json') || respCt.includes('text/html'));
+                  if (resp.ok && !looksLikeErrorPayload) {
+                    const candidateBlob = await resp.blob();
+                    if (candidateBlob && candidateBlob.size > 0) fileBlob = candidateBlob;
+                  }
                 } catch (fetchErr) {
                   console.warn('Sync fetch blob pour partage:', fetchErr);
                 }

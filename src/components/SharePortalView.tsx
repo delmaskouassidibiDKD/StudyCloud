@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Folder,
   Download,
@@ -18,14 +18,22 @@ import {
   ZoomIn,
   ZoomOut,
   FileDown,
+  RotateCw,
 } from 'lucide-react';
 import { SharedFolder, SharedFile } from '../types';
 import JSZip from 'jszip';
+import * as pdfjsLib from 'pdfjs-dist';
+import * as XLSX from 'xlsx';
+import { renderAsync as renderDocxAsync } from 'docx-preview';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
 import { FileIconBadge } from './FileIconBadge';
 import { SkeletonWaveBox } from './SkeletonWave';
 import { importFilesToMesFichiers } from '../services/userSync';
 import { StudyCloudAPI, getLegalPortalUrl } from '../services/api';
+
+if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
+  (pdfjsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
+}
 
 interface SharePortalViewProps {
   folder: SharedFolder;
@@ -87,15 +95,25 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
-  // Lecteur intégré (aperçu avant téléchargement, compatible lecture seule)
+  // Lecteur intégré (aperçu authentique mobile + ordinateur, compatible lecture seule)
   const [previewIdx, setPreviewIdx] = useState<number>(-1);
   const [imgZoom, setImgZoom] = useState<number>(1);
+  const [imgRotate, setImgRotate] = useState<number>(0);
+  const [brokenPreviewImg, setBrokenPreviewImg] = useState<boolean>(false);
   const [docLoading, setDocLoading] = useState(false);
+  const [activeExcelSheet, setActiveExcelSheet] = useState<number>(0);
+  const [pdfPageCount, setPdfPageCount] = useState<number>(0);
+  const [docxBaseScale, setDocxBaseScale] = useState<number>(1);
+  const pdfContainerRef = useRef<HTMLDivElement | null>(null);
+  const docxContainerRef = useRef<HTMLDivElement | null>(null);
+  const docxStageRef = useRef<HTMLDivElement | null>(null);
   const [docPreviewData, setDocPreviewData] = useState<
+    | { type: 'pdf'; pageCount: number }
+    | { type: 'docx'; ready: boolean }
     | { type: 'text'; text: string }
-    | { type: 'table'; rows: string[][] }
-    | { type: 'paragraphs'; items: string[] }
-    | { type: 'slides'; slides: string[] }
+    | { type: 'excel'; sheets: Array<{ name: string; rows: string[][] }> }
+    | { type: 'paragraphs'; items: string[]; images?: string[] }
+    | { type: 'slides'; slides: Array<{ index: number; texts: string[]; images: string[] }> }
     | { type: 'error'; message: string }
     | null
   >(null);
@@ -145,39 +163,260 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
     ? classifyPortalFile(activePreviewFile.name, activePreviewFile.type)
     : null;
 
-  // Charger le contenu des documents texte / CSV / Office (DOCX, XLSX, PPTX) dans le lecteur intégré
+  // Charger et rendre les documents PDF / Word (.docx) / Excel / PowerPoint / Texte (mobile + desktop)
   useEffect(() => {
     setImgZoom(1);
+    setImgRotate(0);
+    setBrokenPreviewImg(false);
+    setActiveExcelSheet(0);
+    setPdfPageCount(0);
+    setDocxBaseScale(1);
     setDocPreviewData(null);
+    if (pdfContainerRef.current) pdfContainerRef.current.innerHTML = '';
+    if (docxContainerRef.current) docxContainerRef.current.innerHTML = '';
+
     if (!activePreviewFile || !activePreviewMeta || !activePreviewFile.url) {
       setDocLoading(false);
       return;
     }
     const { kind, ext } = activePreviewMeta;
-    if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
+    if (kind === 'image' || kind === 'video' || kind === 'audio') {
       setDocLoading(false);
       return;
     }
+
     let cancelled = false;
+    const createdObjectUrls: string[] = [];
+    const safeMimeFromExt = (filePath: string) => {
+      const e = (filePath.split('.').pop() || '').toLowerCase();
+      if (e === 'png') return 'image/png';
+      if (e === 'webp') return 'image/webp';
+      if (e === 'gif') return 'image/gif';
+      if (e === 'svg') return 'image/svg+xml';
+      return 'image/jpeg';
+    };
+
     const loadDoc = async () => {
       setDocLoading(true);
       try {
+        // 1. PDF authentique via pdf.js (canvas HiDPI, fonctionne parfaitement sur mobile Android/iOS + ordinateur)
+        if (kind === 'pdf') {
+          const res = await fetch(activePreviewFile.url!);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html') || ct.includes('application/json')) {
+            throw new Error('Contenu PDF invalide');
+          }
+          const buf = await res.arrayBuffer();
+          if (cancelled) return;
+          if (buf.byteLength < 64) {
+            throw new Error('Fichier PDF vide ou incomplet');
+          }
+          let pdfDoc: any;
+          try {
+            pdfDoc = await (pdfjsLib as any).getDocument({ data: new Uint8Array(buf) }).promise;
+          } catch {
+            pdfDoc = await (pdfjsLib as any).getDocument({ data: new Uint8Array(buf), disableWorker: true }).promise;
+          }
+          if (cancelled) return;
+          const totalPages = Math.min(Number(pdfDoc.numPages || 0), 60);
+          setPdfPageCount(totalPages);
+          setDocPreviewData({ type: 'pdf', pageCount: totalPages });
+          setDocLoading(false);
+
+          // Attendre le montage du conteneur PDF puis dessiner chaque page sur canvas
+          window.requestAnimationFrame(async () => {
+            const host = pdfContainerRef.current;
+            if (!host || cancelled) return;
+            host.innerHTML = '';
+            const containerW = Math.max(280, Math.min(host.clientWidth || window.innerWidth - 32, 900));
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+            for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+              if (cancelled) break;
+              try {
+                const page = await pdfDoc.getPage(pageNum);
+                if (cancelled) break;
+                const baseVp = page.getViewport({ scale: 1 });
+                const fitScale = Math.min(2.2, Math.max(0.6, (containerW - 16) / baseVp.width));
+                const cssVp = page.getViewport({ scale: fitScale });
+                const renderVp = page.getViewport({ scale: fitScale * dpr });
+
+                const wrap = document.createElement('div');
+                wrap.className = 'bg-white rounded-lg shadow-lg overflow-hidden mx-auto border border-slate-200/20';
+                wrap.style.width = `${Math.round(cssVp.width)}px`;
+                wrap.style.maxWidth = '100%';
+
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(renderVp.width);
+                canvas.height = Math.round(renderVp.height);
+                canvas.style.width = '100%';
+                canvas.style.height = 'auto';
+                canvas.style.display = 'block';
+                wrap.appendChild(canvas);
+
+                const badge = document.createElement('div');
+                badge.className = 'text-[10px] font-bold text-slate-400 text-center py-1 bg-slate-50 border-t border-slate-100';
+                badge.textContent = `Page ${pageNum} / ${totalPages}`;
+                wrap.appendChild(badge);
+                host.appendChild(wrap);
+
+                const ctx = canvas.getContext('2d');
+                if (ctx) {
+                  await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+                }
+              } catch {
+                // Continuer les autres pages si une page échoue
+              }
+            }
+          });
+          return;
+        }
+
+        // 2. Fichiers texte / code / CSV
         if (kind === 'text' || ext === 'CSV') {
           const res = await fetch(activePreviewFile.url!);
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const txt = await res.text();
           if (cancelled) return;
           if (ext === 'CSV') {
-            const lines = txt.split(/\r?\n/).filter(Boolean).slice(0, 200);
-            const sep = lines[0] && lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
-            const rows = lines.map((l) => l.split(sep).slice(0, 24).map((c) => c.replace(/^"|"$/g, '')));
-            setDocPreviewData({ type: 'table', rows });
+            const wb = XLSX.read(txt, { type: 'string' });
+            const firstSheet = wb.SheetNames[0];
+            const rawRows = firstSheet
+              ? (XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { header: 1, defval: '' }) as any[][])
+              : [];
+            const rows = rawRows.slice(0, 300).map((r) =>
+              (Array.isArray(r) ? r : [r]).slice(0, 30).map((c) => String(c ?? ''))
+            );
+            setDocPreviewData({ type: 'excel', sheets: [{ name: 'CSV', rows }] });
           } else {
             setDocPreviewData({ type: 'text', text: txt.slice(0, 120000) });
           }
           return;
         }
-        if ((kind === 'word' || kind === 'excel' || kind === 'ppt') && /^(DOCX|XLSX|PPTX)$/.test(ext)) {
+
+        // 3. Word (.docx) authentique avec images intégrées, tableaux, titres et mise en page via docx-preview
+        if (kind === 'word' && ext === 'DOCX') {
+          const res = await fetch(activePreviewFile.url!);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const buf = await res.arrayBuffer();
+          if (cancelled) return;
+          setDocPreviewData({ type: 'docx', ready: true });
+          setDocLoading(false);
+
+          window.requestAnimationFrame(async () => {
+            const host = docxContainerRef.current;
+            if (!host || cancelled) return;
+            host.innerHTML = '';
+            try {
+              await renderDocxAsync(buf, host, undefined, {
+                className: 'sc-portal-docx',
+                inWrapper: true,
+                ignoreWidth: false,
+                ignoreHeight: false,
+                ignoreFonts: false,
+                breakPages: true,
+                renderHeaders: true,
+                renderFooters: true,
+                renderFootnotes: true,
+                renderEndnotes: true,
+                renderAltChunks: false,
+                experimental: false,
+              });
+              if (cancelled) return;
+              // Neutraliser tout contenu actif éventuel dans un .docx
+              host.querySelectorAll('script, iframe, object, embed').forEach((el) => el.remove());
+              host.querySelectorAll('a[href]').forEach((a) => {
+                const href = a.getAttribute('href') || '';
+                if (!/^https?:\/\//i.test(href) && !href.startsWith('#')) {
+                  a.removeAttribute('href');
+                } else if (/^https?:\/\//i.test(href)) {
+                  a.setAttribute('target', '_blank');
+                  a.setAttribute('rel', 'noopener noreferrer');
+                }
+              });
+              host.querySelectorAll('img').forEach((img) => {
+                (img as HTMLElement).style.maxWidth = '100%';
+                (img as HTMLElement).style.height = 'auto';
+              });
+              // Calcul automatique d'échelle pour adapter parfaitement la page A4 à l'écran mobile
+              const firstSection = host.querySelector('section.sc-portal-docx') as HTMLElement | null;
+              const stageW = Math.max(280, (docxStageRef.current?.clientWidth || window.innerWidth) - 24);
+              const pageW = firstSection ? firstSection.offsetWidth : host.scrollWidth;
+              if (pageW > stageW && pageW > 0) {
+                setDocxBaseScale(Math.max(0.32, Math.min(1, stageW / pageW)));
+              } else {
+                setDocxBaseScale(1);
+              }
+            } catch {
+              // Fallback résilient via JSZip (texte + images word/media/*)
+              try {
+                const z = await JSZip.loadAsync(buf);
+                const parser = new DOMParser();
+                const items: string[] = [];
+                if (z.file('word/document.xml')) {
+                  const xmlStr = await z.file('word/document.xml')!.async('string');
+                  const xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
+                  Array.from(xmlDoc.getElementsByTagName('w:p'))
+                    .slice(0, 500)
+                    .forEach((p) => {
+                      const t = (p.textContent || '').trim();
+                      if (t) items.push(t);
+                    });
+                }
+                const mediaImages: string[] = [];
+                const mediaKeys = Object.keys(z.files)
+                  .filter((k) => /^word\/media\/.+\.(png|jpe?g|webp|gif)$/i.test(k))
+                  .slice(0, 24);
+                for (const mk of mediaKeys) {
+                  const blob = await z.file(mk)!.async('blob');
+                  const url = URL.createObjectURL(new Blob([blob], { type: safeMimeFromExt(mk) }));
+                  createdObjectUrls.push(url);
+                  mediaImages.push(url);
+                }
+                if (!cancelled) {
+                  setDocPreviewData({
+                    type: 'paragraphs',
+                    items: items.length > 0 ? items : ['Document Word sans texte extractible.'],
+                    images: mediaImages,
+                  });
+                }
+              } catch {
+                if (!cancelled) {
+                  setDocPreviewData({
+                    type: 'error',
+                    message: 'Impossible de rendre ce document Word. Téléchargez-le pour l’ouvrir.',
+                  });
+                }
+              }
+            }
+          });
+          return;
+        }
+
+        // 4. Excel (.xlsx / .xls / .ods) multi-feuilles via SheetJS
+        if (kind === 'excel' && /^(XLSX|XLS|ODS)$/.test(ext)) {
+          const res = await fetch(activePreviewFile.url!);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const buf = await res.arrayBuffer();
+          if (cancelled) return;
+          const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+          const sheets = wb.SheetNames.slice(0, 12).map((name) => {
+            const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' }) as any[][];
+            const rows = rawRows.slice(0, 300).map((r) =>
+              (Array.isArray(r) ? r : [r]).slice(0, 30).map((c) => String(c ?? ''))
+            );
+            return { name, rows };
+          });
+          setDocPreviewData({
+            type: 'excel',
+            sheets: sheets.length > 0 ? sheets : [{ name: 'Feuille 1', rows: [] }],
+          });
+          return;
+        }
+
+        // 5. PowerPoint (.pptx) avec texte + images intégrées (ppt/media/*)
+        if (kind === 'ppt' && ext === 'PPTX') {
           const res = await fetch(activePreviewFile.url!);
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const buf = await res.arrayBuffer();
@@ -185,75 +424,64 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
           const parser = new DOMParser();
           if (cancelled) return;
 
-          if (ext === 'DOCX' && z.file('word/document.xml')) {
-            const xmlStr = await z.file('word/document.xml')!.async('string');
-            const xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
-            const paras = Array.from(xmlDoc.getElementsByTagName('w:p'))
-              .slice(0, 400)
-              .map((p) => (p.textContent || '').trim())
+          const slidePaths = Object.keys(z.files)
+            .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+            .sort(
+              (a, b) =>
+                Number((a.match(/slide(\d+)/i) || [])[1] || 0) - Number((b.match(/slide(\d+)/i) || [])[1] || 0)
+            );
+
+          const slides: Array<{ index: number; texts: string[]; images: string[] }> = [];
+          for (let si = 0; si < Math.min(slidePaths.length, 60); si++) {
+            const sp = slidePaths[si];
+            const slXml = await z.file(sp)!.async('string');
+            const slDoc = parser.parseFromString(slXml, 'application/xml');
+            const texts = Array.from(slDoc.getElementsByTagName('a:p'))
+              .map((p) =>
+                Array.from(p.getElementsByTagName('a:t'))
+                  .map((n) => n.textContent || '')
+                  .join('')
+                  .trim()
+              )
               .filter(Boolean);
-            setDocPreviewData({
-              type: 'paragraphs',
-              items: paras.length > 0 ? paras : ['Document Word sans texte extractible.'],
-            });
-            return;
+
+            const slideImgs: string[] = [];
+            const relPath = sp.replace(/^ppt\/slides\//i, 'ppt/slides/_rels/') + '.rels';
+            if (z.file(relPath)) {
+              const relXml = await z.file(relPath)!.async('string');
+              const relDoc = parser.parseFromString(relXml, 'application/xml');
+              const rels = Array.from(relDoc.getElementsByTagName('Relationship'));
+              for (const rel of rels) {
+                const target = rel.getAttribute('Target') || '';
+                if (!/media\//i.test(target)) continue;
+                const cleanTarget = target.replace(/^(\.\.\/)+/, '').replace(/^\/+/, '');
+                const fullPath = cleanTarget.startsWith('ppt/') ? cleanTarget : `ppt/${cleanTarget}`;
+                const mediaEntry = z.file(fullPath);
+                if (mediaEntry && /\.(png|jpe?g|webp|gif)$/i.test(fullPath)) {
+                  const blob = await mediaEntry.async('blob');
+                  const url = URL.createObjectURL(new Blob([blob], { type: safeMimeFromExt(fullPath) }));
+                  createdObjectUrls.push(url);
+                  slideImgs.push(url);
+                }
+              }
+            }
+            slides.push({ index: si + 1, texts, images: slideImgs });
           }
-          if (ext === 'XLSX') {
-            const sharedStrings: string[] = [];
-            if (z.file('xl/sharedStrings.xml')) {
-              const ssXml = await z.file('xl/sharedStrings.xml')!.async('string');
-              const ssDoc = parser.parseFromString(ssXml, 'application/xml');
-              Array.from(ssDoc.getElementsByTagName('si')).forEach((si) => sharedStrings.push(si.textContent || ''));
-            }
-            const sheetPath = Object.keys(z.files).find((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k));
-            if (sheetPath && z.file(sheetPath)) {
-              const shXml = await z.file(sheetPath)!.async('string');
-              const shDoc = parser.parseFromString(shXml, 'application/xml');
-              const rows = Array.from(shDoc.getElementsByTagName('row'))
-                .slice(0, 150)
-                .map((row) =>
-                  Array.from(row.getElementsByTagName('c'))
-                    .slice(0, 20)
-                    .map((cell) => {
-                      const tAttr = cell.getAttribute('t');
-                      const vNode = cell.getElementsByTagName('v')[0];
-                      const rawV = vNode ? vNode.textContent || '' : cell.textContent || '';
-                      return tAttr === 's' && sharedStrings[Number(rawV)] !== undefined
-                        ? sharedStrings[Number(rawV)]
-                        : rawV;
-                    })
-                );
-              setDocPreviewData({ type: 'table', rows });
-              return;
-            }
-          }
-          if (ext === 'PPTX') {
-            const slidePaths = Object.keys(z.files)
-              .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-              .sort((a, b) => Number((a.match(/slide(\d+)/i) || [])[1] || 0) - Number((b.match(/slide(\d+)/i) || [])[1] || 0));
-            const slides: string[] = [];
-            for (const sp of slidePaths.slice(0, 60)) {
-              const slXml = await z.file(sp)!.async('string');
-              const slDoc = parser.parseFromString(slXml, 'application/xml');
-              const txt = Array.from(slDoc.getElementsByTagName('a:t'))
-                .map((n) => (n.textContent || '').trim())
-                .filter(Boolean)
-                .join(' — ');
-              slides.push(txt || '(Diapositive visuelle)');
-            }
+          if (!cancelled) {
             setDocPreviewData({ type: 'slides', slides });
-            return;
           }
+          return;
         }
+
         setDocPreviewData({
           type: 'error',
-          message: `Aperçu direct non pris en charge pour le format .${ext}.`,
+          message: `Aperçu direct non pris en charge pour le format .${ext}. Utilisez le bouton Télécharger ci-dessus.`,
         });
       } catch {
         if (!cancelled) {
           setDocPreviewData({
             type: 'error',
-            message: 'Impossible de charger l’aperçu de ce document.',
+            message: 'Impossible de charger l’aperçu de ce document. Vous pouvez le télécharger pour l’ouvrir sur votre appareil.',
           });
         }
       } finally {
@@ -263,6 +491,11 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
     loadDoc();
     return () => {
       cancelled = true;
+      createdObjectUrls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {}
+      });
     };
   }, [activePreviewFile?.id, activePreviewFile?.url, activePreviewMeta?.kind, activePreviewMeta?.ext]);
 
@@ -665,8 +898,28 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                       isSelected && isDownloadAllowed
                         ? 'border-orange-500 ring-1 ring-orange-500/20 shadow-sm'
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                    } ${viewMode === 'list' ? 'flex items-center p-2 gap-3' : 'flex flex-col'}`}
+                    } ${viewMode === 'list' ? 'flex items-center p-2.5 gap-2.5' : 'flex flex-col'}`}
                   >
+                    {/* En mode liste verticale : case à cocher séparée à gauche (zéro chevauchement avec l'icône) */}
+                    {viewMode === 'list' && isDownloadAllowed && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(file.id);
+                        }}
+                        className={`shrink-0 w-5 h-5 rounded-md border-2 flex items-center justify-center transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-orange-600 border-orange-600 text-white shadow-xs'
+                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-transparent'
+                        }`}
+                        title="Sélectionner"
+                        aria-label={`Sélectionner ${file.name}`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </button>
+                    )}
+
                     <div
                       role="button"
                       tabIndex={0}
@@ -678,7 +931,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                         }
                       }}
                       className={`relative bg-slate-100 dark:bg-slate-900 overflow-hidden cursor-pointer flex items-center justify-center group ${
-                        viewMode === 'list' ? 'w-16 h-12 rounded-lg shrink-0' : 'w-full aspect-[4/3]'
+                        viewMode === 'list' ? 'w-11 h-11 rounded-lg shrink-0' : 'w-full aspect-[4/3]'
                       }`}
                       title={`Aperçu / Lire ${file.name}`}
                     >
@@ -698,18 +951,18 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                         <>
                           <video src={`${file.url}#t=0.5`} preload="metadata" muted playsInline className="w-full h-full object-cover bg-black" />
                           <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                            <div className="w-9 h-9 rounded-full bg-black/75 text-white flex items-center justify-center">
-                              <Play className="w-4 h-4 fill-current ml-0.5" />
+                            <div className={`${viewMode === 'list' ? 'w-6 h-6' : 'w-9 h-9'} rounded-full bg-black/75 text-white flex items-center justify-center`}>
+                              <Play className={`${viewMode === 'list' ? 'w-3 h-3' : 'w-4 h-4'} fill-current ml-0.5`} />
                             </div>
                           </div>
                         </>
                       ) : (
                         <div className="flex flex-col items-center justify-center gap-1">
-                          <FileIconBadge fileName={file.name} size={viewMode === 'list' ? 28 : 40} />
+                          <FileIconBadge fileName={file.name} size={viewMode === 'list' ? 30 : 40} />
                         </div>
                       )}
 
-                      {isDownloadAllowed && (
+                      {viewMode === 'grid' && isDownloadAllowed && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -722,6 +975,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                               : 'bg-black/45 border-white/90 text-transparent'
                           }`}
                           title="Sélectionner"
+                          aria-label={`Sélectionner ${file.name}`}
                         >
                           <Check className="w-3 h-3 stroke-[3]" />
                         </button>
@@ -742,7 +996,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
 
                     <div className={`flex items-center justify-between gap-2 min-w-0 ${viewMode === 'list' ? 'flex-1' : 'p-2 border-t border-slate-100 dark:border-slate-800'}`}>
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2 break-words leading-snug" title={file.name}>
+                        <p className={`text-xs font-bold text-slate-900 dark:text-white leading-snug ${viewMode === 'list' ? 'truncate' : 'line-clamp-2 break-words'}`} title={file.name}>
                           {file.name}
                         </p>
                         <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
@@ -826,52 +1080,67 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
       {/* Built-in Fullscreen Reader / Lightbox Modal */}
       {activePreviewFile && activePreviewMeta && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex flex-col"
+          className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-md flex flex-col"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPreviewIdx(-1);
           }}
         >
-          <div className="flex items-center justify-between gap-3 px-4 py-3 bg-slate-900 border-b border-white/10 text-white">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 bg-slate-900 border-b border-white/10 text-white shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="px-2 py-0.5 rounded bg-orange-600 text-[10px] font-extrabold shrink-0">
                 {activePreviewMeta.ext}
               </span>
               <div className="min-w-0">
                 <p className="text-xs sm:text-sm font-bold truncate">{activePreviewFile.name}</p>
                 <p className="text-[11px] text-slate-400">
-                  {formatSize(activePreviewFile.size)} • {previewIdx + 1} / {unlockedFiles.length}
+                  {formatSize(activePreviewFile.size)}
+                  {pdfPageCount > 0 ? ` • ${pdfPageCount} page${pdfPageCount > 1 ? 's' : ''}` : ''}
+                  {` • ${previewIdx + 1} / ${unlockedFiles.length}`}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {activePreviewMeta.kind === 'image' && (
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              {(activePreviewMeta.kind === 'image' ||
+                activePreviewMeta.kind === 'pdf' ||
+                (activePreviewMeta.kind === 'word' && activePreviewMeta.ext === 'DOCX')) && (
                 <>
                   <button
                     type="button"
                     onClick={() => setImgZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
-                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                    className="p-1.5 sm:p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
                     title="Dézoomer"
                   >
                     <ZoomOut className="w-4 h-4" />
                   </button>
-                  <span className="text-xs font-bold px-1">{Math.round(imgZoom * 100)}%</span>
+                  <span className="text-[11px] font-bold px-1 hidden xs:inline">{Math.round(imgZoom * 100)}%</span>
                   <button
                     type="button"
                     onClick={() => setImgZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
-                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                    className="p-1.5 sm:p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
                     title="Zoomer"
                   >
                     <ZoomIn className="w-4 h-4" />
                   </button>
+                  {activePreviewMeta.kind === 'image' && (
+                    <button
+                      type="button"
+                      onClick={() => setImgRotate((r) => (r + 90) % 360)}
+                      className="p-1.5 sm:p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                      title="Pivoter à 90°"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                    </button>
+                  )}
                 </>
               )}
               {isDownloadAllowed && (
                 <button
                   type="button"
                   onClick={() => setPendingDownload({ type: 'single', file: activePreviewFile })}
-                  className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  title="Télécharger ce fichier"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Télécharger</span>
@@ -880,7 +1149,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
               <button
                 type="button"
                 onClick={() => setPreviewIdx(-1)}
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                className="p-1.5 sm:p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
                 title="Fermer"
               >
                 <X className="w-4 h-4" />
@@ -888,20 +1157,25 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 relative flex items-center justify-center overflow-auto p-4">
+          <div
+            ref={docxStageRef}
+            className="flex-1 min-h-0 relative flex flex-col items-center justify-start overflow-auto p-3 sm:p-5"
+          >
             {unlockedFiles.length > 1 && (
               <>
                 <button
                   type="button"
                   onClick={() => setPreviewIdx((i) => (i - 1 + unlockedFiles.length) % unlockedFiles.length)}
-                  className="fixed left-3 top-1/2 -translate-y-1/2 z-50 w-9 h-9 rounded-full bg-slate-900/80 hover:bg-orange-600 text-white border border-white/20 flex items-center justify-center cursor-pointer"
+                  className="fixed left-2 sm:left-3 top-1/2 -translate-y-1/2 z-50 w-9 h-9 rounded-full bg-slate-900/80 hover:bg-orange-600 text-white border border-white/20 flex items-center justify-center cursor-pointer"
+                  title="Fichier précédent"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPreviewIdx((i) => (i + 1) % unlockedFiles.length)}
-                  className="fixed right-3 top-1/2 -translate-y-1/2 z-50 w-9 h-9 rounded-full bg-slate-900/80 hover:bg-orange-600 text-white border border-white/20 flex items-center justify-center cursor-pointer"
+                  className="fixed right-2 sm:right-3 top-1/2 -translate-y-1/2 z-50 w-9 h-9 rounded-full bg-slate-900/80 hover:bg-orange-600 text-white border border-white/20 flex items-center justify-center cursor-pointer"
+                  title="Fichier suivant"
                 >
                   <ChevronRight className="w-5 h-5" />
                 </button>
@@ -909,27 +1183,44 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
             )}
 
             {activePreviewMeta.kind === 'image' && activePreviewFile.url && (
-              <img
-                src={activePreviewFile.url}
-                alt={activePreviewFile.name}
-                style={{ transform: `scale(${imgZoom})` }}
-                className="max-w-full max-h-[calc(100vh-120px)] object-contain rounded-xl shadow-2xl transition-transform"
-              />
+              <div className="my-auto flex items-center justify-center w-full">
+                {brokenPreviewImg ? (
+                  <div className="bg-slate-900 border border-white/15 rounded-2xl p-6 max-w-md w-full text-center text-white space-y-3 shadow-2xl">
+                    <div className="w-12 h-12 rounded-xl bg-amber-500/20 text-amber-400 mx-auto flex items-center justify-center font-extrabold text-lg">
+                      !
+                    </div>
+                    <p className="text-sm font-bold">Aperçu image indisponible</p>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Ce fichier image semble incomplet ou endommagé ({formatSize(activePreviewFile.size)}). Vérifiez le fichier source ou téléchargez-le pour l’inspecter.
+                    </p>
+                  </div>
+                ) : (
+                  <img
+                    src={activePreviewFile.url}
+                    alt={activePreviewFile.name}
+                    onError={() => setBrokenPreviewImg(true)}
+                    style={{ transform: `scale(${imgZoom}) rotate(${imgRotate}deg)` }}
+                    className="max-w-full max-h-[calc(100vh-120px)] object-contain rounded-xl shadow-2xl transition-transform"
+                  />
+                )}
+              </div>
             )}
 
             {activePreviewMeta.kind === 'video' && activePreviewFile.url && (
-              <video
-                src={activePreviewFile.url}
-                controls
-                playsInline
-                autoPlay
-                controlsList={isDownloadAllowed ? undefined : 'nodownload'}
-                className="max-w-full max-h-[calc(100vh-120px)] rounded-xl bg-black shadow-2xl"
-              />
+              <div className="my-auto flex items-center justify-center w-full">
+                <video
+                  src={activePreviewFile.url}
+                  controls
+                  playsInline
+                  autoPlay
+                  controlsList={isDownloadAllowed ? undefined : 'nodownload'}
+                  className="max-w-full max-h-[calc(100vh-120px)] rounded-xl bg-black shadow-2xl"
+                />
+              </div>
             )}
 
             {activePreviewMeta.kind === 'audio' && activePreviewFile.url && (
-              <div className="bg-slate-900 border border-white/15 rounded-2xl p-6 w-full max-w-md text-center text-white space-y-4">
+              <div className="my-auto bg-slate-900 border border-white/15 rounded-2xl p-6 w-full max-w-md text-center text-white space-y-4">
                 <p className="font-bold text-sm break-words">{activePreviewFile.name}</p>
                 <audio
                   src={activePreviewFile.url}
@@ -941,61 +1232,157 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
               </div>
             )}
 
-            {activePreviewMeta.kind === 'pdf' && activePreviewFile.url && (
-              <div className="w-full max-w-4xl h-[calc(100vh-120px)] flex flex-col gap-2">
-                <iframe
-                  title={activePreviewFile.name}
-                  src={`${activePreviewFile.url}${isDownloadAllowed ? '' : '#toolbar=0'}`}
-                  className="flex-1 w-full rounded-xl bg-white border-0"
-                />
-                <a
-                  href={activePreviewFile.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-center text-xs font-bold text-orange-400 hover:underline"
-                >
-                  Ouvrir le PDF dans un nouvel onglet (recommandé sur mobile)
-                </a>
+            {docLoading && (
+              <div className="my-auto flex flex-col items-center gap-2 text-slate-200">
+                <div className="w-7 h-7 rounded-full border-2 border-white/20 border-t-orange-500 animate-spin" />
+                <p className="text-xs font-semibold">Préparation du document...</p>
               </div>
             )}
 
-            {docLoading && <p className="text-sm font-semibold text-slate-200">Chargement de l’aperçu...</p>}
+            {/* Lecteur PDF natif multi-pages via pdf.js (compatible mobile Android/iOS + ordinateur) */}
+            {!docLoading && docPreviewData?.type === 'pdf' && (
+              <div className="w-full max-w-4xl flex flex-col items-center gap-3 pb-6">
+                <div
+                  ref={pdfContainerRef}
+                  style={{ transform: imgZoom !== 1 ? `scale(${imgZoom})` : undefined, transformOrigin: 'top center' }}
+                  className="w-full flex flex-col items-center gap-3 transition-transform"
+                />
+              </div>
+            )}
 
-            {!docLoading && docPreviewData && (
-              <div className="w-full max-w-3xl max-h-[calc(100vh-130px)] overflow-auto bg-white text-slate-900 rounded-xl p-5 sm:p-6 shadow-2xl text-sm">
+            {/* Lecteur Word (.docx) authentique avec images, tableaux et mise en page via docx-preview */}
+            {!docLoading && docPreviewData?.type === 'docx' && (
+              <div className="w-full flex justify-center pb-8">
+                <div
+                  ref={docxContainerRef}
+                  style={{
+                    transform:
+                      docxBaseScale * imgZoom !== 1
+                        ? `scale(${Math.round(docxBaseScale * imgZoom * 1000) / 1000})`
+                        : undefined,
+                    transformOrigin: 'top center',
+                  }}
+                  className="bg-slate-200/90 rounded-xl p-2 sm:p-4 shadow-2xl transition-transform [&_.sc-portal-docx-wrapper]:!bg-transparent [&_.sc-portal-docx-wrapper]:!p-0"
+                />
+              </div>
+            )}
+
+            {!docLoading && docPreviewData && docPreviewData.type !== 'pdf' && docPreviewData.type !== 'docx' && (
+              <div className="w-full max-w-4xl max-h-[calc(100vh-130px)] overflow-auto bg-white text-slate-900 rounded-xl p-4 sm:p-6 shadow-2xl text-sm">
                 {docPreviewData.type === 'text' && (
                   <pre className="whitespace-pre-wrap break-words font-mono text-xs">{docPreviewData.text}</pre>
                 )}
                 {docPreviewData.type === 'paragraphs' && (
-                  <div className="space-y-2.5 leading-relaxed">
+                  <div className="space-y-3 leading-relaxed">
                     {docPreviewData.items.map((p, idx) => (
                       <p key={idx} className="whitespace-pre-wrap break-words">{p}</p>
                     ))}
+                    {docPreviewData.images && docPreviewData.images.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200">
+                        {docPreviewData.images.map((src, i) => (
+                          <img key={i} src={src} alt={`Illustration ${i + 1}`} className="w-full rounded-lg border border-slate-200 object-contain max-h-80 bg-slate-50" />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
                 {docPreviewData.type === 'slides' && (
-                  <div className="space-y-3">
-                    {docPreviewData.slides.map((s, idx) => (
-                      <div key={idx} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-                        <p className="text-[11px] font-extrabold uppercase text-orange-600 mb-1">Diapositive {idx + 1}</p>
-                        <p className="text-xs leading-relaxed">{s}</p>
+                  <div className="space-y-4">
+                    {docPreviewData.slides.map((s) => (
+                      <div key={s.index} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <p className="text-[11px] font-extrabold uppercase text-orange-600">Diapositive {s.index}</p>
+                        {s.texts.length > 0 && (
+                          <div className="space-y-1 text-xs leading-relaxed text-slate-800">
+                            {s.texts.map((t, ti) => (
+                              <p key={ti} className={ti === 0 ? 'font-bold text-sm text-slate-900' : ''}>{t}</p>
+                            ))}
+                          </div>
+                        )}
+                        {s.images.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                            {s.images.map((imgUrl, ii) => (
+                              <img
+                                key={ii}
+                                src={imgUrl}
+                                alt={`Diapositive ${s.index} - visuel ${ii + 1}`}
+                                className="w-full max-h-72 object-contain rounded-lg border border-slate-200 bg-white"
+                              />
+                            ))}
+                          </div>
+                        )}
+                        {s.texts.length === 0 && s.images.length === 0 && (
+                          <p className="text-xs italic text-slate-400">(Diapositive visuelle)</p>
+                        )}
                       </div>
                     ))}
                   </div>
                 )}
-                {docPreviewData.type === 'table' && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-xs">
-                      <tbody>
-                        {docPreviewData.rows.map((row, ri) => (
-                          <tr key={ri} className={ri === 0 ? 'bg-slate-100 font-bold' : ''}>
-                            {row.map((cell, ci) => (
-                              <td key={ci} className="border border-slate-300 px-2.5 py-1.5 align-top">{cell}</td>
-                            ))}
-                          </tr>
+                {docPreviewData.type === 'excel' && (
+                  <div className="space-y-3">
+                    {docPreviewData.sheets.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-200">
+                        {docPreviewData.sheets.map((sh, si) => (
+                          <button
+                            key={sh.name + si}
+                            type="button"
+                            onClick={() => setActiveExcelSheet(si)}
+                            className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition ${
+                              activeExcelSheet === si
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            {sh.name}
+                          </button>
                         ))}
-                      </tbody>
-                    </table>
+                      </div>
+                    )}
+                    {(() => {
+                      const activeSheet = docPreviewData.sheets[activeExcelSheet] || docPreviewData.sheets[0];
+                      const maxCols = Math.max(
+                        1,
+                        ...(activeSheet?.rows || []).map((r) => r.length)
+                      );
+                      const colLabel = (i: number) => {
+                        let s = '';
+                        let n = i;
+                        while (n >= 0) {
+                          s = String.fromCharCode(65 + (n % 26)) + s;
+                          n = Math.floor(n / 26) - 1;
+                        }
+                        return s;
+                      };
+                      return (
+                        <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                          <table className="w-full border-collapse text-xs">
+                            <thead>
+                              <tr className="bg-slate-100 text-slate-500">
+                                <th className="border border-slate-200 px-2 py-1 text-[10px] font-bold w-8">#</th>
+                                {Array.from({ length: maxCols }).map((_, ci) => (
+                                  <th key={ci} className="border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-left">
+                                    {colLabel(ci)}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(activeSheet?.rows || []).map((row, ri) => (
+                                <tr key={ri} className={ri === 0 ? 'bg-slate-50 font-semibold' : 'hover:bg-slate-50/70'}>
+                                  <td className="border border-slate-200 px-2 py-1 text-[10px] text-slate-400 text-center bg-slate-50/60">
+                                    {ri + 1}
+                                  </td>
+                                  {Array.from({ length: maxCols }).map((_, ci) => (
+                                    <td key={ci} className="border border-slate-200 px-2.5 py-1.5 align-top whitespace-nowrap">
+                                      {row[ci] ?? ''}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
                 {docPreviewData.type === 'error' && (

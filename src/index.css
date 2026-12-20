@@ -1727,7 +1727,19 @@ body.dark {
     background-color: #0B0812 !important;
     background-image: none !important;
   }
+  html[data-sc-maint-kb="1"],
+  html[data-sc-maint-kb="1"] body {
+    background-color: #ffffff !important;
+  }
+  html.dark[data-sc-maint-kb="1"],
+  html.dark[data-sc-maint-kb="1"] body {
+    background-color: #141E27 !important;
+  }
   html[data-sc-native-kb="1"] .bottom-nav {
+    transition: none !important;
+  }
+  html[data-sc-native-kb="1"] .sc-miniapp-host,
+  html[data-kb-open="1"] .sc-miniapp-host {
     transition: none !important;
   }
   html[data-kb-open="1"] .sc-hide-on-kb,

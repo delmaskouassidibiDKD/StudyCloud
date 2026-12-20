@@ -1026,9 +1026,9 @@ function renderShareLandingHtml(
 
         return `
         <article class="file-card${allowDownload ? ' selected' : ''}" data-id="${safeId}" data-name="${escapeHtml(f.name.toLowerCase())}" data-idx="${f.idx}">
+          ${selectBadgeHtml}
           <div class="file-thumb-box" role="button" tabindex="0" title="Aperçu / Lire ${safeName}" onclick="openFilePreview(${f.idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openFilePreview(${f.idx});}">
             ${thumbHtml}
-            ${selectBadgeHtml}
             <span class="thumb-read-chip">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               Lire
@@ -1037,7 +1037,7 @@ function renderShareLandingHtml(
           <div class="file-card-body">
             <div class="file-meta">
               <span class="file-name" title="${safeName}">${safeName}</span>
-              <span class="file-size">${formatBytes(f.size)}</span>
+              <span class="file-size">${formatBytes(f.size)} • ${safeExt}</span>
             </div>
             <div class="file-card-actions">
               <button type="button" class="card-mini-btn card-mini-eye" title="Aperçu / Lire" aria-label="Aperçu ${safeName}" onclick="event.stopPropagation();openFilePreview(${f.idx})">
@@ -1382,6 +1382,7 @@ function renderShareLandingHtml(
     }
 
     .file-card {
+      position: relative;
       background: var(--surface);
       border: 1.5px solid var(--border);
       border-radius: 13px;
@@ -1628,7 +1629,7 @@ function renderShareLandingHtml(
     .card-mini-eye:hover { background: #eff6ff; border-color: #93c5fd; color: var(--blue); }
     .card-mini-dl:hover { background: var(--accent-soft); border-color: #fdba74; color: var(--accent); }
 
-    /* LIST MODE */
+    /* LIST MODE (ALIGNEMENT VERTICAL PROPRE — ZÉRO CHEVAUCHEMENT) */
     .files-grid.list-mode {
       grid-template-columns: 1fr !important;
       gap: 8px;
@@ -1636,32 +1637,72 @@ function renderShareLandingHtml(
     .files-grid.list-mode .file-card {
       flex-direction: row;
       align-items: center;
-      padding: 6px;
+      padding: 8px 10px;
       gap: 10px;
+      border-radius: 12px;
+    }
+    .files-grid.list-mode .file-select-btn {
+      position: static;
+      order: -1;
+      flex-shrink: 0;
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      border: 1.8px solid #cbd5e1;
+      background: #ffffff;
+      box-shadow: none;
+    }
+    .files-grid.list-mode .file-card.selected .file-select-btn {
+      background: var(--accent);
+      border-color: var(--accent);
     }
     .files-grid.list-mode .file-thumb-box {
-      width: 66px;
-      height: 52px;
-      aspect-ratio: auto;
-      border-radius: 8px;
+      width: 46px;
+      height: 46px;
+      aspect-ratio: 1 / 1;
+      border-radius: 10px;
       flex-shrink: 0;
+      border: 1px solid #e2e8f0;
     }
     .files-grid.list-mode .thumb-read-chip,
-    .files-grid.list-mode .thumb-ext-pill { display: none; }
-    .files-grid.list-mode .file-select-btn {
-      top: 4px;
-      right: 4px;
-      width: 18px;
-      height: 18px;
+    .files-grid.list-mode .thumb-ext-pill,
+    .files-grid.list-mode .thumb-doc-badge { display: none !important; }
+    .files-grid.list-mode .thumb-doc-tile {
+      gap: 0;
+      padding: 4px;
     }
+    .files-grid.list-mode .thumb-doc-icon {
+      width: 26px;
+      height: 32px;
+    }
+    .files-grid.list-mode .thumb-fallback svg {
+      width: 26px;
+      height: 32px;
+    }
+    .files-grid.list-mode .audio-waves {
+      height: 18px;
+      gap: 2.5px;
+    }
+    .files-grid.list-mode .audio-waves span { width: 3.5px; }
+    .files-grid.list-mode .play-circle { width: 24px; height: 24px; }
+    .files-grid.list-mode .play-circle svg { width: 11px; height: 11px; }
     .files-grid.list-mode .file-card-body {
       flex: 1;
+      min-width: 0;
       border-top: none;
-      padding: 0 4px 0 0;
+      padding: 0;
+      gap: 8px;
     }
     .files-grid.list-mode .file-name {
       -webkit-line-clamp: 1;
       font-size: 13px;
+    }
+    .files-grid.list-mode .file-size {
+      font-size: 11px;
+    }
+    .files-grid.list-mode .card-mini-btn {
+      width: 30px;
+      height: 30px;
     }
 
     /* LOCK & EMPTY CARDS */
@@ -1848,7 +1889,13 @@ function renderShareLandingHtml(
       align-items: center;
       justify-content: center;
       overflow: auto;
-      padding: 16px;
+      -webkit-overflow-scrolling: touch;
+      padding: 12px 12px 68px;
+    }
+    .preview-stage.doc-mode {
+      align-items: flex-start;
+      justify-content: center;
+      padding: 12px 10px 76px;
     }
     .preview-nav-btn {
       position: fixed;
@@ -1867,19 +1914,20 @@ function renderShareLandingHtml(
       cursor: pointer;
     }
     .preview-nav-btn:hover { background: var(--accent); border-color: var(--accent); }
-    .preview-nav-prev { left: 12px; }
-    .preview-nav-next { right: 12px; }
+    .preview-nav-prev { left: 10px; }
+    .preview-nav-next { right: 10px; }
     .preview-img-el {
       max-width: 100%;
-      max-height: calc(100vh - 130px);
+      max-height: calc(100vh - 150px);
       object-fit: contain;
       border-radius: 10px;
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
       transition: transform 0.2s ease;
+      transform-origin: center center;
     }
     .preview-video-el {
       max-width: 100%;
-      max-height: calc(100vh - 130px);
+      max-height: calc(100vh - 140px);
       border-radius: 10px;
       background: #000000;
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
@@ -1894,32 +1942,183 @@ function renderShareLandingHtml(
       color: #ffffff;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
       align-items: center;
+      margin: auto;
     }
     .preview-audio-card audio { width: 100%; }
-    .preview-pdf-wrap {
-      width: min(980px, 96vw);
-      height: calc(100vh - 125px);
+
+    /* AUTHENTIC PDF.JS CANVAS VIEWER (MOBILE + DESKTOP) */
+    .pv-pdf-container {
+      width: 100%;
+      max-width: 960px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      margin: 0 auto;
+    }
+    .pv-pdf-page-card {
+      background: #ffffff;
+      border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      max-width: 100%;
+    }
+    .pv-pdf-page-card canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+    .pv-pdf-page-num {
+      position: absolute;
+      bottom: 6px;
+      right: 8px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 99px;
+      pointer-events: none;
+    }
+
+    /* AUTHENTIC WORD VIEWER (docx-preview WITH IMAGES & TABLES) */
+    .pv-docx-outer {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      overflow-x: auto;
+    }
+    .pv-docx-scale-wrap {
+      transform-origin: top center;
+      transition: transform 0.18s ease;
+    }
+    .pv-docx-host .sc-docx-wrapper {
+      background: transparent !important;
+      padding: 0 !important;
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: center !important;
+      gap: 14px !important;
+    }
+    .pv-docx-host section.sc-docx {
+      background: #ffffff !important;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38) !important;
+      border-radius: 6px !important;
+      margin-bottom: 0 !important;
+      color: #0f172a !important;
+    }
+    .pv-docx-host img {
+      max-width: 100% !important;
+      height: auto !important;
+    }
+
+    /* AUTHENTIC EXCEL MULTI-SHEET VIEWER (SheetJS) */
+    .pv-xlsx-shell {
+      width: min(1020px, 96vw);
+      max-height: calc(100vh - 135px);
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.42);
+    }
+    .pv-xlsx-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #cbd5e1;
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .pv-xlsx-tab {
+      padding: 5px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .pv-xlsx-tab.active {
+      background: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+    }
+    .pv-xlsx-scroll {
+      flex: 1;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    /* RICH POWERPOINT SLIDE DECK (TEXT + EMBEDDED IMAGES) */
+    .pv-pptx-deck {
+      width: min(880px, 95vw);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      margin: 0 auto;
+    }
+    .pv-pptx-slide {
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 12px;
+      padding: 20px 22px;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.36);
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
-    .preview-pdf-frame {
-      flex: 1;
-      width: 100%;
-      border: none;
-      border-radius: 10px;
-      background: #ffffff;
+    .pv-pptx-slide-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 8px;
     }
+    .pv-pptx-slide-num {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+    }
+    .pv-pptx-slide-imgs {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .pv-pptx-slide-imgs img {
+      width: 100%;
+      max-height: 300px;
+      object-fit: contain;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+
     .preview-doc-sheet {
-      width: min(860px, 95vw);
-      max-height: calc(100vh - 130px);
+      width: min(880px, 95vw);
+      max-height: calc(100vh - 140px);
       overflow: auto;
       background: #ffffff;
       color: #0f172a;
       border-radius: 12px;
-      padding: 24px 26px;
+      padding: 20px 22px;
       box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
       font-size: 14px;
       line-height: 1.65;
@@ -1931,71 +2130,86 @@ function renderShareLandingHtml(
       white-space: pre-wrap;
       word-break: break-word;
     }
-    .preview-slide-box {
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 14px 16px;
-      margin-bottom: 14px;
-      background: #f8fafc;
-    }
-    .preview-slide-title {
-      font-size: 12px;
-      font-weight: 800;
-      text-transform: uppercase;
-      color: var(--accent);
-      margin-bottom: 6px;
-    }
     .preview-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12.5px;
+      font-size: 12px;
     }
     .preview-table th, .preview-table td {
       border: 1px solid #cbd5e1;
       padding: 6px 9px;
       text-align: left;
       vertical-align: top;
+      white-space: pre-wrap;
     }
-    .preview-table tr:first-child td, .preview-table th {
+    .preview-table thead th {
+      position: sticky;
+      top: 0;
       background: #f1f5f9;
+      font-weight: 800;
+      color: #334155;
+      z-index: 2;
+    }
+    .preview-table .row-num {
+      background: #f8fafc;
+      color: #64748b;
       font-weight: 700;
+      text-align: center;
+      width: 34px;
+      user-select: none;
     }
     .preview-zoom-bar {
       position: fixed;
-      bottom: 20px;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       left: 50%;
       transform: translateX(-50%);
       z-index: 106;
       display: none;
       align-items: center;
       gap: 6px;
-      background: rgba(15, 23, 42, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      padding: 6px 10px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 6px 12px;
       border-radius: 999px;
       color: #ffffff;
       font-size: 12px;
       font-weight: 700;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
     }
     .preview-zoom-bar.show { display: flex; }
     .preview-zoom-bar button {
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.14);
       border: none;
       color: #ffffff;
-      width: 26px;
-      height: 26px;
-      border-radius: 50%;
+      min-width: 28px;
+      height: 28px;
+      padding: 0 7px;
+      border-radius: 99px;
       cursor: pointer;
       font-weight: 800;
+      font-family: inherit;
+      font-size: 12px;
     }
+    .preview-zoom-bar button:hover { background: rgba(255, 255, 255, 0.26); }
     .preview-loading {
       color: #e2e8f0;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
       display: flex;
       align-items: center;
       gap: 10px;
+      margin: auto;
     }
+    .pv-spinner {
+      width: 20px;
+      height: 20px;
+      border: 2.5px solid rgba(255, 255, 255, 0.25);
+      border-top-color: #fb923c;
+      border-radius: 50%;
+      animation: pvSpin 0.75s linear infinite;
+    }
+    @keyframes pvSpin { to { transform: rotate(360deg); } }
 
     /* TOAST */
     .toast {
@@ -2155,10 +2369,12 @@ function renderShareLandingHtml(
     </button>
     <div id="previewStage" class="preview-stage"></div>
     <div id="previewZoomBar" class="preview-zoom-bar">
-      <button type="button" onclick="adjustImageZoom(-0.25)">−</button>
+      <span id="pvPageBadge" style="display:none;padding:0 6px;color:#fb923c;"></span>
+      <button type="button" onclick="adjustPreviewZoom(-0.2)" aria-label="Dézoomer">−</button>
       <span id="pvZoomLabel">100%</span>
-      <button type="button" onclick="adjustImageZoom(0.25)">+</button>
-      <button type="button" onclick="resetImageZoom()" style="width:auto;padding:0 8px;border-radius:99px;font-size:11px;">1:1</button>
+      <button type="button" onclick="adjustPreviewZoom(0.2)" aria-label="Zoomer">+</button>
+      <button type="button" onclick="resetPreviewZoom()" title="Ajuster">Ajuster</button>
+      <button type="button" id="pvBtnRotate" style="display:none;" onclick="rotatePreviewImage()" title="Pivoter 90°">↻ 90°</button>
     </div>
   </div>
 
@@ -2426,30 +2642,119 @@ function renderShareLandingHtml(
       });
     }
 
-    /* ================= LECTEUR / APERÇU INTÉGRÉ (ANTI-XSS 100% textContent) ================= */
-    function resetImageZoom() {
-      window.__IMG_ZOOM__ = 1;
-      applyImageZoom();
+    /* ================= LECTEURS AUTHENTIQUES MULTI-FORMATS (MOBILE + DESKTOP) ================= */
+    window.__PV_ZOOM__ = 1;
+    window.__PV_BASE_SCALE__ = 1;
+    window.__PV_ROTATE__ = 0;
+    window.__PV_MODE__ = 'none';
+    window.__PV_BLOB_URLS__ = [];
+    window.__PV_SCRIPT_CACHE__ = Object.create(null);
+    window.__PV_PDF_WORKER_READY__ = false;
+    window.__PV_OPEN_SEQ__ = 0;
+    window.__PV_OBS__ = null;
+
+    function loadScriptOnce(src) {
+      if (window.__PV_SCRIPT_CACHE__[src]) return window.__PV_SCRIPT_CACHE__[src];
+      window.__PV_SCRIPT_CACHE__[src] = new Promise(function(resolve, reject) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.crossOrigin = 'anonymous';
+        s.referrerPolicy = 'no-referrer';
+        s.onload = function() { resolve(true); };
+        s.onerror = function() {
+          delete window.__PV_SCRIPT_CACHE__[src];
+          reject(new Error('Impossible de charger ' + src));
+        };
+        document.head.appendChild(s);
+      });
+      return window.__PV_SCRIPT_CACHE__[src];
     }
-    function adjustImageZoom(delta) {
-      window.__IMG_ZOOM__ = Math.max(0.5, Math.min(3, Math.round((window.__IMG_ZOOM__ + delta) * 100) / 100));
-      applyImageZoom();
+
+    function createSpinnerNode(label) {
+      var wrap = document.createElement('div');
+      wrap.className = 'preview-loading';
+      var sp = document.createElement('span');
+      sp.className = 'pv-spinner';
+      var txt = document.createElement('span');
+      txt.textContent = label || 'Chargement de l’aperçu...';
+      wrap.appendChild(sp);
+      wrap.appendChild(txt);
+      return wrap;
     }
-    function applyImageZoom() {
-      var img = document.getElementById('pvActiveImg');
+
+    function cleanupPreviewResources() {
+      if (window.__PV_OBS__) {
+        try { window.__PV_OBS__.disconnect(); } catch {}
+        window.__PV_OBS__ = null;
+      }
+      if (Array.isArray(window.__PV_BLOB_URLS__)) {
+        window.__PV_BLOB_URLS__.forEach(function(u) {
+          try { URL.revokeObjectURL(u); } catch {}
+        });
+      }
+      window.__PV_BLOB_URLS__ = [];
+    }
+
+    function applyPreviewTransform() {
       var lbl = document.getElementById('pvZoomLabel');
-      if (img) img.style.transform = 'scale(' + window.__IMG_ZOOM__ + ')';
-      if (lbl) lbl.textContent = Math.round(window.__IMG_ZOOM__ * 100) + '%';
+      if (lbl) lbl.textContent = Math.round(window.__PV_ZOOM__ * 100) + '%';
+      if (window.__PV_MODE__ === 'image') {
+        var img = document.getElementById('pvActiveImg');
+        if (img) img.style.transform = 'scale(' + window.__PV_ZOOM__ + ') rotate(' + window.__PV_ROTATE__ + 'deg)';
+      } else if (window.__PV_MODE__ === 'docx') {
+        var wrap = document.getElementById('pvDocxScaleWrap');
+        var outer = document.getElementById('pvDocxOuter');
+        if (wrap) {
+          var effScale = window.__PV_BASE_SCALE__ * window.__PV_ZOOM__;
+          wrap.style.transform = 'scale(' + effScale + ')';
+          if (outer && wrap.scrollHeight > 0) {
+            outer.style.minHeight = Math.ceil(wrap.scrollHeight * effScale + 24) + 'px';
+          }
+        }
+      } else if (window.__PV_MODE__ === 'pdf') {
+        var pdfBox = document.getElementById('pvPdfContainer');
+        if (pdfBox) {
+          var baseW = Math.min(920, Math.max(280, window.innerWidth - 28));
+          pdfBox.style.maxWidth = Math.round(baseW * window.__PV_ZOOM__) + 'px';
+          var cards = pdfBox.querySelectorAll('.pv-pdf-page-card');
+          cards.forEach(function(c) {
+            c.style.width = Math.round(baseW * window.__PV_ZOOM__) + 'px';
+          });
+        }
+      }
+    }
+
+    function resetPreviewZoom() {
+      window.__PV_ZOOM__ = 1;
+      window.__PV_ROTATE__ = 0;
+      applyPreviewTransform();
+    }
+
+    function adjustPreviewZoom(delta) {
+      window.__PV_ZOOM__ = Math.max(0.5, Math.min(3, Math.round((window.__PV_ZOOM__ + delta) * 100) / 100));
+      applyPreviewTransform();
+    }
+
+    function rotatePreviewImage() {
+      window.__PV_ROTATE__ = (window.__PV_ROTATE__ + 90) % 360;
+      applyPreviewTransform();
     }
 
     function closeFilePreview() {
+      window.__PV_OPEN_SEQ__++;
+      cleanupPreviewResources();
       var overlay = document.getElementById('previewOverlay');
       var stage = document.getElementById('previewStage');
       var zoomBar = document.getElementById('previewZoomBar');
       if (overlay) overlay.classList.remove('open');
-      if (stage) stage.innerHTML = '';
+      if (stage) {
+        stage.innerHTML = '';
+        stage.classList.remove('doc-mode');
+      }
       if (zoomBar) zoomBar.classList.remove('show');
       window.__PREVIEW_IDX__ = -1;
+      window.__PV_MODE__ = 'none';
       document.body.style.overflow = '';
     }
 
@@ -2460,11 +2765,475 @@ function renderShareLandingHtml(
       openFilePreview(next);
     }
 
+    function excelColLetter(n) {
+      var s = '';
+      var num = n + 1;
+      while (num > 0) {
+        var rem = (num - 1) % 26;
+        s = String.fromCharCode(65 + rem) + s;
+        num = Math.floor((num - 1) / 26);
+      }
+      return s;
+    }
+
+    async function renderPdfWithPdfJs(f, stage, seq) {
+      stage.classList.add('doc-mode');
+      stage.innerHTML = '';
+      stage.appendChild(createSpinnerNode('Chargement du lecteur PDF...'));
+
+      await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+      var pdfjs = window.pdfjsLib;
+      if (!pdfjs) throw new Error('PDF.js indisponible');
+
+      var useWorker = false;
+      if (!window.__PV_PDF_WORKER_READY__) {
+        try {
+          var wResp = await fetch('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js');
+          if (wResp.ok) {
+            var wCode = await wResp.text();
+            var wBlobUrl = URL.createObjectURL(new Blob([wCode], { type: 'application/javascript' }));
+            pdfjs.GlobalWorkerOptions.workerSrc = wBlobUrl;
+            window.__PV_PDF_WORKER_READY__ = true;
+            useWorker = true;
+          }
+        } catch (wErr) {
+          useWorker = false;
+        }
+      } else {
+        useWorker = true;
+      }
+
+      var resp = await fetch(f.previewUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var pdfBuf = await resp.arrayBuffer();
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      var pdfDoc = null;
+      try {
+        pdfDoc = await pdfjs.getDocument({ data: pdfBuf.slice(0), disableWorker: !useWorker }).promise;
+      } catch (e1) {
+        pdfDoc = await pdfjs.getDocument({ data: pdfBuf.slice(0), disableWorker: true }).promise;
+      }
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      var numPages = pdfDoc.numPages || 0;
+      if (numPages === 0) throw new Error('PDF vide');
+
+      stage.innerHTML = '';
+      var container = document.createElement('div');
+      container.id = 'pvPdfContainer';
+      container.className = 'pv-pdf-container';
+      stage.appendChild(container);
+
+      window.__PV_MODE__ = 'pdf';
+      window.__PV_ZOOM__ = 1;
+      var zoomBar = document.getElementById('previewZoomBar');
+      var pageBadge = document.getElementById('pvPageBadge');
+      var rotBtn = document.getElementById('pvBtnRotate');
+      if (rotBtn) rotBtn.style.display = 'none';
+      if (pageBadge) {
+        pageBadge.style.display = 'inline';
+        pageBadge.textContent = '1 / ' + numPages + ' p.';
+      }
+      if (zoomBar) zoomBar.classList.add('show');
+      applyPreviewTransform();
+
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var targetCssWidth = Math.min(920, Math.max(280, window.innerWidth - 28));
+      var renderedSet = Object.create(null);
+
+      async function renderSinglePage(pageNum, cardEl) {
+        if (renderedSet[pageNum] || seq !== window.__PV_OPEN_SEQ__) return;
+        renderedSet[pageNum] = true;
+        try {
+          var page = await pdfDoc.getPage(pageNum);
+          if (seq !== window.__PV_OPEN_SEQ__) return;
+          var baseVp = page.getViewport({ scale: 1 });
+          var scale = (targetCssWidth / baseVp.width) * dpr;
+          var vp = page.getViewport({ scale: scale });
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(vp.width));
+          canvas.height = Math.max(1, Math.floor(vp.height));
+          canvas.style.width = '100%';
+          canvas.style.height = 'auto';
+          var ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          if (seq !== window.__PV_OPEN_SEQ__) return;
+          cardEl.innerHTML = '';
+          cardEl.style.minHeight = '';
+          cardEl.appendChild(canvas);
+          var badge = document.createElement('span');
+          badge.className = 'pv-pdf-page-num';
+          badge.textContent = pageNum + ' / ' + numPages;
+          cardEl.appendChild(badge);
+        } catch (pgErr) {
+          cardEl.textContent = 'Erreur affichage page ' + pageNum;
+        }
+      }
+
+      var pageCards = [];
+      for (var p = 1; p <= numPages; p++) {
+        var card = document.createElement('div');
+        card.className = 'pv-pdf-page-card';
+        card.setAttribute('data-page', String(p));
+        card.style.width = targetCssWidth + 'px';
+        card.style.minHeight = Math.round(targetCssWidth * 1.35) + 'px';
+        card.style.justifyContent = 'center';
+        var ph = document.createElement('span');
+        ph.style.color = '#64748b';
+        ph.style.fontSize = '12px';
+        ph.style.fontWeight = '700';
+        ph.textContent = 'Page ' + p + ' / ' + numPages + '...';
+        card.appendChild(ph);
+        container.appendChild(card);
+        pageCards.push({ pageNum: p, card: card });
+      }
+
+      if (typeof IntersectionObserver !== 'undefined') {
+        window.__PV_OBS__ = new IntersectionObserver(function(entries) {
+          entries.forEach(function(en) {
+            var pg = Number(en.target.getAttribute('data-page') || 0);
+            if (en.isIntersecting && pg > 0) {
+              renderSinglePage(pg, en.target);
+              if (pageBadge) pageBadge.textContent = pg + ' / ' + numPages + ' p.';
+            }
+          });
+        }, { root: stage, rootMargin: '500px 0px' });
+        pageCards.forEach(function(item) { window.__PV_OBS__.observe(item.card); });
+      }
+
+      // Rendu immédiat des 3 premières pages pour un affichage instantané
+      for (var initI = 0; initI < Math.min(3, pageCards.length); initI++) {
+        await renderSinglePage(pageCards[initI].pageNum, pageCards[initI].card);
+      }
+    }
+
+    async function renderDocxAuthentic(f, stage, seq) {
+      stage.classList.add('doc-mode');
+      stage.innerHTML = '';
+      stage.appendChild(createSpinnerNode('Chargement du lecteur Word authentique...'));
+
+      var resp = await fetch(f.previewUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var buf = await resp.arrayBuffer();
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      var docxLibReady = false;
+      try {
+        await loadScriptOnce('https://cdn.jsdelivr.net/npm/docx-preview@0.3.3/dist/docx-preview.min.js');
+        if (window.docx && typeof window.docx.renderAsync === 'function') docxLibReady = true;
+      } catch (cdnErr) {
+        docxLibReady = false;
+      }
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      if (docxLibReady) {
+        stage.innerHTML = '';
+        var outer = document.createElement('div');
+        outer.id = 'pvDocxOuter';
+        outer.className = 'pv-docx-outer';
+        var scaleWrap = document.createElement('div');
+        scaleWrap.id = 'pvDocxScaleWrap';
+        scaleWrap.className = 'pv-docx-scale-wrap';
+        var host = document.createElement('div');
+        host.className = 'pv-docx-host';
+        scaleWrap.appendChild(host);
+        outer.appendChild(scaleWrap);
+        stage.appendChild(outer);
+
+        await window.docx.renderAsync(buf, host, null, {
+          className: 'sc-docx',
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          breakPages: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderAltChunks: false,
+          experimental: false,
+        });
+        if (seq !== window.__PV_OPEN_SEQ__) return;
+
+        // Sécurité anti-XSS : neutraliser tout lien javascript: ou script éventuel dans le document Word rendu
+        host.querySelectorAll('script, iframe, object, embed').forEach(function(el) { el.remove(); });
+        host.querySelectorAll('a[href]').forEach(function(a) {
+          var href = String(a.getAttribute('href') || '').trim().toLowerCase();
+          if (href.indexOf('javascript:') === 0 || href.indexOf('data:') === 0 || href.indexOf('vbscript:') === 0) {
+            a.removeAttribute('href');
+          } else {
+            a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
+          }
+        });
+
+        // Calculer le facteur d'ajustement automatique sur mobile pour afficher la pleine page A4 avec toutes ses images
+        var firstSec = host.querySelector('section.sc-docx');
+        var naturalW = firstSec ? (firstSec.getBoundingClientRect().width || firstSec.offsetWidth || 794) : 794;
+        var availW = Math.max(280, window.innerWidth - 24);
+        window.__PV_BASE_SCALE__ = naturalW > availW ? Math.max(0.32, Math.round((availW / naturalW) * 1000) / 1000) : 1;
+        window.__PV_ZOOM__ = 1;
+        window.__PV_MODE__ = 'docx';
+
+        var zoomBar = document.getElementById('previewZoomBar');
+        var pageBadge = document.getElementById('pvPageBadge');
+        var rotBtn = document.getElementById('pvBtnRotate');
+        if (rotBtn) rotBtn.style.display = 'none';
+        var totalSections = host.querySelectorAll('section.sc-docx').length;
+        if (pageBadge) {
+          if (totalSections > 0) {
+            pageBadge.style.display = 'inline';
+            pageBadge.textContent = totalSections + ' page(s)';
+          } else {
+            pageBadge.style.display = 'none';
+          }
+        }
+        if (zoomBar) zoomBar.classList.add('show');
+        applyPreviewTransform();
+        return;
+      }
+
+      // Fallback riche via JSZip : extrait les paragraphes ET les images embarquées (word/media/*)
+      var z = await JSZip.loadAsync(buf);
+      var parser = new DOMParser();
+      var docSheet = document.createElement('div');
+      docSheet.className = 'preview-doc-sheet';
+      if (z.file('word/document.xml')) {
+        var xmlStr = await z.file('word/document.xml').async('string');
+        var xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
+        var paras = xmlDoc.getElementsByTagName('w:p');
+        for (var pi = 0; pi < paras.length && pi < 500; pi++) {
+          var t = (paras[pi].textContent || '').trim();
+          if (!t) continue;
+          var pEl = document.createElement('p');
+          pEl.textContent = t;
+          docSheet.appendChild(pEl);
+        }
+      }
+      var mediaKeys = Object.keys(z.files).filter(function(k) { return /^word\\/media\\/.+\\.(png|jpe?g|webp|gif)$/i.test(k); });
+      if (mediaKeys.length > 0) {
+        var imgWrap = document.createElement('div');
+        imgWrap.className = 'pv-pptx-slide-imgs';
+        for (var mi = 0; mi < Math.min(20, mediaKeys.length); mi++) {
+          var mBlob = await z.file(mediaKeys[mi]).async('blob');
+          var mUrl = URL.createObjectURL(mBlob);
+          window.__PV_BLOB_URLS__.push(mUrl);
+          var im = document.createElement('img');
+          im.src = mUrl;
+          im.alt = 'Image document ' + (mi + 1);
+          imgWrap.appendChild(im);
+        }
+        docSheet.appendChild(imgWrap);
+      }
+      stage.innerHTML = '';
+      stage.appendChild(docSheet);
+    }
+
+    async function renderExcelAuthentic(f, stage, seq) {
+      stage.classList.add('doc-mode');
+      stage.innerHTML = '';
+      stage.appendChild(createSpinnerNode('Chargement du classeur Excel...'));
+
+      var resp = await fetch(f.previewUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var buf = await resp.arrayBuffer();
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+      if (!window.XLSX) throw new Error('Lecteur Excel indisponible');
+
+      var wb = window.XLSX.read(new Uint8Array(buf), { type: 'array' });
+      var sheetNames = wb.SheetNames || [];
+      if (sheetNames.length === 0) throw new Error('Classeur vide');
+
+      stage.innerHTML = '';
+      var shell = document.createElement('div');
+      shell.className = 'pv-xlsx-shell';
+
+      var tabsBar = document.createElement('div');
+      tabsBar.className = 'pv-xlsx-tabs';
+      var scrollArea = document.createElement('div');
+      scrollArea.className = 'pv-xlsx-scroll';
+
+      function renderSheetByName(sName) {
+        scrollArea.innerHTML = '';
+        var ws = wb.Sheets[sName];
+        var rows = ws ? window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) : [];
+        var limited = rows.slice(0, 300);
+        var maxCols = 0;
+        limited.forEach(function(r) { if (Array.isArray(r) && r.length > maxCols) maxCols = r.length; });
+        maxCols = Math.min(Math.max(maxCols, 1), 30);
+
+        var tbl = document.createElement('table');
+        tbl.className = 'preview-table';
+        var thead = document.createElement('thead');
+        var hr = document.createElement('tr');
+        var corner = document.createElement('th');
+        corner.className = 'row-num';
+        corner.textContent = '#';
+        hr.appendChild(corner);
+        for (var c = 0; c < maxCols; c++) {
+          var th = document.createElement('th');
+          th.textContent = excelColLetter(c);
+          hr.appendChild(th);
+        }
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        var tbody = document.createElement('tbody');
+        limited.forEach(function(r, rIdx) {
+          var tr = document.createElement('tr');
+          var numTd = document.createElement('td');
+          numTd.className = 'row-num';
+          numTd.textContent = String(rIdx + 1);
+          tr.appendChild(numTd);
+          for (var c = 0; c < maxCols; c++) {
+            var td = document.createElement('td');
+            var v = Array.isArray(r) && r[c] !== undefined && r[c] !== null ? String(r[c]) : '';
+            td.textContent = v;
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        scrollArea.appendChild(tbl);
+      }
+
+      sheetNames.forEach(function(name, idx) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'pv-xlsx-tab' + (idx === 0 ? ' active' : '');
+        b.textContent = name;
+        b.onclick = function() {
+          tabsBar.querySelectorAll('.pv-xlsx-tab').forEach(function(x) { x.classList.remove('active'); });
+          b.classList.add('active');
+          renderSheetByName(name);
+        };
+        tabsBar.appendChild(b);
+      });
+
+      shell.appendChild(tabsBar);
+      shell.appendChild(scrollArea);
+      stage.appendChild(shell);
+      renderSheetByName(sheetNames[0]);
+    }
+
+    async function renderPptxAuthentic(f, stage, seq) {
+      stage.classList.add('doc-mode');
+      stage.innerHTML = '';
+      stage.appendChild(createSpinnerNode('Chargement de la présentation PowerPoint...'));
+
+      var resp = await fetch(f.previewUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var buf = await resp.arrayBuffer();
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+
+      var z = await JSZip.loadAsync(buf);
+      var parser = new DOMParser();
+      var slidePaths = Object.keys(z.files)
+        .filter(function(k) { return /^ppt\\/slides\\/slide\\d+\\.xml$/i.test(k); })
+        .sort(function(a, b) {
+          var na = Number((a.match(/slide(\\d+)/i) || [])[1] || 0);
+          var nb = Number((b.match(/slide(\\d+)/i) || [])[1] || 0);
+          return na - nb;
+        });
+
+      var deck = document.createElement('div');
+      deck.className = 'pv-pptx-deck';
+
+      for (var sIdx = 0; sIdx < slidePaths.length && sIdx < 60; sIdx++) {
+        var spPath = slidePaths[sIdx];
+        var slXml = await z.file(spPath).async('string');
+        var slDoc = parser.parseFromString(slXml, 'application/xml');
+        var paragraphs = slDoc.getElementsByTagName('a:p');
+        var lines = [];
+        for (var pi = 0; pi < paragraphs.length; pi++) {
+          var pt = (paragraphs[pi].textContent || '').trim();
+          if (pt) lines.push(pt);
+        }
+
+        var slideBox = document.createElement('div');
+        slideBox.className = 'pv-pptx-slide';
+        var head = document.createElement('div');
+        head.className = 'pv-pptx-slide-head';
+        var sNum = document.createElement('span');
+        sNum.className = 'pv-pptx-slide-num';
+        sNum.textContent = 'Diapositive ' + (sIdx + 1) + ' / ' + slidePaths.length;
+        head.appendChild(sNum);
+        slideBox.appendChild(head);
+
+        if (lines.length > 0) {
+          var titleP = document.createElement('div');
+          titleP.style.fontWeight = '800';
+          titleP.style.fontSize = '16px';
+          titleP.textContent = lines[0];
+          slideBox.appendChild(titleP);
+          for (var li = 1; li < lines.length; li++) {
+            var p = document.createElement('p');
+            p.style.fontSize = '13.5px';
+            p.style.color = '#334155';
+            p.textContent = lines[li];
+            slideBox.appendChild(p);
+          }
+        }
+
+        // Extraire les images embarquées de la diapositive via son fichier _rels
+        var relsPath = spPath.replace('ppt/slides/', 'ppt/slides/_rels/') + '.rels';
+        if (z.file(relsPath)) {
+          var relsXml = await z.file(relsPath).async('string');
+          var relsDoc = parser.parseFromString(relsXml, 'application/xml');
+          var relNodes = relsDoc.getElementsByTagName('Relationship');
+          var slideImgUrls = [];
+          for (var ri = 0; ri < relNodes.length; ri++) {
+            var target = String(relNodes[ri].getAttribute('Target') || '');
+            if (/\\.(png|jpe?g|webp|gif)$/i.test(target)) {
+              var mediaPath = target.replace(/^\\.\\.\\//, 'ppt/').replace(/^\\/+/, '');
+              if (z.file(mediaPath)) {
+                var imgBlob = await z.file(mediaPath).async('blob');
+                var u = URL.createObjectURL(imgBlob);
+                window.__PV_BLOB_URLS__.push(u);
+                slideImgUrls.push(u);
+              }
+            }
+          }
+          if (slideImgUrls.length > 0) {
+            var imgsGrid = document.createElement('div');
+            imgsGrid.className = 'pv-pptx-slide-imgs';
+            slideImgUrls.forEach(function(imgUrl, ii) {
+              var imEl = document.createElement('img');
+              imEl.src = imgUrl;
+              imEl.alt = 'Illustration diapositive ' + (sIdx + 1) + ' #' + (ii + 1);
+              imgsGrid.appendChild(imEl);
+            });
+            slideBox.appendChild(imgsGrid);
+          }
+        }
+        deck.appendChild(slideBox);
+      }
+
+      if (slidePaths.length === 0) {
+        var emptyBox = document.createElement('div');
+        emptyBox.className = 'preview-doc-sheet';
+        emptyBox.textContent = 'Aucune diapositive lisible détectée.';
+        deck.appendChild(emptyBox);
+      }
+
+      if (seq !== window.__PV_OPEN_SEQ__) return;
+      stage.innerHTML = '';
+      stage.appendChild(deck);
+    }
+
     async function openFilePreview(idx) {
       var f = window.__FILES__[idx];
       if (!f) return;
+      var seq = ++window.__PV_OPEN_SEQ__;
+      cleanupPreviewResources();
       window.__PREVIEW_IDX__ = idx;
-      window.__IMG_ZOOM__ = 1;
+      window.__PV_ZOOM__ = 1;
+      window.__PV_BASE_SCALE__ = 1;
+      window.__PV_ROTATE__ = 0;
+      window.__PV_MODE__ = 'none';
 
       var overlay = document.getElementById('previewOverlay');
       var stage = document.getElementById('previewStage');
@@ -2472,6 +3241,8 @@ function renderShareLandingHtml(
       var nameEl = document.getElementById('pvFileName');
       var subEl = document.getElementById('pvFileSub');
       var zoomBar = document.getElementById('previewZoomBar');
+      var pageBadge = document.getElementById('pvPageBadge');
+      var rotBtn = document.getElementById('pvBtnRotate');
       var btnPrev = document.getElementById('pvBtnPrev');
       var btnNext = document.getElementById('pvBtnNext');
       if (!overlay || !stage) return;
@@ -2482,28 +3253,57 @@ function renderShareLandingHtml(
       if (btnPrev) btnPrev.style.display = window.__FILES__.length > 1 ? 'flex' : 'none';
       if (btnNext) btnNext.style.display = window.__FILES__.length > 1 ? 'flex' : 'none';
       if (zoomBar) zoomBar.classList.remove('show');
+      if (pageBadge) pageBadge.style.display = 'none';
+      if (rotBtn) rotBtn.style.display = 'none';
 
       overlay.classList.add('open');
       document.body.style.overflow = 'hidden';
+      stage.classList.remove('doc-mode');
       stage.innerHTML = '';
 
       if (!f.previewUrl) {
         var noPrev = document.createElement('div');
-        noPrev.className = 'preview-doc-sheet';
+        noPrev.className = 'preview-audio-card';
         noPrev.textContent = 'Aperçu indisponible pour ce fichier.';
         stage.appendChild(noPrev);
         return;
       }
 
       if (f.kind === 'image') {
+        stage.appendChild(createSpinnerNode('Chargement de l’image...'));
         var img = document.createElement('img');
         img.id = 'pvActiveImg';
         img.className = 'preview-img-el';
-        img.src = f.previewUrl;
         img.alt = f.name;
-        stage.appendChild(img);
-        if (zoomBar) zoomBar.classList.add('show');
-        applyImageZoom();
+        img.onload = function() {
+          if (seq !== window.__PV_OPEN_SEQ__) return;
+          stage.innerHTML = '';
+          stage.appendChild(img);
+          window.__PV_MODE__ = 'image';
+          if (rotBtn) rotBtn.style.display = 'inline-block';
+          if (zoomBar) zoomBar.classList.add('show');
+          applyPreviewTransform();
+        };
+        img.onerror = function() {
+          if (seq !== window.__PV_OPEN_SEQ__) return;
+          stage.innerHTML = '';
+          var errCard = document.createElement('div');
+          errCard.className = 'preview-audio-card';
+          var titleDiv = document.createElement('div');
+          titleDiv.style.fontWeight = '800';
+          titleDiv.style.fontSize = '15px';
+          titleDiv.textContent = f.name;
+          var msgDiv = document.createElement('div');
+          msgDiv.style.fontSize = '13px';
+          msgDiv.style.color = '#cbd5e1';
+          msgDiv.textContent = f.size < 200
+            ? 'Cette image ne peut pas être affichée car le fichier envoyé est vide ou corrompu (' + formatSizeClient(f.size) + '). Demandez à l’auteur de la réimporter.'
+            : 'Impossible de décoder cette image sur ce navigateur (' + formatSizeClient(f.size) + ').';
+          errCard.appendChild(titleDiv);
+          errCard.appendChild(msgDiv);
+          stage.appendChild(errCard);
+        };
+        img.src = f.previewUrl;
         return;
       }
 
@@ -2542,46 +3342,34 @@ function renderShareLandingHtml(
         return;
       }
 
-      if (f.kind === 'pdf') {
-        var wrap = document.createElement('div');
-        wrap.className = 'preview-pdf-wrap';
-        var frame = document.createElement('iframe');
-        frame.className = 'preview-pdf-frame';
-        frame.title = f.name;
-        frame.src = f.previewUrl + (window.__ALLOW_DOWNLOAD__ ? '' : '#toolbar=0');
-        var hint = document.createElement('div');
-        hint.style.textAlign = 'center';
-        hint.style.fontSize = '12px';
-        hint.style.color = '#cbd5e1';
-        var openLink = document.createElement('a');
-        openLink.href = f.previewUrl;
-        openLink.target = '_blank';
-        openLink.rel = 'noopener noreferrer';
-        openLink.style.color = '#fb923c';
-        openLink.style.fontWeight = '700';
-        openLink.textContent = 'Ouvrir le PDF dans un nouvel onglet (recommandé sur mobile)';
-        hint.appendChild(openLink);
-        wrap.appendChild(frame);
-        wrap.appendChild(hint);
-        stage.appendChild(wrap);
-        return;
-      }
-
-      var loader = document.createElement('div');
-      loader.className = 'preview-loading';
-      loader.textContent = 'Chargement de l’aperçu...';
-      stage.appendChild(loader);
-
       try {
+        if (f.kind === 'pdf') {
+          await renderPdfWithPdfJs(f, stage, seq);
+          return;
+        }
+        if (f.kind === 'word' && f.ext === 'DOCX') {
+          await renderDocxAuthentic(f, stage, seq);
+          return;
+        }
+        if (f.kind === 'excel' && /^(XLSX|XLS)$/.test(f.ext)) {
+          await renderExcelAuthentic(f, stage, seq);
+          return;
+        }
+        if (f.kind === 'ppt' && f.ext === 'PPTX' && window.JSZip) {
+          await renderPptxAuthentic(f, stage, seq);
+          return;
+        }
         if (f.kind === 'text' || f.ext === 'CSV') {
+          stage.appendChild(createSpinnerNode('Chargement du document...'));
           var tRes = await fetch(f.previewUrl);
           if (!tRes.ok) throw new Error('HTTP ' + tRes.status);
           var txt = await tRes.text();
+          if (seq !== window.__PV_OPEN_SEQ__) return;
           stage.innerHTML = '';
           var sheet = document.createElement('div');
           sheet.className = 'preview-doc-sheet';
           if (f.ext === 'CSV') {
-            var rows = txt.split(/\\r?\\n/).filter(Boolean).slice(0, 200);
+            var rows = txt.split(/\\r?\\n/).filter(Boolean).slice(0, 250);
             var sep = (rows[0] && rows[0].indexOf(';') !== -1 && rows[0].indexOf(',') === -1) ? ';' : ',';
             var tbl = document.createElement('table');
             tbl.className = 'preview-table';
@@ -2604,97 +3392,6 @@ function renderShareLandingHtml(
           return;
         }
 
-        if ((f.kind === 'word' || f.kind === 'excel' || f.kind === 'ppt') && window.JSZip && /^(DOCX|XLSX|PPTX)$/.test(f.ext)) {
-          var oRes = await fetch(f.previewUrl);
-          if (!oRes.ok) throw new Error('HTTP ' + oRes.status);
-          var buf = await oRes.arrayBuffer();
-          var z = await JSZip.loadAsync(buf);
-          var parser = new DOMParser();
-          var docSheet = document.createElement('div');
-          docSheet.className = 'preview-doc-sheet';
-
-          if (f.ext === 'DOCX' && z.file('word/document.xml')) {
-            var xmlStr = await z.file('word/document.xml').async('string');
-            var xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
-            var paras = xmlDoc.getElementsByTagName('w:p');
-            var added = 0;
-            for (var pi = 0; pi < paras.length && pi < 400; pi++) {
-              var text = (paras[pi].textContent || '').trim();
-              if (!text) continue;
-              var pEl = document.createElement('p');
-              pEl.textContent = text;
-              docSheet.appendChild(pEl);
-              added++;
-            }
-            if (added === 0) docSheet.textContent = 'Document Word sans texte extractible (images ou mise en page complexe).';
-          } else if (f.ext === 'XLSX') {
-            var sharedStrings = [];
-            if (z.file('xl/sharedStrings.xml')) {
-              var ssXml = await z.file('xl/sharedStrings.xml').async('string');
-              var ssDoc = parser.parseFromString(ssXml, 'application/xml');
-              var sis = ssDoc.getElementsByTagName('si');
-              for (var si = 0; si < sis.length; si++) sharedStrings.push(sis[si].textContent || '');
-            }
-            var sheetPath = Object.keys(z.files).find(function(k){ return /^xl\\/worksheets\\/sheet\\d+\\.xml$/i.test(k); });
-            if (sheetPath && z.file(sheetPath)) {
-              var shXml = await z.file(sheetPath).async('string');
-              var shDoc = parser.parseFromString(shXml, 'application/xml');
-              var xRows = shDoc.getElementsByTagName('row');
-              var xTbl = document.createElement('table');
-              xTbl.className = 'preview-table';
-              for (var ri = 0; ri < xRows.length && ri < 150; ri++) {
-                var trEl = document.createElement('tr');
-                var cells = xRows[ri].getElementsByTagName('c');
-                for (var ci = 0; ci < cells.length && ci < 20; ci++) {
-                  var tdEl = document.createElement('td');
-                  var tAttr = cells[ci].getAttribute('t');
-                  var vNode = cells[ci].getElementsByTagName('v')[0];
-                  var rawV = vNode ? (vNode.textContent || '') : (cells[ci].textContent || '');
-                  tdEl.textContent = (tAttr === 's' && sharedStrings[Number(rawV)] !== undefined) ? sharedStrings[Number(rawV)] : rawV;
-                  trEl.appendChild(tdEl);
-                }
-                xTbl.appendChild(trEl);
-              }
-              docSheet.appendChild(xTbl);
-            } else {
-              docSheet.textContent = 'Feuille Excel introuvable dans ce classeur.';
-            }
-          } else if (f.ext === 'PPTX') {
-            var slidePaths = Object.keys(z.files)
-              .filter(function(k){ return /^ppt\\/slides\\/slide\\d+\\.xml$/i.test(k); })
-              .sort(function(a, b){
-                var na = Number((a.match(/slide(\\d+)/i) || [])[1] || 0);
-                var nb = Number((b.match(/slide(\\d+)/i) || [])[1] || 0);
-                return na - nb;
-              });
-            for (var sIdx = 0; sIdx < slidePaths.length && sIdx < 60; sIdx++) {
-              var slXml = await z.file(slidePaths[sIdx]).async('string');
-              var slDoc = parser.parseFromString(slXml, 'application/xml');
-              var tNodes = slDoc.getElementsByTagName('a:t');
-              var lines = [];
-              for (var ti = 0; ti < tNodes.length; ti++) {
-                var lt = (tNodes[ti].textContent || '').trim();
-                if (lt) lines.push(lt);
-              }
-              var box = document.createElement('div');
-              box.className = 'preview-slide-box';
-              var st = document.createElement('div');
-              st.className = 'preview-slide-title';
-              st.textContent = 'Diapositive ' + (sIdx + 1);
-              box.appendChild(st);
-              var sp = document.createElement('p');
-              sp.textContent = lines.join(' — ') || '(Diapositive visuelle)';
-              box.appendChild(sp);
-              docSheet.appendChild(box);
-            }
-            if (slidePaths.length === 0) docSheet.textContent = 'Aucune diapositive lisible détectée.';
-          }
-
-          stage.innerHTML = '';
-          stage.appendChild(docSheet);
-          return;
-        }
-
         stage.innerHTML = '';
         var infoBox = document.createElement('div');
         infoBox.className = 'preview-audio-card';
@@ -2709,10 +3406,19 @@ function renderShareLandingHtml(
         infoBox.appendChild(p);
         stage.appendChild(infoBox);
       } catch (err) {
+        if (seq !== window.__PV_OPEN_SEQ__) return;
         stage.innerHTML = '';
         var errBox = document.createElement('div');
         errBox.className = 'preview-audio-card';
-        errBox.textContent = 'Impossible de charger l’aperçu de ce fichier. Vous pouvez le télécharger directement.';
+        var eh = document.createElement('div');
+        eh.style.fontWeight = '800';
+        eh.textContent = f.name;
+        var ep = document.createElement('div');
+        ep.style.fontSize = '13px';
+        ep.style.color = '#cbd5e1';
+        ep.textContent = 'Impossible de rendre l’aperçu de ce fichier. Vous pouvez le télécharger directement.';
+        errBox.appendChild(eh);
+        errBox.appendChild(ep);
         stage.appendChild(errBox);
       }
     }
@@ -6611,13 +7317,15 @@ a:hover{transform:translateY(-2px)}
       }
 
       const SHARE_LANDING_CSP =
-        "default-src 'self' https://studycloud.dkd-technologies.com https://cdnjs.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; " +
-        "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; " +
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+        "default-src 'self' https://studycloud.dkd-technologies.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com; " +
+        "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; " +
+        "worker-src 'self' blob: https://cdnjs.cloudflare.com; " +
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; " +
+        "font-src 'self' data: https://fonts.gstatic.com; " +
         "img-src 'self' data: blob: https://studycloud.dkd-technologies.com https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
         "media-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
         "frame-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
-        "connect-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "connect-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
       async function renderHardenedShareResponse(

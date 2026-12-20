@@ -216,3 +216,51 @@ test('5. Partager (UploadView), App.tsx, Liens Actifs & LibraryView regressions 
   assert.ok(apiSrc.includes('isAllowedWorkerApiUrl'), 'getWorkerApiUrl must enforce domain allowlist');
   assert.ok(apiSrc.includes('firstRes.status === 401'), 'uploadFileToR2WithProgress must refresh expired JWT on 401');
 });
+
+test('6. Authentic cross-device readers (PDF/Word/Excel/PPT/Image), List Mode separation & zero-syntax-error /s/:code script', () => {
+  const workerSrc = fs.readFileSync(path.join(ROOT, 'worker/src/index.ts'), 'utf8');
+  const portalSrc = fs.readFileSync(path.join(ROOT, 'src/components/SharePortalView.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+
+  // 6a. CSP permits pdf.js worker + docx-preview CDN + SheetJS
+  assert.ok(workerSrc.includes("worker-src 'self' blob: https://cdnjs.cloudflare.com;"), 'CSP must allow pdf.js blob/cdnjs worker');
+  assert.ok(workerSrc.includes('https://cdn.jsdelivr.net'), 'CSP must allow docx-preview CDN');
+
+  // 6b. Authentic readers on SSR /s/:code (no broken mobile PDF iframe, real docx-preview + SheetJS + PPTX images + rotate + corrupt image card)
+  assert.ok(workerSrc.includes('function renderPdfWithPdfJs('), '/s/:code must render PDFs with pdf.js canvas (mobile-safe)');
+  assert.ok(workerSrc.includes('function renderDocxAuthentic('), '/s/:code must render .docx with docx-preview (images + formatting)');
+  assert.ok(workerSrc.includes('function renderExcelAuthentic('), '/s/:code must render Excel workbooks with SheetJS multi-sheets');
+  assert.ok(workerSrc.includes('function renderPptxAuthentic('), '/s/:code must render PPTX slides with embedded images');
+  assert.ok(workerSrc.includes('files-grid.list-mode .file-select-btn'), '/s/:code list mode must separate checkbox from file thumbnail');
+
+  // 6c. Compile the emitted /s/:code inline <script> to guarantee zero JS syntax errors (e.g. template-literal escaping bugs)
+  const fnStart = workerSrc.indexOf('function renderShareLandingHtml(');
+  const scStart = workerSrc.indexOf('<script>', fnStart);
+  const scEnd = workerSrc.indexOf('</script>', scStart);
+  assert.ok(fnStart > 0 && scStart > fnStart && scEnd > scStart, 'renderShareLandingHtml <script> block must exist');
+  let rawScript = workerSrc.slice(scStart + '<script>'.length, scEnd);
+  // Evaluate TypeScript template-literal escapes exactly as JS runtime emits the HTML script
+  const simulatedEmittedScript = rawScript
+    .replace(/\$\{safeInlineJson\([^}]+\}/g, '"test"')
+    .replace(/\$\{allowDownload \? 'true' : 'false'\}/g, 'true')
+    .replace(/\$\{filesJson\}/g, '[]')
+    .replace(/\\\\/g, '\\')
+    .replace(/\\`/g, '`')
+    .replace(/\\\$/g, '$');
+  assert.doesNotThrow(() => {
+    // eslint-disable-next-line no-new-func
+    new Function(simulatedEmittedScript);
+  }, 'Rendered /s/:code inline <script> must have zero JavaScript syntax errors');
+
+  // 6d. React SharePortalView parity (pdfjsLib + renderDocxAsync + XLSX + PPTX ppt/media + RotateCw + list checkbox separation)
+  assert.ok(portalSrc.includes('pdfjsLib'), 'SharePortalView must render PDFs with pdfjs-dist canvas');
+  assert.ok(portalSrc.includes('renderDocxAsync'), 'SharePortalView must render Word .docx with docx-preview');
+  assert.ok(portalSrc.includes('XLSX.utils.sheet_to_json'), 'SharePortalView must render multi-sheet Excel workbooks');
+  assert.ok(portalSrc.includes('RotateCw'), 'SharePortalView image reader must support 90-degree rotation');
+  assert.ok(portalSrc.includes('brokenPreviewImg'), 'SharePortalView must show clean fallback when an image file is corrupt');
+  assert.ok(portalSrc.includes("viewMode === 'list' && isDownloadAllowed"), 'SharePortalView list mode must place checkbox outside thumbnail');
+
+  // 6e. App.tsx refuses HTML/JSON responses masquerading as binary files during share creation
+  assert.ok(appSrc.includes('looksLikeErrorPayload'), 'App.tsx share fetch must guard against HTML/JSON error responses');
+  assert.ok(appSrc.includes("respCt.includes('text/html')"), 'App.tsx share fetch must reject text/html error payloads');
+});

@@ -799,7 +799,12 @@ test('13. Mobile UX, DKD Store R2 public assets, Storage D1 consistency & zero b
   );
   const chatSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'maintpro', 'MaintAiChatView.tsx'), 'utf8');
   assert.ok(chatSrc.includes('data-kb-self-managed="true"'), 'MaintAiChatView must manage mobile keyboard lift');
-  assert.ok(chatSrc.includes('translateY(-${keyboardLift}px)'), 'MaintAiChatView must lift composer above mobile keyboard');
+  assert.ok(chatSrc.includes('setNativeResizesContentMode(true)'), 'MaintAiChatView must activate native resizes-content mode on mobile like Menu Creation');
+  assert.ok(chatSrc.includes('new ResizeObserver('), 'MaintAiChatView must observe container height changes for exact mobile keyboard sync');
+  assert.ok(chatSrc.includes('paddingBottom: `${keyboardLift}px`'), 'MaintAiChatView must lift the entire flex chat column above the keyboard on fallback browsers');
+  const cssForKb = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
+  assert.ok(cssForKb.includes('html[data-kb-open="1"] .sc-miniapp-host'), 'index.css must snap sc-miniapp-host to bottom 0 when keyboard opens');
+  assert.ok(cssForKb.includes('transition: none !important;'), 'index.css must disable 300ms transition lag on sc-miniapp-host during keyboard open/close');
 
   // 13d. Storage anti-false-100% guards: getUserStorageQuota never fabricates 100 Mo success fallback & modal ignores fallbacks
   const apiSrc = fs.readFileSync(path.join(ROOT, 'src', 'services', 'api.ts'), 'utf8');
