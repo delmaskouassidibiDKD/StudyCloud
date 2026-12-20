@@ -134,12 +134,15 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
   }, [viewerExpandLevel, isViewerMaximized, selectedItem]);
 
   const handleDeleteItem = async (id: string) => {
+    const target = downloadedList.find(item => item.id === id);
+    if (!window.confirm(`Retirer "${target?.name || 'cet élément'}" de vos téléchargements ?`)) return;
     removeDownloadedFile(id);
-    CloudDataStore.removeFile(id);
+    CloudDataStore.setDownloads((CloudDataStore.getState().downloads || []).filter((d: any) => d.id !== id) as any);
     setDownloadedList(prev => prev.filter(item => item.id !== id));
     if (selectedItem?.id === id) {
       setSelectedItem(null);
       setIsViewerMaximized(false);
+      resetViewerExpand();
     }
     showToast('Élément retiré de vos téléchargements');
     await CloudStorageAPI.deleteDownload(id).catch(() => { });
@@ -147,9 +150,18 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
     invalidateCloudQueries.overview().catch(() => { });
   };
 
+  const filteredItems = useMemo(() => {
+    let list = downloadedList;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(d => (d.name || '').toLowerCase().includes(q));
+    }
+    return applyFileSorting(list, sortOption);
+  }, [downloadedList, searchQuery, sortOption]);
+
   const totalDownloadBytes = useMemo(() => {
-    return downloadedList.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [downloadedList]);
+    return filteredItems.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredItems]);
 
   const formattedDownloadSize = useMemo(() => {
     if (totalDownloadBytes > 0) {
@@ -160,15 +172,6 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
     }
     return '0 Mo';
   }, [totalDownloadBytes]);
-
-  const filteredItems = useMemo(() => {
-    let list = downloadedList;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(d => (d.name || '').toLowerCase().includes(q));
-    }
-    return applyFileSorting(list, sortOption);
-  }, [downloadedList, searchQuery, sortOption]);
 
   const renderReader = (item: DownloadedItem) => {
     const name = item.name || 'Fichier';
@@ -313,12 +316,15 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedItem) {
                   setSelectedItem(null);
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -334,7 +340,7 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
                 Téléchargements
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-sky-600 dark:text-sky-400 leading-tight">
-                {downloadedList.length} fichier{downloadedList.length > 1 ? 's' : ''} • {formattedDownloadSize}
+                {filteredItems.length} fichier{filteredItems.length > 1 ? 's' : ''} • {formattedDownloadSize}
               </p>
             </div>
           </div>

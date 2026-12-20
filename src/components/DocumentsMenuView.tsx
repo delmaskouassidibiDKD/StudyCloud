@@ -61,7 +61,7 @@ import { ensureFileExtension } from '../utils/fileExtensionHelper';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
-import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface DocumentsMenuViewProps {
   onBack: () => void;
@@ -414,13 +414,10 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
         const pending = prev.filter(d => !serverIds.has(d.id) && Boolean(d.isUploading) && !isItemDeleted(d.id) && !isExcludedFromDocuments(d));
         const merged = [...pending, ...cleanServer];
         const seenIds = new Set<string>();
-        const seenSigs = new Set<string>();
         return merged.filter(d => {
+          if (!d || !d.id || isItemDeleted(d.id)) return false;
           if (seenIds.has(d.id)) return false;
-          const sig = `${(d.name || '').trim().toLowerCase()}_${d.sizeBytes || d.size || 0}`;
-          if (seenSigs.has(sig)) return false;
           seenIds.add(d.id);
-          seenSigs.add(sig);
           return true;
         });
       });
@@ -718,22 +715,22 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
     setActiveMenuDocId(null);
   };
 
-  // Téléchargement
+  // Téléchargement (priorité stricte à l'URL réelle, jamais la miniature JPEG ; gère aussi les notes TXT)
   const handleDownload = async (doc: FileItem) => {
-    let url = doc.previewUrl || doc.url;
-    if (!url || (!url.startsWith('http') && !url.startsWith('blob:'))) {
-      url = await getFileBlobUrl(doc.id);
-    }
-    if (!url) {
+    const resolved = await resolveDownloadableFileUrl(doc, getFileBlobUrl);
+    if (!resolved) {
       showToast('Fichier introuvable');
       return;
     }
     const a = document.createElement('a');
-    a.href = url;
+    a.href = resolved.url;
     a.download = doc.name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    if (resolved.revokeAfter) {
+      setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+    }
     showToast(`Téléchargement de "${doc.name}"`);
   };
 
@@ -790,7 +787,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             name: doc.name,
             size: doc.sizeBytes || 0,
             type: doc.extension || 'PDF',
-            url: doc.previewUrl || doc.url,
+            url: resolveRealFileUrl(doc),
             category: 'documents',
             extension: doc.extension,
             r2Key: (doc as any).r2Key || (doc as any).r2_key,
@@ -816,8 +813,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
           originalSource: doc.source || 'Documents',
           source: 'Dossier Sécurisé'
         };
-        const targetNameLower = (doc.name || '').trim().toLowerCase();
-        setDocumentsList(prev => prev.filter(d => d.id !== doc.id && (d.name || '').trim().toLowerCase() !== targetNameLower));
+        setDocumentsList(prev => prev.filter(d => d.id !== doc.id));
         if (selectedDoc?.id === doc.id) {
           setSelectedDoc(null);
           setIsViewerMaximized(false);
@@ -941,8 +937,11 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
 
       if (transferMode === 'move') {
         const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
-        setDocumentsList(prev => prev.filter(d => !idsToRemove.has(d.id)));
-        CloudDataStore.setDocuments(documentsList.filter(d => !idsToRemove.has(d.id)) as any);
+        setDocumentsList(prev => {
+          const next = prev.filter(d => !idsToRemove.has(d.id));
+          CloudDataStore.setDocuments(next as any);
+          return next;
+        });
 
         setSelectedItemIds(prev => prev.filter(id => !idsToRemove.has(id)));
         if (selectedItemIds.length <= itemsToTransfer.length) {
@@ -951,8 +950,13 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
         if (selectedDoc && idsToRemove.has(selectedDoc.id)) {
           setSelectedDoc(null);
           setIsViewerMaximized(false);
+          resetViewerExpand();
         }
       }
+
+      invalidateCloudQueries.documents().catch(() => { });
+      invalidateCloudQueries.classeur().catch(() => { });
+      invalidateCloudQueries.overview().catch(() => { });
 
       const successMsg = transferMode === 'move'
         ? `${itemsToTransfer.length} document(s) déplacé(s) avec succès !`
@@ -1365,32 +1369,13 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
     return typeof document !== 'undefined' ? createPortal(content, document.body) : null;
   };
 
-  // Calcul dynamique de l'espace occupé par les documents
-  const totalDocsBytes = useMemo(() => {
-    return (documentsList || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [documentsList]);
-
-  const formattedDocsSize = useMemo(() => {
-    if (totalDocsBytes > 0) {
-      if (totalDocsBytes < 1024) return `${totalDocsBytes} o`;
-      if (totalDocsBytes < 1024 * 1024) return `${(totalDocsBytes / 1024).toFixed(1)} Ko`;
-      if (totalDocsBytes < 1024 * 1024 * 1024) return `${(totalDocsBytes / (1024 * 1024)).toFixed(1)} Mo`;
-      return `${(totalDocsBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
-    }
-    return '0 Mo';
-  }, [totalDocsBytes]);
-
-  // Filtrage et tri des documents
+  // Filtrage et tri des documents (par ID uniquement pour permettre la détection des doublons)
   const filteredDocuments = useMemo(() => {
-    let list = (documentsList || []).filter(d => !isItemDeleted(d.id));
     const seenIds = new Set<string>();
-    const seenSigs = new Set<string>();
-    list = list.filter(d => {
+    let list = (documentsList || []).filter(d => {
+      if (!d || !d.id || isItemDeleted(d.id)) return false;
       if (seenIds.has(d.id)) return false;
-      const sig = `${(d.name || '').trim().toLowerCase()}_${d.sizeBytes || d.size || 0}`;
-      if (seenSigs.has(sig)) return false;
       seenIds.add(d.id);
-      seenSigs.add(sig);
       return true;
     });
 
@@ -1412,6 +1397,21 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
 
     return applyFileSorting(list, sortOption);
   }, [documentsList, searchQuery, activeFilter, sortOption]);
+
+  // Calcul dynamique de l'espace occupé par les documents affichés
+  const totalDocsBytes = useMemo(() => {
+    return filteredDocuments.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredDocuments]);
+
+  const formattedDocsSize = useMemo(() => {
+    if (totalDocsBytes > 0) {
+      if (totalDocsBytes < 1024) return `${totalDocsBytes} o`;
+      if (totalDocsBytes < 1024 * 1024) return `${(totalDocsBytes / 1024).toFixed(1)} Ko`;
+      if (totalDocsBytes < 1024 * 1024 * 1024) return `${(totalDocsBytes / (1024 * 1024)).toFixed(1)} Mo`;
+      return `${(totalDocsBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
+    }
+    return '0 Mo';
+  }, [totalDocsBytes]);
 
   // =========================================================================
   // RENDU DU MENU 3 TRAITS DÉDIÉ ET INDÉPENDANT POUR CHAQUE DOCUMENT (IMAGE 2)
@@ -1817,7 +1817,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
   // Rendu du lecteur de document dédié (Image 3)
   const renderDocumentReader = (file: FileItem) => {
     const isPdf =
-      file.extension === 'pdf' ||
+      (file.extension || '').toLowerCase() === 'pdf' ||
       file.name.toLowerCase().endsWith('.pdf') ||
       (file.url && file.url.toLowerCase().includes('.pdf')) ||
       Boolean(file.type?.includes('pdf'));
@@ -2053,12 +2053,15 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedDoc) {
                   setSelectedDoc(null);
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -2074,7 +2077,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
                 Documents
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
-                {documentsList.length} document{documentsList.length > 1 ? 's' : ''} • {formattedDocsSize}
+                {filteredDocuments.length} document{filteredDocuments.length > 1 ? 's' : ''} • {formattedDocsSize}
               </p>
             </div>
           </div>
@@ -2140,7 +2143,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
       {/* DISPOSITION SPLIT (IMAGE 3) */}
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedDoc ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
         {/* PANNEAU DE GAUCHE : LISTE DES DOCUMENTS */}
-        <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${isViewerMaximized && selectedDoc
+        <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${(isViewerMaximized || viewerExpandLevel >= 1) && selectedDoc
           ? 'hidden'
           : selectedDoc
             ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
@@ -2256,7 +2259,7 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
                     name: doc.name,
                     size: doc.sizeBytes || 0,
                     type: doc.extension || 'PDF',
-                    url: doc.previewUrl || doc.url,
+                    url: resolveRealFileUrl(doc),
                     category: 'documents',
                     extension: doc.extension,
                     r2Key: (doc as any).r2Key || (doc as any).r2_key,

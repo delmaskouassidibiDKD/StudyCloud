@@ -15,7 +15,7 @@ import {
   X
 } from 'lucide-react';
 
-import { CloudDataStore, FileItem } from '../services/cloudDataStore';
+import { CloudDataStore, FileItem, isItemDeleted } from '../services/cloudDataStore';
 import { CloudStorageAPI } from '../services/cloudStorageService';
 import { invalidateCloudQueries } from '../services/queryClient';
 
@@ -192,7 +192,7 @@ export function getAllDatabaseFiles(): any[] {
   const addItems = (arr: any[]) => {
     if (!Array.isArray(arr)) return;
     for (const item of arr) {
-      if (item && item.id && !seenIds.has(item.id)) {
+      if (item && item.id && !item.isTrash && !isItemDeleted(item.id) && !seenIds.has(item.id)) {
         seenIds.add(item.id);
         allFiles.push(item);
       }
@@ -201,14 +201,12 @@ export function getAllDatabaseFiles(): any[] {
 
   try {
     const store = CloudDataStore.getState();
+    // Uniquement les fichiers réels actifs (exclut trash, downloads et recentFiles pour éviter les faux doublons)
     addItems(store.documents || []);
     addItems(store.images || []);
     addItems(store.videos || []);
     addItems(store.audio || []);
-    addItems(store.downloads || []);
     addItems(store.secure || []);
-    addItems(store.trash || []);
-    addItems(store.recentFiles || []);
     if (store.folderFilesMap) {
       for (const folderList of Object.values(store.folderFilesMap)) {
         addItems(folderList);

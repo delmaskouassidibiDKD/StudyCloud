@@ -44,7 +44,7 @@ import {
   EyeOff,
   AlertCircle
 } from 'lucide-react';
-import { CloudDataStore, FileItem, isItemDeleted, markItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
+import { CloudDataStore, FileItem, isItemDeleted, markItemDeleted, unmarkItemDeleted, isMesFichiersItem } from '../services/cloudDataStore';
 import { handleNativeShare } from '../utils/nativeShare';
 import { CloudStorageAPI, clearSecureUnlockToken } from '../services/cloudStorageService';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
@@ -89,7 +89,7 @@ export type CloudTabId =
 
 
 
-import { getDocumentTheme, resolveUnifiedMediaKind, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveUnifiedMediaKind, resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 export { getDocumentTheme };
 
 export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
@@ -354,21 +354,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   const handleDownloadFile = async (file: FileItem) => {
     showToast(`Téléchargement de "${file.name}" en cours...`);
     try {
-      let downloadUrl = file.url || file.previewUrl || '';
-      if (!downloadUrl && file.id) {
-        const blobUrl = await getFileBlobUrl(file.id);
-        if (blobUrl) downloadUrl = blobUrl;
-      }
-      if (downloadUrl) {
+      const resolved = await resolveDownloadableFileUrl(file, getFileBlobUrl);
+      if (resolved) {
         const a = document.createElement('a');
-        a.href = downloadUrl;
+        a.href = resolved.url;
         a.download = file.name;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+        if (resolved.revokeAfter) {
+          setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+        }
         showToast(`"${file.name}" téléchargé avec succès`);
       } else {
-        showToast(`Document "${file.name}" prêt pour consultation`);
+        showToast(`Fichier "${file.name}" introuvable`);
       }
     } catch {
       showToast(`Erreur lors du téléchargement de "${file.name}"`);
@@ -390,9 +389,23 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   const handleDeleteFile = (file: FileItem) => {
+    if (!window.confirm(`Déplacer "${file.name}" dans la corbeille ?`)) return;
+    const detectedKind = resolveUnifiedMediaKind(file);
+    const preservedOrigCat = file.originalCategory || (detectedKind === 'image' ? 'images' : detectedKind === 'video' ? 'videos' : detectedKind === 'audio' ? 'audio' : (file.category && file.category !== 'classeur' ? file.category : 'documents'));
+    const folderId = file.folderId || openedClasseurFolderId || undefined;
+    const trashedFile: FileItem = {
+      ...file,
+      originalCategory: preservedOrigCat,
+      originalFolderId: file.originalFolderId || folderId,
+      sourceCategory: folderId ? 'classeur' : (file.category || preservedOrigCat),
+      isTrash: true,
+    };
     markItemDeleted(file.id);
-    CloudDataStore.moveToTrash(file);
-    CloudStorageAPI.moveToTrash(file.id, file.category || 'documents', file.folderId).catch(() => {});
+    CloudDataStore.moveToTrash(trashedFile);
+    CloudStorageAPI.moveToTrash(file.id, file.category || preservedOrigCat, folderId, file.name).catch(() => {});
+    invalidateCloudQueries.all().catch(() => {});
+    invalidateCloudQueries.trash().catch(() => {});
+    invalidateCloudQueries.overview().catch(() => {});
     showToast(`"${file.name}" déplacé vers la corbeille`);
     if (viewerFile?.id === file.id) setViewerFile(null);
   };
@@ -413,13 +426,18 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       }
     }
     const allIds = [file.id, ...childFiles.map(c => c.id)];
+    allIds.forEach(id => unmarkItemDeleted(id));
     CloudDataStore.restoreFromTrash([file, ...childFiles]);
     CloudStorageAPI.restoreMultipleTrash(allIds).catch(() => {});
+    invalidateCloudQueries.trash().catch(() => {});
+    invalidateCloudQueries.all().catch(() => {});
+    invalidateCloudQueries.overview().catch(() => {});
     window.dispatchEvent(new Event('unifolder_data_restored'));
     showToast(`"${file.name}" restauré avec succès`);
   };
 
   const handlePermanentDelete = (file: FileItem) => {
+    if (!window.confirm(`Supprimer définitivement "${file.name}" ? Cette action est irréversible.`)) return;
     const isFolder = file.category === 'folder' || file.category === 'classeur_folder' || (file as any).model || (file as any).isFolder || file.sourceCategory === 'classeur_folder';
     const folderId = isFolder ? file.id : null;
     const childIds: string[] = [];
@@ -440,6 +458,9 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       deleteFileBlob(id).catch(() => {});
     });
     CloudStorageAPI.deleteTrashPermanently(allIds).catch(() => {});
+    invalidateCloudQueries.trash().catch(() => {});
+    invalidateCloudQueries.overview().catch(() => {});
+    if (viewerFile && allIds.includes(viewerFile.id)) setViewerFile(null);
     showToast(`"${file.name}" supprimé définitivement`);
   };
 
@@ -547,8 +568,12 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
     }
     const trimmed = renameInputValue.trim();
     const finalName = ensureFileExtension(trimmed, renamingFile);
-    CloudDataStore.updateFile(renamingFile.id, { name: finalName }, renamingFile.folderId);
-    CloudStorageAPI.renameItem(renamingFile.id, finalName, renamingFile.category || 'documents', renamingFile.folderId).catch(() => {});
+    const targetFolderId = renamingFile.folderId || openedClasseurFolderId || undefined;
+    CloudDataStore.updateFile(renamingFile.id, { name: finalName }, targetFolderId);
+    if (viewerFile?.id === renamingFile.id) {
+      setViewerFile(prev => (prev ? { ...prev, name: finalName } : null));
+    }
+    CloudStorageAPI.renameItem(renamingFile.id, finalName, renamingFile.category || 'documents', targetFolderId).catch(() => {});
     invalidateCloudQueries.all().catch(() => {});
     showToast(`Fichier renommé en "${finalName}"`);
     setRenamingFile(null);
@@ -559,21 +584,31 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   // =========================================================================
   const q = searchQuery.trim().toLowerCase();
 
-  // Dossiers Classeur racine (sans parentId)
+  const sortPinnedFirst = <T extends { isPinned?: boolean }>(arr: T[]): T[] => {
+    return [...arr].sort((a, b) => (a.isPinned === b.isPinned ? 0 : a.isPinned ? -1 : 1));
+  };
+
+  const isActiveVisibleFile = (f: any): boolean => {
+    if (!f || !f.id) return false;
+    if (f.isTrash || f.isSecure || isItemDeleted(f.id)) return false;
+    return true;
+  };
+
+  // Dossiers Classeur racine (sans parentId, épinglés en tête)
   const classeurRootFolders = useMemo(() => {
-    return (storeData.classeurFolders || []).filter(f => !f.parentId);
+    return sortPinnedFirst((storeData.classeurFolders || []).filter(f => !f.parentId && !isItemDeleted(f.id)));
   }, [storeData.classeurFolders]);
 
-  // Sous-dossiers du dossier ouvert
+  // Sous-dossiers du dossier ouvert (épinglés en tête)
   const classeurSubFolders = useMemo(() => {
     if (!openedClasseurFolderId) return [];
-    return (storeData.classeurFolders || []).filter(f => f.parentId === openedClasseurFolderId);
+    return sortPinnedFirst((storeData.classeurFolders || []).filter(f => f.parentId === openedClasseurFolderId && !isItemDeleted(f.id)));
   }, [storeData.classeurFolders, openedClasseurFolderId]);
 
   // Fichiers dans le dossier ouvert
   const classeurFolderFiles = useMemo(() => {
     if (!openedClasseurFolderId) return [];
-    const files = (storeData.folderFilesMap || {})[openedClasseurFolderId] || [];
+    const files = ((storeData.folderFilesMap || {})[openedClasseurFolderId] || []).filter(isActiveVisibleFile);
     return q ? files.filter(f => f.name.toLowerCase().includes(q)) : files;
   }, [storeData.folderFilesMap, openedClasseurFolderId, q]);
 
@@ -596,24 +631,24 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   }, [storeData.classeurFolders, openedFolder]);
 
   const filteredDownloads = useMemo(() => {
-    const list = storeData.downloads || [];
+    const list = (storeData.downloads || []).filter((d: any) => d && d.id && !isItemDeleted(d.id));
     return list.filter((d: any) => !q || (d.name || d.title || '').toLowerCase().includes(q));
   }, [storeData.downloads, q]);
 
   const filteredImages = useMemo(() => {
-    return (storeData.images || []).filter(img => !q || img.name.toLowerCase().includes(q));
+    return (storeData.images || []).filter(img => isActiveVisibleFile(img) && (!q || img.name.toLowerCase().includes(q)));
   }, [storeData.images, q]);
 
   const filteredVideos = useMemo(() => {
-    return (storeData.videos || []).filter(vid => !q || vid.name.toLowerCase().includes(q));
+    return (storeData.videos || []).filter(vid => isActiveVisibleFile(vid) && (!q || vid.name.toLowerCase().includes(q)));
   }, [storeData.videos, q]);
 
   const filteredAudio = useMemo(() => {
-    return (storeData.audio || []).filter(aud => !q || aud.name.toLowerCase().includes(q) || (aud.artist && aud.artist.toLowerCase().includes(q)));
+    return (storeData.audio || []).filter(aud => isActiveVisibleFile(aud) && (!q || aud.name.toLowerCase().includes(q) || (aud.artist && aud.artist.toLowerCase().includes(q))));
   }, [storeData.audio, q]);
 
   const filteredDocuments = useMemo(() => {
-    return (storeData.documents || []).filter(doc => !q || doc.name.toLowerCase().includes(q));
+    return (storeData.documents || []).filter(doc => isActiveVisibleFile(doc) && (!q || doc.name.toLowerCase().includes(q)));
   }, [storeData.documents, q]);
 
   const isFolderItem = (item: any) => {
@@ -631,16 +666,34 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   };
 
   const filteredFavorites = useMemo(() => {
+    const trashIds = new Set((storeData.trash || []).map(t => t.id));
+    const secureIds = new Set((storeData.secure || []).map(s => s.id));
+    const folderFiles = Object.values(storeData.folderFilesMap || {}).flat();
     const all = [
+      ...(storeData.favorites || []),
       ...(storeData.documents || []),
       ...(storeData.images || []),
       ...(storeData.videos || []),
-      ...(storeData.audio || [])
+      ...(storeData.audio || []),
+      ...(storeData.downloads || []),
+      ...folderFiles,
     ];
-    const unique = all.filter((f, idx, arr) => arr.findIndex(x => x.id === f.id) === idx);
-    const favs = unique.filter(f => !isFolderItem(f) && !isMesFichiersItem(f) && (f.isFavorite || f.isPinned));
-    return favs.filter(f => !q || f.name.toLowerCase().includes(q));
-  }, [storeData.documents, storeData.images, storeData.videos, storeData.audio, q]);
+    const seen = new Set<string>();
+    const favs: FileItem[] = [];
+    for (const f of all) {
+      if (!f || !f.id || seen.has(f.id)) continue;
+      seen.add(f.id);
+      if (isFolderItem(f) || isMesFichiersItem(f)) continue;
+      const fAny = f as any;
+      if (fAny.isTrash || fAny.isSecure || trashIds.has(f.id) || secureIds.has(f.id) || isItemDeleted(f.id)) continue;
+      const isFav = Boolean(fAny.isFavorite || storeData.favIdSet?.has(f.id));
+      if (!isFav) continue;
+      if (!q || (f.name || '').toLowerCase().includes(q)) {
+        favs.push(f as FileItem);
+      }
+    }
+    return favs;
+  }, [storeData.favorites, storeData.documents, storeData.images, storeData.videos, storeData.audio, storeData.downloads, storeData.folderFilesMap, storeData.trash, storeData.secure, storeData.favIdSet, q]);
 
   const filteredTrash = useMemo(() => {
     return (storeData.trash || []).filter(t => !q || t.name.toLowerCase().includes(q));
@@ -1090,13 +1143,32 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
       }
 
       case 'delete': {
-        if (window.confirm(`Voulez-vous supprimer le dossier "${folder.name}" ?`)) {
+        if (window.confirm(`Déplacer le dossier "${folder.name}" dans la corbeille ?`)) {
+          const containedFiles = (storeData.folderFilesMap || {})[folder.id] || [];
+          const trashedFolderItem: any = {
+            id: folder.id,
+            name: folder.name,
+            category: 'classeur_folder',
+            sourceCategory: 'classeur_folder',
+            originalCategory: 'classeur_folder',
+            source: 'Classeur',
+            isFolder: true,
+            isTrash: true,
+            size: `${containedFiles.length} élément(s)`,
+            sizeBytes: containedFiles.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0),
+            date: folder.dateText || new Date().toLocaleDateString('fr-FR'),
+            metadata: { ...folder, containedFiles },
+          };
+          CloudDataStore.moveToTrash(trashedFolderItem);
           CloudDataStore.removeFolder(folder.id);
           CloudStorageAPI.deleteClasseurFolder(folder.id).catch(() => {});
+          invalidateCloudQueries.classeur().catch(() => {});
+          invalidateCloudQueries.trash().catch(() => {});
+          invalidateCloudQueries.overview().catch(() => {});
           if (openedClasseurFolderId === folder.id) {
             setOpenedClasseurFolderId(null);
           }
-          showToast(`Dossier "${folder.name}" supprimé !`);
+          showToast(`Dossier "${folder.name}" déplacé dans la corbeille 🗑️`);
         }
         break;
       }
@@ -2027,11 +2099,13 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (viewerFile) {
                   handleCloseReader();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}

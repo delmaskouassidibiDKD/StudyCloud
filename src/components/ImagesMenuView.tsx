@@ -56,7 +56,7 @@ import { handleNativeShare } from '../utils/nativeShare';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
 import { applyDashboardWallpaper } from '../utils/wallpaperHelper';
 import { computeSmartMenuStyle, useSmartContextMenuClose } from '../hooks/useContextMenuPosition';
-import { CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface ImagesMenuViewProps {
   onBack: () => void;
@@ -418,27 +418,19 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
           ...(st.secure || []).map(s => s.id),
           ...(st.trash || []).map(t => t.id),
         ]);
-        const blockedNames = new Set([
-          ...(st.secure || []).map(s => (s.name || '').trim().toLowerCase()),
-          ...(st.trash || []).map(t => (t.name || '').trim().toLowerCase()),
-        ].filter(Boolean));
         const cleanServer = serverImages.filter(
-          i => !isItemDeleted(i.id) && !isExcludedFromImages(i) && !blockedIds.has(i.id) && !blockedNames.has((i.name || '').trim().toLowerCase())
+          i => !isItemDeleted(i.id) && !isExcludedFromImages(i) && !blockedIds.has(i.id)
         );
         const serverIds = new Set(cleanServer.map(i => i.id));
         const pending = prev.filter(
-          i => !serverIds.has(i.id) && Boolean(i.isUploading) && !isItemDeleted(i.id) && !isExcludedFromImages(i) && !blockedIds.has(i.id) && !blockedNames.has((i.name || '').trim().toLowerCase())
+          i => !serverIds.has(i.id) && Boolean(i.isUploading) && !isItemDeleted(i.id) && !isExcludedFromImages(i) && !blockedIds.has(i.id)
         );
         const merged = [...pending, ...cleanServer];
         const seenIds = new Set<string>();
-        const seenSigs = new Set<string>();
         return merged.filter(i => {
-          if (!i || !i.id || isItemDeleted(i.id) || blockedIds.has(i.id) || blockedNames.has((i.name || '').trim().toLowerCase())) return false;
+          if (!i || !i.id || isItemDeleted(i.id) || blockedIds.has(i.id)) return false;
           if (seenIds.has(i.id)) return false;
-          const sig = `${(i.name || '').trim().toLowerCase()}_${i.sizeBytes || i.size || 0}`;
-          if (seenSigs.has(sig)) return false;
           seenIds.add(i.id);
-          seenSigs.add(sig);
           return true;
         });
       });
@@ -628,8 +620,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
       source: 'Images'
     };
 
-    const targetNameLower = (img.name || '').trim().toLowerCase();
-    setImagesList(prev => prev.filter(i => i.id !== img.id && (i.name || '').trim().toLowerCase() !== targetNameLower));
+    setImagesList(prev => prev.filter(i => i.id !== img.id));
     if (selectedImage?.id === img.id) {
       setSelectedImage(null);
     }
@@ -644,22 +635,22 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
     showToast(`"${img.name}" déplacée dans la corbeille 🗑️`);
   };
 
-  // Téléchargement
+  // Téléchargement (priorité stricte à l'URL réelle originale)
   const handleDownload = async (img: FileItem) => {
-    let url = img.previewUrl || img.url;
-    if (!url || (!url.startsWith('http') && !url.startsWith('blob:') && !url.startsWith('data:'))) {
-      url = await getFileBlobUrl(img.id);
-    }
-    if (!url) {
+    const resolved = await resolveDownloadableFileUrl(img, getFileBlobUrl);
+    if (!resolved) {
       showToast('Fichier introuvable');
       return;
     }
     const a = document.createElement('a');
-    a.href = url;
+    a.href = resolved.url;
     a.download = img.name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    if (resolved.revokeAfter) {
+      setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+    }
     showToast(`Téléchargement de "${img.name}"`);
   };
 
@@ -668,10 +659,31 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
     handleNativeShare(img, showToast);
   };
 
-  // Calcul dynamique de l'espace occupé par les images
+  // Filtrage et tri (par ID uniquement — ne masque jamais les homonymes et laisse le filtre Doublons fonctionner)
+  const filteredImages = useMemo(() => {
+    const st = CloudDataStore.getState();
+    const blockedIds = new Set([
+      ...(st.secure || []).map(s => s.id),
+      ...(st.trash || []).map(t => t.id),
+    ]);
+    const seenIds = new Set<string>();
+    let list = imagesList.filter(item => {
+      if (!item || !item.id || isItemDeleted(item.id) || blockedIds.has(item.id)) return false;
+      if (seenIds.has(item.id)) return false;
+      seenIds.add(item.id);
+      return true;
+    });
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(i => i.name.toLowerCase().includes(q));
+    }
+    return applyFileSorting(list, sortOption);
+  }, [imagesList, searchQuery, sortOption]);
+
+  // Calcul dynamique de l'espace occupé par les images affichées
   const totalImagesBytes = useMemo(() => {
-    return (imagesList || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [imagesList]);
+    return filteredImages.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredImages]);
 
   const formattedImagesSize = useMemo(() => {
     if (totalImagesBytes > 0) {
@@ -682,36 +694,6 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
     }
     return '0 Mo';
   }, [totalImagesBytes]);
-
-  // Filtrage et tri (selon l'option sélectionnée)
-  const filteredImages = useMemo(() => {
-    const st = CloudDataStore.getState();
-    const blockedIds = new Set([
-      ...(st.secure || []).map(s => s.id),
-      ...(st.trash || []).map(t => t.id),
-    ]);
-    const blockedNames = new Set([
-      ...(st.secure || []).map(s => (s.name || '').trim().toLowerCase()),
-      ...(st.trash || []).map(t => (t.name || '').trim().toLowerCase()),
-    ].filter(Boolean));
-    let list = imagesList.filter(i => !isItemDeleted(i.id) && !blockedIds.has(i.id) && !blockedNames.has((i.name || '').trim().toLowerCase()));
-    const seenIds = new Set<string>();
-    const seenSigs = new Set<string>();
-    list = list.filter(item => {
-      if (!item || !item.id || isItemDeleted(item.id) || blockedIds.has(item.id) || blockedNames.has((item.name || '').trim().toLowerCase())) return false;
-      if (seenIds.has(item.id)) return false;
-      const sig = `${(item.name || '').trim().toLowerCase()}_${item.sizeBytes || item.size || 0}`;
-      if (seenSigs.has(sig)) return false;
-      seenIds.add(item.id);
-      seenSigs.add(sig);
-      return true;
-    });
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(i => i.name.toLowerCase().includes(q));
-    }
-    return applyFileSorting(list, sortOption);
-  }, [imagesList, searchQuery, sortOption]);
 
   // Réinitialisation du défilement infini lors d'une nouvelle recherche ou tri
   useEffect(() => {
@@ -800,7 +782,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
             name: img.name,
             size: img.sizeBytes || 0,
             type: img.extension || 'image',
-            url: img.previewUrl || img.url,
+            url: resolveRealFileUrl(img),
             isImage: true,
             category: 'images',
             extension: img.extension,
@@ -826,8 +808,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
           originalSource: img.source || 'Images',
           source: 'Dossier Sécurisé'
         };
-        const targetNameLower = (img.name || '').trim().toLowerCase();
-        setImagesList(prev => prev.filter(i => i.id !== img.id && (i.name || '').trim().toLowerCase() !== targetNameLower));
+        setImagesList(prev => prev.filter(i => i.id !== img.id));
         if (selectedImage?.id === img.id) {
           setSelectedImage(null);
         }
@@ -953,7 +934,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
       }
 
       case 'set_as_profile_and_wallpaper': {
-        const imageSource = img.previewUrl || img.url || '';
+        const imageSource = resolveRealFileUrl(img);
         showToast("Application du fond d'écran et photo de profil...");
         applyDashboardWallpaper(imageSource, img.name, img.id)
           .then(() => {
@@ -981,8 +962,11 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
 
       if (transferMode === 'move') {
         const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
-        setImagesList(prev => prev.filter(i => !idsToRemove.has(i.id)));
-        CloudDataStore.setImages(imagesList.filter(i => !idsToRemove.has(i.id)) as any);
+        setImagesList(prev => {
+          const next = prev.filter(i => !idsToRemove.has(i.id));
+          CloudDataStore.setImages(next as any);
+          return next;
+        });
 
         setSelectedItemIds(prev => prev.filter(id => !idsToRemove.has(id)));
         if (selectedItemIds.length <= itemsToTransfer.length) {
@@ -990,8 +974,14 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
         }
         if (selectedImage && idsToRemove.has(selectedImage.id)) {
           setSelectedImage(null);
+          setIsViewerMaximized(false);
+          resetViewerExpand();
         }
       }
+
+      invalidateCloudQueries.images().catch(() => { });
+      invalidateCloudQueries.classeur().catch(() => { });
+      invalidateCloudQueries.overview().catch(() => { });
 
       const successMsg = transferMode === 'move'
         ? `${itemsToTransfer.length} image(s) déplacée(s) avec succès !`
@@ -1958,12 +1948,15 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedImage) {
                   setSelectedImage(null);
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -1979,7 +1972,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                 Images
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
-                {imagesList.length} image{imagesList.length > 1 ? 's' : ''} • {formattedImagesSize}
+                {filteredImages.length} image{filteredImages.length > 1 ? 's' : ''} • {formattedImagesSize}
               </p>
             </div>
           </div>
@@ -2195,7 +2188,7 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
                     name: img.name,
                     size: img.sizeBytes || 0,
                     type: img.extension || 'image',
-                    url: img.previewUrl || img.url,
+                    url: resolveRealFileUrl(img),
                     isImage: true,
                     category: 'images',
                     extension: img.extension,

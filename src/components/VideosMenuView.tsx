@@ -57,7 +57,7 @@ import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFo
 import { handleNativeShare } from '../utils/nativeShare';
 import { computeSmartMenuStyle, useSmartContextMenuClose } from '../hooks/useContextMenuPosition';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
-import { CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface VideosMenuViewProps {
   onBack: () => void;
@@ -413,14 +413,10 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         const pending = prev.filter(v => !serverIds.has(v.id) && Boolean(v.isUploading) && !isItemDeleted(v.id) && !isExcludedFromVideos(v));
         const merged = [...pending, ...cleanServer];
         const seenIds = new Set<string>();
-        const seenSigs = new Set<string>();
         return merged.filter(v => {
           if (!v || !v.id || isItemDeleted(v.id)) return false;
           if (seenIds.has(v.id)) return false;
-          const sig = `${(v.name || '').trim().toLowerCase()}_${v.sizeBytes || v.size || 0}`;
-          if (seenSigs.has(sig)) return false;
           seenIds.add(v.id);
-          seenSigs.add(sig);
           return true;
         });
       });
@@ -445,13 +441,16 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         setVideosList(prev => {
           if (clean.length === 0 && prev.length === 0) return prev;
           const prevMap = new Map<string, FileItem>(prev.map(p => [p.id, p]));
-          return clean.map(v => {
+          const cleanIds = new Set(clean.map(v => v.id));
+          const uploadingPending = prev.filter(p => !cleanIds.has(p.id) && Boolean(p.isUploading) && !isItemDeleted(p.id));
+          const mergedClean = clean.map(v => {
             const existing = prevMap.get(v.id);
             if (existing?.thumbnailUrl?.startsWith('data:image') && (!v.thumbnailUrl || v.thumbnailUrl.endsWith('.mp4'))) {
               return { ...v, thumbnailUrl: existing.thumbnailUrl, previewUrl: existing.previewUrl || existing.thumbnailUrl };
             }
             return v;
           });
+          return [...uploadingPending, ...mergedClean];
         });
       }
     });
@@ -670,22 +669,22 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
     showToast(`"${vid.name}" déplacée dans la corbeille 🗑️`);
   };
 
-  // Téléchargement
+  // Téléchargement (priorité stricte à la vidéo originale)
   const handleDownload = async (vid: FileItem) => {
-    let url = vid.videoUrl || vid.url;
-    if (!url || (!url.startsWith('http') && !url.startsWith('blob:'))) {
-      url = await getFileBlobUrl(vid.id);
-    }
-    if (!url) {
+    const resolved = await resolveDownloadableFileUrl(vid, getFileBlobUrl);
+    if (!resolved) {
       showToast('Fichier introuvable');
       return;
     }
     const a = document.createElement('a');
-    a.href = url;
+    a.href = resolved.url;
     a.download = vid.name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    if (resolved.revokeAfter) {
+      setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+    }
     showToast(`Téléchargement de "${vid.name}"`);
   };
 
@@ -694,10 +693,26 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
     handleNativeShare(vid, showToast);
   };
 
-  // Calcul dynamique de l'espace occupé par les vidéos
+  // Filtrage et tri (par ID uniquement pour préserver les doublons détectables)
+  const filteredVideos = useMemo(() => {
+    const seenIds = new Set<string>();
+    let list = videosList.filter(item => {
+      if (!item || !item.id || isItemDeleted(item.id)) return false;
+      if (seenIds.has(item.id)) return false;
+      seenIds.add(item.id);
+      return true;
+    });
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(v => v.name.toLowerCase().includes(q));
+    }
+    return applyFileSorting(list, sortOption);
+  }, [videosList, searchQuery, sortOption]);
+
+  // Calcul dynamique de l'espace occupé par les vidéos affichées
   const totalVideosBytes = useMemo(() => {
-    return (videosList || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [videosList]);
+    return filteredVideos.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredVideos]);
 
   const formattedVideosSize = useMemo(() => {
     if (totalVideosBytes > 0) {
@@ -708,27 +723,6 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
     }
     return '0 Mo';
   }, [totalVideosBytes]);
-
-  // Filtrage et tri (selon l'option sélectionnée)
-  const filteredVideos = useMemo(() => {
-    let list = videosList.filter(v => !isItemDeleted(v.id));
-    const seenIds = new Set<string>();
-    const seenSigs = new Set<string>();
-    list = list.filter(item => {
-      if (!item || !item.id || isItemDeleted(item.id)) return false;
-      if (seenIds.has(item.id)) return false;
-      const sig = `${(item.name || '').trim().toLowerCase()}_${item.sizeBytes || item.size || 0}`;
-      if (seenSigs.has(sig)) return false;
-      seenIds.add(item.id);
-      seenSigs.add(sig);
-      return true;
-    });
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(v => v.name.toLowerCase().includes(q));
-    }
-    return applyFileSorting(list, sortOption);
-  }, [videosList, searchQuery, sortOption]);
 
   // Réinitialisation du défilement infini lors d'une nouvelle recherche ou tri
   useEffect(() => {
@@ -816,7 +810,7 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
             name: vid.name,
             size: vid.sizeBytes || 0,
             type: vid.extension || 'MP4',
-            url: vid.videoUrl || vid.url,
+            url: resolveRealFileUrl(vid),
             category: 'videos',
             extension: vid.extension,
             r2Key: (vid as any).r2Key || (vid as any).r2_key,
@@ -842,8 +836,7 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
           originalSource: vid.source || 'Vidéos',
           source: 'Dossier Sécurisé'
         };
-        const targetNameLower = (vid.name || '').trim().toLowerCase();
-        setVideosList(prev => prev.filter(v => v.id !== vid.id && (v.name || '').trim().toLowerCase() !== targetNameLower));
+        setVideosList(prev => prev.filter(v => v.id !== vid.id));
         if (selectedVideo?.id === vid.id) {
           setSelectedVideo(null);
           setIsViewerMaximized(false);
@@ -984,8 +977,11 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
 
       if (transferMode === 'move') {
         const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
-        setVideosList(prev => prev.filter(v => !idsToRemove.has(v.id)));
-        CloudDataStore.setVideos(videosList.filter(v => !idsToRemove.has(v.id)) as any);
+        setVideosList(prev => {
+          const next = prev.filter(v => !idsToRemove.has(v.id));
+          CloudDataStore.setVideos(next as any);
+          return next;
+        });
 
         setSelectedItemIds(prev => prev.filter(id => !idsToRemove.has(id)));
         if (selectedItemIds.length <= itemsToTransfer.length) {
@@ -994,8 +990,13 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         if (selectedVideo && idsToRemove.has(selectedVideo.id)) {
           setSelectedVideo(null);
           setIsViewerMaximized(false);
+          resetViewerExpand();
         }
       }
+
+      invalidateCloudQueries.videos().catch(() => { });
+      invalidateCloudQueries.classeur().catch(() => { });
+      invalidateCloudQueries.overview().catch(() => { });
 
       const successMsg = transferMode === 'move'
         ? `${itemsToTransfer.length} vidéo(s) déplacée(s) avec succès !`
@@ -1971,12 +1972,15 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedVideo) {
                   setSelectedVideo(null);
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -1992,7 +1996,7 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
                 Vidéos
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
-                {videosList.length} vidéo{videosList.length > 1 ? 's' : ''} • {formattedVideosSize}
+                {filteredVideos.length} vidéo{filteredVideos.length > 1 ? 's' : ''} • {formattedVideosSize}
               </p>
             </div>
           </div>
@@ -2059,7 +2063,7 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
       <div className={`flex-1 flex flex-col md:flex-row w-full overflow-hidden relative ${selectedVideo ? 'h-full flex-1 min-h-0 max-md:bg-[#04060A] overscroll-none' : 'min-h-[calc(100vh-120px)]'}`}>
         {/* PANNEAU DE GAUCHE : LISTE DES VIDÉOS */}
         <div className={`overflow-y-auto px-2.5 sm:px-5 py-3 sm:py-4 pb-64 sm:pb-80 ${
-          (isViewerMaximized || viewerExpandLevel >= 1)
+          (selectedVideo && (isViewerMaximized || viewerExpandLevel >= 1))
             ? 'hidden'
             : selectedVideo
               ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'

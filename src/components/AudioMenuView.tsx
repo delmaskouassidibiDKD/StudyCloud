@@ -64,7 +64,7 @@ import { useGlobalAudio } from '../context/GlobalAudioContext';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
-import { CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface AudioMenuViewProps {
   onBack: () => void;
@@ -204,7 +204,12 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
   const [isPlayerMenuOpen, setIsPlayerMenuOpen] = useState(false);
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
-  const isMobileScreen = typeof window !== 'undefined' ? window.innerWidth < 768 : false;
+  const [isMobileScreen, setIsMobileScreen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
+  useEffect(() => {
+    const onResize = () => setIsMobileScreen(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const isPlayerExpanded = isMobileScreen ? viewerExpandLevel >= 2 : Boolean(isViewerMaximized || viewerExpandLevel >= 1);
 
   const handleCloseReader = useCallback(() => {
@@ -278,14 +283,10 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     );
     const merged = cleanServer.length > 0 ? [...pending, ...(cleanServer as FileItem[])] : (pending.length > 0 ? pending : (cleanServer as FileItem[]));
     const seenIds = new Set<string>();
-    const seenSigs = new Set<string>();
     return merged.filter(item => {
       if (!item || !item.id || isItemDeleted(item.id)) return false;
       if (seenIds.has(item.id)) return false;
-      const sig = `${(item.name || '').trim().toLowerCase()}_${item.sizeBytes || item.size || 0}`;
-      if (seenSigs.has(sig)) return false;
       seenIds.add(item.id);
-      seenSigs.add(sig);
       return true;
     });
   };
@@ -836,22 +837,22 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     setActiveMenuTrackId(null);
   };
 
-  // Télécharger
+  // Télécharger (priorité stricte au flux audio original)
   const handleDownload = async (track: FileItem) => {
-    let url = track.audioUrl || track.url;
-    if (!url || (!url.startsWith('http') && !url.startsWith('blob:'))) {
-      url = await getFileBlobUrl(track.id);
-    }
-    if (!url) {
+    const resolved = await resolveDownloadableFileUrl(track, getFileBlobUrl);
+    if (!resolved) {
       showToast('Fichier introuvable');
       return;
     }
     const a = document.createElement('a');
-    a.href = url;
+    a.href = resolved.url;
     a.download = track.name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    if (resolved.revokeAfter) {
+      setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+    }
     showToast(`Téléchargement de "${track.name}"`);
   };
 
@@ -860,33 +861,13 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     handleNativeShare(track, showToast);
   };
 
-  // Calcul dynamique de l'espace occupé par les fichiers audio
-  const totalAudioBytes = useMemo(() => {
-    return (audioList || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [audioList]);
-
-  const formattedAudioSize = useMemo(() => {
-    if (totalAudioBytes > 0) {
-      if (totalAudioBytes < 1024) return `${totalAudioBytes} o`;
-      if (totalAudioBytes < 1024 * 1024) return `${(totalAudioBytes / 1024).toFixed(1)} Ko`;
-      if (totalAudioBytes < 1024 * 1024 * 1024) return `${(totalAudioBytes / (1024 * 1024)).toFixed(1)} Mo`;
-      return `${(totalAudioBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
-    }
-    return '0 Mo';
-  }, [totalAudioBytes]);
-
-  // Filtrage et tri (selon l'option sélectionnée)
+  // Filtrage et tri (par ID uniquement pour préserver la détection de doublons)
   const filteredAudio = useMemo(() => {
-    let list = audioList.filter(t => !isItemDeleted(t.id));
     const seenIds = new Set<string>();
-    const seenSigs = new Set<string>();
-    list = list.filter(item => {
+    let list = audioList.filter(item => {
       if (!item || !item.id || isItemDeleted(item.id)) return false;
       if (seenIds.has(item.id)) return false;
-      const sig = `${(item.name || '').trim().toLowerCase()}_${item.sizeBytes || item.size || 0}`;
-      if (seenSigs.has(sig)) return false;
       seenIds.add(item.id);
-      seenSigs.add(sig);
       return true;
     });
     if (searchQuery.trim()) {
@@ -897,6 +878,21 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     }
     return applyFileSorting(list, sortOption);
   }, [audioList, searchQuery, sortOption]);
+
+  // Calcul dynamique de l'espace occupé par les fichiers audio affichés
+  const totalAudioBytes = useMemo(() => {
+    return filteredAudio.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredAudio]);
+
+  const formattedAudioSize = useMemo(() => {
+    if (totalAudioBytes > 0) {
+      if (totalAudioBytes < 1024) return `${totalAudioBytes} o`;
+      if (totalAudioBytes < 1024 * 1024) return `${(totalAudioBytes / 1024).toFixed(1)} Ko`;
+      if (totalAudioBytes < 1024 * 1024 * 1024) return `${(totalAudioBytes / (1024 * 1024)).toFixed(1)} Mo`;
+      return `${(totalAudioBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
+    }
+    return '0 Mo';
+  }, [totalAudioBytes]);
 
   const isAllChecked = filteredAudio.length > 0 && filteredAudio.every(t => selectedItemIds.includes(t.id));
 
@@ -951,7 +947,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
             name: track.name,
             size: track.sizeBytes || 0,
             type: track.extension || 'MP3',
-            url: track.audioUrl || track.url,
+            url: resolveRealFileUrl(track),
             category: 'audio',
             extension: track.extension,
             r2Key: (track as any).r2Key || (track as any).r2_key,
@@ -987,9 +983,8 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
           thumbnailUrl: validCover,
           previewUrl: validCover || track.previewUrl
         };
-        const targetNameLower = (track.name || '').trim().toLowerCase();
         pendingAudioItemsRef.current.delete(track.id);
-        setAudioList(prev => prev.filter(t => t.id !== track.id && (t.name || '').trim().toLowerCase() !== targetNameLower));
+        setAudioList(prev => prev.filter(t => t.id !== track.id));
         if (selectedTrack?.id === track.id) {
           setSelectedTrack(null);
           pauseAudio();
@@ -1115,8 +1110,11 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
 
       if (transferMode === 'move') {
         const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
-        setAudioList(prev => prev.filter(t => !idsToRemove.has(t.id)));
-        CloudDataStore.setAudio(audioList.filter(t => !idsToRemove.has(t.id)) as any);
+        setAudioList(prev => {
+          const next = prev.filter(t => !idsToRemove.has(t.id));
+          CloudDataStore.setAudio(next as any);
+          return next;
+        });
 
         setSelectedItemIds(prev => prev.filter(id => !idsToRemove.has(id)));
         if (selectedItemIds.length <= itemsToTransfer.length) {
@@ -1124,9 +1122,15 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
         }
         if (selectedTrack && idsToRemove.has(selectedTrack.id)) {
           setSelectedTrack(null);
+          setIsViewerMaximized(false);
+          resetViewerExpand();
           pauseAudio();
         }
       }
+
+      invalidateCloudQueries.audio().catch(() => { });
+      invalidateCloudQueries.classeur().catch(() => { });
+      invalidateCloudQueries.overview().catch(() => { });
 
       showToast(
         transferMode === 'move'
@@ -1138,6 +1142,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
       setTransferSelectedFolderIds([]);
       setTransferNavFolderId(null);
       setTransferSearchQuery('');
+      setItemsToTransfer([]);
     } catch (err) {
       console.error('[AudioMenuView] Transfer error:', err);
       showToast('Erreur lors du transfert. Veuillez réessayer.');
@@ -1747,7 +1752,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                     onClick={() => { handleRenameAudio(track); close(); }}
                     className="w-full text-left px-3.5 py-2 hover:bg-stone-100 dark:hover:bg-slate-800/80 flex items-center gap-2.5 text-stone-700 dark:text-stone-200 transition-colors border-t border-stone-100 dark:border-slate-800 cursor-pointer"
                   >
-                    <Plus className="w-4 h-4 text-amber-500 dark:text-amber-400" />
+                    <Pencil className="w-4 h-4 text-amber-500 dark:text-amber-400" />
                     <span>Renommer</span>
                   </button>
                   <button
@@ -1995,12 +2000,13 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
                   resetViewerExpand();
                 } else if (selectedTrack && isMobilePlayerOpen) {
                   handleCloseReader();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -2016,7 +2022,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                 Audio
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
-                {audioList.length} piste{audioList.length > 1 ? 's' : ''} • {formattedAudioSize}
+                {filteredAudio.length} piste{filteredAudio.length > 1 ? 's' : ''} • {formattedAudioSize}
               </p>
             </div>
           </div>

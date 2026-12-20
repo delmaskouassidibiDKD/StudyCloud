@@ -51,6 +51,7 @@ export const invalidateCloudQueries = {
   videos: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.videos }),
   images: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.images }),
   documents: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.documents }),
+  classeur: () => queryClient.invalidateQueries({ queryKey: ['cloud', 'classeur'] }),
   classeurFolders: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.classeurFolders }),
   classeurFiles: (folderId?: string) => queryClient.invalidateQueries({ queryKey: ['cloud', 'classeur', 'files'] }),
   favorites: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.favorites }),

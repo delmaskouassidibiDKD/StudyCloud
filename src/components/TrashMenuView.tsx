@@ -56,7 +56,7 @@ import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes } from './HeaderMenuControls';
 
-import { getDocumentTheme, resolveUnifiedMediaKind, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveUnifiedMediaKind, resolveRealFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface TrashMenuViewProps {
   onBack: () => void;
@@ -504,6 +504,20 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
     setSelectedIds(filteredTrash.map(f => f.id));
   };
 
+  // Éléments racine visibles dans la corbeille (les fichiers enfants d'un dossier supprimé restent regroupés dans leur dossier)
+  const rootTrashList = useMemo(() => {
+    const trashedFolderIds = new Set(
+      trashList
+        .filter(f => f.category === 'folder' || f.category === 'classeur_folder' || (f as any).model || (f.sourceCategory === 'classeur_folder'))
+        .map(f => f.id)
+    );
+    return trashList.filter(f => {
+      const origFId = f.originalFolderId || (f as any).folderId || (f as any).original_folder_id;
+      if (origFId && trashedFolderIds.has(origFId)) return false;
+      return true;
+    });
+  }, [trashList]);
+
   const totalTrashBytes = useMemo(() => {
     return trashList.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
   }, [trashList]);
@@ -520,19 +534,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
 
   // Filtrage selon catégorie et recherche
   const filteredTrash = useMemo(() => {
-    // Si un dossier parent est présent dans la corbeille, ses fichiers enfants ne doivent pas être dispersés au niveau racine
-    const trashedFolderIds = new Set(
-      trashList
-        .filter(f => f.category === 'folder' || f.category === 'classeur_folder' || (f as any).model || (f.sourceCategory === 'classeur_folder'))
-        .map(f => f.id)
-    );
-
-    // Ne conserver au niveau racine que les éléments autonomes (les fichiers d'un dossier corbeille restent dans leur dossier)
-    let list = trashList.filter(f => {
-      const origFId = f.originalFolderId || (f as any).folderId || (f as any).original_folder_id;
-      if (origFId && trashedFolderIds.has(origFId)) return false;
-      return true;
-    });
+    let list = [...rootTrashList];
 
     if (activeFilter !== 'all') {
       list = list.filter(f => {
@@ -1433,7 +1435,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               <ModernAudioPlayer
                 file={file}
                 fileId={file.id}
-                src={file.url || file.audioUrl}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 artist={file.artist || 'StudyCloud Corbeille'}
@@ -1449,7 +1451,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <div className="w-full h-full min-h-0 flex flex-col justify-center bg-black">
               <ModernVideoPlayer
                 fileId={file.id}
-                src={file.url}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 className="w-full h-full border-0 rounded-none shadow-none"
@@ -1461,7 +1463,8 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <div className="w-full h-full flex flex-col bg-[#070B14]">
               <ModernImageViewer
                 fileId={file.id}
-                src={file.url}
+                r2Key={(file as any).r2Key}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 alt={file.name}
@@ -1474,7 +1477,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <div className="w-full h-full flex flex-col bg-[#070B14] select-text">
               <ModernDocumentViewer
                 fileId={file.id}
-                url={file.url}
+                url={resolveRealFileUrl(file)}
                 fileName={file.name.endsWith('.txt') ? file.name : `${file.name}.txt`}
                 fileSize={file.size}
                 textContent={file.content || file.metadata?.notepadContent || file.metadata?.notepad_content || (file as any).notepadContent || ''}
@@ -1487,7 +1490,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <div className="w-full h-full flex flex-col bg-[#070B14] select-text">
               <ModernDocumentViewer
                 fileId={file.id}
-                url={file.url}
+                url={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 className="w-full h-full border-0 rounded-none shadow-none"
@@ -1543,11 +1546,15 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedFile) {
                   setSelectedFile(null);
+                  setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -1562,7 +1569,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                 Corbeille
               </h1>
               <p className="text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
-                {trashList.length} élément{trashList.length > 1 ? 's' : ''} • {formattedTrashSize}
+                {filteredTrash.length} élément{filteredTrash.length > 1 ? 's' : ''} • {formattedTrashSize}
               </p>
             </div>
           </div>
@@ -1865,7 +1872,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
             <div>
               <h3 className="text-base font-black text-white">Vider toute la corbeille ?</h3>
               <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-                Cette action supprimera définitivement les <span className="font-bold text-white">{trashList.length}</span> élément(s). Ils seront effacés du stockage et ne pourront plus jamais être restaurés.
+                Cette action supprimera définitivement les <span className="font-bold text-white">{rootTrashList.length}</span> élément(s). Ils seront effacés du stockage et ne pourront plus jamais être restaurés.
               </p>
             </div>
 

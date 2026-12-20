@@ -153,7 +153,7 @@ import {
 } from './HeaderMenuControls';
 import { handleNativeShare } from '../utils/nativeShare';
 import { ensureFileExtension } from '../utils/fileExtensionHelper';
-import { getDocumentTheme, resolveUnifiedMediaKind, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveUnifiedMediaKind, resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 import { applyDashboardWallpaper } from '../utils/wallpaperHelper';
 import { computeSmartMenuStyle } from '../hooks/useContextMenuPosition';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -909,7 +909,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   const handleDeleteFileFromFolder = (folderId: string, fileId: string) => {
     const fileToDelete = (folderFilesMap[folderId] || []).find(f => f.id === fileId);
     if (fileToDelete) {
-      const trashed = { ...fileToDelete, originalFolderId: folderId, isTrash: true, sourceCategory: 'classeur', source: 'Classeur' };
+      const detectedKind = resolveUnifiedMediaKind(fileToDelete);
+      const preservedOrigCat = fileToDelete.originalCategory || (detectedKind === 'image' ? 'images' : detectedKind === 'video' ? 'videos' : detectedKind === 'audio' ? 'audio' : (fileToDelete.category && fileToDelete.category !== 'classeur' ? fileToDelete.category : 'documents'));
+      const trashed = { ...fileToDelete, originalFolderId: folderId, originalCategory: preservedOrigCat, isTrash: true, sourceCategory: 'classeur', source: 'Classeur' };
       setTrashFiles(prev => [trashed, ...prev.filter(f => f.id !== fileId)]);
       CloudDataStore.moveToTrash(trashed as any);
       markFileLocallyDeleted(fileId);
@@ -936,13 +938,19 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const newName = window.prompt('Modifier le nom du fichier :', currentName);
     if (newName && newName.trim() && newName.trim() !== currentName) {
       const trimmed = newName.trim();
-      const finalName = (file.isNotepad && !trimmed.toLowerCase().endsWith('.txt')) ? `${trimmed}.txt` : trimmed;
+      const finalName = ensureFileExtension(trimmed, file);
+      if (finalName === currentName) return;
       setFolderFilesMap(prev => ({
         ...prev,
         [folderId]: (prev[folderId] || []).map(f => f.id === file.id ? { ...f, name: finalName } : f)
       }));
+      setCloudRecentFiles(prev => prev.map(f => f.id === file.id ? { ...f, name: finalName } : f));
+      if (splitSelectedFile?.id === file.id) {
+        setSplitSelectedFile(prev => prev ? { ...prev, name: finalName } : null);
+      }
       CloudDataStore.updateFile(file.id, { name: finalName }, folderId);
       CloudStorageAPI.updateClasseurFile(file.id, { name: finalName }).catch(() => { });
+      invalidateCloudQueries.classeur().catch(() => { });
       showToast(`Fichier renommé en "${finalName}" !`);
     }
   };
@@ -2214,11 +2222,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const currentName = file.name;
     const newName = window.prompt('Modifier le nom du fichier :', currentName);
     if (newName && newName.trim() && newName.trim() !== currentName) {
-      const trimmed = newName.trim();
-      setTrashFiles(prev => prev.map(f => f.id === file.id ? { ...f, name: trimmed } : f));
-      CloudDataStore.updateFile(file.id, { name: trimmed });
-      CloudStorageAPI.renameItem(file.id, trimmed, 'trash').catch(console.error);
-      showToast(`Fichier renommé en "${trimmed}" !`);
+      const finalName = ensureFileExtension(newName.trim(), file);
+      if (finalName === currentName) return;
+      setTrashFiles(prev => prev.map(f => f.id === file.id ? { ...f, name: finalName } : f));
+      CloudDataStore.updateFile(file.id, { name: finalName });
+      CloudStorageAPI.renameItem(file.id, finalName, 'trash').catch(console.error);
+      invalidateCloudQueries.trash().catch(() => { });
+      showToast(`Fichier renommé en "${finalName}" !`);
     }
   };
 
@@ -2297,15 +2307,24 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       .catch((err) => console.error('[Page1FilesMenuView] deleteWallpaper error:', err));
   };
 
-  // Helper pour filtrer tout résidu de faux fichiers / mock dans le stockage local
+  // Helper pour filtrer uniquement les anciens résidus démo (ne JAMAIS exclure les vrais uploads doc-/img-/vid-/aud- horodatés)
   const isMockFile = (f: any): boolean => {
     if (!f || !f.id) return true;
     const id = String(f.id);
-    if (/^(doc|img|vid|aud|rec-cld|sec-doc|dl)-\d+/i.test(id)) return true;
-    if (id.startsWith('aud-img3-')) return true;
-    if (id.startsWith('classeur-doc-')) return true;
-    if (f.videoUrl && f.videoUrl.includes('commondatastorage.googleapis.com')) return true;
-    if (f.audioUrl && f.audioUrl.includes('soundhelix.com')) return true;
+    if (f.videoUrl && String(f.videoUrl).includes('commondatastorage.googleapis.com')) return true;
+    if (f.audioUrl && String(f.audioUrl).includes('soundhelix.com')) return true;
+    if (id.startsWith('aud-img3-') || id.startsWith('classeur-doc-')) return true;
+    const hasRealPayload = Boolean(
+      f.r2Key ||
+      f.r2_key ||
+      (typeof f.url === 'string' && f.url.startsWith('http')) ||
+      (typeof f.videoUrl === 'string' && f.videoUrl.startsWith('http')) ||
+      (typeof f.audioUrl === 'string' && f.audioUrl.startsWith('http')) ||
+      Number(f.sizeBytes || 0) > 0
+    );
+    if (hasRealPayload) return false;
+    // Anciens identifiants statiques de démo (ex: doc-1, img-2, vid-3 — 1 à 3 chiffres sans payload R2)
+    if (/^(doc|img|vid|aud|rec-cld|sec-doc|dl)-\d{1,3}$/i.test(id)) return true;
     return false;
   };
 
@@ -3055,9 +3074,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
     const trimmed = securePinInput.trim();
     if (!isConfigured) {
-      // Première configuration : le code doit comporter plus de 4 caractères
-      if (trimmed.length <= 4) {
-        setSecurePinError("Le code secret doit comporter plus de 4 caractères.");
+      // Première configuration : règle unifiée >= 4 caractères (identique Dossier sécurisé, Espace Cloud & Worker D1)
+      if (trimmed.length < 4) {
+        setSecurePinError("Le code secret doit comporter au moins 4 caractères.");
         return;
       }
       if (trimmed !== securePinConfirmInput.trim()) {
@@ -3152,8 +3171,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     if (e) e.preventDefault();
 
     const newTrimmed = newPinInput.trim();
-    if (newTrimmed.length <= 4) {
-      setChangePinError("Le nouveau code doit comporter plus de 4 caractères.");
+    if (newTrimmed.length < 4) {
+      setChangePinError("Le nouveau code doit comporter au moins 4 caractères.");
       return;
     }
     if (newTrimmed !== newPinConfirmInput.trim()) {
@@ -3377,10 +3396,16 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       }
 
       // 2. Si URL distante ou blob
-      let targetUrl = file.url || file.previewUrl || (file as any).fileUrl || (file as any).videoUrl || (file as any).audioUrl;
+      let targetUrl = resolveRealFileUrl(file) || (file as any).fileUrl || '';
       if (!targetUrl && file.r2Key) {
         const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
         targetUrl = `${baseUrl}/api/cloud/file/${file.category || 'documents'}/${encodeURIComponent(file.r2Key)}?download=1&filename=${encodeURIComponent(file.name)}`;
+      }
+      if (!targetUrl) {
+        const resolved = await resolveDownloadableFileUrl(file);
+        if (resolved) {
+          targetUrl = resolved.url;
+        }
       }
 
       if (targetUrl) {
@@ -3439,7 +3464,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       size: file.size,
       sizeBytes: file.sizeBytes,
       category: file.category,
-      url: (file as any).url || (file as any).previewUrl || (file as any).videoUrl || (file as any).audioUrl,
+      url: resolveRealFileUrl(file) || (file as any).url,
       previewUrl: (file as any).previewUrl,
       extension: (file as any).extension
     });
@@ -3513,11 +3538,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         break;
 
       case 'delete': {
-        // Supprime de la liste adéquate et archive dans la corbeille
+        // Supprime de la liste adéquate et archive dans la corbeille en préservant le vrai type média
+        const detectedKind = resolveUnifiedMediaKind(file);
+        const preservedOrigCat = file.originalCategory || (detectedKind === 'image' ? 'images' : detectedKind === 'video' ? 'videos' : detectedKind === 'audio' ? 'audio' : (file.category && file.category !== 'classeur' ? file.category : 'documents'));
         const fileWithSource: FileItem = {
           ...file,
+          originalCategory: preservedOrigCat,
           originalFolderId: opened3DFolder?.id || file.originalFolderId,
-          sourceCategory: (opened3DFolder || file.originalFolderId || (file as any).folderId) ? 'classeur' : (file.category || 'documents'),
+          sourceCategory: (opened3DFolder || file.originalFolderId || (file as any).folderId) ? 'classeur' : (file.category || preservedOrigCat),
           source: (opened3DFolder || file.originalFolderId || (file as any).folderId) ? 'Classeur' : (file.category || 'Documents'),
           isTrash: true
         };
@@ -3868,6 +3896,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           else if (file.category === 'videos') setVideosList(renameIn);
           else if (file.category === 'audio') setAudioList(renameIn);
           setDownloadedItems(prev => prev.map(f => f.id === file.id ? { ...f, name: finalName } : f));
+          setCloudRecentFiles(prev => prev.map(f => f.id === file.id ? { ...f, name: finalName } : f));
 
           if (opened3DFolder) {
             setFolderFilesMap(prev => ({
@@ -3889,7 +3918,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       }
 
       case 'set_as_profile_and_wallpaper': {
-        const imageSource = file.previewUrl || file.url || '';
+        const imageSource = resolveRealFileUrl(file);
         showProfileToast("Application du fond d'écran et photo de profil...");
         applyDashboardWallpaper(imageSource, file.name, file.id)
           .then(() => {
@@ -4474,11 +4503,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     (imagesList || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
     (videosList || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
     (audioList || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
+    Object.values(folderFilesMap || {}).flat().forEach(f => f?.id && activeExistingFileIds.add(f.id));
 
     (storeState.documents || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
     (storeState.images || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
     (storeState.videos || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
     (storeState.audio || []).forEach(f => f?.id && activeExistingFileIds.add(f.id));
+    Object.values(storeState.folderFilesMap || {}).flat().forEach(f => f?.id && activeExistingFileIds.add(f.id));
 
     const sourceFiles = Array.isArray(cloudRecentFiles) ? cloudRecentFiles : [];
 
@@ -4504,7 +4535,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
       return matchQuery;
     }).slice(0, 6);
-  }, [cloudRecentFiles, searchQuery, trashFiles, documentsList, imagesList, videosList, audioList]);
+  }, [cloudRecentFiles, searchQuery, trashFiles, documentsList, imagesList, videosList, audioList, folderFilesMap]);
 
   // Ouverture d'un sous-menu indépendant
   const handleOpenSubMenu = (
@@ -5090,8 +5121,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   }, [trashFiles]);
 
   const totalCloudStorageBytes = useMemo(() => {
-    return imagesTotalBytes + videosTotalBytes + audioTotalBytes + docsTotalBytes + downloadsTotalBytes + classeurTotalBytes + secureTotalBytes;
-  }, [imagesTotalBytes, videosTotalBytes, audioTotalBytes, docsTotalBytes, downloadsTotalBytes, classeurTotalBytes, secureTotalBytes]);
+    // Exclut downloadsTotalBytes (copies de fichiers cloud déjà comptés) et inclut trashTotalBytes (occupe du quota R2)
+    return imagesTotalBytes + videosTotalBytes + audioTotalBytes + docsTotalBytes + classeurTotalBytes + secureTotalBytes + trashTotalBytes;
+  }, [imagesTotalBytes, videosTotalBytes, audioTotalBytes, docsTotalBytes, classeurTotalBytes, secureTotalBytes, trashTotalBytes]);
 
   // Catégories StudyCloud calculées dynamiquement depuis la base de données en direct
   const categories = useMemo(() => [
@@ -5951,7 +5983,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         size: f.sizeBytes || 0,
         type: f.isImage ? 'image/jpeg' : (f.videoUrl ? 'video/mp4' : (f.audioUrl ? 'audio/mpeg' : 'application/pdf')),
         extension: ext,
-        url: f.previewUrl || f.audioUrl || f.videoUrl || (f as any).url || '',
+        url: resolveRealFileUrl(f),
         previewUrl: f.previewUrl,
         audioUrl: f.audioUrl,
         videoUrl: f.videoUrl,
@@ -5972,7 +6004,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         size: splitSelectedFile.sizeBytes || 0,
         type: splitSelectedFile.isImage ? 'image/jpeg' : (splitSelectedFile.videoUrl ? 'video/mp4' : (splitSelectedFile.audioUrl ? 'audio/mpeg' : 'application/pdf')),
         extension: ext,
-        url: splitSelectedFile.previewUrl || splitSelectedFile.audioUrl || splitSelectedFile.videoUrl || (splitSelectedFile as any).url || '',
+        url: resolveRealFileUrl(splitSelectedFile),
         previewUrl: splitSelectedFile.previewUrl,
         audioUrl: splitSelectedFile.audioUrl,
         videoUrl: splitSelectedFile.videoUrl,
@@ -6732,16 +6764,10 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       !subSearchQuery.trim() || f.name.toLowerCase().includes(subSearchQuery.toLowerCase().trim())
     );
     const seenIds = new Set<string>();
-    const seenNames = new Set<string>();
     const files = rawFiles.filter(f => {
       if (!f || !f.id) return false;
       if (seenIds.has(f.id)) return false;
       seenIds.add(f.id);
-      if (sortOption !== 'duplicates') {
-        const normName = (f.name || '').trim().toLowerCase();
-        if (normName && seenNames.has(normName)) return false;
-        if (normName) seenNames.add(normName);
-      }
       return true;
     });
 
@@ -8850,7 +8876,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           <p className="text-xs sm:text-sm text-slate-400 mt-2 max-w-xs">
             {hasPin
               ? "Veuillez saisir votre code secret pour accéder à vos fichiers protégés."
-              : "Pour sécuriser vos fichiers, définissez un code secret. Le code doit comporter plus de 4 caractères."}
+              : "Pour sécuriser vos fichiers, définissez un code secret. Le code doit comporter au moins 4 caractères."}
           </p>
 
           <form onSubmit={handleUnlockSecureFolder} className="w-full mt-6 space-y-4">
@@ -8992,7 +9018,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                 className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/15 text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 text-xs sm:text-sm"
               />
               <p className="text-[10px] text-slate-400 mt-1">
-                Le code doit comporter plus de 4 caractères (ex. 5 chiffres, lettres ou symboles).
+                Le code doit comporter au moins 4 caractères (ex. 5 chiffres, lettres ou symboles).
               </p>
             </div>
 
@@ -9770,41 +9796,63 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
     const handleExecuteTransfer = async () => {
       if (transferSelectedFolderIds.length === 0 || itemsToTransfer.length === 0 || isTransferring) return;
+      const effectiveTargetIds = transferMode === 'move' && opened3DFolder
+        ? transferSelectedFolderIds.filter(fid => fid !== opened3DFolder.id)
+        : transferSelectedFolderIds;
+      if (effectiveTargetIds.length === 0) {
+        showProfileToast('Les éléments sont déjà dans ce dossier.');
+        setIsTransferModalOpen(false);
+        return;
+      }
       setIsTransferring(true);
 
       try {
-        await CloudStorageAPI.moveOrCopyItems(itemsToTransfer, transferSelectedFolderIds, transferMode);
+        await CloudStorageAPI.moveOrCopyItems(itemsToTransfer, effectiveTargetIds, transferMode);
 
         setFolderFilesMap(prev => {
           const next = { ...prev };
-          for (const targetFolderId of transferSelectedFolderIds) {
+          for (const targetFolderId of effectiveTargetIds) {
             const existing = next[targetFolderId] || [];
+            const existingIds = new Set(existing.map(f => f.id));
             const newFiles = itemsToTransfer.map(item => ({
               ...item,
               id: transferMode === 'move' ? item.id : `cfile-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               originalFolderId: targetFolderId,
-            }));
+            })).filter(f => !existingIds.has(f.id));
             next[targetFolderId] = [...newFiles, ...existing];
+          }
+          if (transferMode === 'move' && opened3DFolder && !effectiveTargetIds.includes(opened3DFolder.id)) {
+            const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
+            next[opened3DFolder.id] = (next[opened3DFolder.id] || []).filter(f => !idsToRemove.has(f.id));
           }
           return next;
         });
 
         if (transferMode === 'move') {
           const idsToRemove = new Set(itemsToTransfer.map(i => i.id));
-          setDocumentsList(prev => prev.filter(d => !idsToRemove.has(d.id)));
-          setImagesList(prev => prev.filter(img => !idsToRemove.has(img.id)));
-          setVideosList(prev => prev.filter(v => !idsToRemove.has(v.id)));
-          setAudioList(prev => prev.filter(a => !idsToRemove.has(a.id)));
+          setDocumentsList(prev => {
+            const next = prev.filter(d => !idsToRemove.has(d.id));
+            CloudDataStore.setDocuments(next as any);
+            return next;
+          });
+          setImagesList(prev => {
+            const next = prev.filter(img => !idsToRemove.has(img.id));
+            CloudDataStore.setImages(next as any);
+            return next;
+          });
+          setVideosList(prev => {
+            const next = prev.filter(v => !idsToRemove.has(v.id));
+            CloudDataStore.setVideos(next as any);
+            return next;
+          });
+          setAudioList(prev => {
+            const next = prev.filter(a => !idsToRemove.has(a.id));
+            CloudDataStore.setAudio(next as any);
+            return next;
+          });
           setDownloadedItems(prev => prev.filter(dl => !idsToRemove.has(dl.id)));
           setSecureFolderFiles(prev => prev.filter(s => !idsToRemove.has(s.id)));
           setCloudRecentFiles(prev => prev.filter(c => !idsToRemove.has(c.id)));
-
-          if (opened3DFolder) {
-            setFolderFilesMap(prev => ({
-              ...prev,
-              [opened3DFolder.id]: (prev[opened3DFolder.id] || []).filter(f => !idsToRemove.has(f.id))
-            }));
-          }
 
           setSelectedItemIds(prev => prev.filter(id => !idsToRemove.has(id)));
           if (selectedItemIds.length <= itemsToTransfer.length) {
@@ -9815,9 +9863,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           }
         }
 
+        invalidateCloudQueries.all().catch(() => { });
+        invalidateCloudQueries.classeur().catch(() => { });
+        invalidateCloudQueries.overview().catch(() => { });
+
         const successMsg = transferMode === 'move'
-          ? `${itemsToTransfer.length} élément(s) déplacé(s) vers ${transferSelectedFolderIds.length} dossier(s) avec succès !`
-          : `${itemsToTransfer.length} élément(s) copié(s) dans ${transferSelectedFolderIds.length} dossier(s) avec succès !`;
+          ? `${itemsToTransfer.length} élément(s) déplacé(s) vers ${effectiveTargetIds.length} dossier(s) avec succès !`
+          : `${itemsToTransfer.length} élément(s) copié(s) dans ${effectiveTargetIds.length} dossier(s) avec succès !`;
         showProfileToast(successMsg);
 
         setIsTransferModalOpen(false);

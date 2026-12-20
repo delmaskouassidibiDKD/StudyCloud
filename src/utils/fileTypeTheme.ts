@@ -238,3 +238,118 @@ export const CLOUD_CARD = {
   headerBorder: 'border-b border-stone-200/90 dark:border-white/10',
   sectionDivider: 'border-b border-stone-200/80 dark:border-white/10 pb-2 mb-2.5',
 } as const;
+
+/**
+ * Détecte si une URL pointe uniquement vers une miniature/aperçu image plutôt que vers le fichier original.
+ */
+export function isThumbnailOnlyUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:image/')) return true;
+  const withoutQuery = trimmed.split('?')[0].split('#')[0];
+  if (
+    withoutQuery.includes('/api/cloud/thumbnail/') ||
+    withoutQuery.includes('/api/storage/thumbnail/') ||
+    withoutQuery.includes('/thumbnails/') ||
+    withoutQuery.includes('media_thumbnails') ||
+    trimmed.includes('/thumbnail?')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isUsableRemoteOrBlobUrl(url?: string | null): url is string {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('localhost') || trimmed.includes('127.0.0.1')) return false;
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:')
+  );
+}
+
+/**
+ * Résout l'URL RÉELLE du fichier original pour le téléchargement, le partage, la création de lien ou les lecteurs.
+ * Priorise toujours le média original (`audioUrl` / `videoUrl` / `url`) avant `previewUrl`,
+ * et refuse de renvoyer une miniature JPEG/PNG pour un document, une vidéo ou un audio.
+ */
+export function resolveRealFileUrl(file: any): string {
+  if (!file) return '';
+  const kind = resolveUnifiedMediaKind(file);
+
+  const primaryCandidates: Array<string | undefined> =
+    kind === 'audio'
+      ? [file.audioUrl, file.url]
+      : kind === 'video'
+        ? [file.videoUrl, file.url]
+        : [file.url, file.videoUrl, file.audioUrl];
+
+  for (const candidate of primaryCandidates) {
+    if (!isUsableRemoteOrBlobUrl(candidate)) continue;
+    if (kind !== 'image' && isThumbnailOnlyUrl(candidate)) continue;
+    return candidate.trim();
+  }
+
+  // Repli contrôlé sur previewUrl uniquement s'il ne s'agit pas d'une miniature sur un fichier non-image
+  const preview = typeof file.previewUrl === 'string' ? file.previewUrl.trim() : '';
+  if (isUsableRemoteOrBlobUrl(preview)) {
+    if (kind === 'image') {
+      if (!isThumbnailOnlyUrl(preview)) return preview;
+      return preview;
+    }
+    const cleanPreviewPath = preview.toLowerCase().split('?')[0].split('#')[0];
+    const looksLikeImageFile = /\.(jpe?g|png|webp|gif|svg|avif|bmp)$/i.test(cleanPreviewPath);
+    if (!isThumbnailOnlyUrl(preview) && !looksLikeImageFile) {
+      return preview;
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Résout une URL téléchargeable fiable pour tout type de fichier (y compris Notes TXT sans URL R2).
+ * Si `revokeAfter` est vrai, l'appelant peut libérer le Blob URL après déclenchement du clic.
+ */
+export async function resolveDownloadableFileUrl(
+  file: any,
+  fallbackBlobResolver?: (id: string) => Promise<string | null>
+): Promise<{ url: string; revokeAfter?: boolean } | null> {
+  if (!file) return null;
+
+  const direct = resolveRealFileUrl(file);
+  if (direct) {
+    return { url: direct, revokeAfter: false };
+  }
+
+  // Notes TXT / Bloc-notes stockées en texte brut dans D1
+  const textContent =
+    typeof file.content === 'string'
+      ? file.content
+      : typeof file.metadata?.notepadContent === 'string'
+        ? file.metadata.notepadContent
+        : typeof file.metadata?.notepad_content === 'string'
+          ? file.metadata.notepad_content
+          : typeof file.notepadContent === 'string'
+            ? file.notepadContent
+            : null;
+
+  if (textContent !== null && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+    const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
+    return { url: URL.createObjectURL(blob), revokeAfter: true };
+  }
+
+  if (fallbackBlobResolver && file.id) {
+    try {
+      const localUrl = await fallbackBlobResolver(file.id);
+      if (localUrl) return { url: localUrl, revokeAfter: false };
+    } catch {}
+  }
+
+  return null;
+}

@@ -1,4 +1,5 @@
 import { getFileBlob } from '../services/localFileStorage';
+import { resolveRealFileUrl } from './fileTypeTheme';
 
 export interface ShareableFile {
   id?: string;
@@ -65,7 +66,7 @@ export async function handleNativeShare(
   file: ShareableFile,
   showToast?: (message: string) => void
 ): Promise<void> {
-  const directUrl = file.url || file.previewUrl || file.videoUrl || file.audioUrl || '';
+  const directUrl = resolveRealFileUrl(file);
   const webUrl = (directUrl && directUrl.startsWith('http') && !directUrl.startsWith('blob:'))
     ? directUrl
     : `${window.location.origin}/?fileId=${encodeURIComponent(file.id || '')}&category=${encodeURIComponent(file.category || 'files')}`;

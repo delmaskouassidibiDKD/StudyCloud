@@ -20,6 +20,9 @@ import {
   resolveFileExtension,
   resolveUnifiedMediaKind,
   getDocumentTheme,
+  isThumbnailOnlyUrl,
+  resolveRealFileUrl,
+  resolveDownloadableFileUrl,
   CLOUD_GRID,
   CLOUD_CARD,
 } from '../src/utils/fileTypeTheme';
@@ -299,4 +302,109 @@ test('9. Regression audit Lot 3: zero invalid Tailwind classes, zero non-square 
   const signedCandidateIdx = fnBody.indexOf('[vid.videoUrl, vid.url, vid.previewUrl]');
   const cleanKeyIdx = fnBody.indexOf('getCleanR2Key()');
   assert.ok(signedCandidateIdx > -1 && cleanKeyIdx > -1 && signedCandidateIdx < cleanKeyIdx, 'VideoCardPreview must check signed videoUrl/url before unsigned cleanKey fallback');
+});
+
+test('10. Lot 4 real-URL & download resolver prevents JPEG thumbnail downloads and supports TXT notes', async () => {
+  assert.equal(isThumbnailOnlyUrl('https://api.studycloud.test/api/cloud/thumbnail/doc-1'), true);
+  assert.equal(isThumbnailOnlyUrl('data:image/jpeg;base64,abc'), true);
+  assert.equal(isThumbnailOnlyUrl('https://api.studycloud.test/api/cloud/file/documents/u1%2Fcours.pdf?st=abc.def'), false);
+
+  // Document with HTTP thumbnail in previewUrl & real signed PDF in url MUST return real PDF url
+  const pdfUrl = resolveRealFileUrl({
+    name: 'cours.pdf',
+    extension: 'PDF',
+    previewUrl: 'https://api.studycloud.test/api/cloud/thumbnail/doc-123',
+    url: 'https://api.studycloud.test/api/cloud/file/documents/u1%2Fcours.pdf?st=sig',
+  });
+  assert.equal(pdfUrl, 'https://api.studycloud.test/api/cloud/file/documents/u1%2Fcours.pdf?st=sig');
+
+  // Document with ONLY a JPEG thumbnail previewUrl and NO url MUST NOT return the JPEG as a downloadable PDF
+  const onlyThumbDoc = resolveRealFileUrl({
+    name: 'rapport.pdf',
+    extension: 'PDF',
+    previewUrl: 'https://api.studycloud.test/thumbnails/rapport.jpg',
+  });
+  assert.equal(onlyThumbDoc, '');
+
+  // Audio prioritizes audioUrl over previewUrl cover image
+  const audioUrl = resolveRealFileUrl({
+    name: 'podcast.mp3',
+    previewUrl: 'data:image/png;base64,cover',
+    audioUrl: 'https://api.studycloud.test/api/cloud/file/audio/u1%2Fpodcast.mp3?st=sig',
+  });
+  assert.equal(audioUrl, 'https://api.studycloud.test/api/cloud/file/audio/u1%2Fpodcast.mp3?st=sig');
+
+  // Video prioritizes videoUrl over poster previewUrl
+  const videoUrl = resolveRealFileUrl({
+    name: 'cours.mp4',
+    previewUrl: 'https://api.studycloud.test/api/cloud/thumbnail/vid-9',
+    videoUrl: 'https://api.studycloud.test/api/cloud/file/videos/u1%2Fcours.mp4?st=sig',
+  });
+  assert.equal(videoUrl, 'https://api.studycloud.test/api/cloud/file/videos/u1%2Fcours.mp4?st=sig');
+
+  // Image prioritizes original url over thumbnail previewUrl
+  const imgUrl = resolveRealFileUrl({
+    name: 'schema.png',
+    previewUrl: 'https://api.studycloud.test/api/cloud/thumbnail/img-9',
+    url: 'https://api.studycloud.test/api/cloud/file/images/u1%2Fschema.png?st=sig',
+  });
+  assert.equal(imgUrl, 'https://api.studycloud.test/api/cloud/file/images/u1%2Fschema.png?st=sig');
+
+  // TXT Note without URL builds a revocable Blob URL
+  const noteDl = await resolveDownloadableFileUrl({
+    id: 'note-1',
+    name: 'notes.txt',
+    isNotepad: true,
+    content: 'Révisions StudyCloud',
+  });
+  assert.ok(noteDl && noteDl.url.startsWith('blob:') && noteDl.revokeAfter === true, 'TXT notes must generate a downloadable Blob URL');
+  if (noteDl?.revokeAfter) URL.revokeObjectURL(noteDl.url);
+});
+
+test('11. Regression audit Lot 4: zero seenSigs, zero name-based destructive deletion/locking, unified PIN >= 4, clean isMockFile & duplicates pool', () => {
+  const mediaMenus = [
+    'src/components/DocumentsMenuView.tsx',
+    'src/components/ImagesMenuView.tsx',
+    'src/components/VideosMenuView.tsx',
+    'src/components/AudioMenuView.tsx',
+  ];
+  for (const rel of mediaMenus) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(src.includes('seenSigs'), false, `${rel} must not deduplicate by seenSigs before duplicates filter`);
+    assert.equal(src.includes('targetNameLower'), false, `${rel} must filter deletions/locks by id ONLY, never by filename`);
+    assert.equal(src.includes('blockedNames'), false, `${rel} must not block files by name`);
+  }
+
+  // No previewUrl || url inversion in Downloads/Documents/Images/Favorites/nativeShare
+  const urlChecked = [
+    'src/components/DocumentsMenuView.tsx',
+    'src/components/ImagesMenuView.tsx',
+    'src/components/FavoritesMenuView.tsx',
+    'src/utils/nativeShare.ts',
+  ];
+  for (const rel of urlChecked) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(/previewUrl\s*\|\|\s*[a-zA-Z0-9_?.]+\.(url|videoUrl|audioUrl)/.test(src), false, `${rel} must not prioritize previewUrl over original url`);
+  }
+
+  // Page1FilesMenuView: unified PIN >= 4 & safe isMockFile
+  const page1Src = fs.readFileSync(path.join(ROOT, 'src/components/Page1FilesMenuView.tsx'), 'utf8');
+  assert.equal(page1Src.includes('trimmed.length <= 4'), false, 'Page1FilesMenuView must enforce >= 4 PIN length');
+  assert.equal(page1Src.includes('newTrimmed.length <= 4'), false, 'Page1FilesMenuView handleChangePin must enforce >= 4 PIN length');
+  assert.equal(page1Src.includes('plus de 4 caractères'), false, 'Page1FilesMenuView UI hints must state "au moins 4 caractères"');
+  assert.equal(page1Src.includes('/^(doc|img|vid|aud|rec-cld|sec-doc|dl)-\\d+/i'), false, 'isMockFile must not reject real timestamped uploads');
+
+  // HeaderMenuControls: duplicates pool excludes trash, downloads, recentFiles
+  const headerCtrlSrc = fs.readFileSync(path.join(ROOT, 'src/components/HeaderMenuControls.tsx'), 'utf8');
+  const dbFnStart = headerCtrlSrc.indexOf('export function getAllDatabaseFiles');
+  const dbFnEnd = headerCtrlSrc.indexOf('export function isDuplicateFile');
+  assert.ok(dbFnStart > -1 && dbFnEnd > dbFnStart);
+  const dbFnBody = headerCtrlSrc.slice(dbFnStart, dbFnEnd);
+  assert.equal(dbFnBody.includes('store.trash'), false, 'getAllDatabaseFiles must exclude store.trash');
+  assert.equal(dbFnBody.includes('store.downloads'), false, 'getAllDatabaseFiles must exclude store.downloads');
+  assert.equal(dbFnBody.includes('store.recentFiles'), false, 'getAllDatabaseFiles must exclude store.recentFiles');
+
+  // DownloadsMenuView must not call CloudDataStore.removeFile (which deletes source file)
+  const dlSrc = fs.readFileSync(path.join(ROOT, 'src/components/DownloadsMenuView.tsx'), 'utf8');
+  assert.equal(dlSrc.includes('CloudDataStore.removeFile('), false, 'DownloadsMenuView must only remove from downloads, never call CloudDataStore.removeFile');
 });

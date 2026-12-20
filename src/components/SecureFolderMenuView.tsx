@@ -62,7 +62,7 @@ import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFo
 import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
 import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 
-import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface SecureFolderMenuViewProps {
   onBack: () => void;
@@ -112,6 +112,17 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
   const [isViewerMaximized, setIsViewerMaximized] = useState(false);
   const viewerExpandLevel = useViewerExpandLevel();
+
+  // Abonnement temps réel à CloudDataStore lorsque le coffre-fort est déverrouillé
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const unsub = CloudDataStore.subscribe((state) => {
+      if (state.secure && Array.isArray(state.secure)) {
+        setSecureFiles(state.secure);
+      }
+    });
+    return () => unsub();
+  }, [isUnlocked]);
 
   // Réinitialiser le mode plein écran à la sortie
   useEffect(() => {
@@ -532,27 +543,26 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     showToast(`"${file.name}" déplacé dans la corbeille 🗑️`);
   };
 
-  // 9. Télécharger un fichier déchiffré
+  // 9. Télécharger un fichier déchiffré (priorité stricte à l'URL réelle + support Audio/Vidéo/Notes TXT)
   const handleDownload = async (file: FileItem) => {
     try {
       showToast(`Téléchargement de "${file.name}"...`);
-      let downloadUrl = file.url || file.previewUrl || '';
-      if (!downloadUrl || downloadUrl.startsWith('blob:')) {
-        const localBlob = await getFileBlobUrl(file.id);
-        if (localBlob) downloadUrl = localBlob;
-      }
+      const resolved = await resolveDownloadableFileUrl(file, getFileBlobUrl);
 
-      if (!downloadUrl) {
+      if (!resolved) {
         showToast('Impossible de télécharger le fichier (lien introuvable).');
         return;
       }
 
       const a = document.createElement('a');
-      a.href = downloadUrl;
+      a.href = resolved.url;
       a.download = file.name || 'fichier-securise';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      if (resolved.revokeAfter) {
+        setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+      }
     } catch {
       showToast('Erreur lors du téléchargement.');
     }
@@ -652,21 +662,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     showToast(`${selectedList.length} élément(s) déplacé(s) dans la corbeille 🗑️`);
   };
 
-  // Calcul dynamique de l'espace occupé par le dossier sécurisé
-  const totalSecureBytes = useMemo(() => {
-    return (secureFiles || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
-  }, [secureFiles]);
-
-  const formattedSecureSize = useMemo(() => {
-    if (totalSecureBytes > 0) {
-      if (totalSecureBytes < 1024) return `${totalSecureBytes} o`;
-      if (totalSecureBytes < 1024 * 1024) return `${(totalSecureBytes / 1024).toFixed(1)} Ko`;
-      if (totalSecureBytes < 1024 * 1024 * 1024) return `${(totalSecureBytes / (1024 * 1024)).toFixed(1)} Mo`;
-      return `${(totalSecureBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
-    }
-    return '0 Mo';
-  }, [totalSecureBytes]);
-
   const isSecureFolderItem = useCallback((f: any): boolean => {
     if (!f) return false;
     const isTxtNote = (f.name || '').toLowerCase().endsWith('.txt');
@@ -728,6 +723,21 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
       (f.extension || '').toLowerCase().includes(q)
     );
   }, [secureFiles, searchQuery, isSecureFolderItem]);
+
+  // Calcul dynamique de l'espace occupé par les fichiers affichés du dossier sécurisé
+  const totalSecureBytes = useMemo(() => {
+    return (filteredFiles || []).reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
+  }, [filteredFiles]);
+
+  const formattedSecureSize = useMemo(() => {
+    if (totalSecureBytes > 0) {
+      if (totalSecureBytes < 1024) return `${totalSecureBytes} o`;
+      if (totalSecureBytes < 1024 * 1024) return `${(totalSecureBytes / 1024).toFixed(1)} Ko`;
+      if (totalSecureBytes < 1024 * 1024 * 1024) return `${(totalSecureBytes / (1024 * 1024)).toFixed(1)} Mo`;
+      return `${(totalSecureBytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
+    }
+    return '0 Mo';
+  }, [totalSecureBytes]);
 
   // Détection du type de média
   const getFileType = (f: FileItem): 'audio' | 'video' | 'image' | 'folder' | 'document' => {
@@ -944,14 +954,19 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               e.stopPropagation();
               setActiveMenuFileId(null);
               if (hasSelection) {
+                if (!window.confirm(`Déverrouiller les ${selectedIds.size} fichier(s) sélectionné(s) ?`)) return;
                 await handleBatchRestore();
               } else {
                 const toUnlock = [...displayedFiles];
+                if (toUnlock.length === 0) return;
+                if (!window.confirm(`Déverrouiller tous les ${toUnlock.length} fichier(s) affiché(s) ?`)) return;
                 setSecureFiles(prev => prev.filter(f => !toUnlock.some(u => u.id === f.id)));
                 setSelectedIds(new Set());
                 if (selectedFile && toUnlock.some(u => u.id === selectedFile.id)) setSelectedFile(null);
                 CloudDataStore.restoreFromSecure(toUnlock);
                 await CloudStorageAPI.restoreFromSecureFolder(toUnlock.map(f => f.id)).catch(() => { });
+                invalidateCloudQueries.secure().catch(() => { });
+                invalidateCloudQueries.all().catch(() => { });
                 showToast(`${toUnlock.length} fichier(s) déverrouillé(s) avec succès 🔓`);
               }
             }}
@@ -982,14 +997,20 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               e.stopPropagation();
               setActiveMenuFileId(null);
               if (hasSelection) {
+                if (!window.confirm(`Déplacer les ${selectedIds.size} fichier(s) sélectionné(s) dans la corbeille ?`)) return;
                 await handleBatchTrash();
               } else {
                 const toTrash = [...displayedFiles];
+                if (toTrash.length === 0) return;
+                if (!window.confirm(`Déplacer tous les ${toTrash.length} fichier(s) affiché(s) dans la corbeille ?`)) return;
                 setSecureFiles(prev => prev.filter(f => !toTrash.some(t => t.id === f.id)));
                 setSelectedIds(new Set());
                 if (selectedFile && toTrash.some(t => t.id === selectedFile.id)) setSelectedFile(null);
                 CloudDataStore.deleteSecureToTrash(toTrash);
                 await CloudStorageAPI.deleteSecureFilesToTrash(toTrash.map(f => f.id)).catch(() => { });
+                invalidateCloudQueries.secure().catch(() => { });
+                invalidateCloudQueries.trash().catch(() => { });
+                invalidateCloudQueries.overview().catch(() => { });
                 showToast(`${toTrash.length} fichier(s) déplacé(s) dans la corbeille 🗑️`);
               }
             }}
@@ -1199,7 +1220,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <div className="w-full h-full min-h-0 flex-1 flex flex-col justify-center bg-black">
               <ModernVideoPlayer
                 fileId={file.id}
-                src={file.url}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 className="w-full h-full border-0 rounded-none shadow-none"
@@ -1211,7 +1232,8 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <div className="w-full h-full min-h-full flex-1 flex flex-col bg-[#070B14]">
               <ModernImageViewer
                 fileId={file.id}
-                src={file.url}
+                r2Key={(file as any).r2Key}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 alt={file.name}
@@ -1224,7 +1246,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <div className="w-full h-full min-h-full flex-1 flex flex-col bg-[#070B14] select-text">
               <ModernDocumentViewer
                 fileId={file.id}
-                url={file.url}
+                url={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 textContent={file.content || file.metadata?.notepadContent || file.metadata?.notepad_content || (file as any).notepadContent || ''}
@@ -1841,11 +1863,15 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isViewerMaximized) {
+                if (isViewerMaximized || viewerExpandLevel >= 1) {
                   setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else if (selectedFile) {
                   setSelectedFile(null);
+                  setIsViewerMaximized(false);
+                  resetViewerExpand();
                 } else {
+                  resetViewerExpand();
                   onBack();
                 }
               }}
@@ -1861,7 +1887,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                 Dossier sécurisé
               </h1>
               <p className={`text-[10px] sm:text-[11px] font-semibold leading-tight ${isUnlocked ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'}`}>
-                {isUnlocked ? `${secureFiles.length} fichier(s) protégé(s) • ${formattedSecureSize}` : 'Coffre-fort verrouillé'}
+                {isUnlocked ? `${filteredFiles.length} fichier(s) protégé(s) • ${formattedSecureSize}` : 'Coffre-fort verrouillé'}
               </p>
             </div>
           </div>
@@ -1956,14 +1982,19 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                           onClick={async () => {
                             setIsHeaderMenuOpen(false);
                             if (selectedIds.size > 0) {
+                              if (!window.confirm(`Déverrouiller les ${selectedIds.size} fichier(s) sélectionné(s) ?`)) return;
                               await handleBatchRestore();
                             } else {
                               const toUnlock = [...displayedFiles];
+                              if (toUnlock.length === 0) return;
+                              if (!window.confirm(`Déverrouiller tous les ${toUnlock.length} fichier(s) affiché(s) ?`)) return;
                               setSecureFiles(prev => prev.filter(f => !toUnlock.some(u => u.id === f.id)));
                               setSelectedIds(new Set());
                               if (selectedFile && toUnlock.some(u => u.id === selectedFile.id)) setSelectedFile(null);
                               CloudDataStore.restoreFromSecure(toUnlock);
                               await CloudStorageAPI.restoreFromSecureFolder(toUnlock.map(f => f.id)).catch(() => { });
+                              invalidateCloudQueries.secure().catch(() => { });
+                              invalidateCloudQueries.all().catch(() => { });
                               showToast(`${toUnlock.length} fichier(s) déverrouillé(s) avec succès 🔓`);
                             }
                           }}
@@ -1978,14 +2009,20 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                           onClick={async () => {
                             setIsHeaderMenuOpen(false);
                             if (selectedIds.size > 0) {
+                              if (!window.confirm(`Déplacer les ${selectedIds.size} fichier(s) sélectionné(s) dans la corbeille ?`)) return;
                               await handleBatchTrash();
                             } else {
                               const toTrash = [...displayedFiles];
+                              if (toTrash.length === 0) return;
+                              if (!window.confirm(`Déplacer tous les ${toTrash.length} fichier(s) affiché(s) dans la corbeille ?`)) return;
                               setSecureFiles(prev => prev.filter(f => !toTrash.some(t => t.id === f.id)));
                               setSelectedIds(new Set());
                               if (selectedFile && toTrash.some(t => t.id === selectedFile.id)) setSelectedFile(null);
                               CloudDataStore.deleteSecureToTrash(toTrash);
                               await CloudStorageAPI.deleteSecureFilesToTrash(toTrash.map(f => f.id)).catch(() => { });
+                              invalidateCloudQueries.secure().catch(() => { });
+                              invalidateCloudQueries.trash().catch(() => { });
+                              invalidateCloudQueries.overview().catch(() => { });
                               showToast(`${toTrash.length} fichier(s) déplacé(s) dans la corbeille 🗑️`);
                             }
                           }}

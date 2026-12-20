@@ -51,7 +51,7 @@ import { ModernImageViewer } from './ModernImageViewer';
 import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes } from './HeaderMenuControls';
 
-import { getDocumentTheme, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
+import { getDocumentTheme, resolveRealFileUrl, resolveDownloadableFileUrl, CLOUD_GRID, CLOUD_CARD } from '../utils/fileTypeTheme';
 
 interface FavoritesMenuViewProps {
   onBack: () => void;
@@ -247,20 +247,22 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
     showToast(`« ${file.name} » retiré des favoris`);
   };
 
-  // Télécharger un fichier
+  // Télécharger un fichier (priorité stricte à l'URL réelle + support Audio/Vidéo/Notes TXT)
   const handleDownload = async (file: FileItem) => {
-    let url = file.previewUrl || file.url;
-    if (!url || (!url.startsWith('http') && !url.startsWith('blob:'))) {
-      url = await getFileBlobUrl(file.id);
-    }
-    if (url) {
+    const resolved = await resolveDownloadableFileUrl(file, getFileBlobUrl);
+    if (resolved) {
       const a = document.createElement('a');
-      a.href = url;
+      a.href = resolved.url;
       a.download = file.name;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      if (resolved.revokeAfter) {
+        setTimeout(() => URL.revokeObjectURL(resolved.url), 10000);
+      }
       showToast('Téléchargement démarré...');
+    } else {
+      showToast('Fichier introuvable');
     }
     setActiveMenuFileId(null);
   };
@@ -416,7 +418,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 name: file.name,
                 size: file.sizeBytes || 0,
                 type: file.extension || file.category || 'file',
-                url: file.previewUrl || file.url,
+                url: resolveRealFileUrl(file),
                 category: file.category,
                 extension: file.extension
               }]);
@@ -973,7 +975,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             <div className="w-full h-full flex flex-col justify-center bg-[#070B14]">
               <ModernAudioPlayer
                 fileId={file.id}
-                src={file.url}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 artist={file.artist || 'StudyCloud Favoris'}
@@ -988,7 +990,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             <div className="w-full h-full min-h-0 flex flex-col justify-center bg-black">
               <ModernVideoPlayer
                 fileId={file.id}
-                src={file.url}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 className="w-full h-full border-0 rounded-none shadow-none"
@@ -1001,7 +1003,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
               <ModernImageViewer
                 fileId={file.id}
                 r2Key={(file as any).r2Key}
-                src={file.url}
+                src={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 alt={file.name}
@@ -1014,7 +1016,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             <div className="w-full h-full flex flex-col bg-[#070B14] select-text">
               <ModernDocumentViewer
                 fileId={file.id}
-                url={file.url}
+                url={resolveRealFileUrl(file)}
                 fileName={file.name.endsWith('.txt') ? file.name : `${file.name}.txt`}
                 fileSize={file.size}
                 textContent={file.content || file.metadata?.notepadContent || file.metadata?.notepad_content || (file as any).notepadContent || ''}
@@ -1027,7 +1029,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
             <div className="w-full h-full flex flex-col bg-[#070B14] select-text">
               <ModernDocumentViewer
                 fileId={file.id}
-                url={file.url}
+                url={resolveRealFileUrl(file)}
                 fileName={file.name}
                 fileSize={file.size}
                 className="w-full h-full border-0 rounded-none shadow-none"
@@ -1076,7 +1078,10 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => {
+                resetViewerExpand();
+                onBack();
+              }}
               className="flex items-center gap-1.5 px-2 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-[#04060A] hover:bg-[#121826] text-white border border-stone-700/50 transition-all cursor-pointer active:scale-95 shadow-sm font-bold text-xs"
               title="Retour au gestionnaire de fichiers"
             >
@@ -1089,7 +1094,7 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                 Favoris
               </h1>
               <p className="text-[10px] sm:text-[11px] font-semibold text-amber-600 dark:text-amber-400 leading-tight">
-                {favoritesList.length} élément{favoritesList.length > 1 ? 's' : ''} en favori • {formattedFavoritesSize}
+                {categorized.total} élément{categorized.total > 1 ? 's' : ''} en favori • {formattedFavoritesSize}
               </p>
             </div>
           </div>
