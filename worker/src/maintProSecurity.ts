@@ -1332,6 +1332,126 @@ export function detectPromptAttackOrExfiltration(prompt: string): { blocked: boo
   return { blocked: false };
 }
 
+const ALLOWED_AI_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+const ALLOWED_AI_FILE_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'txt', 'md']);
+const DANGEROUS_DOUBLE_EXT_RE = /\.(exe|bat|cmd|ps1|sh|js|mjs|cjs|vbs|scr|msi|dll|php|py|rb|pl|html|htm|svg|xml|xlsm|docm|pptm|jar|apk|hta)(\.|$)/i;
+
+/**
+ * Valide strictement le nom et l'extension d'un fichier importé dans Agent Delmas (anti-double extension, anti-script/macro/SVG).
+ */
+export function validateAiAttachmentNameStrict(
+  rawName: string,
+  kind: 'image' | 'file'
+): { ok: boolean; safeName: string; ext: string; reason?: string } {
+  const safeName = cleanStr(rawName || '', 120)
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .trim();
+  if (!safeName) {
+    return { ok: false, safeName: '', ext: '', reason: 'Nom de fichier invalide.' };
+  }
+  if (DANGEROUS_DOUBLE_EXT_RE.test(safeName)) {
+    return {
+      ok: false,
+      safeName,
+      ext: '',
+      reason: `Format de fichier refusé par sécurité (« ${safeName} »). Les exécutables, scripts, macros, HTML et SVG sont interdits.`,
+    };
+  }
+  const parts = safeName.split('.');
+  const ext = parts.length > 1 ? (parts[parts.length - 1] || '').toLowerCase() : '';
+  const allowed = kind === 'image' ? ALLOWED_AI_IMAGE_EXTS : ALLOWED_AI_FILE_EXTS;
+  if (!ext || !allowed.has(ext)) {
+    return {
+      ok: false,
+      safeName,
+      ext,
+      reason:
+        kind === 'image'
+          ? 'Seules les images PNG, JPEG et WebP sont autorisées.'
+          : 'Formats de documents acceptés : PDF, DOCX, XLSX, XLS, CSV, TXT, MD.',
+    };
+  }
+  return { ok: true, safeName, ext };
+}
+
+const MALICIOUS_FILE_TEXT_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  {
+    re: /<\s*script\b|javascript\s*:|<\s*iframe\b|<\s*object\b|<\s*embed\b|on(?:error|load|click)\s*=\s*['"]/i,
+    reason: 'contenu actif HTML/JavaScript détecté dans le document importé',
+  },
+  {
+    re: /<\?php\b|\beval\s*\(|\bexec\s*\(\s*['"]|powershell\s+-enc/i,
+    reason: 'code exécutable serveur détecté dans le document importé',
+  },
+];
+
+/**
+ * Inspecte le texte extrait d'un document importé contre les scripts actifs et les injections indirectes de prompt.
+ */
+export function inspectAiUploadedTextStrict(text: string): { ok: boolean; sanitized: string; reason?: string } {
+  const raw = String(text || '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '');
+  for (const pat of MALICIOUS_FILE_TEXT_PATTERNS) {
+    if (pat.re.test(raw)) {
+      return { ok: false, sanitized: '', reason: pat.reason };
+    }
+  }
+  const attack = detectPromptAttackOrExfiltration(raw);
+  if (attack.blocked) {
+    return {
+      ok: false,
+      sanitized: '',
+      reason: `instruction malveillante détectée dans le document (${attack.reason})`,
+    };
+  }
+  return {
+    ok: true,
+    sanitized: stripPromptInjectionDelimiters(raw, MAX_AI_FILE_CHARS),
+  };
+}
+
+export const SUPPORTED_MAINT_AI_LANGUAGES: Record<string, { label: string; instruction: string }> = {
+  fr: {
+    label: 'Français',
+    instruction: 'Réponds EXCLUSIVEMENT en français clair, naturel et professionnel (titres, tableaux, graphiques, actions et questions de suivi).',
+  },
+  en: {
+    label: 'English',
+    instruction: 'You MUST respond EXCLUSIVELY in clear, natural, professional English (headings, tables, chart titles, action labels and follow-up questions).',
+  },
+  es: {
+    label: 'Español',
+    instruction: 'Debes responder EXCLUSIVAMENTE en español claro, natural y profesional (títulos, tablas, gráficos, acciones y preguntas de seguimiento).',
+  },
+  pt: {
+    label: 'Português',
+    instruction: 'Deves responder EXCLUSIVAMENTE em português claro, natural e profissional (títulos, tabelas, gráficos, ações e perguntas de acompanhamento).',
+  },
+  ar: {
+    label: 'العربية',
+    instruction: 'يجب أن تجيب حصرياً باللغة العربية الفصحى الواضحة والمهنية (العناوين والجداول والرسوم البيانية والاقتراحات وأسئلة المتابعة).',
+  },
+  de: {
+    label: 'Deutsch',
+    instruction: 'Antworte AUSSCHLIESSLICH auf klarem, natürlichem und professionellem Deutsch (Überschriften, Tabellen, Diagramme, Aktionen und Folgefragen).',
+  },
+  it: {
+    label: 'Italiano',
+    instruction: 'Rispondi ESCLUSIVAMENTE in italiano chiaro, naturale e professionale (titoli, tabelle, grafici, azioni e domande di approfondimento).',
+  },
+  zh: {
+    label: '中文',
+    instruction: '你必须完全使用清晰、自然、专业的中文回复（包括标题、表格、图表、操作建议和后续问题）。',
+  },
+};
+
+export function resolveMaintAiLanguage(rawCode: unknown): { code: string; label: string; instruction: string } {
+  const code = String(rawCode || 'fr').trim().toLowerCase().slice(0, 5);
+  const short = code.split('-')[0];
+  const found = SUPPORTED_MAINT_AI_LANGUAGES[short] || SUPPORTED_MAINT_AI_LANGUAGES.fr;
+  return { code: SUPPORTED_MAINT_AI_LANGUAGES[short] ? short : 'fr', ...found };
+}
+
 const ALLOWED_AI_PROVIDER_HOSTS = new Set([
   'openrouter.ai',
   'api.openai.com',

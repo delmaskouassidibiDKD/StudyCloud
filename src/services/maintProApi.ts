@@ -47,6 +47,7 @@ export interface LiaAssistResponse {
   aiGenerated: boolean;
   blockedBySafety: boolean;
   intent?: string;
+  language?: string;
   conversationId?: string;
   conversationTitle?: string;
   modelId?: string;
@@ -56,6 +57,7 @@ export interface LiaAssistResponse {
   creditsUsed?: number;
   creditsRemaining?: number | null;
   answer: string;
+  followUpQuestions?: string[];
   safetyNotice: string;
   uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';
   sources: Array<{ type: string; ref: string; label: string }>;
@@ -705,6 +707,7 @@ export const MaintProAPI = {
     mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
     conversationId?: string;
     modelId?: string;
+    language?: string;
     webSearch?: boolean;
     attachments?: MaintAiAttachmentInput[];
   }): Promise<LiaAssistResponse> {

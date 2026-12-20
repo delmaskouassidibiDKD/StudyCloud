@@ -493,6 +493,7 @@ export interface MaintAiChatMessage {
   webSources?: MaintAiWebSource[];
   attachments?: MaintAiAttachmentMeta[];
   proposedActions?: MaintAiProposedAction[];
+  followUpQuestions?: string[];
   draft: MaintAiDraft | null;
   dataLimits: string[];
   uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';

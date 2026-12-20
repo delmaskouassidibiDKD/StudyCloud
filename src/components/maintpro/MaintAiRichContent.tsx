@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import {
   Activity,
   BarChart3,
@@ -213,10 +215,60 @@ const InlineMaintenanceChart: React.FC<{ spec: InlineChartSpec }> = ({ spec }) =
   );
 };
 
-function renderInlineFormatted(text: string): React.ReactNode[] {
+function renderKatexSafe(expr: string, displayMode: boolean): string | null {
+  const cleaned = String(expr || '').trim();
+  if (!cleaned) return null;
+  try {
+    return katex.renderToString(cleaned, {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      trust: false,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function isLikelyInlineMath(inner: string): boolean {
+  const t = inner.trim();
+  if (!t) return false;
+  if (/[\\^_{}=<>+]/.test(t)) return true;
+  if (t.length <= 28 && /^[a-zA-Z0-9().,/*+\-\s%°]+$/.test(t)) {
+    const words = t.match(/[a-zA-Z]{3,}/g) || [];
+    if (words.length <= 1) return true;
+  }
+  return false;
+}
+
+function renderMathNode(expr: string, key: string, displayMode = false): React.ReactNode {
+  const html = renderKatexSafe(expr, displayMode);
+  if (!html) return expr;
+  if (displayMode) {
+    return (
+      <div
+        key={key}
+        className="my-3.5 py-2.5 px-3 overflow-x-auto text-center rounded-lg bg-slate-50/70 dark:bg-[#141E27]/80 border border-slate-200/70 dark:border-[#293746]/80"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  return (
+    <span
+      key={key}
+      className="inline-block align-middle px-0.5"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function renderInlineFormatted(text: string, allowBold = true): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches **bold**, `code`, [label](https://...), or bare https://...
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https:\/\/[^)\s]+\)|https:\/\/[^\s)]+)/g;
+  // Matches:
+  // 1) $$...$$ (inline fallback), 2) \[...\], 3) \(...\), 4) $...$, 5) bare \d?frac{...}{...} or \sqrt{...},
+  // 6) **bold**, 7) `code`, 8) [label](https://...), 9) bare https://...
+  const tokenRe =
+    /(\$\$[^$\n]+\$\$|\\\[[^\n]+?\\\]|\\\([^\n]+?\\\)|\$(?!\s)(?:[^$\n]*?)(?<!\s)\$|\\d?frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https:\/\/[^)\s]+\)|https:\/\/[^\s)]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let keyIdx = 0;
@@ -226,10 +278,29 @@ function renderInlineFormatted(text: string): React.ReactNode[] {
       nodes.push(text.slice(lastIndex, match.index));
     }
     const tok = match[0];
-    if (tok.startsWith('**') && tok.endsWith('**')) {
+
+    if (tok.startsWith('$$') && tok.endsWith('$$')) {
+      const inner = tok.slice(2, -2);
+      nodes.push(renderMathNode(inner, `dm_${keyIdx++}`, true));
+    } else if (tok.startsWith('\\[') && tok.endsWith('\\]')) {
+      const inner = tok.slice(2, -2);
+      nodes.push(renderMathNode(inner, `dm_${keyIdx++}`, true));
+    } else if (tok.startsWith('\\(') && tok.endsWith('\\)')) {
+      const inner = tok.slice(2, -2);
+      nodes.push(renderMathNode(inner, `im_${keyIdx++}`, false));
+    } else if (tok.startsWith('$') && tok.endsWith('$') && tok.length >= 3) {
+      const inner = tok.slice(1, -1);
+      if (isLikelyInlineMath(inner)) {
+        nodes.push(renderMathNode(inner, `im_${keyIdx++}`, false));
+      } else {
+        nodes.push(tok);
+      }
+    } else if (/^\\(?:d?frac|sqrt)\{/.test(tok)) {
+      nodes.push(renderMathNode(tok, `fr_${keyIdx++}`, false));
+    } else if (allowBold && tok.startsWith('**') && tok.endsWith('**')) {
       nodes.push(
         <strong key={`b_${keyIdx++}`} className="font-semibold text-slate-900 dark:text-white">
-          {tok.slice(2, -2)}
+          {renderInlineFormatted(tok.slice(2, -2), false)}
         </strong>
       );
     } else if (tok.startsWith('`') && tok.endsWith('`')) {
@@ -271,6 +342,8 @@ function renderInlineFormatted(text: string): React.ReactNode[] {
           {tok}
         </a>
       );
+    } else {
+      nodes.push(tok);
     }
     lastIndex = tokenRe.lastIndex;
   }
@@ -304,6 +377,35 @@ function renderMarkdownSegment(segment: string, segKey: string): React.ReactNode
 
     if (!trimmed) {
       i++;
+      continue;
+    }
+
+    // Bloc mathématique multi-lignes $$...$$ ou \[...\]
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      const isDollar = trimmed.startsWith('$$');
+      const closeDelim = isDollar ? '$$' : '\\]';
+      const innerSingle = trimmed.slice(2);
+      if (innerSingle.endsWith(closeDelim) && innerSingle.length > closeDelim.length) {
+        const expr = innerSingle.slice(0, -closeDelim.length).trim();
+        blocks.push(renderMathNode(expr, `${segKey}_math_${i}`, true));
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      if (innerSingle.trim()) mathLines.push(innerSingle);
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (cur.endsWith(closeDelim)) {
+          const beforeClose = cur.slice(0, -closeDelim.length).trim();
+          if (beforeClose) mathLines.push(beforeClose);
+          i++;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i++;
+      }
+      blocks.push(renderMathNode(mathLines.join('\n').trim(), `${segKey}_math_${i}`, true));
       continue;
     }
 
@@ -488,34 +590,53 @@ function renderMarkdownSegment(segment: string, segKey: string): React.ReactNode
   return blocks;
 }
 
+function stripUnclosedTrailingBlock(tail: string): string {
+  return String(tail || '').replace(
+    /```(?:chart|actions|maint_actions|followups|follow_ups|questions)\b[\s\S]*$/i,
+    ''
+  );
+}
+
 export const MaintAiRichContent: React.FC<{ content: string; isSafetyBlocked?: boolean }> = ({
   content,
   isSafetyBlocked = false,
 }) => {
-  // Extraire les blocs ```chart ... ``` et ```...``` code
+  const safeContent = String(content || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '');
+  // Extraire les blocs ```chart ... ``` (avec ou sans retour à la ligne juste après ```chart) et ```...``` code
   const parts: Array<{ kind: 'markdown' | 'chart' | 'code'; value: string; lang?: string }> = [];
-  const fenceRe = /```([a-zA-Z0-9_-]*)\s*\n([\s\S]*?)```/g;
+  const fenceRe = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)```/g;
   let lastIdx = 0;
   let m: RegExpExecArray | null;
 
-  while ((m = fenceRe.exec(content)) !== null) {
+  while ((m = fenceRe.exec(safeContent)) !== null) {
     if (m.index > lastIdx) {
-      parts.push({ kind: 'markdown', value: content.slice(lastIdx, m.index) });
+      parts.push({ kind: 'markdown', value: safeContent.slice(lastIdx, m.index) });
     }
     const lang = (m[1] || '').toLowerCase();
     const body = (m[2] || '').trim();
     if (lang === 'chart') {
       parts.push({ kind: 'chart', value: body });
-    } else if (lang === 'actions' || lang === 'maint_actions') {
-      // Toujours masqué (géré par les cartes de validation)
+    } else if (
+      lang === 'actions' ||
+      lang === 'maint_actions' ||
+      lang === 'followups' ||
+      lang === 'follow_ups' ||
+      lang === 'questions'
+    ) {
+      // Toujours masqué (géré par les cartes de validation et les boutons de suivi)
     } else {
       parts.push({ kind: 'code', value: body, lang });
     }
     lastIdx = fenceRe.lastIndex;
   }
 
-  if (lastIdx < content.length) {
-    parts.push({ kind: 'markdown', value: content.slice(lastIdx) });
+  if (lastIdx < safeContent.length) {
+    const cleanTail = stripUnclosedTrailingBlock(safeContent.slice(lastIdx)).trimEnd();
+    if (cleanTail) {
+      parts.push({ kind: 'markdown', value: cleanTail });
+    }
   }
 
   return (

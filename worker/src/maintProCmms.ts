@@ -363,6 +363,7 @@ export async function ensureMaintProCmmsSchema(db: any): Promise<void> {
     ensureColumn(db, 'mp_ai_messages', 'actions_json', "TEXT NOT NULL DEFAULT '[]'"),
     ensureColumn(db, 'mp_ai_messages', 'web_sources_json', "TEXT NOT NULL DEFAULT '[]'"),
     ensureColumn(db, 'mp_ai_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'"),
+    ensureColumn(db, 'mp_ai_messages', 'followups_json', "TEXT NOT NULL DEFAULT '[]'"),
   ]);
 
   try {

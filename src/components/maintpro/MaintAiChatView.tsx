@@ -12,6 +12,7 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  Languages,
   Loader2,
   MessageSquare,
   Mic,
@@ -54,6 +55,124 @@ const MAX_RAW_FILE_BYTES = 5 * 1024 * 1024; // 5 Mo avant compression / extracti
 const MAX_IMAGE_DIM = 1280;
 const MAX_COMPRESSED_IMAGE_BYTES = 520 * 1024; // ~520 Ko max envoyé
 const MAX_EXTRACTED_CHARS = 12000;
+
+const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+const ALLOWED_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'txt', 'md']);
+const FORBIDDEN_DOUBLE_EXT_RE =
+  /\.(exe|bat|cmd|ps1|sh|js|mjs|cjs|vbs|scr|msi|dll|php|py|rb|pl|html|htm|svg|xml|xlsm|docm|pptm|jar|apk|hta)(\.|$)/i;
+const DANGEROUS_TEXT_SIGNATURE_RE =
+  /<\s*script\b|javascript\s*:|<\s*iframe\b|<\s*object\b|<\s*embed\b|<\?php\b|\beval\s*\(|powershell\s+-enc/i;
+
+const AI_LANGUAGE_OPTIONS: Array<{
+  code: string;
+  shortLabel: string;
+  label: string;
+  speechLang: string;
+  whisperLang: string;
+}> = [
+  { code: 'fr', shortLabel: 'FR', label: 'Français', speechLang: 'fr-FR', whisperLang: 'fr' },
+  { code: 'en', shortLabel: 'EN', label: 'English', speechLang: 'en-US', whisperLang: 'en' },
+  { code: 'es', shortLabel: 'ES', label: 'Español', speechLang: 'es-ES', whisperLang: 'es' },
+  { code: 'pt', shortLabel: 'PT', label: 'Português', speechLang: 'pt-PT', whisperLang: 'pt' },
+  { code: 'ar', shortLabel: 'AR', label: 'العربية', speechLang: 'ar-SA', whisperLang: 'ar' },
+  { code: 'de', shortLabel: 'DE', label: 'Deutsch', speechLang: 'de-DE', whisperLang: 'de' },
+  { code: 'it', shortLabel: 'IT', label: 'Italiano', speechLang: 'it-IT', whisperLang: 'it' },
+  { code: 'zh', shortLabel: 'ZH', label: '中文', speechLang: 'zh-CN', whisperLang: 'zh' },
+];
+
+async function verifyMagicBytes(file: File, ext: string, kind: 'image' | 'file'): Promise<void> {
+  const headerSlice = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  if (kind === 'image') {
+    const isPng =
+      headerSlice.length >= 4 &&
+      headerSlice[0] === 0x89 &&
+      headerSlice[1] === 0x50 &&
+      headerSlice[2] === 0x4e &&
+      headerSlice[3] === 0x47;
+    const isJpeg =
+      headerSlice.length >= 3 &&
+      headerSlice[0] === 0xff &&
+      headerSlice[1] === 0xd8 &&
+      headerSlice[2] === 0xff;
+    const isWebp =
+      headerSlice.length >= 12 &&
+      headerSlice[0] === 0x52 &&
+      headerSlice[1] === 0x49 &&
+      headerSlice[2] === 0x46 &&
+      headerSlice[3] === 0x46 &&
+      headerSlice[8] === 0x57 &&
+      headerSlice[9] === 0x45 &&
+      headerSlice[10] === 0x42 &&
+      headerSlice[11] === 0x50;
+    if (!isPng && !isJpeg && !isWebp) {
+      throw new Error(`Le fichier « ${file.name} » n’est pas une image PNG, JPEG ou WebP authentique.`);
+    }
+    return;
+  }
+
+  if (ext === 'pdf') {
+    const isPdf =
+      headerSlice.length >= 4 &&
+      headerSlice[0] === 0x25 &&
+      headerSlice[1] === 0x50 &&
+      headerSlice[2] === 0x44 &&
+      headerSlice[3] === 0x46;
+    if (!isPdf) {
+      throw new Error(`Le fichier « ${file.name} » ne possède pas une signature PDF valide.`);
+    }
+    return;
+  }
+
+  if (ext === 'docx' || ext === 'xlsx') {
+    const isZip =
+      headerSlice.length >= 4 &&
+      headerSlice[0] === 0x50 &&
+      headerSlice[1] === 0x4b &&
+      (headerSlice[2] === 0x03 || headerSlice[2] === 0x05);
+    if (!isZip) {
+      throw new Error(`Le fichier « ${file.name} » ne correspond pas à un document Office valide.`);
+    }
+    return;
+  }
+
+  if (ext === 'xls') {
+    const isOle =
+      headerSlice.length >= 4 &&
+      headerSlice[0] === 0xd0 &&
+      headerSlice[1] === 0xcf &&
+      headerSlice[2] === 0x11 &&
+      headerSlice[3] === 0xe0;
+    if (!isOle) {
+      throw new Error(`Le fichier « ${file.name} » ne correspond pas à un classeur Excel valide.`);
+    }
+  }
+}
+
+function validateClientFileNameAndKind(file: File): { kind: 'image' | 'file'; ext: string } {
+  const cleanName = String(file.name || '').replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+  if (!cleanName || FORBIDDEN_DOUBLE_EXT_RE.test(cleanName)) {
+    throw new Error(
+      `Fichier « ${file.name} » bloqué par sécurité (exécutables, scripts, macros, HTML et SVG interdits).`
+    );
+  }
+  const parts = cleanName.split('.');
+  const ext = parts.length > 1 ? (parts[parts.length - 1] || '').toLowerCase() : '';
+  if (ALLOWED_IMAGE_EXTS.has(ext)) return { kind: 'image', ext };
+  if (ALLOWED_DOC_EXTS.has(ext)) return { kind: 'file', ext };
+  throw new Error(
+    'Format non autorisé. Formats acceptés : images (PNG, JPG, WebP) ou documents (PDF, DOCX, XLSX, XLS, CSV, TXT, MD).'
+  );
+}
+
+function cleanExtractedTextStrict(raw: string, fileName: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .slice(0, MAX_EXTRACTED_CHARS);
+  if (DANGEROUS_TEXT_SIGNATURE_RE.test(cleaned)) {
+    throw new Error(`Contenu actif ou script détecté dans « ${fileName} ». Fichier refusé par sécurité.`);
+  }
+  return cleaned;
+}
 
 interface PendingAttachment extends MaintAiAttachmentInput {
   id: string;
@@ -252,11 +371,10 @@ async function compressImageForChat(file: File): Promise<{ dataUrl: string; size
 /**
  * Extrait proprement le texte d'un fichier importé (PDF, DOCX, XLSX, CSV, TXT) avec plafond strict.
  */
-async function extractTextFromUploadedFile(file: File): Promise<string> {
-  const ext = (file.name.split('.').pop() || '').toLowerCase();
-  if (ext === 'txt' || ext === 'csv' || ext === 'md' || ext === 'json') {
+async function extractTextFromUploadedFile(file: File, ext: string): Promise<string> {
+  if (ext === 'txt' || ext === 'csv' || ext === 'md') {
     const text = await file.text();
-    return text.slice(0, MAX_EXTRACTED_CHARS);
+    return cleanExtractedTextStrict(text, file.name);
   }
   const arrayBuf = await file.arrayBuffer();
   if (ext === 'pdf') {
@@ -270,21 +388,21 @@ async function extractTextFromUploadedFile(file: File): Promise<string> {
       if (line) chunks.push(`[Page ${p}] ${line}`);
       if (chunks.join('\n').length >= MAX_EXTRACTED_CHARS) break;
     }
-    return chunks.join('\n').slice(0, MAX_EXTRACTED_CHARS);
+    return cleanExtractedTextStrict(chunks.join('\n'), file.name);
   }
   if (ext === 'docx') {
     const res = await mammoth.extractRawText({ arrayBuffer: arrayBuf });
-    return String(res.value || '').slice(0, MAX_EXTRACTED_CHARS);
+    return cleanExtractedTextStrict(String(res.value || ''), file.name);
   }
   if (ext === 'xlsx' || ext === 'xls') {
-    const wb = XLSX.read(arrayBuf, { type: 'array' });
+    const wb = XLSX.read(arrayBuf, { type: 'array', sheetRows: 400 });
     const parts: string[] = [];
     for (const sheetName of wb.SheetNames.slice(0, 4)) {
       const csv = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName]);
       if (csv.trim()) parts.push(`[Feuille: ${sheetName}]\n${csv}`);
       if (parts.join('\n').length >= MAX_EXTRACTED_CHARS) break;
     }
-    return parts.join('\n\n').slice(0, MAX_EXTRACTED_CHARS);
+    return cleanExtractedTextStrict(parts.join('\n\n'), file.name);
   }
   throw new Error('Format non pris en charge. Utilisez une image (JPG, PNG, WebP) ou un fichier PDF, Word, Excel, CSV ou TXT.');
 }
@@ -362,9 +480,15 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const [thinkingLabel, setThinkingLabel] = useState<string>('Agent Delmas répond…');
 
   const [input, setInput] = useState<string>('');
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('fr');
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(false);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [processingFile, setProcessingFile] = useState<boolean>(false);
+
+  const activeLangOption = useMemo(
+    () => AI_LANGUAGE_OPTIONS.find((l) => l.code === selectedLanguage) || AI_LANGUAGE_OPTIONS[0],
+    [selectedLanguage]
+  );
 
   // Dictée vocale (identique Menu Création : SpeechRecognition natif + fallback Whisper)
   const [isDictating, setIsDictating] = useState<boolean>(false);
@@ -491,7 +615,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
         setIsTranscribing(true);
         try {
-          const res = await transcribeAudioBlobWithCloudflare(blob, 'fr');
+          const res = await transcribeAudioBlobWithCloudflare(blob, activeLangOption.whisperLang);
           const transcript = String(res?.text || '').trim();
           if (transcript) {
             const base = dictationBaseTextRef.current.trim();
@@ -514,7 +638,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       setIsDictating(false);
       showTransientDictationError('Autorisez l’accès au micro dans votre navigateur pour parler.');
     }
-  }, [releaseDictationStream, showTransientDictationError]);
+  }, [activeLangOption.whisperLang, releaseDictationStream, showTransientDictationError]);
 
   const toggleDictation = useCallback(() => {
     if (isTranscribing) return;
@@ -530,7 +654,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       try {
         const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
         const rec = new SpeechRec();
-        rec.lang = 'fr-FR';
+        rec.lang = activeLangOption.speechLang;
         rec.continuous = true;
         rec.interimResults = true;
 
@@ -578,7 +702,15 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     }
 
     void startWhisperFallbackDictation();
-  }, [isDictating, isTranscribing, input, stopDictation, startWhisperFallbackDictation, showTransientDictationError]);
+  }, [
+    activeLangOption.speechLang,
+    isDictating,
+    isTranscribing,
+    input,
+    stopDictation,
+    startWhisperFallbackDictation,
+    showTransientDictationError,
+  ]);
 
   // Chargement initial de l'historique et des choix disponibles
   const loadInitial = useCallback(async () => {
@@ -714,12 +846,17 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
 
     try {
       for (const file of files.slice(0, remainingSlots)) {
+        if (file.size === 0) {
+          setErrorMsg(`Le fichier « ${file.name} » est vide.`);
+          continue;
+        }
         if (file.size > MAX_RAW_FILE_BYTES) {
           setErrorMsg(`« ${file.name} » dépasse la taille maximale autorisée (5 Mo).`);
           continue;
         }
-        const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
-        if (isImage) {
+        const checked = validateClientFileNameAndKind(file);
+        await verifyMagicBytes(file, checked.ext, checked.kind);
+        if (checked.kind === 'image') {
           const compressed = await compressImageForChat(file);
           added.push({
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -731,7 +868,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             sizeBytes: compressed.sizeBytes,
           });
         } else {
-          const textContent = await extractTextFromUploadedFile(file);
+          const textContent = await extractTextFromUploadedFile(file, checked.ext);
           if (!textContent.trim()) {
             setErrorMsg(`Aucun texte exploitable détecté dans « ${file.name} ». S’il s’agit d’un scan, importez une image/photo.`);
             continue;
@@ -810,6 +947,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         prompt: text,
         conversationId: activeConvId || undefined,
         modelId: selectedModelId || undefined,
+        language: selectedLanguage,
         webSearch: webSearchEnabled,
         attachments: attsToSend.map((a) => ({
           name: a.name,
@@ -838,6 +976,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         sources: res.sources || [],
         webSources: res.webSources || [],
         proposedActions: res.proposedActions || [],
+        followUpQuestions: res.followUpQuestions || [],
         draft: null,
         dataLimits: [],
         uncertainty: 'FAIBLE',
@@ -873,6 +1012,20 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         });
       }
 
+      if (typeof res.creditsRemaining === 'number') {
+        try {
+          window.dispatchEvent(
+            new CustomEvent('studycloud_user_credits_updated', {
+              detail: {
+                credits_deducted: Number(res.creditsUsed || 0),
+                remaining_balance: Number(res.creditsRemaining),
+                tokens_consumed: Number(res.tokensUsed || 0),
+              },
+            })
+          );
+        } catch {}
+      }
+
       onStorageChanged?.();
     } catch (err: any) {
       setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
@@ -880,9 +1033,23 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         setInput(text);
         if (attsToSend.length > 0) setPendingAttachments(attsToSend);
       }
-      if (err instanceof MaintProApiError && (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS')) {
+      if (
+        err instanceof MaintProApiError &&
+        (err.status === 402 ||
+          err.code === 'INSUFFICIENT_AI_CREDITS' ||
+          err.code === 'BILLING_AI_BLOCKED')
+      ) {
         setInsufficientCredits(true);
         setErrorMsg(err.message);
+        if (err.status === 402 || err.code === 'INSUFFICIENT_AI_CREDITS') {
+          try {
+            window.dispatchEvent(
+              new CustomEvent('studycloud_insufficient_credits', {
+                detail: { balance: err.payload?.creditsBalance ?? 0 },
+              })
+            );
+          } catch {}
+        }
       } else {
         setErrorMsg(err?.message || 'Impossible de joindre Agent Delmas pour le moment.');
       }
@@ -1116,13 +1283,37 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Sélecteur de langue (force Agent Delmas à répondre dans la langue choisie, comme dans le Menu Création) */}
+            <div
+              className="inline-flex items-center h-8 px-2 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] gap-1"
+              title="Langue de réponse d’Agent Delmas"
+            >
+              <Languages className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+              <select
+                value={selectedLanguage}
+                onChange={(e) => setSelectedLanguage(e.target.value)}
+                aria-label="Choisir la langue de réponse"
+                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E7EDF2] outline-none cursor-pointer pr-0.5"
+              >
+                {AI_LANGUAGE_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.code}
+                    value={opt.code}
+                    className="bg-white dark:bg-[#1B2632] text-slate-900 dark:text-[#E7EDF2]"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {models.length > 1 && (
               <select
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
                 aria-label="Choisir un assistant"
-                className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-medium max-w-[175px] outline-none focus:border-[#2457D6]"
+                className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#1B2632] text-xs font-medium max-w-[160px] outline-none focus:border-[#2457D6]"
               >
                 {models.map((m) => (
                   <option key={`${m.source}:${m.model_id}`} value={m.model_id}>
@@ -1338,6 +1529,29 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                               </button>
                             </div>
                           )}
+                        </div>
+                      )}
+
+                      {/* 2 à 3 questions de suivi cliquables proposées par Agent Delmas */}
+                      {msg.followUpQuestions && msg.followUpQuestions.length > 0 && !msg.blockedBySafety && (
+                        <div className="pt-2 space-y-2">
+                          <div className="text-[11.5px] font-semibold text-slate-500 dark:text-[#9AAAB6]">
+                            Questions suggérées pour continuer
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {msg.followUpQuestions.slice(0, 3).map((q, qi) => (
+                              <button
+                                key={`${msg.id}_fq_${qi}`}
+                                type="button"
+                                disabled={sending}
+                                onClick={() => void handleSend(q)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-slate-50/80 dark:bg-[#1B2632] hover:border-[#2457D6] dark:hover:border-blue-400 hover:text-[#2457D6] dark:hover:text-blue-300 disabled:opacity-50 text-left text-xs font-medium text-slate-700 dark:text-[#C6D4DF] transition-colors cursor-pointer"
+                              >
+                                <span>{q}</span>
+                                <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>

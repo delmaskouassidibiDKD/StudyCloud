@@ -16,8 +16,10 @@ import {
   FileSpreadsheet,
   FileText,
   FolderArchive,
+  Globe,
   HelpCircle,
   Inbox,
+  Languages,
   LayoutDashboard,
   Lock,
   Maximize2,
@@ -27,6 +29,7 @@ import {
   MoveVertical,
   Package,
   PaintBucket,
+  Paperclip,
   PenTool,
   Play,
   Plus,
@@ -45,6 +48,7 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
+import { DelmasRobot } from '../DelmasRobot';
 import type { MaintSection } from './types';
 
 interface MaintGuideViewProps {
@@ -229,13 +233,13 @@ const MENU_GUIDES: MenuGuideItem[] = [
     group: 'PILOTAGE',
     title: 'IA Maintenance (Agent Delmas)',
     icon: Bot,
-    purpose: 'Discuter librement avec Agent Delmas à l’écrit ou au micro, importer un devis ou une fiche, tracer des tableaux et graphiques statistiques, rechercher sur Internet et préparer des enregistrements validés par vos soins.',
+    purpose: 'Discuter librement avec Agent Delmas à l’écrit ou au micro dans la langue de votre choix, rédiger des lettres ou comptes rendus, importer un devis ou une fiche, tracer des tableaux et graphiques statistiques, effectuer des calculs et fractions, rechercher sur Internet et préparer des enregistrements validés par vos soins.',
     steps: [
-      'Écrivez votre question, cliquez sur le micro pour parler, ou importez une image/fiche (devis, planning, liste de matériel).',
-      'Agent Delmas répond avec des tableaux et graphiques clairs et peut rechercher une solution technique sur Internet.',
-      'Pour enregistrer dans vos tableaux, votre équipe, vos devis ou votre planning, il vous présente d’abord sa proposition : rien n’est enregistré sans votre clic sur « Accepter et enregistrer ».',
+      'Écrivez votre demande, parlez au micro, changez la langue en haut à droite (FR, EN, ES, PT, AR, DE, IT, ZH) ou importez une photo/fiche sécurisée (PDF, Word, Excel, CSV).',
+      'Agent Delmas répond avec des tableaux propres, des courbes/bâtons/camemberts, des formules mathématiques lisibles et 3 questions suggérées pour poursuivre.',
+      'Pour enregistrer un emploi du temps, des travailleurs, des équipements, des OT ou un devis brouillon, il vous présente d’abord son résumé : rien n’est enregistré sans votre clic sur « Accepter et enregistrer ».',
     ],
-    example: '« Analyse ce devis importé, résume les lignes dans un tableau et prépare l’enregistrement en brouillon. »',
+    example: '« Rédige une lettre de demande de pièces urgente, analyse ce devis importé en tableau et prépare son enregistrement en brouillon. »',
   },
   {
     section: 'requests',
@@ -855,6 +859,13 @@ export const MaintGuideView: React.FC<MaintGuideViewProps> = ({ onNavigate }) =>
                   section: 'workboards' as MaintSection,
                   cta: 'Ouvrir Tableaux',
                 },
+                {
+                  num: '6',
+                  title: 'Piloter plus vite avec Agent Delmas (IA Maintenance)',
+                  desc: 'Posez vos questions à l’écrit ou au micro, générez des tableaux/graphiques, rédigez vos courriers techniques ou importez un devis pour pré-remplir votre espace.',
+                  section: 'lia' as MaintSection,
+                  cta: 'Ouvrir IA Maintenance',
+                },
               ].map((step) => (
                 <div
                   key={step.num}
@@ -879,6 +890,100 @@ export const MaintGuideView: React.FC<MaintGuideViewProps> = ({ onNavigate }) =>
                   </button>
                 </div>
               ))}
+            </div>
+          </section>
+
+          {/* Guide dédié à Agent Delmas (IA Maintenance) dans l'introduction */}
+          <section className="rounded-lg bg-white dark:bg-[#1B2632] border border-[#2457D6]/30 dark:border-blue-500/35 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3.5 max-w-2xl">
+                <div className="shrink-0 mt-0.5">
+                  <DelmasRobot size={40} variant="blue" floating />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm sm:text-[15px] font-bold tracking-tight">
+                    Comment utiliser Agent Delmas (IA Maintenance) ?
+                  </h3>
+                  <p className="text-xs sm:text-[13px] text-slate-600 dark:text-[#9AAAB6] leading-relaxed">
+                    Agent Delmas est votre assistant technique intégré. Il lit l’état réel de votre atelier, rédige vos lettres et comptes rendus, trace des tableaux et graphiques, résout vos calculs avec de vraies fractions et prépare vos enregistrements uniquement après votre validation.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('lia')}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold cursor-pointer shrink-0 transition-colors"
+              >
+                <span>Ouvrir IA Maintenance</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#2457D6] dark:text-blue-400">
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span>Lettres, rapports, tableaux &amp; graphiques</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-[#9AAAB6] leading-relaxed">
+                  Demandez-lui de rédiger une lettre de réclamation fournisseur, un rapport d’incident, une note de service, un bilan avec <strong>graphiques (bâtons, courbes, camembert)</strong> ou un calcul détaillé (MTTR, MTBF, disponibilité, TVA) affiché avec de vraies fractions mathématiques.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                  <Mic className="w-4 h-4 shrink-0" />
+                  <Languages className="w-4 h-4 shrink-0" />
+                  <span>Parler au micro &amp; choisir la langue</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-[#9AAAB6] leading-relaxed">
+                  Cliquez sur <strong>Micro</strong> pour dicter sans taper. Utilisez le bouton <strong>Langue</strong> en haut à droite pour forcer Agent Delmas à vous répondre en Français, English, Español, Português, العربية, Deutsch, Italiano ou 中文.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                  <Paperclip className="w-4 h-4 shrink-0" />
+                  <span>Importer devis, fiches &amp; recherche Internet</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-[#9AAAB6] leading-relaxed">
+                  Importez une photo de devis ou un fichier (PDF, Word, Excel, CSV, TXT — contrôlé et recadré automatiquement) pour qu’il en extraye les lignes, ou activez <strong>Internet</strong> pour rechercher un code défaut ou une norme technique.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#293746] space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-[#E7EDF2]">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#2457D6] dark:text-blue-400" />
+                  <span>Enregistrements sécurisés sous votre contrôle</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-[#9AAAB6] leading-relaxed">
+                  Agent Delmas peut créer un emploi du temps, ajouter des travailleurs, des équipements, des OT, des pièces ou un devis brouillon : il vous affiche toujours le détail et attend votre clic sur <strong>Accepter et enregistrer</strong>. Il ne supprime jamais vos données et respecte strictement les consignes LOTO / HSE.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-blue-50/60 dark:bg-[#141E27] border border-[#2457D6]/20 dark:border-[#293746] p-4 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1D46B3] dark:text-blue-300">
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span>Exemples concrets de ce que vous pouvez demander à Agent Delmas</span>
+              </div>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-[#C6D4DF]">
+                <li className="px-3 py-2 rounded-md bg-white dark:bg-[#1B2632] border border-slate-200/80 dark:border-[#293746]">
+                  « Rédige une lettre professionnelle de commande urgente pour nos pièces sous seuil minimum. »
+                </li>
+                <li className="px-3 py-2 rounded-md bg-white dark:bg-[#1B2632] border border-slate-200/80 dark:border-[#293746]">
+                  « Calcule la disponibilité et le MTTR de mon atelier avec les formules et un graphique. »
+                </li>
+                <li className="px-3 py-2 rounded-md bg-white dark:bg-[#1B2632] border border-slate-200/80 dark:border-[#293746]">
+                  « Analyse ce devis importé, résume les lignes en tableau et prépare le brouillon. »
+                </li>
+                <li className="px-3 py-2 rounded-md bg-white dark:bg-[#1B2632] border border-slate-200/80 dark:border-[#293746]">
+                  « Crée un emploi du temps hebdomadaire pour mon équipe dans les Tableaux de suivi. »
+                </li>
+              </ul>
+              <p className="text-[11.5px] text-slate-500 dark:text-[#9AAAB6] pt-1">
+                À la fin de chaque réponse, Agent Delmas vous propose 3 questions suggérées cliquables pour approfondir en un clic. Vos discussions restent liées à votre compte StudyCloud et peuvent être renommées ou supprimées à tout moment.
+              </p>
             </div>
           </section>
 
