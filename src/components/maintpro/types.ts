@@ -395,12 +395,66 @@ export interface MaintKpiBundle {
 
 export interface MaintAlert {
   id: string;
+  alertKey?: string;
   severity: 'CRITIQUE' | 'ATTENTION' | 'INFO';
-  category: 'PANNE' | 'RETARD' | 'PREVENTIF' | 'STOCK' | 'DEMANDE' | 'HABILITATION';
+  category: 'PANNE' | 'RETARD' | 'PREVENTIF' | 'STOCK' | 'DEMANDE' | 'HABILITATION' | string;
   title: string;
   detail: string;
   section: MaintSection;
   entityId?: string;
+  createdAt?: string;
+}
+
+export interface MaintAiModelOption {
+  id: string;
+  model_id: string;
+  source: string;
+  provider: string;
+  name: string;
+  nickname: string;
+  technical_name: string;
+  is_default: number;
+  billing_mode: string;
+  tokens_per_credit: number;
+  min_credits_per_call: number;
+  fixed_credits_per_call: number;
+}
+
+export interface MaintAiConversation {
+  id: string;
+  title: string;
+  modelId: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MaintAiDraft {
+  type: 'REQUEST' | 'WORK_ORDER';
+  requiresHumanConfirmation: boolean;
+  assetId: string;
+  assetName: string;
+  title: string;
+  priority: 'NORMALE' | 'HAUTE' | 'URGENTE';
+  description: string;
+}
+
+export interface MaintAiChatMessage {
+  id: string;
+  conversationId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  modelId: string;
+  modelLabel: string;
+  provider: string;
+  sources: Array<{ type: string; ref: string; label: string }>;
+  draft: MaintAiDraft | null;
+  dataLimits: string[];
+  uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';
+  blockedBySafety: boolean;
+  tokensUsed: number;
+  creditsUsed: number;
+  createdAt: string;
 }
 
 export interface WorkshopSettings {
@@ -436,6 +490,7 @@ export interface MaintProState {
   auditEvents: MaintAuditEvent[];
   kpis?: MaintKpiBundle;
   alerts: MaintAlert[];
+  dismissedAlertsCount?: number;
   workboardsUpdatedAt?: number | null;
 }
 

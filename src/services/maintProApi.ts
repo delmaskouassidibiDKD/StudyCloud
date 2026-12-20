@@ -9,6 +9,10 @@ import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
   BillingDocument,
+  MaintAiChatMessage,
+  MaintAiConversation,
+  MaintAiDraft,
+  MaintAiModelOption,
   MaintAsset,
   MaintAuditEvent,
   MaintDocument,
@@ -39,20 +43,22 @@ export interface LiaAssistResponse {
   success: boolean;
   aiGenerated: boolean;
   blockedBySafety: boolean;
+  conversationId?: string;
+  conversationTitle?: string;
+  modelId?: string;
+  modelLabel?: string;
+  provider?: string;
+  tokensUsed?: number;
+  creditsUsed?: number;
+  creditsRemaining?: number | null;
   answer: string;
   safetyNotice: string;
   uncertainty: 'FAIBLE' | 'MODEREE' | 'ELEVEE';
   sources: Array<{ type: string; ref: string; label: string }>;
   dataLimits: string[];
-  draft: null | {
-    type: 'REQUEST' | 'WORK_ORDER';
-    requiresHumanConfirmation: boolean;
-    assetId: string;
-    assetName: string;
-    title: string;
-    priority: 'NORMALE' | 'HAUTE' | 'URGENTE';
-    description: string;
-  };
+  draft: MaintAiDraft | null;
+  userMessage?: MaintAiChatMessage;
+  assistantMessage?: MaintAiChatMessage;
 }
 
 export class MaintProApiError extends Error {
@@ -602,11 +608,102 @@ export const MaintProAPI = {
     return mpRequest(`/api/maintpro/audit${suffix}`, { method: 'GET' });
   },
 
-  // Lia Maintenance (Assistant IA sécurisé)
-  askLia(payload: { prompt: string; mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT' }): Promise<LiaAssistResponse> {
+  // Notifications persistées D1 (suppression unitaire, tout vider, restauration)
+  deleteNotification(id: string): Promise<{ success: boolean; deletedId?: string }> {
+    return mpRequest(`/api/maintpro/notifications/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  clearAllNotifications(): Promise<{ success: boolean; deletedCount: number }> {
+    return mpRequest('/api/maintpro/notifications', {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  restoreNotifications(): Promise<{ success: boolean }> {
+    return mpRequest('/api/maintpro/notifications/restore', {
+      method: 'POST',
+      notifyStorage: true,
+    });
+  },
+
+  // IA Maintenance — Modèles configurés dans le Tableau de Bord + Discussions D1
+  getAiModels(): Promise<{
+    success: boolean;
+    appId: string;
+    hasExplicitAssignments: boolean;
+    defaultModelId: string;
+    creditsBalance: number | null;
+    models: MaintAiModelOption[];
+  }> {
+    return mpRequest('/api/maintpro/ai/models', { method: 'GET' });
+  },
+
+  listAiConversations(): Promise<{ success: boolean; conversations: MaintAiConversation[] }> {
+    return mpRequest('/api/maintpro/ai/conversations', { method: 'GET' });
+  },
+
+  createAiConversation(payload?: {
+    title?: string;
+    modelId?: string;
+  }): Promise<{ success: boolean; conversation: MaintAiConversation }> {
+    return mpRequest('/api/maintpro/ai/conversations', {
+      method: 'POST',
+      body: payload || {},
+      notifyStorage: true,
+    });
+  },
+
+  renameAiConversation(id: string, title: string): Promise<{ success: boolean; id: string; title: string }> {
+    return mpRequest(`/api/maintpro/ai/conversations/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: { title },
+      notifyStorage: true,
+    });
+  },
+
+  deleteAiConversation(id: string): Promise<{ success: boolean }> {
+    return mpRequest(`/api/maintpro/ai/conversations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  clearAllAiConversations(): Promise<{ success: boolean; deletedCount: number }> {
+    return mpRequest('/api/maintpro/ai/conversations', {
+      method: 'DELETE',
+      notifyStorage: true,
+      immediateStorage: true,
+    });
+  },
+
+  getAiConversationMessages(conversationId: string): Promise<{
+    success: boolean;
+    conversation: { id: string; title: string; modelId: string };
+    messages: MaintAiChatMessage[];
+  }> {
+    return mpRequest(`/api/maintpro/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'GET',
+    });
+  },
+
+  // Envoi d'un message IA Maintenance (lecture seule complète + historique D1 + crédits IA)
+  askLia(payload: {
+    prompt: string;
+    mode?: 'ANALYSE' | 'DIAGNOSTIC' | 'DRAFT_OT';
+    conversationId?: string;
+    modelId?: string;
+  }): Promise<LiaAssistResponse> {
     return mpRequest('/api/maintpro/ai/assist', {
       method: 'POST',
       body: payload,
+      notifyStorage: true,
     });
   },
 };

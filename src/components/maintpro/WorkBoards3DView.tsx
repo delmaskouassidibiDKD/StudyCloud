@@ -60,13 +60,13 @@ import {
   createBlankRow,
   createDailyBoardSheet,
   createDailyColumns,
+  createDefaultWorkbook,
   createWeeklyBoardSheet,
   createWeeklyColumns,
   deleteColumnFromSheet,
   deleteRowFromSheet,
   formatShortFrDate,
   getExcelColumnLetter,
-  loadWorkBoardsFromStorage,
   makeWorkBoardId,
   renameColumnInSheet,
   renumberSheetRows,
@@ -76,7 +76,6 @@ import {
   sanitizeCssHexColor,
   sanitizeLoadedWorkbook,
   sanitizeSpreadsheetFormulaCell,
-  saveWorkBoardsToStorage,
   updateCellStyleInSheet,
   updateCellValueInSheet,
   type CellAlign,
@@ -170,11 +169,13 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 }) => {
   const { isDark } = useStudyCloudTheme();
   const [workbook, setWorkbook] = useState<WorkBoardsWorkbook>(() =>
-    loadWorkBoardsFromStorage(userId)
+    createDefaultWorkbook(false)
   );
+  const [isCloudLoading, setIsCloudLoading] = useState<boolean>(true);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<WorkBoardsWorkbook[]>([]);
   const [redoStack, setRedoStack] = useState<WorkBoardsWorkbook[]>([]);
-  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [activeTarget, setActiveTarget] = useState<ActiveTarget>(null);
   const [zoomPercent, setZoomPercent] = useState<number>(95);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -252,40 +253,81 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     []
   );
 
-  // Synchronisation Cloud (lecture initiale + fallback localStorage hors-ligne)
-  useEffect(() => {
-    const loaded = loadWorkBoardsFromStorage(userId);
-    setWorkbook(loaded);
+  const hasUnsavedChangesRef = useRef<boolean>(false);
+
+  // Synchronisation 100 % Cloud (base de données StudyCloud, aucun stockage local)
+  const reloadFromCloud = useCallback(() => {
+    setIsCloudLoading(true);
+    setCloudError(null);
     setUndoStack([]);
     setRedoStack([]);
     setActiveTarget(null);
+    hasUnsavedChangesRef.current = false;
 
+    return MaintProAPI.getWorkboards()
+      .then((res) => {
+        const safeWb = sanitizeLoadedWorkbook(res?.workbook);
+        setWorkbook(safeWb || createDefaultWorkbook(false));
+        setCloudError(null);
+      })
+      .catch((err: any) => {
+        setCloudError(err?.message || 'Impossible de charger vos tableaux depuis le serveur.');
+      })
+      .finally(() => {
+        setIsCloudLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
     let active = true;
+    setIsCloudLoading(true);
+    setCloudError(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setActiveTarget(null);
+    hasUnsavedChangesRef.current = false;
+
     MaintProAPI.getWorkboards()
       .then((res) => {
         if (!active) return;
         const safeWb = sanitizeLoadedWorkbook(res?.workbook);
-        if (safeWb) {
-          setWorkbook(safeWb);
-          saveWorkBoardsToStorage(safeWb, userId);
-        }
+        setWorkbook(safeWb || createDefaultWorkbook(false));
+        setCloudError(null);
       })
-      .catch(() => {
-        // Fallback local conservé en cas de coupure réseau
+      .catch((err: any) => {
+        if (!active) return;
+        setCloudError(err?.message || 'Impossible de charger vos tableaux depuis le serveur.');
+      })
+      .finally(() => {
+        if (active) setIsCloudLoading(false);
       });
     return () => {
       active = false;
     };
   }, [userId]);
 
-  const persistToCloud = useCallback((wb: WorkBoardsWorkbook) => {
-    void MaintProAPI.saveWorkboards(wb)
-      .then(() => setSaveState('saved'))
-      .catch(() => setSaveState('saved'));
-  }, []);
+  const persistToCloud = useCallback(
+    (wb: WorkBoardsWorkbook) => {
+      setSaveState('saving');
+      void MaintProAPI.saveWorkboards(wb)
+        .then(() => {
+          hasUnsavedChangesRef.current = false;
+          setSaveState('saved');
+          setCloudError(null);
+        })
+        .catch((err: any) => {
+          setSaveState('error');
+          const msg = err?.message || 'Échec de l’enregistrement sur le serveur.';
+          setCloudError(msg);
+          onToast?.(msg, 'warn');
+        });
+    },
+    [onToast]
+  );
 
   const schedulePersist = useCallback(
     (nextWb: WorkBoardsWorkbook, immediate = false) => {
+      hasUnsavedChangesRef.current = true;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -295,32 +337,28 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         cloudTimerRef.current = null;
       }
       if (immediate) {
-        saveWorkBoardsToStorage(nextWb, userId);
         persistToCloud(nextWb);
         return;
       }
       setSaveState('saving');
-      saveTimerRef.current = window.setTimeout(() => {
-        saveWorkBoardsToStorage(nextWb, userId);
-        saveTimerRef.current = null;
-      }, 280);
       cloudTimerRef.current = window.setTimeout(() => {
         persistToCloud(nextWb);
         cloudTimerRef.current = null;
-      }, 1100);
+      }, 900);
     },
-    [userId, persistToCloud]
+    [persistToCloud]
   );
 
   useEffect(() => {
     return () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
-        saveWorkBoardsToStorage(workbookRef.current, userId);
       }
       if (cloudTimerRef.current !== null) {
         window.clearTimeout(cloudTimerRef.current);
-        void MaintProAPI.saveWorkboards(workbookRef.current).catch(() => {});
+        if (hasUnsavedChangesRef.current) {
+          void MaintProAPI.saveWorkboards(workbookRef.current).catch(() => {});
+        }
       }
       if (touchHoldTimerRef.current !== null) {
         window.clearTimeout(touchHoldTimerRef.current);
@@ -408,10 +446,8 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        saveWorkBoardsToStorage(workbookRef.current, userId);
         persistToCloud(workbookRef.current);
-        setSaveState('saved');
-        onToast?.('Tableaux enregistrés sur votre compte.', 'success');
+        onToast?.('Enregistrement des tableaux sur votre compte...', 'info');
       } else if (e.key === 'Escape') {
         if (openPopover) {
           closePopover();
@@ -2171,13 +2207,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
+            disabled={isCloudLoading}
             onClick={() => {
-              saveWorkBoardsToStorage(workbook, userId);
               persistToCloud(workbook);
-              setSaveState('saved');
-              onToast?.('Tableaux enregistrés sur votre compte.', 'success');
+              onToast?.('Enregistrement des tableaux sur votre compte...', 'info');
             }}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] text-white text-xs font-semibold transition cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#2457D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer shrink-0"
             title="Enregistrer maintenant (Ctrl+S)"
           >
             <Save className="w-3.5 h-3.5" />
@@ -2207,13 +2242,32 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
           <div
             className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border shrink-0 ${
-              saveState === 'saving'
+              isCloudLoading || saveState === 'saving'
                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
+                : saveState === 'error' || cloudError
+                ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800/50 text-red-700 dark:text-red-300'
                 : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-300'
             }`}
           >
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>{saveState === 'saving' ? 'Enregistrement...' : 'Enregistré'}</span>
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isCloudLoading
+                ? 'Chargement...'
+                : saveState === 'saving'
+                ? 'Enregistrement...'
+                : saveState === 'error' || cloudError
+                ? 'Erreur synchro'
+                : 'Enregistré'}
+            </span>
+            {cloudError && (
+              <button
+                type="button"
+                onClick={() => void reloadFromCloud()}
+                className="ml-1 underline font-bold cursor-pointer"
+              >
+                Réessayer
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 min-w-0 ml-1">

@@ -10,6 +10,8 @@ import {
   Cog,
   Inbox,
   Package,
+  RotateCcw,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -41,6 +43,9 @@ interface DashboardViewProps {
   onToggleTaskResolved: (taskId: string) => void;
   onOpenTaskDetail: (task: MaintTask) => void;
   onExportWeeklyPdf: () => void;
+  onDeleteNotification?: (id: string) => void;
+  onClearAllNotifications?: () => void;
+  onRestoreNotifications?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -49,6 +54,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onToggleTaskResolved,
   onOpenTaskDetail,
+  onDeleteNotification,
+  onClearAllNotifications,
+  onRestoreNotifications,
 }) => {
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
   const teamMap = useMemo(
@@ -430,32 +438,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Panneau Alertes prioritaires & Demandes récentes */}
           <section className="rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-4 space-y-2.5">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#293746] pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-[#293746] pb-2">
               <h2 className="text-xs font-bold uppercase tracking-wide">
-                Alertes & actions requises ({state.alerts.length})
+                Notifications & alertes ({state.alerts.length})
               </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('requests')}
-                className="text-[11px] font-semibold text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
-              >
-                Demandes ({openRequests.length})
-              </button>
+              <div className="flex items-center gap-2">
+                {state.alerts.length > 0 && onClearAllNotifications && (
+                  <button
+                    type="button"
+                    onClick={onClearAllNotifications}
+                    title="Supprimer toutes les notifications enregistrées et libérer votre stockage"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Tout supprimer</span>
+                  </button>
+                )}
+                {(state.dismissedAlertsCount || 0) > 0 && onRestoreNotifications && (
+                  <button
+                    type="button"
+                    onClick={onRestoreNotifications}
+                    title="Réafficher les alertes système masquées"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-[#9AAAB6] hover:text-[#2457D6] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Réafficher ({state.dismissedAlertsCount})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('requests')}
+                  className="text-[11px] font-semibold text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Demandes ({openRequests.length})
+                </button>
+              </div>
             </div>
             {state.alerts.length === 0 ? (
               <div className="py-4 text-center text-xs text-slate-500 dark:text-[#9AAAB6]">
-                Aucune alerte critique, rupture stock ou retard actif.
+                {state.settings.notificationsEnabled === false
+                  ? 'Les notifications sont désactivées dans les paramètres.'
+                  : 'Aucune notification active. Tout est nominal.'}
               </div>
             ) : (
               <div className="space-y-1.5">
-                {state.alerts.slice(0, 5).map((al) => (
-                  <button
+                {state.alerts.slice(0, 6).map((al) => (
+                  <div
                     key={al.id}
-                    type="button"
-                    onClick={() => onNavigate(al.section)}
-                    className="w-full p-2.5 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#243442] border border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2 text-left cursor-pointer"
+                    className="w-full p-2.5 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#243442] border border-slate-200 dark:border-[#293746] flex items-center justify-between gap-2"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(al.section)}
+                      className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                    >
                       {al.category === 'STOCK' ? (
                         <Package className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       ) : al.category === 'DEMANDE' ? (
@@ -469,17 +505,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <div className="text-xs font-semibold truncate">{al.title}</div>
                         <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] truncate">{al.detail}</div>
                       </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          al.severity === 'CRITIQUE'
+                            ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                        }`}
+                      >
+                        {al.severity}
+                      </span>
+                      {onDeleteNotification && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteNotification(al.id)}
+                          title="Supprimer cette notification"
+                          aria-label="Supprimer cette notification"
+                          className="w-6 h-6 rounded border border-slate-200 dark:border-[#293746] hover:border-red-300 hover:text-red-600 dark:hover:text-red-400 text-slate-400 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                        al.severity === 'CRITIQUE'
-                          ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                      }`}
-                    >
-                      {al.severity}
-                    </span>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}

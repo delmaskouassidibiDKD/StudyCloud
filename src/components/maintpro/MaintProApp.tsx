@@ -31,10 +31,12 @@ import {
   PanelLeftOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   Sun,
   Table2,
+  Trash2,
   Users,
   Wrench,
   X,
@@ -48,8 +50,8 @@ import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
 import { useAuth } from '../../context/AuthContext';
 import { getWorkerApiUrl } from '../../services/api';
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
-import studentLogo from '../../assets/student-logo.jpg';
 import proLogo from '../../assets/pro-logo.jpg';
+import { DelmasRobot } from '../DelmasRobot';
 import {
   BillingDocument,
   DocCategory,
@@ -91,9 +93,9 @@ import {
 } from './CmmsOperationsViews';
 import {
   DocumentsAuditView,
-  LiaMaintenanceView,
   SuppliersView,
 } from './CmmsEnterpriseViews';
+import { MaintAiChatView } from './MaintAiChatView';
 import { MaintGuideView } from './MaintGuideView';
 import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
@@ -110,11 +112,10 @@ interface NavEntry {
   id: MaintSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  useDelmasRobot?: boolean;
   count?: number;
   countTone?: 'danger' | 'warn' | 'neutral';
 }
-
-const SIDEBAR_COLLAPSED_KEY = 'studycloud_maintpro_sidebar_collapsed';
 
 function makeClientId(prefix: string): string {
   const rand =
@@ -142,13 +143,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   const [selectedDate, setSelectedDate] = useState<string>(() => formatIsoDate(new Date()));
   const [activeDetailTaskId, setActiveDetailTaskId] = useState<string | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<NavGroupId, boolean>>({
     PILOTAGE: false,
     MAINTENANCE: false,
@@ -198,12 +193,6 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
       }
     };
   }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0');
-    } catch {}
-  }, [sidebarCollapsed]);
 
   // Fermer popovers au clic extérieur
   useEffect(() => {
@@ -266,6 +255,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
         documents: res.state?.documents || [],
         auditEvents: res.state?.auditEvents || [],
         alerts: res.state?.alerts || [],
+        dismissedAlertsCount: Number(res.state?.dismissedAlertsCount || 0),
       });
       if (res.storageUsage) {
         setStorageUsage(res.storageUsage);
@@ -316,13 +306,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   // Avatar StudyCloud cohérent avec Espace Cloud Pro
   const displayName = user?.name || auth.user?.name || state.settings.chiefName || 'Responsable Maintenance';
   const accountEmail = user?.email || auth.user?.email || '';
-  const defaultProfileLogo = useMemo(() => {
-    try {
-      return localStorage.getItem('unifolder_profile_type') === 'pro' ? proLogo : studentLogo;
-    } catch {
-      return proLogo;
-    }
-  }, []);
+  const defaultProfileLogo = proLogo;
 
   const resolvedAvatarUrl = useMemo(() => {
     const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
@@ -1176,6 +1160,54 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
     }
   };
 
+  const handleDeleteNotification = async (id: string) => {
+    const prevAlerts = state.alerts;
+    setState((s) => ({
+      ...s,
+      alerts: s.alerts.filter((a) => a.id !== id),
+      dismissedAlertsCount: (s.dismissedAlertsCount || 0) + 1,
+    }));
+    const res = await runMutation(
+      () => MaintProAPI.deleteNotification(id),
+      'Impossible de supprimer cette notification.',
+      () => setState((s) => ({ ...s, alerts: prevAlerts }))
+    );
+    if (res) {
+      void loadFromCloud(true);
+      showToast('Notification supprimée et stockage mis à jour.');
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    const prevAlerts = state.alerts;
+    if (prevAlerts.length === 0) return;
+    setState((s) => ({
+      ...s,
+      alerts: [],
+      dismissedAlertsCount: (s.dismissedAlertsCount || 0) + prevAlerts.length,
+    }));
+    const res = await runMutation(
+      () => MaintProAPI.clearAllNotifications(),
+      'Impossible de vider les notifications.',
+      () => setState((s) => ({ ...s, alerts: prevAlerts }))
+    );
+    if (res) {
+      void loadFromCloud(true);
+      showToast('Toutes les notifications ont été supprimées.');
+    }
+  };
+
+  const handleRestoreNotifications = async () => {
+    const res = await runMutation(
+      () => MaintProAPI.restoreNotifications(),
+      'Impossible de restaurer les alertes.'
+    );
+    if (res) {
+      await loadFromCloud(true);
+      showToast('Alertes actives réaffichées.');
+    }
+  };
+
   /* ------------------------------------------------------------------------ */
   /* ARCHITECTURE DE NAVIGATION PROFESSIONNELLE EN 5 RUBRIQUES (§4)          */
   /* ------------------------------------------------------------------------ */
@@ -1186,7 +1218,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
       label: 'PILOTAGE',
       items: [
         { id: 'dashboard', label: 'Vue d’ensemble', icon: LayoutDashboard },
-        { id: 'lia', label: 'Lia Maintenance', icon: Bot },
+        { id: 'lia', label: 'IA Maintenance', icon: Bot, useDelmasRobot: true },
       ],
     },
     {
@@ -1236,8 +1268,8 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
       subtitle: `${state.settings.workshopName} · Indicateurs temps réel & alertes prioritaires`,
     },
     lia: {
-      title: 'Lia Maintenance — Assistant IA',
-      subtitle: 'Recherche intelligente, aide au diagnostic et brouillons contrôlés sous validation humaine',
+      title: 'IA Maintenance',
+      subtitle: 'Assistant GMAO multi-modèles connecté au Tableau de Bord · Discussions sauvegardées en lecture seule intégrale',
     },
     requests: {
       title: 'Demandes d’intervention (DI)',
@@ -1417,13 +1449,17 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                           <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#2457D6] dark:bg-[#E37835]" />
                         )}
                         <span className="flex items-center gap-2.5 min-w-0">
-                          <Icon
-                            className={`w-4 h-4 shrink-0 ${
-                              isActive
-                                ? 'text-[#2457D6] dark:text-[#E37835]'
-                                : 'text-slate-400 dark:text-[#7E94A6]'
-                            }`}
-                          />
+                          {item.useDelmasRobot ? (
+                            <DelmasRobot size={19} variant="blue" floating />
+                          ) : (
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                isActive
+                                  ? 'text-[#2457D6] dark:text-[#E37835]'
+                                  : 'text-slate-400 dark:text-[#7E94A6]'
+                              }`}
+                            />
+                          )}
                           {!compact && <span className="truncate">{item.label}</span>}
                         </span>
                         {!compact && typeof item.count === 'number' && item.count > 0 && (
@@ -1684,8 +1720,24 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             )}
           </div>
 
-          {/* Droite : ? Guide + Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
+          {/* Droite : IA Maintenance + ? Guide + Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Bouton IA Maintenance avec robot bleu animé */}
+            <button
+              type="button"
+              onClick={() => selectSection('lia')}
+              title="Ouvrir IA Maintenance — discussion intelligente en lecture seule sur tous vos menus"
+              aria-label="Ouvrir IA Maintenance"
+              className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeSection === 'lia'
+                  ? 'bg-[#EFF4FF] dark:bg-blue-500/20 border-[#2457D6] dark:border-blue-500 text-[#2457D6] dark:text-blue-300'
+                  : 'border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-slate-700 dark:text-[#E7EDF2]'
+              }`}
+            >
+              <DelmasRobot size={18} variant="blue" floating />
+              <span className="hidden xl:inline">IA Maintenance</span>
+            </button>
+
             {/* Bouton ? Guide placé juste devant + Intervention */}
             <button
               type="button"
@@ -1827,54 +1879,121 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               </button>
               {notifOpen && (
                 <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-full sm:mt-1.5 z-50 sm:w-80 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] shadow-2xl p-3 text-xs">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#293746]">
-                    <span className="font-bold">Alertes maintenance ({state.alerts.length})</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNotifOpen(false);
-                        void loadFromCloud(true);
-                      }}
-                      className="text-[11px] text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Actualiser
-                    </button>
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-[#293746]">
+                    <span className="font-bold">Notifications ({state.alerts.length})</span>
+                    <div className="flex items-center gap-2">
+                      {state.alerts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearAllNotifications()}
+                          title="Supprimer toutes les notifications et libérer votre stockage"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Tout vider</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleUpdateSettings({
+                            notificationsEnabled: state.settings.notificationsEnabled === false,
+                          });
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                          state.settings.notificationsEnabled === false
+                            ? 'border-slate-300 dark:border-[#293746] text-slate-500'
+                            : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {state.settings.notificationsEnabled === false ? 'Désactivées' : 'Actives'}
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-2 space-y-1.5 max-h-64 overflow-y-auto">
                     {state.alerts.length === 0 ? (
-                      <div className="py-5 text-center text-slate-500 dark:text-[#9AAAB6]">
-                        Aucune alerte active. Tout est nominal.
+                      <div className="py-5 text-center space-y-2 text-slate-500 dark:text-[#9AAAB6]">
+                        <div>
+                          {state.settings.notificationsEnabled === false
+                            ? 'Les notifications sont désactivées.'
+                            : 'Aucune notification active. Tout est nominal.'}
+                        </div>
+                        {(state.dismissedAlertsCount || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRestoreNotifications()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#293746] text-[11px] font-semibold text-[#2457D6] dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-[#141E27] cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Réafficher les alertes masquées ({state.dismissedAlertsCount})</span>
+                          </button>
+                        )}
                       </div>
                     ) : (
-                      state.alerts.slice(0, 10).map((al) => (
-                        <button
+                      state.alerts.slice(0, 12).map((al) => (
+                        <div
                           key={al.id}
-                          type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            selectSection(al.section);
-                          }}
-                          className="w-full p-2 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] border border-slate-200 dark:border-[#293746] text-left cursor-pointer"
+                          className="w-full p-2 rounded-md bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] border border-slate-200 dark:border-[#293746] flex items-start justify-between gap-2"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`text-[10px] font-bold uppercase ${
-                                al.severity === 'CRITIQUE'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : al.severity === 'ATTENTION'
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-[#2457D6] dark:text-blue-400'
-                              }`}
-                            >
-                              {al.category}
-                            </span>
-                          </div>
-                          <div className="font-semibold text-[11.5px] truncate mt-0.5">{al.title}</div>
-                          <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] truncate">{al.detail}</div>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              selectSection(al.section);
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  al.severity === 'CRITIQUE'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : al.severity === 'ATTENTION'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-[#2457D6] dark:text-blue-400'
+                                }`}
+                              >
+                                {al.category}
+                              </span>
+                            </div>
+                            <div className="font-semibold text-[11.5px] truncate mt-0.5">{al.title}</div>
+                            <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6] truncate">{al.detail}</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteNotification(al.id)}
+                            title="Supprimer cette notification"
+                            aria-label="Supprimer cette notification"
+                            className="w-6 h-6 rounded border border-slate-200 dark:border-[#293746] hover:border-red-300 text-slate-400 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center shrink-0 cursor-pointer mt-0.5"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       ))
                     )}
                   </div>
+                  {(state.dismissedAlertsCount || 0) > 0 && state.alerts.length > 0 && (
+                    <div className="pt-2 mt-2 border-t border-slate-200 dark:border-[#293746] flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreNotifications()}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-[#9AAAB6] hover:text-[#2457D6] cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Réafficher masquées ({state.dismissedAlertsCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          void loadFromCloud(true);
+                        }}
+                        className="text-[11px] text-[#2457D6] dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        Actualiser
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2064,11 +2183,14 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                         await exportWeeklyReportPdf(state);
                         showToast('Bilan Hebdomadaire PDF téléchargé.');
                       }}
+                      onDeleteNotification={(id) => void handleDeleteNotification(id)}
+                      onClearAllNotifications={() => void handleClearAllNotifications()}
+                      onRestoreNotifications={() => void handleRestoreNotifications()}
                     />
                   )}
 
                   {activeSection === 'lia' && (
-                    <LiaMaintenanceView
+                    <MaintAiChatView
                       onConfirmDraftWo={(draft) => {
                         handleAddTask({
                           scheduledDate: todayIso,
@@ -2097,9 +2219,12 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                           title: draft.title,
                           priority: draft.priority,
                           description: draft.description,
-                          requesterName: `${displayName} (via Lia)`,
+                          requesterName: `${displayName} (via IA Maintenance)`,
                         });
                       }}
+                      onOpenAiCredits={onOpenPricing ? () => onOpenPricing('ai') : undefined}
+                      onStorageChanged={() => void loadFromCloud(true)}
+                      onToast={showToast}
                     />
                   )}
 

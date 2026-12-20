@@ -445,7 +445,7 @@ export const DocumentsAuditView: React.FC<DocumentsAuditViewProps> = ({
                 <option value="stock">Stocks</option>
                 <option value="billing">Facturation</option>
                 <option value="document">Documents</option>
-                <option value="ai">Lia IA</option>
+                <option value="ai">IA Maintenance</option>
               </select>
             </div>
             <button

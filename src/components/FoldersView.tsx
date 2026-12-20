@@ -2608,20 +2608,30 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       )}
       {viewMode === 'maintpro-menu' && (
         <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[64px] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
-          <MaintProApp
+          <AppAccessGate
+            appKey="maintpro"
+            fallbackTitle="StudyCloud Maintenance"
             onBack={() => {
               resetViewerExpand();
               setActivePageIndex(espaceLibreIndex);
               setViewMode('home');
             }}
-            onOpenPricing={(tab = 'storage') => {
-              resetViewerExpand();
-              setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
-              setPreviousViewMode('maintpro-menu');
-              setViewMode('abondamment');
-            }}
-            user={user}
-          />
+          >
+            <MaintProApp
+              onBack={() => {
+                resetViewerExpand();
+                setActivePageIndex(espaceLibreIndex);
+                setViewMode('home');
+              }}
+              onOpenPricing={(tab = 'storage') => {
+                resetViewerExpand();
+                setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
+                setPreviousViewMode('maintpro-menu');
+                setViewMode('abondamment');
+              }}
+              user={user}
+            />
+          </AppAccessGate>
         </div>
       )}
       {viewMode === 'cloud-pro-menu' && (

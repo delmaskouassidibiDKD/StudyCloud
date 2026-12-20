@@ -49,6 +49,7 @@ import {
   handleMaintProCmmsRoutes,
   handlePublicQrRoutes,
   logMaintProAudit,
+  syncAndLoadMaintProNotifications,
 } from './maintProCmms';
 
 export interface MaintProQuotaCheckResult {
@@ -501,6 +502,9 @@ export async function computeMaintProStorageUsage(
       wbStat,
       mvtStat,
       audStat,
+      notifStat,
+      aiConvStat,
+      aiMsgStat,
     ] = await Promise.all([
       db
         .prepare(
@@ -615,6 +619,9 @@ export async function computeMaintProStorageUsage(
       db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(size_bytes, 0)), 0) as textBytes FROM mp_workboards WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(reason,\'\'))), 0) as textBytes FROM mp_stock_movements WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(summary,\'\'))), 0) as textBytes FROM mp_audit_events WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title,\'\')) + LENGTH(COALESCE(detail,\'\'))), 0) as textBytes FROM mp_notifications WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title,\'\'))), 0) as textBytes FROM mp_ai_conversations WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content,\'\')) + LENGTH(COALESCE(sources_json,\'\')) + LENGTH(COALESCE(draft_json,\'\'))), 0) as textBytes FROM mp_ai_messages WHERE user_id = ?').bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
     ]);
 
     const taskPhotosCount = Number(photoStat?.cnt || 0);
@@ -649,7 +656,10 @@ export async function computeMaintProStorageUsage(
       documentsCount +
       Number(wbStat?.cnt || 0) +
       Number(mvtStat?.cnt || 0) +
-      Number(audStat?.cnt || 0);
+      Number(audStat?.cnt || 0) +
+      Number(notifStat?.cnt || 0) +
+      Number(aiConvStat?.cnt || 0) +
+      Number(aiMsgStat?.cnt || 0);
 
     const d1TextBytes =
       Number(workshopStat?.textBytes || 0) +
@@ -671,7 +681,10 @@ export async function computeMaintProStorageUsage(
       Number(docStat?.textBytes || 0) +
       Number(wbStat?.textBytes || 0) +
       Number(mvtStat?.textBytes || 0) +
-      Number(audStat?.textBytes || 0);
+      Number(audStat?.textBytes || 0) +
+      Number(notifStat?.textBytes || 0) +
+      Number(aiConvStat?.textBytes || 0) +
+      Number(aiMsgStat?.textBytes || 0);
 
     const d1EstimatedBytes = d1RowsCount > 0 ? d1TextBytes + d1RowsCount * 160 : 0;
     const teamCount = Number(teamStat?.cnt || 0);
@@ -1294,7 +1307,7 @@ export async function handleMaintProRoutes(
       periodDays: 30,
     });
 
-    const alerts = computeMaintProAlerts({
+    const liveAlerts = computeMaintProAlerts({
       assets,
       tasks,
       pmPlans,
@@ -1302,6 +1315,16 @@ export async function handleMaintProRoutes(
       stockParts,
       team,
     });
+
+    const notifSync = await syncAndLoadMaintProNotifications({
+      db,
+      userId,
+      workshopId,
+      notificationsEnabled: workshop.notifications_enabled !== 0,
+      dismissedAlertsJson: workshop.dismissed_alerts_json,
+      liveAlerts,
+    });
+    const alerts = notifSync.alerts;
 
     return jsonResponse(
       {
@@ -1351,6 +1374,7 @@ export async function handleMaintProRoutes(
           auditEvents,
           kpis,
           alerts,
+          dismissedAlertsCount: notifSync.dismissedCount,
           workboardsUpdatedAt: workboardRow ? Number(workboardRow.updated_at || 0) : null,
         },
         storageUsage,

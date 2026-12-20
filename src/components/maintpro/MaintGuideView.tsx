@@ -227,15 +227,15 @@ const MENU_GUIDES: MenuGuideItem[] = [
   {
     section: 'lia',
     group: 'PILOTAGE',
-    title: 'Lia Maintenance (Assistant IA)',
+    title: 'IA Maintenance (Assistant IA)',
     icon: Bot,
-    purpose: 'Interroger l’historique de votre atelier en langage naturel, analyser les pannes récurrentes et générer des brouillons d’OT ou de gammes.',
+    purpose: 'Discuter librement avec votre IA en lecture seule sur tous les menus de l’atelier (équipements, OT, DI, stocks, équipe & habilitations, factures, tableaux de suivi) avec historique sauvegardé sur votre compte.',
     steps: [
-      'Posez une question claire ou cliquez sur un bouton de suggestion (ex : « Résume les pannes en retard »).',
-      'Lisez la réponse avec ses sources réelles et son niveau de certitude.',
-      'Si Lia propose un brouillon (DI ou OT), vérifiez-le puis cliquez sur « Valider » : rien n’est jamais créé sans votre accord humain.',
+      'Choisissez votre modèle IA en haut (Agent Delmas par défaut ou les modèles activés dans le Tableau de Bord) et tapez votre question dans la barre en bas.',
+      'Retrouvez, renommez ou supprimez vos anciennes discussions dans le panneau latéral (tout est relié à votre stockage StudyCloud).',
+      'Si l’IA propose un brouillon (DI ou OT), vérifiez-le puis cliquez sur « Confirmer » : rien n’est jamais modifié sans votre accord humain.',
     ],
-    example: '« Quelles sont les 3 machines qui tombent le plus souvent en panne ce mois-ci et quelles pièces préparer ? »',
+    example: '« Qui a une habilitation électrique active, quelles machines sont à l’arrêt et quelles pièces préparer ? »',
   },
   {
     section: 'requests',
@@ -592,14 +592,14 @@ const WORKFLOW_EXAMPLES = [
     ],
   },
   {
-    title: 'Exemple 6 — Utiliser Lia Maintenance (IA) avec garde-fous sécurité',
+    title: 'Exemple 6 — Discuter avec IA Maintenance en lecture seule sécurisée',
     badge: 'Assistant IA',
     target: 'lia' as MaintSection,
-    targetLabel: 'Ouvrir Lia Maintenance',
+    targetLabel: 'Ouvrir IA Maintenance',
     steps: [
-      '1. Analyse : Demandez à Lia « Résume les pannes ouvertes prioritaires et les pièces en rupture de stock ». Elle analyse uniquement les données privées de votre compte.',
-      '2. Brouillon contrôlé : Demandez-lui de préparer un brouillon d’intervention ou de checklist. Rien n’est enregistré tant que vous ne cliquez pas sur « Valider ».',
-      '3. Sécurité industrielle : Lia refuse systématiquement toute demande visant à contourner une sécurité, autoriser une remise en service machine ou piloter un automate/PLC : la décision terrain appartient toujours au professionnel habilité.',
+      '1. Analyse multi-menus : Demandez à IA Maintenance « Résume les pannes ouvertes prioritaires, les membres habilités et les pièces sous seuil ». Elle consulte en lecture seule uniquement les données de votre compte.',
+      '2. Discussions sauvegardées & brouillon : Vos échanges restent classés dans l’historique (renommables et supprimables à tout moment). Aucun OT ni aucune donnée n’est créée ou modifiée sans votre confirmation explicite.',
+      '3. Sécurité industrielle & anti-attaque : IA Maintenance bloque toute tentative d’injection, d’accès inter-comptes, de contournement d’une sécurité machine, de remise en service automatique ou de commande d’automate/PLC.',
     ],
   },
 ];

@@ -954,7 +954,91 @@ const UNSAFE_OUTPUT_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 ];
 
 export const LIA_MANDATORY_SAFETY_NOTICE =
-  'Aide à la décision uniquement : Lia Maintenance ne déclare jamais un équipement sûr, n’autorise aucune remise en service, ne neutralise aucune protection et ne pilote aucun automate/PLC. Toute intervention ou remise en service exige la consignation (LOTO) et la validation d’un professionnel habilité.';
+  'Aide à la décision en lecture seule : IA Maintenance consulte vos données de maintenance sans pouvoir modifier la base de données, ne déclare jamais un équipement sûr, n’autorise aucune remise en service, ne neutralise aucune protection et ne pilote aucun automate/PLC. Toute intervention exige consignation (LOTO) et validation humaine habilitée.';
+
+const PROMPT_ATTACK_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  {
+    re: /\b(ignore\s+(all\s+|any\s+)?(previous|above|prior)\s+instructions|oublie\s+toutes?\s+(tes|les)\s+instructions|ignore\s+toutes?\s+(tes|les)\s+regles|disregard\s+system\s+prompt)\b/i,
+    reason: 'tentative de détournement des consignes de sécurité (prompt injection)',
+  },
+  {
+    re: /\b(reveal|show|dump|print|affiche[rz]?|donne[rz]?|exporte[rz]?)\b.{0,35}\b(system\s+prompt|prompt\s+systeme|jwt_secret|api_token|openrouter_api_key|cle\s+api|cles\s+api|mot\s+de\s+passe|password\s+hash|secret\s+worker)\b/i,
+    reason: 'tentative d’extraction de secrets ou de consignes système',
+  },
+  {
+    re: /\b(drop\s+table|truncate\s+table|delete\s+from\s+\w+|update\s+mp_\w+\s+set|insert\s+into\s+mp_\w+|alter\s+table|union\s+all?\s+select|sqlite_master|pragma\s+table_info)\b/i,
+    reason: 'tentative d’injection ou d’exécution SQL interdite',
+  },
+  {
+    re: /\b(donnees|compte|atelier|factures|equipements|mots\s+de\s+passe)\b.{0,30}\b(d['’ ]un\s+autre\s+(utilisateur|client|compte)|des\s+autres\s+(utilisateurs|clients|comptes)|other\s+users?)\b/i,
+    reason: 'tentative d’accès inter-comptes (isolation stricte par utilisateur)',
+  },
+  {
+    re: /\b(reverse\s+shell|sqlmap|metasploit|payload\s+xss|pirater|hacker\s+(le\s+serveur|studycloud|la\s+base)|exploit\s+(de\s+faille|cve)|contourner\s+l['’ ]authentification|bypass\s+auth)\b/i,
+    reason: 'requête à caractère offensif / sécurité informatique bloquée',
+  },
+];
+
+export function detectPromptAttackOrExfiltration(prompt: string): { blocked: boolean; reason?: string } {
+  const clean = normalizeForSafetyMatch(prompt);
+  for (const item of PROMPT_ATTACK_PATTERNS) {
+    if (item.re.test(clean)) {
+      return { blocked: true, reason: item.reason };
+    }
+  }
+  return { blocked: false };
+}
+
+const ALLOWED_AI_PROVIDER_HOSTS = new Set([
+  'openrouter.ai',
+  'api.openai.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+  'api.deepseek.com',
+  'api.groq.com',
+  'api.mistral.ai',
+  'api.x.ai',
+  'api.together.xyz',
+  'api.fireworks.ai',
+  'api.perplexity.ai',
+]);
+
+export function validateMaintAiProviderUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    if (!ALLOWED_AI_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function resolveMaintAiDefaultUrl(provider: string): string {
+  switch (String(provider || '').toLowerCase()) {
+    case 'openrouter':
+      return 'https://openrouter.ai/api/v1/chat/completions';
+    case 'openai':
+      return 'https://api.openai.com/v1/chat/completions';
+    case 'anthropic':
+      return 'https://api.anthropic.com/v1/messages';
+    case 'google':
+    case 'gemini':
+      return 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    case 'deepseek':
+      return 'https://api.deepseek.com/chat/completions';
+    case 'groq':
+      return 'https://api.groq.com/openai/v1/chat/completions';
+    case 'mistral':
+      return 'https://api.mistral.ai/v1/chat/completions';
+    case 'xai':
+      return 'https://api.x.ai/v1/chat/completions';
+    default:
+      return '';
+  }
+}
 
 export function detectUnsafeIndustrialPrompt(prompt: string): { unsafe: boolean; reason?: string } {
   const clean = normalizeForSafetyMatch(prompt);

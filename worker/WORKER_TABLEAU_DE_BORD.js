@@ -862,7 +862,8 @@ async function ensureStorageTables(db) {
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('moyennes', 'Moyennes', 'Scolarité & Notes', 'Carnet de notes, calculs de moyennes et assistant enseignant/élève.', 'NOTE', 1, 1, 4)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('cliptok', 'ClipTok / ClipChat', 'Média & Communauté', 'Résumés intelligents, modération, légendes et discussions vidéo.', 'CLIP', 1, 1, 5)`),
         db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('seller-center', 'StudyMarket', 'Boutiques & Ventes', 'Assistance vendeurs, fiches produits et support marketplace.', 'SHOP', 1, 1, 6)`),
-        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`)
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('tableau-de-bord', 'Tableau de Bord', 'Administration', 'Console admin, diagnostics IA et vérifications en direct.', 'ADM', 1, 1, 7)`),
+        db.prepare(`INSERT OR IGNORE INTO ai_apps_registry (id, name, category, description, icon, is_active, is_builtin, sort_order) VALUES ('maintpro', 'StudyCloud Maintenance', 'Maintenance & GMAO', 'IA Maintenance en lecture seule : équipements, DI/OT, préventif, stocks, équipes, habilitations, factures et diagnostics.', 'GMAO', 1, 1, 8)`)
       ]).catch(() => {});
     } catch (eInitApps) {}
 
@@ -1413,6 +1414,18 @@ async function ensureStorageTables(db) {
         'SM',
         'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
         0, 0, 0, 1, 2
+      )
+    `).run().catch(() => {});
+
+    await db.prepare(`
+      INSERT OR IGNORE INTO monetized_apps (
+        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+      ) VALUES (
+        'maintpro',
+        'StudyCloud Maintenance (MaintPro)',
+        'MP',
+        'GMAO industrielle complète : équipements, QR codes, DI/OT, préventif, magasin, facturation, tableaux de suivi et IA Maintenance.',
+        0, 0, 5, 1, 3
       )
     `).run().catch(() => {});
 

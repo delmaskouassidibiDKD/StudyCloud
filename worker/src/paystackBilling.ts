@@ -959,6 +959,23 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
     )
   `).run().catch(() => {});
 
+  // Seed initial de StudyCloud Maintenance (MaintPro) en mode Gratuit par défaut (monétisable par l'admin à tout moment)
+  await db.prepare(`
+    INSERT OR IGNORE INTO monetized_apps (
+      app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+    ) VALUES (
+      'maintpro',
+      'StudyCloud Maintenance (MaintPro)',
+      'MP',
+      'GMAO industrielle complète : équipements, QR codes, DI/OT, préventif, magasin, facturation, tableaux de suivi et IA Maintenance.',
+      0,
+      0,
+      5,
+      1,
+      3
+    )
+  `).run().catch(() => {});
+
   // 4. Cartes d'abonnement / prix par application (`app_subscription_plans`) — illimitées par app !
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS app_subscription_plans (

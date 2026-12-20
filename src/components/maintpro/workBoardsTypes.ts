@@ -829,30 +829,6 @@ export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | nu
   return { version: 1, activeSheetId: activeId, sheets: safeSheets };
 }
 
-export function loadWorkBoardsFromStorage(userId?: string): WorkBoardsWorkbook {
-  const key = `${WORKBOARD_STORAGE_PREFIX}${userId || 'default'}`;
-  try {
-    if (typeof window === 'undefined') return createDefaultWorkbook(false);
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return createDefaultWorkbook(false);
-    const sanitized = sanitizeLoadedWorkbook(JSON.parse(raw));
-    return sanitized || createDefaultWorkbook(false);
-  } catch {
-    return createDefaultWorkbook(false);
-  }
-}
-
-export function saveWorkBoardsToStorage(workbook: WorkBoardsWorkbook, userId?: string): boolean {
-  const key = `${WORKBOARD_STORAGE_PREFIX}${userId || 'default'}`;
-  try {
-    if (typeof window === 'undefined') return false;
-    window.localStorage.setItem(key, JSON.stringify(workbook));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function formatShortFrDate(dateIso?: string): string {
   if (!dateIso) {
     const now = new Date();
