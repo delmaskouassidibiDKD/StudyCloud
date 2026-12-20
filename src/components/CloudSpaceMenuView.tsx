@@ -56,6 +56,8 @@ import { DocumentCardPreview } from './DocumentCardPreview';
 import { ImageCardPreview } from './ImageCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
 import { AudioCardPreview } from './AudioCardPreview';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { ModernDocumentViewer } from './ModernDocumentViewer';
 import { ModernImageViewer } from './ModernImageViewer';
 import { ModernVideoPlayer } from './ModernVideoPlayer';
@@ -1289,6 +1291,16 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
     return (
       <div
         key={folder.id}
+        onPointerEnter={() => {
+          if (!storeData.loadedFolderIds?.[folder.id] && !storeData.loadingFolderIds?.[folder.id]) {
+            CloudDataStore.syncFolder(folder.id).catch(() => {});
+          }
+        }}
+        onPointerDown={() => {
+          if (!storeData.loadedFolderIds?.[folder.id] && !storeData.loadingFolderIds?.[folder.id]) {
+            CloudDataStore.syncFolder(folder.id).catch(() => {});
+          }
+        }}
         onClick={() => {
           setOpenedClasseurFolderId(folder.id);
           setActiveMenuFileId(null);
@@ -2087,6 +2099,108 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
   const gridColsClass = viewerFile ? CLOUD_GRID.split : CLOUD_GRID.full;
   const mediaGridColsClass = viewerFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull;
 
+  const activeTabItemCount = useMemo(() => {
+    switch (activeTab) {
+      case 'classeur':
+        return openedClasseurFolderId ? classeurFolderFiles.length : filteredClasseurFolders.length;
+      case 'downloads':
+        return filteredDownloads.length;
+      case 'images':
+        return filteredImages.length;
+      case 'videos':
+        return filteredVideos.length;
+      case 'audio':
+        return filteredAudio.length;
+      case 'documents':
+        return filteredDocuments.length;
+      case 'favorites':
+        return filteredFavorites.length;
+      case 'secure-folder':
+        return displayedSecureFiles.length;
+      case 'trash':
+        return filteredTrash.length;
+      default:
+        return 0;
+    }
+  }, [
+    activeTab,
+    openedClasseurFolderId,
+    classeurFolderFiles.length,
+    filteredClasseurFolders.length,
+    filteredDownloads.length,
+    filteredImages.length,
+    filteredVideos.length,
+    filteredAudio.length,
+    filteredDocuments.length,
+    filteredFavorites.length,
+    displayedSecureFiles.length,
+    filteredTrash.length,
+  ]);
+
+  const isTabInitialLoading = useMemo(() => {
+    const ld = storeData.loaded;
+    switch (activeTab) {
+      case 'classeur':
+        if (openedClasseurFolderId) {
+          const isFolderPending = Boolean(
+            storeData.loadingFolderIds?.[openedClasseurFolderId] ||
+            !storeData.loadedFolderIds?.[openedClasseurFolderId]
+          );
+          return isFolderPending && classeurFolderFiles.length === 0 && classeurSubFolders.length === 0;
+        }
+        return !ld?.classeur && filteredClasseurFolders.length === 0;
+      case 'downloads':
+        return !ld?.downloads && filteredDownloads.length === 0;
+      case 'images':
+        return !ld?.images && filteredImages.length === 0;
+      case 'videos':
+        return !ld?.videos && filteredVideos.length === 0;
+      case 'audio':
+        return !ld?.audio && filteredAudio.length === 0;
+      case 'documents':
+        return !ld?.documents && filteredDocuments.length === 0;
+      case 'favorites':
+        return !ld?.favorites && filteredFavorites.length === 0;
+      case 'secure-folder':
+        return isSecureFolderUnlocked && !ld?.secure && displayedSecureFiles.length === 0;
+      case 'trash':
+        return !ld?.trash && filteredTrash.length === 0;
+      default:
+        return false;
+    }
+  }, [
+    activeTab,
+    openedClasseurFolderId,
+    storeData.loaded,
+    storeData.loadingFolderIds,
+    storeData.loadedFolderIds,
+    classeurFolderFiles.length,
+    classeurSubFolders.length,
+    filteredClasseurFolders.length,
+    filteredDownloads.length,
+    filteredImages.length,
+    filteredVideos.length,
+    filteredAudio.length,
+    filteredDocuments.length,
+    filteredFavorites.length,
+    isSecureFolderUnlocked,
+    displayedSecureFiles.length,
+    filteredTrash.length,
+  ]);
+
+  const {
+    visibleCount,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore,
+    getRevealStyle,
+  } = useProgressiveGridReveal(activeTabItemCount, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `${activeTab}|${openedClasseurFolderId || 'root'}|${searchQuery}|${secureCategoryFilter}`,
+  });
+
   return (
     <div className={`flex-1 flex flex-col w-full min-h-screen ${CLOUD_CARD.pageSurface} text-stone-900 dark:text-slate-100 select-none animate-in fade-in duration-200`}>
       {/* =========================================================================
@@ -2291,6 +2405,8 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
               ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 border-0 md:border-r border-stone-200/90 dark:border-white/10'
               : 'w-full md:px-10 lg:px-12'
         }`}>
+          <CloudTopLoaderBar active={Boolean(storeData.isSyncing && !isTabInitialLoading)} colorClass="bg-cyan-400" />
+
           {/* ONGLET 1 : CLASSEUR — miroir fidèle du vrai menu Classeur */}
           {activeTab === 'classeur' && (
             <div className="space-y-4 animate-in fade-in duration-200">
@@ -2356,7 +2472,9 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
 
               {/* VUE RACINE : liste des dossiers */}
               {!openedClasseurFolderId && (
-                filteredClasseurFolders.length === 0 ? (
+                isTabInitialLoading ? (
+                  <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+                ) : filteredClasseurFolders.length === 0 ? (
                   <div className="py-24 text-center text-stone-500 dark:text-slate-400 space-y-3">
                     <FolderArchive className="w-16 h-16 mx-auto text-stone-400 opacity-60" />
                     <p className="text-sm font-bold text-stone-800 dark:text-white">
@@ -2370,20 +2488,31 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                   </div>
                 ) : (
                   <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
-                    {filteredClasseurFolders.map(folder => renderClasseurFolderCard(folder))}
+                    {filteredClasseurFolders.slice(0, visibleCount).map((folder, idx) => (
+                      <div key={folder.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderClasseurFolderCard(folder)}
+                      </div>
+                    ))}
                   </div>
                 )
               )}
 
               {/* VUE DOSSIER OUVERT : sous-dossiers + fichiers */}
               {openedClasseurFolderId && (
+                isTabInitialLoading ? (
+                  <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+                ) : (
                 <div className="space-y-6">
                   {/* Sous-dossiers */}
                   {classeurSubFolders.length > 0 && (
                     <div className="space-y-2">
                       <p className="text-[11px] font-bold text-stone-700 dark:text-slate-300 uppercase tracking-wider">Sous-dossiers</p>
                       <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
-                        {classeurSubFolders.map(f => renderClasseurFolderCard(f))}
+                        {classeurSubFolders.map((f, idx) => (
+                          <div key={f.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                            {renderClasseurFolderCard(f)}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -2395,7 +2524,11 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                         <p className="text-[11px] font-bold text-stone-700 dark:text-slate-300 uppercase tracking-wider">Fichiers</p>
                       )}
                       <div className={`${gridColsClass} items-start transition-all duration-200 w-full`}>
-                        {classeurFolderFiles.map((doc, idx) => renderClasseurCard(doc, idx))}
+                        {classeurFolderFiles.slice(0, visibleCount).map((doc, idx) => (
+                          <div key={doc.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                            {renderClasseurCard(doc, idx)}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   ) : classeurSubFolders.length === 0 ? (
@@ -2406,6 +2539,7 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                     </div>
                   ) : null}
                 </div>
+                )
               )}
             </div>
           )}
@@ -2419,14 +2553,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredDownloads.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+              ) : filteredDownloads.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Download className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun fichier téléchargé pour le moment</p>
                 </div>
               ) : (
                 <div className={`${gridColsClass} items-start`}>
-                  {filteredDownloads.map((doc: any, idx) => renderClasseurCard(doc, idx))}
+                  {filteredDownloads.slice(0, visibleCount).map((doc: any, idx) => (
+                    <div key={doc.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderClasseurCard(doc, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2441,14 +2581,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredImages.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={mediaGridColsClass} />
+              ) : filteredImages.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <ImageIcon className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune image stockée pour le moment</p>
                 </div>
               ) : (
                 <div className={`${mediaGridColsClass} items-start`}>
-                  {filteredImages.map((img, idx) => renderImageCard(img, idx))}
+                  {filteredImages.slice(0, visibleCount).map((img, idx) => (
+                    <div key={img.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderImageCard(img, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2463,14 +2609,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredVideos.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={mediaGridColsClass} />
+              ) : filteredVideos.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Film className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune vidéo enregistrée pour le moment</p>
                 </div>
               ) : (
                 <div className={`${mediaGridColsClass} items-start`}>
-                  {filteredVideos.map((vid, idx) => renderVideoCard(vid, idx))}
+                  {filteredVideos.slice(0, visibleCount).map((vid, idx) => (
+                    <div key={vid.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderVideoCard(vid, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2485,14 +2637,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredAudio.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+              ) : filteredAudio.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Music className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucune piste audio enregistrée pour le moment</p>
                 </div>
               ) : (
                 <div className={`${gridColsClass} items-start`}>
-                  {filteredAudio.map((aud, idx) => renderAudioCard(aud, idx))}
+                  {filteredAudio.slice(0, visibleCount).map((aud, idx) => (
+                    <div key={aud.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderAudioCard(aud, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2507,14 +2665,20 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredDocuments.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+              ) : filteredDocuments.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <FileText className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun document publié pour le moment</p>
                 </div>
               ) : (
                 <div className={`${gridColsClass} items-start`}>
-                  {filteredDocuments.map((doc, idx) => renderDocumentCard(doc, idx))}
+                  {filteredDocuments.slice(0, visibleCount).map((doc, idx) => (
+                    <div key={doc.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderDocumentCard(doc, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2546,7 +2710,9 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredFavorites.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+              ) : filteredFavorites.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Star className="w-12 h-12 mx-auto text-stone-400" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">Aucun fichier favori pour le moment</p>
@@ -2554,7 +2720,11 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </div>
               ) : (
                 <div className={`${gridColsClass} items-start`}>
-                  {filteredFavorites.map((file, idx) => renderClasseurCard(file, idx))}
+                  {filteredFavorites.slice(0, visibleCount).map((file, idx) => (
+                    <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderClasseurCard(file, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2700,7 +2870,9 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                     </span>
                   </div>
 
-                  {displayedSecureFiles.length === 0 ? (
+                  {isTabInitialLoading ? (
+                    <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+                  ) : displayedSecureFiles.length === 0 ? (
                     <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                       <Lock className="w-12 h-12 mx-auto text-amber-400/50" />
                       <p className="text-sm font-bold text-stone-800 dark:text-white">
@@ -2712,7 +2884,11 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                     </div>
                   ) : (
                     <div className={`${gridColsClass} items-start`}>
-                      {displayedSecureFiles.map((file, idx) => renderClasseurCard(file, idx))}
+                      {displayedSecureFiles.slice(0, visibleCount).map((file, idx) => (
+                        <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                          {renderClasseurCard(file, idx)}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </>
@@ -2729,16 +2905,34 @@ export const CloudSpaceMenuView: React.FC<CloudSpaceMenuViewProps> = ({
                 </span>
               </div>
 
-              {filteredTrash.length === 0 ? (
+              {isTabInitialLoading ? (
+                <SkeletonCardGrid count={12} gridClassName={gridColsClass} />
+              ) : filteredTrash.length === 0 ? (
                 <div className="py-20 text-center text-stone-500 dark:text-slate-400 space-y-2">
                   <Trash2 className="w-12 h-12 mx-auto text-stone-400 dark:text-slate-600" />
                   <p className="text-sm font-bold text-stone-800 dark:text-white">La corbeille est vide</p>
                 </div>
               ) : (
                 <div className={`${gridColsClass} items-start`}>
-                  {filteredTrash.map((file, idx) => renderClasseurCard(file, idx))}
+                  {filteredTrash.slice(0, visibleCount).map((file, idx) => (
+                    <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                      {renderClasseurCard(file, idx)}
+                    </div>
+                  ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {hasMore && !isTabInitialLoading && (
+            <div ref={sentinelRef} className="pt-6 pb-10 flex justify-center">
+              <button
+                type="button"
+                onClick={loadMore}
+                className="px-5 py-2 rounded-full bg-[#182032] hover:bg-[#222c44] text-cyan-300 border border-cyan-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+              >
+                Afficher la suite ({remainingCount} restants)
+              </button>
             </div>
           )}
         </main>

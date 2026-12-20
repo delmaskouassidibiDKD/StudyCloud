@@ -43,7 +43,7 @@ import { setCachedMediaThumbnail, getCachedMediaThumbnail } from '../services/me
 import { FileItem } from './Page1FilesMenuView';
 import { UploadQueue } from '../services/uploadQueue';
 import { ImageCardPreview } from './ImageCardPreview';
-import { SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
 import { ModernImageViewer } from './ModernImageViewer';
 import { ClasseurCreatedFolder, lightenColor } from './Folder3DModels';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes, isItemPinned } from './HeaderMenuControls';
@@ -122,11 +122,11 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverImages = [], isLoading: isImagesQueryLoading } = useImagesList();
+  const { data: serverImages, isLoading: isImagesQueryLoading, isFetching: isImagesFetching } = useImagesList();
   const [imagesList, setImagesList] = useState<FileItem[]>(() => {
     return (CloudDataStore.getState().images || []).filter(i => !isExcludedFromImages(i));
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !CloudDataStore.getState().loaded.images && (CloudDataStore.getState().images || []).length === 0);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
 
@@ -435,8 +435,10 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
         });
       });
       setLoading(false);
+    } else if (!isImagesQueryLoading) {
+      setLoading(false);
     }
-  }, [serverImages]);
+  }, [serverImages, isImagesQueryLoading]);
 
   // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
@@ -2074,8 +2076,10 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
               )}
             </div>
 
-            {loading ? (
-              <SkeletonCardGrid count={8} aspect="card" />
+            <CloudTopLoaderBar active={isImagesFetching && !(loading && filteredImages.length === 0)} colorClass="bg-emerald-500" />
+
+            {(loading || (isImagesQueryLoading && filteredImages.length === 0)) ? (
+              <SkeletonCardGrid count={12} gridClassName={selectedImage ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull} />
             ) : filteredImages.length === 0 ? (
               <div className="py-20 text-center text-stone-500 dark:text-slate-400">
                 {sortOption === 'pinned' ? (
@@ -2112,9 +2116,17 @@ export const ImagesMenuView: React.FC<ImagesMenuViewProps> = ({
               </div>
             ) : (
               <>
-                {/* GRILLE COMPACTE ET CARRÉE DES IMAGES */}
+                {/* GRILLE COMPACTE ET CARRÉE DES IMAGES (apparition progressive successive) */}
                 <div className={selectedImage ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                  {displayedImages.map((img, idx) => renderImageCard(img, idx))}
+                  {displayedImages.map((img, idx) => (
+                    <div
+                      key={img.id}
+                      className="cloud-card-reveal"
+                      style={{ animationDelay: `${Math.min(idx % BATCH_SIZE, 11) * 32}ms` }}
+                    >
+                      {renderImageCard(img, idx)}
+                    </div>
+                  ))}
                 </div>
 
                 {/* Sentinelle de Défilement Infini (charge automatiquement le lot suivant de 12) */}

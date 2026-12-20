@@ -46,7 +46,7 @@ import { compressFile } from '../utils/fileCompressor';
 import { FileItem } from './Page1FilesMenuView';
 import { UploadQueue } from '../services/uploadQueue';
 import { DocumentCardPreview } from './DocumentCardPreview';
-import { SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
 import { ModernDocumentViewer } from './ModernDocumentViewer';
 import { PdfHorizontalViewer } from './PdfHorizontalViewer';
 import { getWorkerApiUrl } from '../services/api';
@@ -135,12 +135,12 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverDocuments = [], isLoading: isDocumentsQueryLoading } = useDocumentsList();
+  const { data: serverDocuments, isLoading: isDocumentsQueryLoading, isFetching: isDocumentsFetching } = useDocumentsList();
   const [documentsList, setDocumentsList] = useState<FileItem[]>(() => {
     const raw = CloudDataStore.getState().documents || [];
     return raw.filter(d => !isExcludedFromDocuments(d));
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !CloudDataStore.getState().loaded.documents && (CloudDataStore.getState().documents || []).length === 0);
 
   // Pagination / Chargement par morceaux (24 documents par lot pour DOM ultra-léger et 0 OOM)
   const BATCH_SIZE = 24;
@@ -422,8 +422,10 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
         });
       });
       setLoading(false);
+    } else if (!isDocumentsQueryLoading) {
+      setLoading(false);
     }
-  }, [serverDocuments]);
+  }, [serverDocuments, isDocumentsQueryLoading]);
 
   // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
@@ -2157,8 +2159,10 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
               </span>
             </div>
 
-            {loading ? (
-              <SkeletonCardGrid count={8} aspect="card" />
+            <CloudTopLoaderBar active={isDocumentsFetching && !(loading && filteredDocuments.length === 0)} colorClass="bg-blue-500" />
+
+            {(loading || (isDocumentsQueryLoading && filteredDocuments.length === 0)) ? (
+              <SkeletonCardGrid count={12} gridClassName={selectedDoc ? CLOUD_GRID.split : CLOUD_GRID.full} />
             ) : filteredDocuments.length === 0 ? (
               <div className="py-20 text-center text-stone-500 dark:text-slate-400">
                 {sortOption === 'pinned' ? (
@@ -2195,9 +2199,17 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
               </div>
             ) : (
               <>
-                {/* GRILLE CARRÉE UNIFIÉE DES DOCUMENTS */}
+                {/* GRILLE CARRÉE UNIFIÉE DES DOCUMENTS (apparition progressive successive) */}
                 <div className={selectedDoc ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                  {filteredDocuments.slice(0, visibleCount).map((doc, idx) => renderDocumentCard(doc, idx))}
+                  {filteredDocuments.slice(0, visibleCount).map((doc, idx) => (
+                    <div
+                      key={doc.id}
+                      className="cloud-card-reveal"
+                      style={{ animationDelay: `${Math.min(idx % BATCH_SIZE, 11) * 32}ms` }}
+                    >
+                      {renderDocumentCard(doc, idx)}
+                    </div>
+                  ))}
                 </div>
 
                 {visibleCount < filteredDocuments.length && (

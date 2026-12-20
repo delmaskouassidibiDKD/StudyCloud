@@ -61,10 +61,26 @@ export interface FileItem {
   uploadError?: string;
 }
 
+export interface CloudLoadedFlags {
+  overview: boolean;
+  classeur: boolean;
+  documents: boolean;
+  images: boolean;
+  videos: boolean;
+  audio: boolean;
+  downloads: boolean;
+  favorites: boolean;
+  trash: boolean;
+  secure: boolean;
+}
+
 export interface CloudDataState {
   overview: CloudOverviewData | null;
   classeurFolders: ClasseurCreatedFolder[];
   folderFilesMap: Record<string, FileItem[]>;
+  loadedFolderIds: Record<string, boolean>;
+  loadingFolderIds: Record<string, boolean>;
+  loaded: CloudLoadedFlags;
   documents: FileItem[];
   images: FileItem[];
   videos: FileItem[];
@@ -169,16 +185,44 @@ export const isFolderBoundItem = (item: any): boolean => {
   return false;
 };
 
-// Etat en memoire (Tier 1 - synchrone 0ms)
-const defaultState: CloudDataState = {
-  overview: null, classeurFolders: [], folderFilesMap: {},
-  documents: [], images: [], videos: [], audio: [], downloads: [],
-  secure: [], trash: [], favorites: [],
-  favIdSet: new Set<string>(), pinIdSet: new Set<string>(),
-  recentFiles: [], isLoaded: false, isSyncing: false, lastSyncTime: 0,
-};
+// Fabrique d'état initial propre (nouveaux Set() à chaque reset — zéro contamination inter-comptes)
+function createDefaultState(): CloudDataState {
+  return {
+    overview: null,
+    classeurFolders: [],
+    folderFilesMap: {},
+    loadedFolderIds: {},
+    loadingFolderIds: {},
+    loaded: {
+      overview: false,
+      classeur: false,
+      documents: false,
+      images: false,
+      videos: false,
+      audio: false,
+      downloads: false,
+      favorites: false,
+      trash: false,
+      secure: false,
+    },
+    documents: [],
+    images: [],
+    videos: [],
+    audio: [],
+    downloads: [],
+    secure: [],
+    trash: [],
+    favorites: [],
+    favIdSet: new Set<string>(),
+    pinIdSet: new Set<string>(),
+    recentFiles: [],
+    isLoaded: false,
+    isSyncing: false,
+    lastSyncTime: 0,
+  };
+}
 
-let currentState: CloudDataState = { ...defaultState };
+let currentState: CloudDataState = createDefaultState();
 const listeners = new Set<(state: CloudDataState) => void>();
 let inFlightSyncPromise: Promise<void> | null = null;
 
@@ -337,30 +381,54 @@ export const CloudDataStore = {
 
   async syncFolder(folderId: string): Promise<FileItem[]> {
     if (!folderId) return [];
-    const files = await CloudStorageAPI.getClasseurFiles(folderId).catch(() => null);
-    if (files !== null) {
-      const flagged = (files || []).map((f: any) => ({
-        ...f,
-        isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
-        isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
-      })).filter((f: any) => !isItemDeleted(f.id));
+    currentState = {
+      ...currentState,
+      loadingFolderIds: { ...currentState.loadingFolderIds, [folderId]: true },
+    };
+    notify();
+    try {
+      const files = await CloudStorageAPI.getClasseurFiles(folderId).catch(() => null);
+      if (files !== null) {
+        const flagged = (files || []).map((f: any) => ({
+          ...f,
+          isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
+          isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
+        })).filter((f: any) => !isItemDeleted(f.id));
+        const nextLoading = { ...currentState.loadingFolderIds, [folderId]: false };
+        currentState = {
+          ...currentState,
+          folderFilesMap: {
+            ...currentState.folderFilesMap,
+            [folderId]: flagged,
+          },
+          loadedFolderIds: { ...currentState.loadedFolderIds, [folderId]: true },
+          loadingFolderIds: nextLoading,
+        };
+        notify();
+        return flagged;
+      }
       currentState = {
         ...currentState,
-        folderFilesMap: {
-          ...currentState.folderFilesMap,
-          [folderId]: flagged,
-        },
+        loadedFolderIds: { ...currentState.loadedFolderIds, [folderId]: true },
+        loadingFolderIds: { ...currentState.loadingFolderIds, [folderId]: false },
       };
       notify();
-      return flagged;
+      return currentState.folderFilesMap[folderId] || [];
+    } catch {
+      currentState = {
+        ...currentState,
+        loadedFolderIds: { ...currentState.loadedFolderIds, [folderId]: true },
+        loadingFolderIds: { ...currentState.loadingFolderIds, [folderId]: false },
+      };
+      notify();
+      return currentState.folderFilesMap[folderId] || [];
     }
-    return currentState.folderFilesMap[folderId] || [];
   },
 
   async syncSecureFiles(): Promise<FileItem[]> {
     if (!hasSecureUnlockToken()) {
       if (currentState.secure.length > 0) {
-        currentState = { ...currentState, secure: [] };
+        currentState = { ...currentState, secure: [], loaded: { ...currentState.loaded, secure: true } };
         notify();
       }
       return [];
@@ -372,7 +440,7 @@ export const CloudDataStore = {
         isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
         isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
       })).filter((f: any) => !isItemDeleted(f.id));
-      currentState = { ...currentState, secure: flagged };
+      currentState = { ...currentState, secure: flagged, loaded: { ...currentState.loaded, secure: true } };
       notify();
       return flagged;
     }
@@ -388,8 +456,8 @@ export const CloudDataStore = {
       if (force && elapsed < FORCE_SYNC_DEDUP_MS) return;
     }
 
+    // Ne pas déclencher de notify() synchrone à t=0 avant les réponses D1 (évite de tuer les skeletons avant le chargement)
     currentState = { ...currentState, isSyncing: true };
-    notify();
 
     inFlightSyncPromise = (async () => {
       try {
@@ -397,31 +465,25 @@ export const CloudDataStore = {
 
         const flag = (arr: any[]) => (arr || []).map((f: any) => ({
           ...f,
-          isFavorite: currentState.favIdSet.has(f.id) || Boolean(f.isFavorite) || Boolean(f.is_favorite),
-          isPinned: currentState.pinIdSet.has(f.id) || Boolean(f.isPinned) || Boolean(f.is_pinned),
+          isFavorite: currentState.favIdSet.has(f.id),
+          isPinned: currentState.pinIdSet.has(f.id),
         }));
 
-        // Préserver uniquement les fichiers locaux activement en cours d'upload qui ne sont pas encore renvoyés par l'API
+        // Déduplication stricte par ID uniquement (ne masque jamais les vrais doublons portant le même nom)
         const mergeOptimistic = (serverList: FileItem[] | null, currentList: FileItem[]) => {
           if (serverList === null) return (currentList || []).filter(c => !isItemDeleted(c.id));
           const serverIds = new Set(serverList.map(s => s.id));
-          const serverNames = new Set(serverList.map(s => (s.name || '').trim().toLowerCase()));
           const pending = (currentList || []).filter(c =>
             !serverIds.has(c.id) &&
-            !serverNames.has((c.name || '').trim().toLowerCase()) &&
             Boolean(c.isUploading) &&
             !isItemDeleted(c.id)
           );
           const combined = [...pending, ...serverList.filter(s => !isItemDeleted(s.id))];
           const seenIds = new Set<string>();
-          const seenNames = new Set<string>();
           return combined.filter(item => {
             if (!item || !item.id) return false;
             if (seenIds.has(item.id)) return false;
             seenIds.add(item.id);
-            const norm = (item.name || '').trim().toLowerCase();
-            if (norm && seenNames.has(norm)) return false;
-            if (norm) seenNames.add(norm);
             return true;
           });
         };
@@ -536,209 +598,167 @@ export const CloudDataStore = {
             });
         };
 
-        // ── FLUX PARALLÈLES ET INDÉPENDANTS (HYDRATATION PROGRESSIVE) ─────────
-        // Chaque flux se termine et met à jour l'UI instantanément sans attendre les autres
+        // ── HYDRATATION PROGRESSIVE EN 2 VAGUES ATOMIQUES (ZÉRO CASCADE DE 13 RE-RENDERS) ──
+        // VAGUE 1 (Prioritaire — 1 seul notify() atomique) : Favoris, Épinglés, Dossiers Classeur, Vue d'ensemble, Récents masqués
+        const [favRes, pinRes, foldersRes, dismissedRes, overviewRes] = await Promise.allSettled([
+          CloudStorageAPI.getFavoritesList(),
+          CloudStorageAPI.getPinned(),
+          CloudStorageAPI.getClasseurFolders(),
+          CloudStorageAPI.getDismissedRecents(),
+          CloudStorageAPI.getOverview(),
+        ]);
 
-        const tasks: Promise<any>[] = [];
+        if (favRes.status === 'fulfilled' && favRes.value && Array.isArray(favRes.value.favIds)) {
+          currentState.favIdSet = new Set<string>(favRes.value.favIds);
+          // Vérité stricte du serveur (multi-appareils : un favori retiré sur l'appareil B disparaît sur l'appareil A)
+          const markFav = (list: FileItem[]) => list.map(item => ({
+            ...item,
+            isFavorite: currentState.favIdSet.has(item.id),
+          }));
+          currentState.documents = markFav(currentState.documents);
+          currentState.images = markFav(currentState.images);
+          currentState.videos = markFav(currentState.videos);
+          currentState.audio = markFav(currentState.audio);
+          currentState.favorites = Array.isArray(favRes.value.items)
+            ? favRes.value.items.map(it => ({ ...it, isFavorite: true }))
+            : [];
+          currentState.loaded = { ...currentState.loaded, favorites: true };
+        }
 
-        // 1. Favoris & Épinglés
-        tasks.push(
-          CloudStorageAPI.getFavoritesList().then(({ favIds, items }) => {
-            if (favIds !== null && Array.isArray(favIds)) {
-              currentState.favIdSet = new Set<string>(favIds);
+        if (pinRes.status === 'fulfilled' && Array.isArray(pinRes.value)) {
+          const ids = pinRes.value.map((p: any) => p.itemId || p.item_id || p.id).filter(Boolean);
+          currentState.pinIdSet = new Set<string>(ids);
+          const markPin = (list: FileItem[]) => list.map(item => ({
+            ...item,
+            isPinned: currentState.pinIdSet.has(item.id),
+          }));
+          currentState.documents = markPin(currentState.documents);
+          currentState.images = markPin(currentState.images);
+          currentState.videos = markPin(currentState.videos);
+          currentState.audio = markPin(currentState.audio);
+        }
 
-              // Appliquer immédiatement isFavorite sur tous les fichiers déjà chargés en mémoire
-              const markFav = (list: FileItem[]) => list.map(item => ({
-                ...item,
-                isFavorite: currentState.favIdSet.has(item.id) || Boolean(item.isFavorite)
-              }));
-              currentState.documents = markFav(currentState.documents);
-              currentState.images = markFav(currentState.images);
-              currentState.videos = markFav(currentState.videos);
-              currentState.audio = markFav(currentState.audio);
-              currentState.classeurFolders = currentState.classeurFolders.map(cf => ({
-                ...cf,
-                isFavorite: currentState.favIdSet.has(cf.id) || Boolean(cf.isFavorite)
-              }));
-
-              if (Array.isArray(items) && items.length > 0) {
-                const existingMap = new Map(currentState.favorites.map(f => [f.id, f]));
-                items.forEach(it => {
-                  existingMap.set(it.id, { ...it, isFavorite: true });
-                });
-                currentState.favorites = Array.from(existingMap.values());
-              }
-
-              refreshDerived();
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        tasks.push(
-          CloudStorageAPI.getPinned().then(pinnedData => {
-            if (pinnedData !== null && Array.isArray(pinnedData)) {
-              const ids = pinnedData.map((p: any) => p.itemId || p.item_id || p.id).filter(Boolean);
-              currentState.pinIdSet = new Set<string>(ids);
-
-              const markPin = (list: FileItem[]) => list.map(item => ({
-                ...item,
-                isPinned: currentState.pinIdSet.has(item.id) || Boolean(item.isPinned)
-              }));
-              currentState.documents = markPin(currentState.documents);
-              currentState.images = markPin(currentState.images);
-              currentState.videos = markPin(currentState.videos);
-              currentState.audio = markPin(currentState.audio);
-
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 2. Documents (apparaît dès que prêt !)
-        tasks.push(
-          CloudStorageAPI.getDocumentsList().then(docs => {
-            if (docs !== null) {
-              const cleanDocs = flag(docs).filter(f => isNotLocallyDeleted(f) && !isStudyItem(f));
-              const currentClean = currentState.documents.filter(f => isNotLocallyDeleted(f) && !isStudyItem(f));
-              currentState.documents = mergeOptimistic(cleanDocs, currentClean);
-              refreshDerived();
-              currentState.isLoaded = true;
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 3. Audio / Musique (apparaît dès que prêt !)
-        tasks.push(
-          CloudStorageAPI.getAudioList().then(auds => {
-            if (auds !== null) {
-              currentState.audio = mergeOptimistic(flag(auds).filter(isNotLocallyDeleted), currentState.audio.filter(isNotLocallyDeleted));
-              refreshDerived();
-              currentState.isLoaded = true;
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 4. Images (apparaît dès que prêt !)
-        tasks.push(
-          CloudStorageAPI.getImagesList().then(imgs => {
-            if (imgs !== null) {
-              currentState.images = mergeOptimistic(flag(imgs).filter(isNotLocallyDeleted), currentState.images.filter(isNotLocallyDeleted));
-              refreshDerived();
-              currentState.isLoaded = true;
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 5. Vidéos (apparaît dès que prêt !)
-        tasks.push(
-          CloudStorageAPI.getVideosList().then(vids => {
-            if (vids !== null) {
-              currentState.videos = mergeOptimistic(flag(vids).filter(isNotLocallyDeleted), currentState.videos.filter(isNotLocallyDeleted));
-              refreshDerived();
-              currentState.isLoaded = true;
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 6. Téléchargements
-        tasks.push(
-          CloudStorageAPI.getDownloadsList().then(dls => {
-            if (dls !== null) {
-              currentState.downloads = (dls || []).map((dl: any) => ({
-                id: dl.id, name: dl.name, category: dl.category || 'downloads',
-                size: dl.size || '0 o', sizeBytes: dl.sizeBytes,
-                date: dl.date || dl.downloadedAt || "Aujourd'hui",
-                timestamp: dl.timestamp || Date.now(),
-                url: dl.url || dl.file_url,
-                extension: dl.extension || (dl.name?.includes('.') ? dl.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
-                type: dl.type, previewUrl: dl.previewUrl || dl.url,
-                videoUrl: dl.videoUrl || dl.url, audioUrl: dl.audioUrl || dl.url,
-                documentCategory: dl.documentCategory || 'COURS',
-                isFavorite: currentState.favIdSet.has(dl.id), isPinned: currentState.pinIdSet.has(dl.id),
-              }));
-              currentState.isLoaded = true;
-              notify();
-              persistToIndexedDB().catch(() => { });
-            }
-          }).catch(() => null)
-        );
-
-        // 7. Dossiers du Classeur 3D (métadonnées uniquement — les fichiers internes sont chargés à la demande via syncFolder)
-        tasks.push(
-          CloudStorageAPI.getClasseurFolders().then((folders) => {
-            if (folders !== null) {
-              const serverList = (folders || []).map((f: any) => ({
-                ...f, isFavorite: currentState.favIdSet.has(f.id), isPinned: currentState.pinIdSet.has(f.id),
-              }));
-              const serverIds = new Set(serverList.map((s: any) => s.id));
-              const pendingFolders = (currentState.classeurFolders || []).filter(c => !serverIds.has(c.id) && !isItemDeleted(c.id));
-              currentState.classeurFolders = [...pendingFolders, ...serverList.filter((s: any) => !isItemDeleted(s.id))];
-              currentState.isLoaded = true;
-              notify();
-            }
-          }).catch(() => null)
-        );
-
-        // 8. Vue d'ensemble, récents masqués D1 & Fichiers récents
-        tasks.push(
-          CloudStorageAPI.getDismissedRecents().then((ids) => {
-            if (Array.isArray(ids) && ids.length > 0) {
-              ids.forEach(id => dismissedRecentSet.add(id));
-              refreshDerived();
-              notify();
-            }
-          }).catch(() => null)
-        );
-
-        tasks.push(
-          CloudStorageAPI.getOverview().then(cloudOverview => {
-            if (cloudOverview !== null) {
-              currentState.overview = cloudOverview;
-              refreshDerived();
-              notify();
-            }
-          }).catch(() => null)
-        );
-
-        // 9. Sécurisé (UNIQUEMENT si déverrouillé via jeton session) & Corbeille
-        if (hasSecureUnlockToken()) {
-          tasks.push(
-            CloudStorageAPI.getSecureFiles().then(sec => {
-              if (sec !== null) {
-                currentState.secure = flag(sec).filter(isNotLocallyDeleted);
-                notify();
-              }
-            }).catch(() => null)
+        if (foldersRes.status === 'fulfilled' && Array.isArray(foldersRes.value)) {
+          const serverList = foldersRes.value.map((f: any) => ({
+            ...f,
+            isFavorite: currentState.favIdSet.has(f.id),
+            isPinned: currentState.pinIdSet.has(f.id),
+          }));
+          // Multi-appareils : un dossier supprimé sur un autre appareil n'est plus retenu en RAM
+          const serverIds = new Set(serverList.map((s: any) => s.id));
+          const uploadingFolders = (currentState.classeurFolders || []).filter(
+            (c: any) => !serverIds.has(c.id) && Boolean(c.isUploading) && !isItemDeleted(c.id)
           );
+          currentState.classeurFolders = [...uploadingFolders, ...serverList.filter((s: any) => !isItemDeleted(s.id))];
+          currentState.loaded = { ...currentState.loaded, classeur: true };
+        }
+
+        if (dismissedRes.status === 'fulfilled' && Array.isArray(dismissedRes.value)) {
+          dismissedRecentSet.clear();
+          dismissedRes.value.forEach(id => dismissedRecentSet.add(id));
+        }
+
+        if (overviewRes.status === 'fulfilled' && overviewRes.value !== null) {
+          currentState.overview = overviewRes.value;
+          currentState.loaded = { ...currentState.loaded, overview: true };
+        }
+
+        refreshDerived();
+        notify();
+
+        // VAGUE 2 (Médias & Collections — 1 seul notify() atomique au lieu de 8 re-renders en cascade)
+        const [docsRes, audsRes, imgsRes, vidsRes, dlsRes, trashRes, secRes] = await Promise.allSettled([
+          CloudStorageAPI.getDocumentsList(),
+          CloudStorageAPI.getAudioList(),
+          CloudStorageAPI.getImagesList(),
+          CloudStorageAPI.getVideosList(),
+          CloudStorageAPI.getDownloadsList(),
+          CloudStorageAPI.getTrashFiles(),
+          hasSecureUnlockToken() ? CloudStorageAPI.getSecureFiles() : Promise.resolve(null),
+        ]);
+
+        // Synchroniser la liste des IDs confirmés supprimés pour permettre les restaurations faites depuis un autre appareil
+        const returnedActiveIds = new Set<string>();
+        const collectIds = (res: PromiseSettledResult<any>) => {
+          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+            res.value.forEach((it: any) => { if (it?.id) returnedActiveIds.add(it.id); });
+          }
+        };
+        collectIds(docsRes); collectIds(audsRes); collectIds(imgsRes); collectIds(vidsRes);
+        for (const delId of Array.from(sessionDeletedIds)) {
+          if (!returnedActiveIds.has(delId)) {
+            sessionDeletedIds.delete(delId);
+          }
+        }
+
+        if (docsRes.status === 'fulfilled' && docsRes.value !== null) {
+          const cleanDocs = flag(docsRes.value).filter(f => isNotLocallyDeleted(f) && !isStudyItem(f));
+          const currentClean = currentState.documents.filter(f => isNotLocallyDeleted(f) && !isStudyItem(f));
+          currentState.documents = mergeOptimistic(cleanDocs, currentClean);
+          currentState.loaded = { ...currentState.loaded, documents: true };
+        }
+
+        if (audsRes.status === 'fulfilled' && audsRes.value !== null) {
+          currentState.audio = mergeOptimistic(flag(audsRes.value).filter(isNotLocallyDeleted), currentState.audio.filter(isNotLocallyDeleted));
+          currentState.loaded = { ...currentState.loaded, audio: true };
+        }
+
+        if (imgsRes.status === 'fulfilled' && imgsRes.value !== null) {
+          currentState.images = mergeOptimistic(flag(imgsRes.value).filter(isNotLocallyDeleted), currentState.images.filter(isNotLocallyDeleted));
+          currentState.loaded = { ...currentState.loaded, images: true };
+        }
+
+        if (vidsRes.status === 'fulfilled' && vidsRes.value !== null) {
+          currentState.videos = mergeOptimistic(flag(vidsRes.value).filter(isNotLocallyDeleted), currentState.videos.filter(isNotLocallyDeleted));
+          currentState.loaded = { ...currentState.loaded, videos: true };
+        }
+
+        if (dlsRes.status === 'fulfilled' && dlsRes.value !== null) {
+          currentState.downloads = (dlsRes.value || []).map((dl: any) => ({
+            id: dl.id, name: dl.name, category: dl.category || 'downloads',
+            size: dl.size || '0 o', sizeBytes: dl.sizeBytes,
+            date: dl.date || dl.downloadedAt || "Aujourd'hui",
+            timestamp: dl.timestamp || Date.now(),
+            url: dl.url || dl.file_url,
+            extension: dl.extension || (dl.name?.includes('.') ? dl.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER'),
+            type: dl.type, previewUrl: dl.previewUrl || dl.url,
+            videoUrl: dl.videoUrl || dl.url, audioUrl: dl.audioUrl || dl.url,
+            documentCategory: dl.documentCategory || 'COURS',
+            isFavorite: currentState.favIdSet.has(dl.id), isPinned: currentState.pinIdSet.has(dl.id),
+          }));
+          currentState.loaded = { ...currentState.loaded, downloads: true };
+        }
+
+        if (hasSecureUnlockToken()) {
+          if (secRes.status === 'fulfilled' && secRes.value !== null) {
+            currentState.secure = flag(secRes.value).filter(isNotLocallyDeleted);
+            currentState.loaded = { ...currentState.loaded, secure: true };
+          }
         } else if (currentState.secure.length > 0) {
           currentState.secure = [];
         }
 
-        tasks.push(
-          CloudStorageAPI.getTrashFiles().then(trash => {
-            if (trash !== null) {
-              currentState.trash = flag(trash).filter(f => !isTrashItemPermanentlyDeleted(f.id));
-              notify();
-            }
-          }).catch(() => null)
-        );
+        if (trashRes.status === 'fulfilled' && trashRes.value !== null) {
+          currentState.trash = flag(trashRes.value).filter(f => !isTrashItemPermanentlyDeleted(f.id));
+          currentState.loaded = { ...currentState.loaded, trash: true };
+        }
 
-        // Attente que toutes les requêtes réseau soient terminées
-        await Promise.allSettled(tasks);
+        refreshDerived();
 
         currentState = {
           ...currentState,
+          loaded: {
+            overview: true,
+            classeur: true,
+            documents: true,
+            images: true,
+            videos: true,
+            audio: true,
+            downloads: true,
+            favorites: true,
+            trash: true,
+            secure: hasSecureUnlockToken(),
+          },
           isLoaded: true,
           isSyncing: false,
           lastSyncTime: Date.now(),
@@ -762,7 +782,7 @@ export const CloudDataStore = {
     const cleanDocs = docs.filter(d => !isFolderBoundItem(d) && !isStudyItem(d));
     const serverIds = new Set(cleanDocs.map(s => s.id));
     const pending = (currentState.documents || []).filter(c => !serverIds.has(c.id) && Boolean(c.isUploading) && !isFolderBoundItem(c) && !isStudyItem(c));
-    currentState = { ...currentState, documents: [...pending, ...cleanDocs] };
+    currentState = { ...currentState, documents: [...pending, ...cleanDocs], loaded: { ...currentState.loaded, documents: true } };
     persistToIndexedDB().catch(() => { });
     notify();
   },
@@ -770,7 +790,7 @@ export const CloudDataStore = {
     const cleanVideos = videos.filter(v => !isFolderBoundItem(v) && !isStudyItem(v));
     const serverIds = new Set(cleanVideos.map(s => s.id));
     const pending = (currentState.videos || []).filter(c => !serverIds.has(c.id) && Boolean(c.isUploading) && !isFolderBoundItem(c) && !isStudyItem(c));
-    currentState = { ...currentState, videos: [...pending, ...cleanVideos] };
+    currentState = { ...currentState, videos: [...pending, ...cleanVideos], loaded: { ...currentState.loaded, videos: true } };
     persistToIndexedDB().catch(() => { });
     notify();
   },
@@ -778,7 +798,7 @@ export const CloudDataStore = {
     const cleanImages = images.filter(i => !isFolderBoundItem(i) && !isStudyItem(i));
     const serverIds = new Set(cleanImages.map(s => s.id));
     const pending = (currentState.images || []).filter(c => !serverIds.has(c.id) && Boolean(c.isUploading) && !isFolderBoundItem(c) && !isStudyItem(c));
-    currentState = { ...currentState, images: [...pending, ...cleanImages] };
+    currentState = { ...currentState, images: [...pending, ...cleanImages], loaded: { ...currentState.loaded, images: true } };
     persistToIndexedDB().catch(() => { });
     notify();
   },
@@ -786,12 +806,20 @@ export const CloudDataStore = {
     const cleanAudio = audio.filter(a => !isFolderBoundItem(a) && !isStudyItem(a));
     const serverIds = new Set(cleanAudio.map(s => s.id));
     const pending = (currentState.audio || []).filter(c => !serverIds.has(c.id) && Boolean(c.isUploading) && !isFolderBoundItem(c) && !isStudyItem(c));
-    currentState = { ...currentState, audio: [...pending, ...cleanAudio] };
+    currentState = { ...currentState, audio: [...pending, ...cleanAudio], loaded: { ...currentState.loaded, audio: true } };
     persistToIndexedDB().catch(() => { });
     notify();
   },
-  setDownloads(downloads: DownloadedItem[]) { currentState = { ...currentState, downloads }; persistToIndexedDB().catch(() => { }); notify(); },
-  setClasseurFolders(folders: ClasseurCreatedFolder[]) { currentState = { ...currentState, classeurFolders: folders }; persistToIndexedDB().catch(() => { }); notify(); },
+  setDownloads(downloads: DownloadedItem[]) {
+    currentState = { ...currentState, downloads, loaded: { ...currentState.loaded, downloads: true } };
+    persistToIndexedDB().catch(() => { });
+    notify();
+  },
+  setClasseurFolders(folders: ClasseurCreatedFolder[]) {
+    currentState = { ...currentState, classeurFolders: folders, loaded: { ...currentState.loaded, classeur: true } };
+    persistToIndexedDB().catch(() => { });
+    notify();
+  },
   addClasseurFolder(folder: ClasseurCreatedFolder) {
     if (isItemDeleted(folder.id)) return;
     const exists = currentState.classeurFolders.some(f => f.id === folder.id);
@@ -809,14 +837,10 @@ export const CloudDataStore = {
     const cleanedMap: Record<string, FileItem[]> = {};
     for (const [fId, list] of Object.entries(map || {})) {
       const seenIds = new Set<string>();
-      const seenNames = new Set<string>();
       cleanedMap[fId] = (list || []).filter(item => {
         if (!item || !item.id) return false;
         if (seenIds.has(item.id)) return false;
         seenIds.add(item.id);
-        const normName = (item.name || '').trim().toLowerCase();
-        if (normName && seenNames.has(normName)) return false;
-        if (normName) seenNames.add(normName);
         return true;
       });
     }
@@ -824,9 +848,62 @@ export const CloudDataStore = {
     persistToIndexedDB().catch(() => { });
     notify();
   },
-  setTrashFiles(trash: FileItem[]) { currentState = { ...currentState, trash: trash || [] }; persistToIndexedDB().catch(() => { }); notify(); },
-  setSecureFiles(secure: FileItem[]) { currentState = { ...currentState, secure }; persistToIndexedDB().catch(() => { }); notify(); },
+  setTrashFiles(trash: FileItem[]) {
+    currentState = { ...currentState, trash: trash || [], loaded: { ...currentState.loaded, trash: true } };
+    persistToIndexedDB().catch(() => { });
+    notify();
+  },
+  setSecureFiles(secure: FileItem[]) {
+    currentState = { ...currentState, secure, loaded: { ...currentState.loaded, secure: true } };
+    persistToIndexedDB().catch(() => { });
+    notify();
+  },
   setRecentFiles(recent: FileItem[]) { currentState = { ...currentState, recentFiles: recent }; persistToIndexedDB().catch(() => { }); notify(); },
+  syncFavoritesFromServer(favIds: string[], items: FileItem[]) {
+    const trashIds = new Set((currentState.trash || []).map(t => t.id));
+    const nextFavSet = new Set<string>();
+    (favIds || []).forEach(id => {
+      if (id && !trashIds.has(id) && !isItemDeleted(id)) {
+        nextFavSet.add(id);
+      }
+    });
+    const cleanItems = (items || [])
+      .filter(it => it && it.id && !trashIds.has(it.id) && !isItemDeleted(it.id) && !isMesFichiersItem(it))
+      .map(it => {
+        const existingAudio = currentState.audio?.find(a => a.id === it.id);
+        const resolvedCover = it.coverUrl || it.thumbnailUrl || existingAudio?.coverUrl || existingAudio?.thumbnailUrl;
+        return {
+          ...it,
+          isFavorite: true,
+          isTrash: false,
+          coverUrl: resolvedCover,
+          thumbnailUrl: resolvedCover || it.thumbnailUrl,
+          artist: it.artist || existingAudio?.artist,
+          title: (it as any).title || (existingAudio as any)?.title || it.name,
+        };
+      });
+    const markFav = (list: FileItem[]) => list.map(item => ({
+      ...item,
+      isFavorite: nextFavSet.has(item.id),
+    }));
+    const updatedMap: Record<string, FileItem[]> = {};
+    for (const [fId, list] of Object.entries(currentState.folderFilesMap || {})) {
+      updatedMap[fId] = markFav(list);
+    }
+    currentState = {
+      ...currentState,
+      favIdSet: nextFavSet,
+      favorites: cleanItems,
+      documents: markFav(currentState.documents),
+      images: markFav(currentState.images),
+      videos: markFav(currentState.videos),
+      audio: markFav(currentState.audio),
+      folderFilesMap: updatedMap,
+      loaded: { ...currentState.loaded, favorites: true },
+    };
+    persistToIndexedDB().catch(() => { });
+    notify();
+  },
 
   getAllFiles(): FileItem[] {
     const seen = new Set<string>();
@@ -902,7 +979,7 @@ export const CloudDataStore = {
         recentFiles: recent,
         folderFilesMap: {
           ...currentState.folderFilesMap,
-          [targetFolder]: [itemWithFolder, ...currentList.filter(f => f.id !== file.id && f.name !== file.name)]
+          [targetFolder]: [itemWithFolder, ...currentList.filter(f => f.id !== file.id)]
         }
       };
     } else if (cat === 'images') {
@@ -1261,8 +1338,7 @@ export const CloudDataStore = {
 
     const nonFolderItems = arr.filter(f => f.category !== 'classeur_folder' && f.category !== 'folder' && !(f as any).model && f.sourceCategory !== 'classeur_folder');
     const nonFolderIdSet = new Set(nonFolderItems.map(f => f.id));
-    const nonFolderFileNameSet = new Set(nonFolderItems.map(f => (f.name || '').trim().toLowerCase()).filter(Boolean));
-    const filterFn = (list: FileItem[]) => list.filter(f => !nonFolderIdSet.has(f.id) && !nonFolderFileNameSet.has((f.name || '').trim().toLowerCase()));
+    const filterFn = (list: FileItem[]) => list.filter(f => !nonFolderIdSet.has(f.id));
     const clearFavFn = (list: FileItem[]) => list.map(f => idSet.has(f.id) ? { ...f, isFavorite: false } : f);
 
     const updatedMap = { ...currentState.folderFilesMap };
@@ -1500,7 +1576,7 @@ export const CloudDataStore = {
             const rawCover = String((file as any).coverUrl || (file as any).thumbnailUrl || meta.coverUrl || meta.thumbnailUrl || '').trim();
             const validCover = rawCover && !rawCover.startsWith('blob:') && !rawCover.includes('localhost')
               ? rawCover
-              : (file.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(file.id)}` : undefined);
+              : undefined;
             restored.category = 'audio';
             restored.sourceCategory = 'audio';
             restored.originalCategory = 'audio';
@@ -1533,14 +1609,13 @@ export const CloudDataStore = {
             }
           } else if (detectedCat === 'videos' || !!file.videoUrl || (file as any).isVideo) {
             const rawVidThumb = String((file as any).thumbnailUrl || meta.thumbnailUrl || '').trim();
-            const isValidVidThumb = rawVidThumb && !rawVidThumb.startsWith('blob:') && !rawVidThumb.includes('localhost') && (rawVidThumb.startsWith('data:image') || rawVidThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawVidThumb));
-            const serverVidThumb = file.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(file.id)}` : workingPreview;
+            const isValidVidThumb = rawVidThumb && !rawVidThumb.startsWith('blob:') && !rawVidThumb.includes('localhost') && (rawVidThumb.startsWith('data:image') || (rawVidThumb.includes('/api/cloud/thumbnail') && rawVidThumb.includes('st=')) || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawVidThumb));
             restored.category = 'videos';
             (restored as any).isVideo = true;
             (restored as any).isAudio = false;
             restored.videoUrl = workingUrl;
-            restored.thumbnailUrl = isValidVidThumb ? rawVidThumb : serverVidThumb;
-            restored.previewUrl = restored.thumbnailUrl;
+            restored.thumbnailUrl = isValidVidThumb ? rawVidThumb : undefined;
+            restored.previewUrl = restored.thumbnailUrl || workingUrl;
             newVids = [restored, ...newVids.filter(f => f.id !== file.id)];
             newDocs = newDocs.filter(f => f.id !== file.id);
             if (restoreUpsertNotifier) {
@@ -1554,12 +1629,11 @@ export const CloudDataStore = {
             }
           } else {
             const rawDocThumb = String((file as any).thumbnailUrl || meta.thumbnailUrl || '').trim();
-            const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || rawDocThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
-            const serverDocThumb = file.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(file.id)}` : workingPreview;
-            const finalDocThumb = isValidDocThumb ? rawDocThumb : serverDocThumb;
+            const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || (rawDocThumb.includes('/api/cloud/thumbnail') && rawDocThumb.includes('st=')) || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
+            const finalDocThumb = isValidDocThumb ? rawDocThumb : undefined;
             restored.category = 'documents';
             restored.thumbnailUrl = finalDocThumb;
-            restored.previewUrl = finalDocThumb;
+            restored.previewUrl = finalDocThumb || workingPreview;
             newDocs = [restored, ...newDocs.filter(f => f.id !== file.id)];
             if (restoreUpsertNotifier) {
               try { restoreUpsertNotifier(file.id, 'documents', restored); } catch { }
@@ -1600,8 +1674,7 @@ export const CloudDataStore = {
     const arr = (Array.isArray(items) ? items : [items]).filter(Boolean);
     if (arr.length === 0) return;
     const idSet = new Set(arr.map(f => f.id));
-    const nameSet = new Set(arr.map(f => (f.name || '').trim().toLowerCase()).filter(Boolean));
-    const filterFn = (list: FileItem[]) => list.filter(f => !idSet.has(f.id) && !nameSet.has((f.name || '').trim().toLowerCase()));
+    const filterFn = (list: FileItem[]) => list.filter(f => !idSet.has(f.id));
     const updatedMap = { ...currentState.folderFilesMap };
     for (const k of Object.keys(updatedMap)) {
       updatedMap[k] = updatedMap[k].filter(f => !idSet.has(f.id));
@@ -1662,20 +1735,18 @@ export const CloudDataStore = {
       const isVid = origCat === 'videos';
       const isImg = origCat === 'images';
       const isDoc = origCat === 'documents';
-      const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
       const resolvedCover = (f as any).coverUrl
         || (f as any).thumbnailUrl
         || (f as any).metadata?.coverUrl
         || (isAud && f.previewUrl && !f.previewUrl.startsWith('blob:') && !f.previewUrl.includes('.mp3') ? f.previewUrl : '')
-        || (isAud && f.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(f.id)}` : '')
         || '';
       const rawVidThumb = String((f as any).thumbnailUrl || (f as any).metadata?.thumbnailUrl || '').trim();
-      const isValidVidThumb = rawVidThumb && !rawVidThumb.startsWith('blob:') && !rawVidThumb.includes('localhost') && (rawVidThumb.startsWith('data:image') || rawVidThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawVidThumb));
-      const vidThumb = isVid ? (isValidVidThumb ? rawVidThumb : (f.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(f.id)}` : undefined)) : undefined;
+      const isValidVidThumb = rawVidThumb && !rawVidThumb.startsWith('blob:') && !rawVidThumb.includes('localhost') && (rawVidThumb.startsWith('data:image') || (rawVidThumb.includes('/api/cloud/thumbnail') && rawVidThumb.includes('st=')) || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawVidThumb));
+      const vidThumb = isVid ? (isValidVidThumb ? rawVidThumb : undefined) : undefined;
 
       const rawDocThumb = String((f as any).thumbnailUrl || (f as any).metadata?.thumbnailUrl || ((f as any).previewUrl && !f.previewUrl?.endsWith('.pdf') && !f.previewUrl?.endsWith('.docx') ? f.previewUrl : '') || '').trim();
-      const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || rawDocThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
-      const docThumb = isDoc ? (isValidDocThumb ? rawDocThumb : (f.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(f.id)}` : undefined)) : undefined;
+      const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || (rawDocThumb.includes('/api/cloud/thumbnail') && rawDocThumb.includes('st=')) || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
+      const docThumb = isDoc ? (isValidDocThumb ? rawDocThumb : undefined) : undefined;
 
       return {
         ...f,
@@ -2050,12 +2121,11 @@ export const CloudDataStore = {
       const isVid = realCategory === 'videos';
       const isImg = realCategory === 'images';
       const isDoc = realCategory === 'documents';
-      const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const validCover = (f as any).coverUrl || (f as any).thumbnailUrl || (f as any).metadata?.coverUrl || (isAud && f.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(f.id)}` : undefined);
+      const validCover = (f as any).coverUrl || (f as any).thumbnailUrl || (f as any).metadata?.coverUrl || undefined;
 
       const rawDocThumb = String((f as any).thumbnailUrl || (f as any).metadata?.thumbnailUrl || ((f as any).previewUrl && !f.previewUrl?.endsWith('.pdf') && !f.previewUrl?.endsWith('.docx') ? f.previewUrl : '') || '').trim();
-      const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || rawDocThumb.includes('/api/cloud/thumbnail') || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
-      const docThumb = isDoc ? (isValidDocThumb ? rawDocThumb : (f.id ? `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(f.id)}` : undefined)) : undefined;
+      const isValidDocThumb = rawDocThumb && !rawDocThumb.startsWith('blob:') && !rawDocThumb.includes('localhost') && (rawDocThumb.startsWith('data:image') || (rawDocThumb.includes('/api/cloud/thumbnail') && rawDocThumb.includes('st=')) || /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(rawDocThumb));
+      const docThumb = isDoc ? (isValidDocThumb ? rawDocThumb : undefined) : undefined;
 
       return {
         ...f,
@@ -2222,7 +2292,7 @@ export const CloudDataStore = {
     dismissedRecentSet.clear();
     sessionDeletedIds.clear();
     permanentlyDeletedTrashIds.clear();
-    currentState = { ...defaultState };
+    currentState = createDefaultState();
     notify();
     await this.sync(true);
   },
@@ -2232,7 +2302,7 @@ export const CloudDataStore = {
     dismissedRecentSet.clear();
     sessionDeletedIds.clear();
     permanentlyDeletedTrashIds.clear();
-    currentState = { ...defaultState };
+    currentState = createDefaultState();
     try {
       localStorage.removeItem('sc_idb_has_data');
       if (typeof window !== 'undefined' && window.indexedDB) {

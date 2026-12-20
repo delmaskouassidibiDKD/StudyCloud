@@ -52,20 +52,37 @@ export const SkeletonAudioList: React.FC<{ count?: number }> = ({ count = 6 }) =
 };
 
 /**
+ * Barre ultra-fine animée en haut d'un menu lors d'une actualisation D1 en arrière-plan
+ * (garde les fichiers déjà affichés sans flash ni spinner bloquant)
+ */
+export const CloudTopLoaderBar: React.FC<{ active: boolean; colorClass?: string }> = ({
+  active,
+  colorClass = 'bg-orange-500',
+}) => {
+  if (!active) return null;
+  return (
+    <div className="w-full h-[2px] overflow-hidden bg-transparent relative z-40 shrink-0 pointer-events-none">
+      <div className={`h-full w-1/2 rounded-full ${colorClass} market-top-loader-bar`} />
+    </div>
+  );
+};
+
+/**
  * Skeleton professionnel en grille de cartes (Documents, Vidéos, Images, Classeur, Fichiers)
  */
 export const SkeletonCardGrid: React.FC<{
   count?: number;
   aspect?: 'card' | 'video' | 'square';
-}> = ({ count = 8, aspect = 'square' }) => {
+  gridClassName?: string;
+}> = ({ count = 12, aspect = 'square', gridClassName }) => {
   const items = Array.from({ length: count });
 
   return (
-    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3 py-1 w-full animate-in fade-in duration-300">
+    <div className={`${gridClassName || 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3'} py-1 w-full animate-in fade-in duration-200`}>
       {items.map((_, i) => (
         <div
           key={i}
-          className={`flex flex-col p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/80 dark:bg-stone-900/60 border border-stone-200/80 dark:border-white/10 shadow-xs overflow-hidden ${
+          className={`flex flex-col p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/85 dark:bg-[#0E1526]/80 border border-stone-200/80 dark:border-white/10 shadow-xs overflow-hidden ${
             aspect === 'video' ? 'aspect-video' : 'aspect-square'
           }`}
         >

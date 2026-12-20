@@ -963,12 +963,27 @@ export const CloudStorageAPI = {
       });
       if (res.ok) {
         const json = await res.json().catch(() => ({}));
-        return { success: true, deletedCount: json.deletedCount || 0 };
+        return { success: true, deletedCount: json.purgedCount ?? json.deletedCount ?? 0 };
       }
       return { success: false };
     } catch (e) {
       console.error('[CloudStorageAPI] purgeOrphanedFiles error:', e);
       return { success: false };
+    }
+  },
+
+  async purgeUploadedR2Key(r2Key: string): Promise<boolean> {
+    if (!r2Key) return false;
+    try {
+      const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/purge-upload?userId=${getUserIdParam()}`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ r2Key }),
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   },
 
@@ -1024,21 +1039,7 @@ export const CloudStorageAPI = {
     const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
     const urls: string[] = [];
 
-    // Priorité 1 : Streaming universel Cloudflare Worker par ID de fichier (résolution directe D1 + R2)
-    if (img.id) {
-      urls.push(`${baseUrl}/api/cloud/stream/${encodeURIComponent(img.id)}`);
-    }
-
-    // Priorité 2 : Accès direct R2 par clé
-    const key = img.r2Key || img.r2_key;
-    if (key) {
-      urls.push(`${baseUrl}/api/cloud/file/images/${encodeURIComponent(key)}`);
-      if (key.includes('/')) {
-        urls.push(`${baseUrl}/api/cloud/file/images/${key}`);
-      }
-    }
-
-    // Priorité 3 : URL propre enregistrée (non localhost)
+    // Priorité 1 : URL signée (?st=) déjà fournie par Cloudflare D1 (zéro cascade 401/403)
     const raw = img.url || img.previewUrl || img.imageUrl || (img.thumbnailUrl && !img.thumbnailUrl.includes('/api/cloud/thumbnail/') ? img.thumbnailUrl : '');
     if (raw && !raw.startsWith('blob:') && !raw.startsWith('data:image')) {
       if (raw.includes('localhost') && !baseUrl.includes('localhost')) {
@@ -1050,6 +1051,19 @@ export const CloudStorageAPI = {
       } else if (!urls.includes(raw)) {
         urls.push(raw);
       }
+    }
+
+    // Priorité 2 : Streaming universel Cloudflare Worker par ID de fichier
+    if (img.id) {
+      const streamUrl = `${baseUrl}/api/cloud/stream/${encodeURIComponent(img.id)}`;
+      if (!urls.includes(streamUrl)) urls.push(streamUrl);
+    }
+
+    // Priorité 3 : Accès direct R2 par clé (fallback)
+    const key = img.r2Key || img.r2_key;
+    if (key) {
+      const directKey = `${baseUrl}/api/cloud/file/images/${encodeURIComponent(key)}`;
+      if (!urls.includes(directKey)) urls.push(directKey);
     }
 
     return urls;
@@ -1117,6 +1131,7 @@ export const CloudStorageAPI = {
         }
 
         xhr.open('POST', uploadUrl, true);
+        xhr.withCredentials = true;
         xhr.timeout = 240000; // 4 minutes
 
         const token = localStorage.getItem('sc_auth_token') || '';

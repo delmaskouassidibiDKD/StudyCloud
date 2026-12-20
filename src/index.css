@@ -1483,6 +1483,29 @@ body.dark {
   transform-origin: left center;
 }
 
+/* Apparition progressive et successive des cartes Espace Cloud & Classeur */
+@keyframes cloudCardReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.cloud-card-reveal {
+  animation: cloudCardReveal 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-card-reveal,
+  .market-card-reveal {
+    animation: none !important;
+  }
+}
+
 /* Masque proprement les barres de navigation/action fixes en bas quand le clavier virtuel mobile est ouvert */
 @media (max-width: 1023px) {
   html[data-sc-native-kb="1"],

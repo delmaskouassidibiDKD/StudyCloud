@@ -31,6 +31,8 @@ import { DocumentCardPreview } from './DocumentCardPreview';
 import { ImageCardPreview } from './ImageCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
 import { AudioCardPreview } from './AudioCardPreview';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes } from './HeaderMenuControls';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerFitButton } from './ViewerFitButton';
@@ -50,12 +52,15 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverDownloads = [], isLoading: isDownloadsQueryLoading } = useDownloadsList();
+  const { data: serverDownloads, isLoading: isDownloadsQueryLoading, isFetching: isDownloadsFetching } = useDownloadsList();
   const [downloadedList, setDownloadedList] = useState<DownloadedItem[]>(() => {
     const storeDls = CloudDataStore.getState().downloads;
     return Array.isArray(storeDls) && storeDls.length > 0 ? storeDls : getDownloadedFiles();
   });
-  const [loading, setLoading] = useState(() => !CloudDataStore.getState().isLoaded);
+  const [loading, setLoading] = useState(() => {
+    const s = CloudDataStore.getState();
+    return !s.loaded.downloads && (!Array.isArray(s.downloads) || s.downloads.length === 0) && getDownloadedFiles().length === 0;
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
   const [selectedItem, setSelectedItem] = useState<DownloadedItem | null>(null);
@@ -70,10 +75,11 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
   };
 
   useEffect(() => {
-    if (!isDownloadsQueryLoading) {
-      const list = Array.isArray(serverDownloads) ? serverDownloads : [];
-      setDownloadedList(list);
-      CloudDataStore.setDownloads(list);
+    if (serverDownloads && Array.isArray(serverDownloads)) {
+      setDownloadedList(serverDownloads);
+      CloudDataStore.setDownloads(serverDownloads);
+      setLoading(false);
+    } else if (!isDownloadsQueryLoading) {
       setLoading(false);
     }
   }, [serverDownloads, isDownloadsQueryLoading]);
@@ -158,6 +164,24 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
     }
     return applyFileSorting(list, sortOption);
   }, [downloadedList, searchQuery, sortOption]);
+
+  const {
+    visibleCount,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore,
+    getRevealStyle,
+  } = useProgressiveGridReveal(filteredItems.length, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `${searchQuery}|${sortOption}`,
+  });
+
+  const displayedItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
 
   const totalDownloadBytes = useMemo(() => {
     return filteredItems.reduce((acc, f) => acc + parseSizeToBytes(f?.size, f?.sizeBytes), 0);
@@ -409,11 +433,10 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
             </div>
           )}
 
-          {loading ? (
-            <div className="py-20 text-center text-stone-500 dark:text-slate-400">
-              <div className="w-8 h-8 border-2 border-sky-400 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-              <p className="text-xs">Chargement...</p>
-            </div>
+          <CloudTopLoaderBar active={isDownloadsFetching && !(loading && filteredItems.length === 0)} colorClass="bg-sky-500" />
+
+          {(loading || (isDownloadsQueryLoading && filteredItems.length === 0)) ? (
+            <SkeletonCardGrid count={12} gridClassName={selectedItem ? CLOUD_GRID.split : CLOUD_GRID.full} />
           ) : filteredItems.length === 0 ? (
             <div className="py-20 text-center text-stone-500 dark:text-slate-400">
               {sortOption === 'duplicates' ? (
@@ -442,8 +465,9 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
               )}
             </div>
           ) : (
+            <>
             <div className={selectedItem ? CLOUD_GRID.split : CLOUD_GRID.full}>
-              {filteredItems.map((item) => {
+              {displayedItems.map((item, idx) => {
                 const isSelected = selectedItem?.id === item.id;
                 const name = item.name || 'Fichier';
                 const mediaKind = resolveUnifiedMediaKind(item);
@@ -454,12 +478,12 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
                   return (
                     <div
                       key={item.id}
-                      style={{ background: theme.bg }}
+                      style={{ background: theme.bg, ...getRevealStyle(idx) }}
                       onClick={() => {
                         if (selectedItem?.id === item.id) handleCloseReader();
                         else setSelectedItem(item);
                       }}
-                      className={`group relative ${CLOUD_CARD.squareRadius} ${isSelected ? '!border-sky-400 ring-2 ring-sky-400/80 scale-[1.01]' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all cursor-pointer select-none overflow-hidden hover:brightness-105`}
+                      className={`cloud-card-reveal group relative ${CLOUD_CARD.squareRadius} ${isSelected ? '!border-sky-400 ring-2 ring-sky-400/80 scale-[1.01]' : theme.border} p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all cursor-pointer select-none overflow-hidden hover:brightness-105`}
                     >
                       <div className="flex items-center justify-between gap-1 z-20 relative">
                         <button
@@ -503,11 +527,12 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
                 return (
                   <div
                     key={item.id}
+                    style={getRevealStyle(idx)}
                     onClick={() => {
                       if (selectedItem?.id === item.id) handleCloseReader();
                       else setSelectedItem(item);
                     }}
-                    className={`group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 cursor-pointer select-none overflow-hidden ${isSelected
+                    className={`cloud-card-reveal group relative ${CLOUD_CARD.squareRadius} bg-[#0A0E18] border transition-all duration-200 cursor-pointer select-none overflow-hidden ${isSelected
                       ? 'border-sky-400 ring-2 ring-sky-400/80 shadow-lg scale-[1.01]'
                       : 'border-stone-300/80 dark:border-white/10 hover:border-sky-400/70 shadow-sm'
                       }`}
@@ -570,6 +595,18 @@ export const DownloadsMenuView: React.FC<DownloadsMenuViewProps> = ({
                 );
               })}
             </div>
+            {hasMore && (
+              <div ref={sentinelRef} className="pt-4 pb-8 flex justify-center">
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  className="px-5 py-2 rounded-full bg-[#0A0E18] hover:bg-[#141B2D] text-sky-300 border border-sky-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+                >
+                  Afficher la suite ({remainingCount} restants)
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
 

@@ -21,6 +21,7 @@ export const AudioCardPreview: React.FC<AudioCardPreviewProps> = ({ track, class
       }
     };
 
+    // Utilise uniquement les pochettes réellement présentes / signées par D1 (zéro requête non signée 401/404)
     add(track.coverUrl);
     add(track.thumbnailUrl);
     add(track.previewUrl);
@@ -30,46 +31,46 @@ export const AudioCardPreview: React.FC<AudioCardPreviewProps> = ({ track, class
     if (track.id) {
       const cached = getCachedMediaThumbnail(track.id);
       add(cached);
-
-      const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const serverThumb = `${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(track.id)}`;
-      if (!list.includes(serverThumb)) {
-        list.push(serverThumb);
-      }
     }
     return list;
   }, [track.id, track.coverUrl, track.thumbnailUrl, track.previewUrl, (track as any).metadata]);
 
   const [candidateIndex, setCandidateIndex] = useState(0);
+  const [coverLoaded, setCoverLoaded] = useState(false);
 
   useEffect(() => {
     setCandidateIndex(0);
+    setCoverLoaded(false);
   }, [candidates]);
 
   const currentCover = candidateIndex < candidates.length ? candidates[candidateIndex] : null;
   const imgClass = className || "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 select-none";
   const fallbackSvg = generateAudioCreatorCover(track.name, track.artist || track.source);
 
-  if (currentCover) {
-    return (
-      <img
-        src={currentCover}
-        alt={track.name}
-        className={imgClass}
-        loading="lazy"
-        onError={() => {
-          setCandidateIndex(prev => prev + 1);
-        }}
-      />
-    );
-  }
-
   return (
-    <img
-      src={fallbackSvg}
-      alt={track.name}
-      className={imgClass}
-      loading="lazy"
-    />
+    <div className="relative w-full h-full overflow-hidden">
+      {/* Pochette vectorielle instantanée (0 ms, zéro flash cassé) */}
+      <img
+        src={fallbackSvg}
+        alt={track.name}
+        className={`${imgClass} ${currentCover && coverLoaded ? 'opacity-0' : 'opacity-100'} transition-opacity duration-300`}
+        decoding="async"
+      />
+      {/* Pochette réelle en fondu doux uniquement quand chargée */}
+      {currentCover && (
+        <img
+          src={currentCover}
+          alt={track.name}
+          className={`absolute inset-0 ${imgClass} ${coverLoaded ? 'opacity-100' : 'opacity-0'} transition-opacity duration-300`}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setCoverLoaded(true)}
+          onError={() => {
+            setCoverLoaded(false);
+            setCandidateIndex(prev => prev + 1);
+          }}
+        />
+      )}
+    </div>
   );
 };

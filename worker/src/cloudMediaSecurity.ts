@@ -77,6 +77,8 @@ export interface MediaTokenPayload {
   e: number;
   /** 1 when token explicitly grants access to Secure Folder (coffre-fort) content */
   s?: 1;
+  /** 0 when share explicitly forbids file download (`allow_download = 0`) */
+  dl?: 0 | 1;
 }
 
 /**
@@ -84,7 +86,7 @@ export interface MediaTokenPayload {
  */
 export async function createMediaSignedToken(
   secret: string,
-  params: { uid: string; res: string; sec?: boolean; ttlSec?: number }
+  params: { uid: string; res: string; sec?: boolean; allowDownload?: boolean; ttlSec?: number }
 ): Promise<string> {
   if (!secret || secret.length < 16 || !params.uid || !params.res) return '';
   const nowSec = Math.floor(Date.now() / 1000);
@@ -95,6 +97,7 @@ export async function createMediaSignedToken(
     e: nowSec + ttl,
   };
   if (params.sec) payload.s = 1;
+  if (params.allowDownload === false) payload.dl = 0;
 
   const body = utf8ToB64Url(JSON.stringify(payload));
   const encoder = new TextEncoder();
@@ -315,6 +318,81 @@ export function validateStorageUploadKeyForUser(
     return { ok: true, kind: 'marketplace', shopOwnerId: seg };
   }
   return { ok: false, reason: "Non autorisé : l'emplacement R2 doit appartenir à votre compte." };
+}
+
+/**
+ * Vérifie strictement qu'un `r2Key` fourni dans une route POST/PUT de métadonnées
+ * appartient bien à l'utilisateur authentifié `reqUserId` (anti-vol inter-comptes C2).
+ * Accepte une clé vide/nulle uniquement lorsque le fichier est une note texte pure sans binaire R2.
+ */
+export function assertUserOwnsR2Key(
+  rawKey: string | null | undefined,
+  reqUserId: string,
+  opts: {
+    allowEmpty?: boolean;
+    allowPublished?: boolean;
+    allowSharedLinks?: boolean;
+    allowSecure?: boolean;
+  } = {}
+): { ok: boolean; normalizedKey: string; reason?: string } {
+  const uid = String(reqUserId || '').trim();
+  if (!uid || uid === 'default-user') {
+    return { ok: false, normalizedKey: '', reason: 'Identifiant utilisateur requis.' };
+  }
+  const raw = String(rawKey ?? '').trim();
+  if (!raw) {
+    if (opts.allowEmpty !== false) {
+      return { ok: true, normalizedKey: '' };
+    }
+    return { ok: false, normalizedKey: '', reason: 'Clé de stockage R2 requise.' };
+  }
+  if (raw.includes('..') || raw.includes('\\') || raw.includes('\0') || raw.startsWith('/')) {
+    return { ok: false, normalizedKey: '', reason: 'Clé R2 malformée ou interdite.' };
+  }
+  const norm = normalizeMediaResource(raw);
+  if (!norm || norm.includes('..') || norm.includes('\\') || norm.includes('\0')) {
+    return { ok: false, normalizedKey: '', reason: 'Clé R2 invalide après normalisation.' };
+  }
+
+  // Empêcher l'extraction d'un objet coffre-fort (/secure/) vers une table non-coffre ou publique
+  if (norm.includes('/secure/') && !opts.allowSecure) {
+    return {
+      ok: false,
+      normalizedKey: norm,
+      reason: 'Les objets du dossier sécurisé ne peuvent pas être référencés hors du coffre-fort.',
+    };
+  }
+
+  if (norm.startsWith(`${uid}/`)) {
+    return { ok: true, normalizedKey: norm };
+  }
+  if (opts.allowPublished && (norm.startsWith(`published/files/${uid}/`) || norm.startsWith(`published/${uid}/`))) {
+    return { ok: true, normalizedKey: norm };
+  }
+  if (opts.allowSharedLinks && norm.startsWith(`shared-links/files/${uid}/`)) {
+    return { ok: true, normalizedKey: norm };
+  }
+  if (norm.startsWith(`wallpapers/${uid}/`) || norm.startsWith(`avatars/${uid}/`)) {
+    return { ok: true, normalizedKey: norm };
+  }
+
+  return {
+    ok: false,
+    normalizedKey: norm,
+    reason: 'Accès interdit : cette clé R2 appartient à un autre espace ou compte.',
+  };
+}
+
+/**
+ * Vérifie si un nouveau nom lors d'un renommage introduit une extension exécutable, script ou archive interdite.
+ */
+export function isForbiddenRenameExtension(fileName: string): boolean {
+  const clean = String(fileName || '').trim().toLowerCase();
+  if (!clean || clean.includes('\0') || clean.includes('/') || clean.includes('\\')) return true;
+  if (!clean.includes('.')) return false;
+  const ext = (clean.split('.').pop() || '').trim();
+  if (!ext) return false;
+  return SERVER_FORBIDDEN_UPLOAD_EXTS.has(ext) || ACTIVE_DANGEROUS_EXTS.has(ext);
 }
 
 /**

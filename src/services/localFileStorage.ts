@@ -198,24 +198,13 @@ export async function resolveCleanDocumentBlob(options: {
   for (const candidateUrl of candidates) {
     try {
       const isInternal = candidateUrl.includes('/api/');
-      const resp = await fetch(candidateUrl, isInternal && token ? { headers } : undefined);
+      const resp = await fetch(candidateUrl, isInternal ? { headers, credentials: 'include' } : undefined);
       if (resp.ok) {
         const b = await resp.blob();
         const valid = await isValidDocBlob(b);
         if (valid) {
           if (fileId) storeFileBlob(fileId, valid).catch(() => {});
           return valid;
-        }
-      } else if (isInternal && token && (resp.status === 401 || resp.status === 403) && !candidateUrl.includes('token=')) {
-        const sep = candidateUrl.includes('?') ? '&' : '?';
-        const retryResp = await fetch(`${candidateUrl}${sep}token=${encodeURIComponent(token)}`);
-        if (retryResp.ok) {
-          const b = await retryResp.blob();
-          const valid = await isValidDocBlob(b);
-          if (valid) {
-            if (fileId) storeFileBlob(fileId, valid).catch(() => {});
-            return valid;
-          }
         }
       }
     } catch {}
@@ -283,6 +272,7 @@ export async function clearAllLocalCaches(): Promise<void> {
       try { window.indexedDB.deleteDatabase('StudyCloudFilesDB'); } catch {}
       try { window.indexedDB.deleteDatabase('StudyCloudCacheDB'); } catch {}
       try { window.indexedDB.deleteDatabase('StudyCloudDataStoreDB'); } catch {}
+      try { window.indexedDB.deleteDatabase('studycloud_publish_files_db'); } catch {}
     }
     if (typeof caches !== 'undefined') {
       try { caches.delete('studycloud-wallpaper-cache').catch(() => {}); } catch {}
@@ -298,6 +288,7 @@ export async function clearAllLocalCaches(): Promise<void> {
             k.startsWith('studycloud_sync_') ||
             k.startsWith('cached_media_') ||
             k.startsWith('thumb_') ||
+            k.startsWith('published_') ||
             k === 'studycloud_deleted_file_ids' ||
             k === 'studycloud_permanently_deleted_trash_ids' ||
             k === 'studycloud_deleted_recent_ids' ||
@@ -309,6 +300,8 @@ export async function clearAllLocalCaches(): Promise<void> {
             k === 'unifolder_shares' ||
             k.startsWith('unifolder_uploaded_items') ||
             k === 'unifolder_files_menu_items' ||
+            k === 'unifolder_user_files' ||
+            k === 'unifolder_saved_matieres' ||
             k.startsWith('unifolder_matiere_files') ||
             k === 'studycloud_active_folder_detail' ||
             k === 'studycloud_active_preview_item'

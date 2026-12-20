@@ -936,6 +936,18 @@ class UploadQueueManager {
           detail: { fileId: id, serverFileId: serverFileId || id, folderId, category, name: fileName, uploadUrl, r2Key }
         }));
       }
+
+      // Libérer l'URL blob temporaire de prévisualisation une fois le fichier persisté sur Cloudflare R2 (zéro fuite RAM)
+      try {
+        const blobUrl = task.fileItem?.url;
+        if (uploadUrl && typeof blobUrl === 'string' && blobUrl.startsWith('blob:')) {
+          setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch {} }, 4000);
+        }
+        const prevBlob = task.fileItem?.previewUrl;
+        if (uploadUrl && typeof prevBlob === 'string' && prevBlob.startsWith('blob:') && prevBlob !== blobUrl) {
+          setTimeout(() => { try { URL.revokeObjectURL(prevBlob); } catch {} }, 4000);
+        }
+      } catch { }
     } catch (err: any) {
       if (this.cancelledIds.has(id) || err?.aborted || err?.message === 'UPLOAD_CANCELLED') {
         return;

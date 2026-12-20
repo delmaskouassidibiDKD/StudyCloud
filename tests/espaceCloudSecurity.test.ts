@@ -11,6 +11,8 @@ import {
   isPublicStorageKey,
   sanitizeCloudFileId,
   validateStorageUploadKeyForUser,
+  assertUserOwnsR2Key,
+  isForbiddenRenameExtension,
   detectForbiddenUploadStrict,
   safeInlineJson,
   applyHardenedMediaHeaders,
@@ -407,4 +409,135 @@ test('11. Regression audit Lot 4: zero seenSigs, zero name-based destructive del
   // DownloadsMenuView must not call CloudDataStore.removeFile (which deletes source file)
   const dlSrc = fs.readFileSync(path.join(ROOT, 'src/components/DownloadsMenuView.tsx'), 'utf8');
   assert.equal(dlSrc.includes('CloudDataStore.removeFile('), false, 'DownloadsMenuView must only remove from downloads, never call CloudDataStore.removeFile');
+});
+
+test('12. Deep Audit Security Helpers: assertUserOwnsR2Key, dl=0 signed tokens & forbidden rename extensions', async () => {
+  // assertUserOwnsR2Key: tenant isolation + path traversal + vault guard
+  assert.equal(assertUserOwnsR2Key('user_alice/documents/cours.pdf', 'user_alice').ok, true);
+  assert.equal(assertUserOwnsR2Key('shared-links/files/user_alice/doc.pdf', 'user_alice', { allowSharedLinks: true }).ok, true);
+  assert.equal(assertUserOwnsR2Key('shared-links/files/user_alice/doc.pdf', 'user_alice').ok, false);
+  assert.equal(assertUserOwnsR2Key('published/files/user_alice/doc.pdf', 'user_alice', { allowPublished: true }).ok, true);
+  assert.equal(assertUserOwnsR2Key('published/files/user_alice/doc.pdf', 'user_alice', { allowPublished: false }).ok, false);
+  assert.equal(assertUserOwnsR2Key('user_bob/documents/secret.pdf', 'user_alice').ok, false);
+  assert.equal(assertUserOwnsR2Key('user_alice/../user_bob/secret.pdf', 'user_alice').ok, false);
+  assert.equal(assertUserOwnsR2Key('user_alice/secure/vault.pdf', 'user_alice').ok, false);
+  assert.equal(assertUserOwnsR2Key('user_alice/secure/vault.pdf', 'user_alice', { allowSecure: true }).ok, true);
+  assert.equal(assertUserOwnsR2Key('', 'user_alice', { allowEmpty: true }).ok, true);
+  assert.equal(assertUserOwnsR2Key('', 'user_alice', { allowEmpty: false }).ok, false);
+
+  // dl: 0 token enforces view-only share download restriction
+  const viewOnlyToken = await createMediaSignedToken(TEST_SECRET, {
+    uid: 'share:sh_123',
+    res: 'shared-links/files/user_alice/cours.pdf',
+    allowDownload: false,
+    ttlSec: 300,
+  });
+  const verifiedViewOnly = await verifyMediaSignedToken(TEST_SECRET, viewOnlyToken, ['shared-links/files/user_alice/cours.pdf']);
+  assert.ok(verifiedViewOnly);
+  assert.equal(verifiedViewOnly?.dl, 0);
+
+  // Forbidden rename extensions blocked; normal study/media extensions allowed
+  assert.equal(isForbiddenRenameExtension('virus.exe'), true);
+  assert.equal(isForbiddenRenameExtension('shell.html'), true);
+  assert.equal(isForbiddenRenameExtension('payload.svg'), true);
+  assert.equal(isForbiddenRenameExtension('macro.xlsm'), true);
+  assert.equal(isForbiddenRenameExtension('script.js'), true);
+  assert.equal(isForbiddenRenameExtension('rapport_final.pdf'), false);
+  assert.equal(isForbiddenRenameExtension('cours_maths.docx'), false);
+  assert.equal(isForbiddenRenameExtension('photo.jpg'), false);
+});
+
+test('13. Deep Audit Backend Security & Purge Regression (C1-C6, I1-I7)', () => {
+  const workerSrc = fs.readFileSync(path.join(ROOT, 'worker/src/index.ts'), 'utf8');
+  const dashboardSrc = fs.readFileSync(path.join(ROOT, 'worker/WORKER_TABLEAU_DE_BORD.js'), 'utf8');
+
+  // C1: published/files/ must NOT scan private user tables/prefixes or auto-heal private files into published/
+  assert.equal(workerSrc.includes('recoveredFromFallback'), false, 'GET /api/storage/file/ must not scan/copy private user files on public published/files/ miss');
+  assert.ok(workerSrc.includes('PUBLISHED_STORAGE_CAP_EXCEEDED'), 'PUT /api/storage/upload must cap published/files/ storage per user (C4)');
+  assert.ok(workerSrc.includes('upload_storage_'), 'PUT /api/storage/upload must enforce D1 rate limiting (C4)');
+  assert.ok(workerSrc.includes('upload_cloud_'), 'PUT /api/cloud/upload must enforce D1 rate limiting (C4)');
+
+  // C2: assertUserOwnsR2Key enforced on metadata routes + published-documents
+  assert.ok(workerSrc.includes('assertUserOwnsR2Key('), 'Metadata POST routes must enforce assertUserOwnsR2Key (C2)');
+  assert.ok(workerSrc.includes('isForbiddenRenameExtension('), 'POST /api/cloud/rename must block dangerous rename extensions');
+
+  // C3: Dashboard Worker removes hardcoded JWT fallback and enforces default-deny + sc_dash_csrf cookie
+  assert.equal(dashboardSrc.includes('studycloud-jwt-secret-key'), false, 'WORKER_TABLEAU_DE_BORD.js must NOT contain hardcoded JWT fallback (C3)');
+  assert.ok(dashboardSrc.includes('sc_dash_csrf'), 'WORKER_TABLEAU_DE_BORD.js must issue and verify HMAC sc_dash_csrf cookie (C3)');
+  assert.ok(dashboardSrc.includes('isPublicOrUserApiRoute'), 'WORKER_TABLEAU_DE_BORD.js must enforce default-deny admin guard on /api/* (C3)');
+  assert.ok(dashboardSrc.includes('DASHBOARD_TRUSTED_ORIGINS'), 'WORKER_TABLEAU_DE_BORD.js must restrict CORS to trusted origins (C3)');
+
+  // C5: save-to-cloud rate limits PIN brute-force and copies R2 object into recipient namespace
+  assert.ok(workerSrc.includes('savePinRateKey'), 'POST /api/shares/:id/save-to-cloud must enforce D1 PIN rate limiting (C5)');
+  assert.ok(workerSrc.includes('sourceShareId: shareId'), 'save-to-cloud must copy R2 object physically into recipient namespace (I5)');
+  assert.ok(workerSrc.includes('dlRateKey'), 'track-download must enforce D1 rate limiting');
+
+  // C6: resolveValidatedToken rejects expired JWTs & expired auth_sessions without auto-extending
+  assert.equal(workerSrc.includes('expiredAgeSec > 60 * 24 * 3600'), false, 'resolveValidatedToken must NOT accept 60-day expired JWTs (C6)');
+  assert.ok(workerSrc.includes('ne JAMAIS prolonger une session DB déjà expirée'), 'resolveValidatedToken must NOT auto-extend expired DB sessions (C6)');
+
+  // I1/I2/I3: Share expiration, cron purge, media_thumbnails real thumbByteLength, wallpaper cleanup
+  assert.ok(workerSrc.includes('isShareFolderExpired'), 'Share endpoints must check expires_at (I1)');
+  assert.ok(workerSrc.includes('let thumbByteLength = 0;'), 'PUT /api/cloud/upload must store real thumbnail byte length in media_thumbnails (I3)');
+  assert.ok(workerSrc.includes('ignoreStagingRows: true'), 'DELETE /api/shares/:id must pass ignoreStagingRows: true (I2)');
+  assert.ok(workerSrc.includes('[StudyCloud Shares Cron]'), 'scheduled() cron must purge expired shares & stale staging files (I1)');
+  assert.equal(workerSrc.includes('SELECT thumbnail_r2_key AS k FROM media_thumbnails'), false, 'deleteUserCompletely must select r2_key (not nonexistent thumbnail_r2_key) from media_thumbnails');
+});
+
+test('14. Deep Audit Loading UX, Progressive Reveal & Multi-Device Sync Regression', () => {
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'src/services/cloudDataStore.ts'), 'utf8');
+  const localFileSrc = fs.readFileSync(path.join(ROOT, 'src/services/localFileStorage.ts'), 'utf8');
+  const trashSrc = fs.readFileSync(path.join(ROOT, 'src/components/TrashMenuView.tsx'), 'utf8');
+  const page1Src = fs.readFileSync(path.join(ROOT, 'src/components/Page1FilesMenuView.tsx'), 'utf8');
+  const cloudSpaceSrc = fs.readFileSync(path.join(ROOT, 'src/components/CloudSpaceMenuView.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src/index.css'), 'utf8');
+  const sharePortalSrc = fs.readFileSync(path.join(ROOT, 'src/components/SharePortalView.tsx'), 'utf8');
+
+  // Fresh Set() state isolation + per-category loaded flags + atomic favorites sync
+  assert.ok(storeSrc.includes('function createDefaultState'), 'cloudDataStore must build fresh Set instances via createDefaultState (I8)');
+  assert.ok(storeSrc.includes('loadingFolderIds'), 'cloudDataStore must track loadingFolderIds for Classeur skeleton loading');
+  assert.ok(storeSrc.includes('loadedFolderIds'), 'cloudDataStore must track loadedFolderIds');
+  assert.ok(storeSrc.includes('syncFavoritesFromServer'), 'cloudDataStore must provide atomic syncFavoritesFromServer');
+
+  // Zero ?token= JWT query leak in localFileStorage
+  assert.equal(localFileSrc.includes('?token='), false, 'localFileStorage must NEVER pass JWT in ?token= query param (I7)');
+
+  // Trash multi-device truth (no resurrecting items deleted on Device B)
+  assert.equal(trashSrc.includes('if (!srv) return localItem;'), false, 'TrashMenuView must not resurrect items deleted on another device');
+
+  // Progressive wave reveal CSS + hook wired across Classeur & menus
+  assert.ok(cssSrc.includes('@keyframes cloudCardReveal'), 'src/index.css must define @keyframes cloudCardReveal');
+  assert.ok(page1Src.includes('useProgressiveGridReveal'), 'Page1FilesMenuView must use useProgressiveGridReveal for Classeur & folders');
+  assert.ok(cloudSpaceSrc.includes('useProgressiveGridReveal'), 'CloudSpaceMenuView must use useProgressiveGridReveal');
+
+  // Zero default = [] reference trap on React Query data destructuring across Espace Cloud views
+  const queryViews = [
+    'src/components/DocumentsMenuView.tsx',
+    'src/components/ImagesMenuView.tsx',
+    'src/components/VideosMenuView.tsx',
+    'src/components/AudioMenuView.tsx',
+    'src/components/DownloadsMenuView.tsx',
+    'src/components/SecureFolderMenuView.tsx',
+  ];
+  for (const rel of queryViews) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(/data:\s*server\w+\s*=\s*\[\]/.test(src), false, `${rel} must not default React Query data to = [] (breaks useEffect/skeleton lifecycle)`);
+    assert.ok(src.includes('cloud-card-reveal'), `${rel} must apply progressive cloud-card-reveal wave`);
+  }
+
+  // Zero unsigned fabricated /api/cloud/thumbnail/ requests inside card previews
+  const previewCards = [
+    'src/components/ImageCardPreview.tsx',
+    'src/components/VideoCardPreview.tsx',
+    'src/components/DocumentCardPreview.tsx',
+    'src/components/AudioCardPreview.tsx',
+  ];
+  for (const rel of previewCards) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(src.includes('`/api/cloud/thumbnail/'), false, `${rel} must not fabricate unsigned /api/cloud/thumbnail/ URLs`);
+  }
+
+  // SharePortalView: no plaintext client password check, real server saveShareToCloud
+  assert.equal(sharePortalSrc.includes('folder.password'), false, 'SharePortalView must not compare plaintext folder.password on client');
+  assert.ok(sharePortalSrc.includes('saveShareToCloud'), 'SharePortalView must call server StudyCloudAPI.saveShareToCloud');
 });

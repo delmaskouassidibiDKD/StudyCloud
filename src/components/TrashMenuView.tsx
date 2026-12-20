@@ -44,7 +44,8 @@ import { AudioCardPreview } from './AudioCardPreview';
 import { DocumentCardPreview } from './DocumentCardPreview';
 import { ImageCardPreview } from './ImageCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
-import { SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { Classeur3DFolderCard, TxtDocumentSVG } from './Folder3DModels';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerFitButton } from './ViewerFitButton';
@@ -69,14 +70,13 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverTrash = [], isLoading: isTrashQueryLoading } = useTrashFiles();
+  const { data: serverTrash, isLoading: isTrashQueryLoading, isFetching: isTrashFetching } = useTrashFiles();
   const [trashList, setTrashList] = useState<FileItem[]>(() => {
     return CloudDataStore.getState().trash || [];
   });
   const [loading, setLoading] = useState(() => {
-    // Ne pas afficher le spinner si le cache RAM est déjà disponible
     const state = CloudDataStore.getState();
-    return !(state.isLoaded || (state.trash && state.trash.length > 0));
+    return !(state.loaded.trash || (state.trash && state.trash.length > 0));
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
@@ -168,21 +168,23 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
           return filtered;
         });
       }
-      if (state.isLoaded) setLoading(false);
+      if (state.loaded.trash) setLoading(false);
     });
     return unsub;
   }, []);
 
-  // ─── FUSION SÉCURISÉE AVEC LE SERVEUR (TanStack Query) ───────────────────────
-  // N'ajoute QUE les éléments NOUVEAUX (absents localement) et JAMAIS ceux supprimés définitivement
+  // ─── SYNCHRONISATION VÉRITÉ SERVEUR (TanStack Query -> D1 multi-appareils) ───
   useEffect(() => {
-    if (!serverTrash || !Array.isArray(serverTrash)) return;
+    if (!serverTrash || !Array.isArray(serverTrash)) {
+      if (!isTrashQueryLoading) setLoading(false);
+      return;
+    }
     const validServer = serverTrash.filter(f => !deletedTrashIdsRef.current.has(f.id) && !isTrashItemPermanentlyDeleted(f.id));
     setTrashList(prev => {
-      const serverById = new Map(validServer.map(f => [f.id, f]));
-      const mergedExisting = prev.map(localItem => {
-        const srv = serverById.get(localItem.id);
-        if (!srv) return localItem;
+      const prevById = new Map(prev.map(f => [f.id, f]));
+      const updated = validServer.map(srv => {
+        const localItem = prevById.get(srv.id);
+        if (!localItem) return srv;
         return {
           ...localItem,
           ...srv,
@@ -194,14 +196,17 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
           extension: srv.extension || localItem.extension,
         };
       });
-      const localIds = new Set(prev.map(f => f.id));
-      const genuinelyNew = validServer.filter(f => !localIds.has(f.id));
-      const updated = [...mergedExisting, ...genuinelyNew];
-      queueMicrotask(() => CloudDataStore.setTrashFiles(updated));
-      return updated;
+      const changed =
+        prev.length !== updated.length ||
+        prev.some((item, i) => item.id !== updated[i]?.id || item.name !== updated[i]?.name);
+      if (changed) {
+        queueMicrotask(() => CloudDataStore.setTrashFiles(updated));
+        return updated;
+      }
+      return prev;
     });
     setLoading(false);
-  }, [serverTrash]);
+  }, [serverTrash, isTrashQueryLoading]);
 
   // Helper pour identifier les fichiers enfants d'un ensemble de dossiers dans la corbeille
   const getFolderChildIds = (folderIds: Set<string>, list: FileItem[]) => {
@@ -560,6 +565,24 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
     return applyFileSorting(list, sortOption);
   }, [trashList, activeFilter, searchQuery, sortOption]);
 
+  const {
+    visibleCount,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore,
+    getRevealStyle,
+  } = useProgressiveGridReveal(filteredTrash.length, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `${activeFilter}|${searchQuery}|${sortOption}`,
+  });
+
+  const visibleTrash = useMemo(
+    () => filteredTrash.slice(0, visibleCount),
+    [filteredTrash, visibleCount]
+  );
+
   // Groupement par catégorie pour affichage fidèle avec titres de sections
   const categorized = useMemo(() => {
     const audios: FileItem[] = [];
@@ -569,7 +592,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
     const classeur: FileItem[] = [];
     const others: FileItem[] = [];
 
-    filteredTrash.forEach(file => {
+    visibleTrash.forEach(file => {
       const cat = (file.sourceCategory || file.originalCategory || file.category || '').toLowerCase();
       const ext = (file.extension || (file.name.includes('.') ? file.name.split('.').pop() || '' : '')).toLowerCase();
       const isNote = Boolean(file.isNotepad || file.category === 'notes' || file.name.endsWith('.txt') || ext === 'txt' || (file.metadata && file.metadata.isNotepad));
@@ -591,7 +614,7 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
     });
 
     return { audios, documents, images, videos, classeur, others };
-  }, [filteredTrash]);
+  }, [visibleTrash]);
 
   // Détection précise du type pour charger le bon lecteur
   const getFileType = (file: FileItem): 'audio' | 'video' | 'image' | 'folder' | 'note' | 'document' => {
@@ -1728,8 +1751,9 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
               : 'flex-1 w-full px-2.5 sm:px-6 md:px-10 lg:px-12'
             }`}
         >
-          {loading ? (
-            <SkeletonCardGrid count={8} aspect="card" />
+          <CloudTopLoaderBar active={isTrashFetching && !(loading && filteredTrash.length === 0)} colorClass="bg-rose-500" />
+          {(loading || (isTrashQueryLoading && filteredTrash.length === 0)) ? (
+            <SkeletonCardGrid count={12} gridClassName={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full} />
           ) : filteredTrash.length === 0 ? (
             <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
               <div className="w-20 h-20 rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center mb-4 shadow-sm">
@@ -1773,7 +1797,11 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Fichiers Audio ({categorized.audios.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.audios.map((file, idx) => renderAudioCard(file, idx))}
+                    {categorized.audios.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderAudioCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1786,7 +1814,11 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Classeur & Dossiers ({categorized.classeur.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.classeur.map((file, idx) => renderClasseurCard(file, idx))}
+                    {categorized.classeur.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderClasseurCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1799,7 +1831,11 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Documents ({categorized.documents.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.documents.map((file, idx) => renderDocumentCard(file, idx))}
+                    {categorized.documents.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderDocumentCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1812,7 +1848,11 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Images ({categorized.images.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                    {categorized.images.map((file, idx) => renderImageCard(file, idx))}
+                    {categorized.images.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderImageCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1825,7 +1865,11 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Vidéos ({categorized.videos.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                    {categorized.videos.map((file, idx) => renderVideoCard(file, idx))}
+                    {categorized.videos.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderVideoCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1838,9 +1882,25 @@ export const TrashMenuView: React.FC<TrashMenuViewProps> = ({
                     <span>Autres Fichiers ({categorized.others.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.others.map((file, idx) => renderDocumentCard(file, idx))}
+                    {categorized.others.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderDocumentCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
+              )}
+
+              {hasMore && (
+                <div ref={sentinelRef} className="pt-4 pb-8 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={loadMore}
+                    className="px-5 py-2 rounded-full bg-[#0F1424] hover:bg-[#182036] text-rose-300 border border-rose-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+                  >
+                    Afficher la suite ({remainingCount} restants)
+                  </button>
+                </div>
               )}
             </div>
           )}

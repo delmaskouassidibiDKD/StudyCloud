@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { generateVideoFallbackPoster } from '../services/mediaPreviewService';
 import { FileItem } from './Page1FilesMenuView';
 import { getWorkerApiUrl } from '../services/api';
+import { SkeletonWaveBox } from './SkeletonWave';
 
 interface VideoCardPreviewProps {
   vid: FileItem;
@@ -68,13 +69,10 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
   const getThumbCandidates = (): string[] => {
     const metaThumb = (vid as any).metadata?.thumbnailUrl || (vid as any).metadata?.previewUrl;
     const list: string[] = [];
+    // Utilise uniquement les miniatures réellement enregistrées / signées (?st= ou data:image) — jamais d'URL non signée fabriquée 401/404
     if (isImageThumbnail(vid.thumbnailUrl)) list.push(vid.thumbnailUrl!.trim());
     if (isImageThumbnail(vid.previewUrl) && !list.includes(vid.previewUrl!.trim())) list.push(vid.previewUrl!.trim());
     if (isImageThumbnail(metaThumb) && !list.includes(metaThumb.trim())) list.push(metaThumb.trim());
-    const serverThumb = getServerThumbnailUrl();
-    if (serverThumb && !list.includes(serverThumb)) {
-      list.push(serverThumb);
-    }
     return list;
   };
 
@@ -107,8 +105,9 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
     const cands = getThumbCandidates();
     return cands.length > 0 ? cands[0] : null;
   });
-  const [allThumbsFailed, setAllThumbsFailed] = useState(false);
+  const [allThumbsFailed, setAllThumbsFailed] = useState(() => getThumbCandidates().length === 0);
   const [videoStreamFailed, setVideoStreamFailed] = useState(false);
+  const [mediaLoaded, setMediaLoaded] = useState(false);
 
   const imgClasses = className || 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 select-none';
 
@@ -120,9 +119,11 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
     setThumbUrl(first);
     setAllThumbsFailed(cands.length === 0);
     setVideoStreamFailed(false);
+    setMediaLoaded(Boolean(first && first.startsWith('data:')));
   }, [vid.id, vid.thumbnailUrl, vid.previewUrl, (vid as any).r2Key, vid.videoUrl, vid.url]);
 
   const handleThumbError = () => {
+    setMediaLoaded(false);
     const cands = getThumbCandidates();
     for (const candidate of cands) {
       if (!triedThumbsRef.current.has(candidate) && candidate !== thumbUrl) {
@@ -137,37 +138,54 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
   // 1. Miniature image serveur / data:image si disponible
   if (thumbUrl && !allThumbsFailed) {
     return (
-      <img
-        src={thumbUrl}
-        alt={vid.name}
-        className={imgClasses}
-        loading="lazy"
-        onError={handleThumbError}
-      />
+      <div className="relative w-full h-full overflow-hidden bg-slate-950">
+        {!mediaLoaded && (
+          <SkeletonWaveBox className="absolute inset-0 w-full h-full rounded-none" />
+        )}
+        <img
+          src={thumbUrl}
+          alt={vid.name}
+          className={`${imgClasses} transition-opacity duration-300 ${mediaLoaded ? 'opacity-100' : 'opacity-0'}`}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setMediaLoaded(true)}
+          onError={handleThumbError}
+        />
+      </div>
     );
   }
 
-  // 2. Aperçu vidéo direct léger depuis le flux R2/Stream (affiche la vraie frame vidéo sans stockage local)
+  // 2. Aperçu vidéo direct léger depuis le flux R2/Stream (avec shimmer jusqu'à la 1re frame décodée)
   const videoStreamUrl = resolveVideoStreamUrl();
   if (videoStreamUrl && !videoStreamFailed) {
     const srcWithTime = videoStreamUrl.includes('#t=') ? videoStreamUrl : `${videoStreamUrl}#t=0.5`;
     return (
-      <video
-        src={srcWithTime}
-        muted
-        playsInline
-        preload="metadata"
-        className={imgClasses}
-        onLoadedMetadata={(e) => {
-          try {
-            const v = e.currentTarget;
-            if (v.currentTime === 0) {
-              v.currentTime = Math.min(0.5, (v.duration || 1) * 0.1);
-            }
-          } catch {}
-        }}
-        onError={() => setVideoStreamFailed(true)}
-      />
+      <div className="relative w-full h-full overflow-hidden bg-slate-950">
+        {!mediaLoaded && (
+          <SkeletonWaveBox className="absolute inset-0 w-full h-full rounded-none" />
+        )}
+        <video
+          src={srcWithTime}
+          muted
+          playsInline
+          preload="metadata"
+          className={`${imgClasses} transition-opacity duration-300 ${mediaLoaded ? 'opacity-100' : 'opacity-0'}`}
+          onLoadedMetadata={(e) => {
+            try {
+              const v = e.currentTarget;
+              if (v.currentTime === 0) {
+                v.currentTime = Math.min(0.5, (v.duration || 1) * 0.1);
+              }
+            } catch {}
+          }}
+          onLoadedData={() => setMediaLoaded(true)}
+          onSeeked={() => setMediaLoaded(true)}
+          onError={() => {
+            setMediaLoaded(false);
+            setVideoStreamFailed(true);
+          }}
+        />
+      </div>
     );
   }
 
@@ -179,6 +197,7 @@ export const VideoCardPreview: React.FC<VideoCardPreviewProps> = ({ vid, classNa
       alt={vid.name}
       className={imgClasses}
       loading="lazy"
+      decoding="async"
     />
   );
 };

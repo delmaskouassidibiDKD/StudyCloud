@@ -51,7 +51,7 @@ import { extractAudioCover, generateAudioCreatorCover, extractAudioMetadataWithT
 import { FileItem } from './Page1FilesMenuView';
 import { UploadQueue } from '../services/uploadQueue';
 import { AudioCardPreview } from './AudioCardPreview';
-import { SkeletonAudioList } from './SkeletonWave';
+import { SkeletonAudioList, SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
 import { getWorkerApiUrl } from '../services/api';
 import { ClasseurCreatedFolder, lightenColor } from './Folder3DModels';
 import { HeaderMenuControls, applyFileSorting, type SortOption, parseSizeToBytes, isItemPinned } from './HeaderMenuControls';
@@ -140,11 +140,11 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverAudio = [], isLoading: isAudioQueryLoading } = useAudioList();
+  const { data: serverAudio, isLoading: isAudioQueryLoading, isFetching: isAudioFetching } = useAudioList();
   const [audioList, setAudioList] = useState<FileItem[]>(() => {
     return (CloudDataStore.getState().audio || []).filter(a => !isExcludedFromAudio(a));
   });
-  const [loading, setLoading] = useState(() => !(CloudDataStore.getState().audio?.length > 0));
+  const [loading, setLoading] = useState(() => !CloudDataStore.getState().loaded.audio && (CloudDataStore.getState().audio || []).length === 0);
   const [incompatibleAlertInfo, setIncompatibleAlertInfo] = useState<IncompatibleAlertInfo | null>(null);
 
   // ─── SOURCE PRINCIPALE : CloudDataStore (RAM, 0ms) ─────────────────────────
@@ -152,7 +152,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     const unsub = CloudDataStore.subscribe((state) => {
       if (state.audio) {
         setAudioList(prev => mergeAudioWithPending(state.audio, prev));
-        if (state.isLoaded || state.audio.length > 0) setLoading(false);
+        if (state.loaded.audio || state.audio.length > 0) setLoading(false);
       }
     });
     return unsub;
@@ -513,8 +513,10 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     if (serverAudio && Array.isArray(serverAudio)) {
       setAudioList(prev => mergeAudioWithPending(serverAudio, prev));
       setLoading(false);
+    } else if (!isAudioQueryLoading) {
+      setLoading(false);
     }
-  }, [serverAudio]);
+  }, [serverAudio, isAudioQueryLoading]);
 
   // Auto-guérison intelligente des pistes audio sans pochette réelle (ex: importations précédentes)
   useEffect(() => {
@@ -2125,8 +2127,12 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
             </div>
 
             {/* Pistes audio */}
-            {loading ? (
-              <SkeletonAudioList count={6} />
+            <CloudTopLoaderBar active={isAudioFetching && !(loading && filteredAudio.length === 0)} colorClass="bg-amber-500" />
+
+            {(loading || (isAudioQueryLoading && filteredAudio.length === 0)) ? (
+              audioViewMode === 'grid'
+                ? <SkeletonCardGrid count={12} gridClassName={selectedTrack ? CLOUD_GRID.split : CLOUD_GRID.full} />
+                : <SkeletonAudioList count={6} />
             ) : filteredAudio.length === 0 ? (
               <div className="py-20 text-center text-stone-500 dark:text-slate-400">
                 {sortOption === 'pinned' ? (
@@ -2163,8 +2169,8 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
               </div>
             ) : audioViewMode === 'grid' ? (
               <>
-                <div className={CLOUD_GRID.split}>
-                  {filteredAudio.slice(0, visibleCount).map((track) => {
+                <div className={selectedTrack ? CLOUD_GRID.split : CLOUD_GRID.full}>
+                  {filteredAudio.slice(0, visibleCount).map((track, idx) => {
                     const isSelected = selectedTrack?.id === track.id;
                     const isMenuOpen = activeMenuTrackId === track.id;
                     const isChecked = selectedItemIds.includes(track.id);
@@ -2175,6 +2181,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                     return (
                       <div
                         key={track.id}
+                        style={{ animationDelay: `${Math.min(idx % BATCH_SIZE, 11) * 32}ms` }}
                         onClick={() => {
                           if (isSelectionMode) {
                             setActiveMenuTrackId(null);
@@ -2190,7 +2197,7 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                           globalPlayTrack(track, filteredAudio);
                           setIsMobilePlayerOpen(true);
                         }}
-                        className={`group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none ${
+                        className={`cloud-card-reveal group relative ${CLOUD_CARD.squareRadius} bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none ${
                           hasFailed
                             ? 'opacity-60 border-rose-500 ring-2 ring-rose-500/60 cursor-not-allowed'
                             : (isSaving || track.isUploading)

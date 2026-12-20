@@ -23,12 +23,37 @@ function formatBytes(bytes, decimals = 2) {
   return val + ' ' + sizes[i];
 }
 
-function corsHeaders(origin = '*') {
+const DASHBOARD_TRUSTED_ORIGINS = new Set([
+  'https://studycloud.dkd-technologies.com',
+  'https://www.studycloud.dkd-technologies.com',
+  'https://api-worker.dkd-technologies.com',
+  'https://studycloud.delmaskouassidibi.workers.dev',
+  'https://studycloud-worker.delmaskouassidibi.workers.dev',
+  'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'http://localhost:3000',
+  'http://127.0.0.1:5173',
+]);
+
+function isTrustedDashboardOrigin(origin) {
+  const o = String(origin || '').trim().replace(/\/+$/, '');
+  if (!o || o === '*' || o === 'null') return false;
+  return DASHBOARD_TRUSTED_ORIGINS.has(o);
+}
+
+function corsHeaders(origin = '') {
+  const cleanOrigin = String(origin || '').trim().replace(/\/+$/, '');
+  const allowedOrigin = isTrustedDashboardOrigin(cleanOrigin)
+    ? cleanOrigin
+    : 'https://studycloud.dkd-technologies.com';
   return {
-    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, x-user-id, X-Admin-Key, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, x-user-id, X-Admin-Key, X-Dash-Csrf, Cache-Control, Pragma',
     'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
   };
 }
 
@@ -52,13 +77,50 @@ function timingSafeEqualsStr(a, b) {
   return diff === 0;
 }
 
+function resolveAdminSigningSecret(env = {}) {
+  return String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || env.JWT_SECRET || '').trim();
+}
+
+async function signDashCsrfHmac(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function buildDashCsrfSetCookie(url, env = {}) {
+  const secret = resolveAdminSigningSecret(env);
+  if (!secret || secret.length < 16) return '';
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = await signDashCsrfHmac(secret, `dash_csrf:${url.host}:${ts}`);
+  const secureAttr = url.protocol === 'https:' ? '; Secure' : '';
+  return `sc_dash_csrf=${ts}.${sig}; Path=/; HttpOnly${secureAttr}; SameSite=Strict; Max-Age=43200`;
+}
+
+async function hasValidDashCsrfCookie(request, url, env = {}) {
+  const secret = resolveAdminSigningSecret(env);
+  if (!secret || secret.length < 16) return false;
+  const cookieHeader = String(request.headers.get('Cookie') || '');
+  const match = cookieHeader.match(/(?:^|;\s*)sc_dash_csrf=([^;]+)/);
+  if (!match || !match[1]) return false;
+  const raw = decodeURIComponent(match[1]).trim();
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx <= 0) return false;
+  const ts = Number(raw.slice(0, dotIdx));
+  const providedSig = raw.slice(dotIdx + 1);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(ts) || ts <= 0 || nowSec - ts > 43200 || ts - nowSec > 300) return false;
+  const expectedSig = await signDashCsrfHmac(secret, `dash_csrf:${url.host}:${ts}`);
+  return timingSafeEqualsStr(providedSig, expectedSig);
+}
+
 /**
- * Garde d'accès pour toutes les routes d'administration du Tableau de Bord :
- * - Autorise un appel serveur-à-serveur porteur de X-Admin-Key valide
+ * Garde d'accès stricte pour TOUTES les routes d'administration du Tableau de Bord :
+ * - Autorise un appel serveur-à-serveur porteur de X-Admin-Key valide (comparaison temps constant)
  * - Ou un appel navigateur strictement Same-Origin (Origin/Sec-Fetch-Site/Referer = url.origin)
- * - Bloque tout appel cross-origin tiers et tout appel direct sans contexte same-origin.
+ *   accompagné du cookie HttpOnly SameSite=Strict signé HMAC `sc_dash_csrf` émis par la page HTML du Dashboard.
  */
-function requireAdminRequestGuard(request, url, env = {}) {
+async function requireAdminRequestGuard(request, url, env = {}) {
   const expectedSecret = String(env.ADMIN_API_SECRET || env.STUDYCLOUD_ADMIN_SECRET || '').trim();
   const providedSecret = String(request.headers.get('X-Admin-Key') || '').trim();
   if (expectedSecret && providedSecret && timingSafeEqualsStr(providedSecret, expectedSecret)) {
@@ -89,6 +151,14 @@ function requireAdminRequestGuard(request, url, env = {}) {
 
   if (!hasSameOriginProof) {
     return new Response(JSON.stringify({ success: false, error: 'Authentification administrateur requise.' }), {
+      status: 401,
+      headers: adminJsonHeaders(url),
+    });
+  }
+
+  const csrfValid = await hasValidDashCsrfCookie(request, url, env);
+  if (!csrfValid) {
+    return new Response(JSON.stringify({ success: false, error: 'Session administrateur expirée ou absente. Rechargez le Tableau de Bord.' }), {
       status: 401,
       headers: adminJsonHeaders(url),
     });
@@ -170,37 +240,52 @@ async function safeFirst(db, sql, params = [], defaultValue = null) {
   }
 }
 
+function extractDashboardSessionCookie(request) {
+  const cookieHeader = String(request.headers.get('Cookie') || '');
+  const match = cookieHeader.match(/(?:^|;\s*)sc_session=([^;]+)/);
+  if (!match || !match[1]) return '';
+  try {
+    return decodeURIComponent(match[1]).trim();
+  } catch (_) {
+    return '';
+  }
+}
+
 async function verifyDashboardJwt(request, env = {}) {
   try {
+    const primarySecret = String(env.JWT_SECRET || '').trim();
+    if (!primarySecret || primarySecret.length < 16) return null;
+
     const authHeader = request.headers.get('Authorization') || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) return null;
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const [header, body, sig] = parts;
-    if (!header || !body || !sig) return null;
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const cookieToken = extractDashboardSessionCookie(request);
+    const candidateTokens = [bearerToken, cookieToken].filter(Boolean);
+    if (candidateTokens.length === 0) return null;
+
     const encoder = new TextEncoder();
-    const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-    const primarySecret = String(env.JWT_SECRET || 'studycloud-jwt-secret-key');
-    const candidateSecrets = [primarySecret];
-    if (primarySecret !== 'studycloud-jwt-secret-key') {
-      candidateSecrets.push('studycloud-jwt-secret-key');
+    const key = await crypto.subtle.importKey('raw', encoder.encode(primarySecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+
+    for (const token of candidateTokens) {
+      try {
+        const parts = token.split('.');
+        if (parts.length !== 3) continue;
+        const [header, body, sig] = parts;
+        if (!header || !body || !sig) continue;
+        let sigB64 = sig.replace(/-/g, '+').replace(/_/g, '/');
+        sigB64 += '='.repeat((4 - (sigB64.length % 4)) % 4);
+        const sigBytes = Uint8Array.from(atob(sigB64), (c) => c.charCodeAt(0));
+        const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(`${header}.${body}`));
+        if (!valid) continue;
+        const b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
+        if (!payload || typeof payload.exp !== 'number') continue;
+        if (payload.exp <= Math.floor(Date.now() / 1000)) continue;
+        if (!payload.userId) continue;
+        return payload;
+      } catch (_) {}
     }
-    let valid = false;
-    for (const sec of candidateSecrets) {
-      const key = await crypto.subtle.importKey('raw', encoder.encode(sec), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-      if (await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(`${header}.${body}`))) {
-        valid = true;
-        break;
-      }
-    }
-    if (!valid) return null;
-    const b64 = body.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-    const payload = JSON.parse(atob(padded));
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
-    if (!payload.userId) return null;
-    return payload;
+    return null;
   } catch (_) {
     return null;
   }
@@ -29014,7 +29099,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
 
   // 2. POST /api/ai/billing/config (Admin uniquement)
   if (request.method === 'POST' && path === '/api/ai/billing/config') {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const tokensPerCredit = Math.max(1, parseInt(body.tokens_per_credit || 1000, 10));
@@ -29570,7 +29655,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
 
   // 6. GET /api/ai/admin/users (Admin uniquement)
   if (request.method === 'GET' && path === '/api/ai/admin/users') {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
     const creditsRows = await safeQuery(db, "SELECT * FROM user_ai_credits") || { results: [] };
     return new Response(JSON.stringify({ success: true, users: creditsRows.results || [] }), {
@@ -29581,7 +29666,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
 
   // 7. POST /api/ai/admin/user/credits (Admin uniquement)
   if (request.method === 'POST' && path === '/api/ai/admin/user/credits') {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const userId = body.user_id;
@@ -29711,7 +29796,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
 
   // 8. GET /api/ai/admin/logs (Admin uniquement)
   if (request.method === 'GET' && path === '/api/ai/admin/logs') {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
     const logs = await safeQuery(db, "SELECT * FROM ai_usage_logs ORDER BY created_at DESC LIMIT 100") || { results: [] };
     const totalRow = await safeFirst(db, "SELECT COUNT(*) AS cnt FROM ai_usage_logs", [], { cnt: 0 });
@@ -29726,7 +29811,7 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
     (request.method === 'DELETE' && path === '/api/ai/admin/logs') ||
     (request.method === 'POST' && path === '/api/ai/admin/logs/delete')
   ) {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
     const body = await request.json().catch(() => ({}));
     const id = String(body.id || url.searchParams.get('id') || '').trim();
@@ -30500,8 +30585,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env 
     const verifiedJwt = await verifyDashboardJwt(request, env);
     if (verifiedJwt && verifiedJwt.userId) {
       userId = String(verifiedJwt.userId).trim();
-    }
-    if (!userId) {
+    } else if ((await requireAdminRequestGuard(request, url, env)) === null) {
       const candidate = String(
         request.headers.get('x-user-id') ||
         url.searchParams.get('userId') ||
@@ -30514,7 +30598,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env 
     }
 
     if (!userId || ['default-user', 'guest', 'default', 'null', 'undefined'].includes(userId)) {
-      return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur requis' }), {
+      return new Response(JSON.stringify({ success: false, error: 'Authentification JWT requise' }), {
         status: 401,
         headers: noStoreHeaders
       });
@@ -30759,7 +30843,7 @@ async function handleAiHubRoutes(request, path, url, origin, db, env = {}) {
 
   // Protection stricte Same-Origin / X-Admin-Key sur les routes admin du Hub IA
   if (path.startsWith('/api/admin/')) {
-    const adminBlocked = requireAdminRequestGuard(request, url, env);
+    const adminBlocked = await requireAdminRequestGuard(request, url, env);
     if (adminBlocked) return adminBlocked;
   }
 
@@ -31428,13 +31512,20 @@ export default {
     }
 
     if (request.method === 'GET' && path === '/api/dashboard-version') {
+      const verHeaders = new Headers({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        ...corsHeaders(origin)
+      });
+      const sfs = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+      const ref = String(request.headers.get('Referer') || '').trim();
+      if (sfs === 'same-origin' && (ref === url.origin || ref.startsWith(url.origin + '/'))) {
+        const dashCookie = await buildDashCsrfSetCookie(url, env);
+        if (dashCookie) verHeaders.set('Set-Cookie', dashCookie);
+      }
       return new Response(JSON.stringify({ success: true, version: DASHBOARD_BUILD_VERSION }), {
         status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          ...corsHeaders(origin)
-        }
+        headers: verHeaders
       });
     }
 
@@ -31528,29 +31619,25 @@ self.addEventListener('fetch', (event) => {
       // Injecte X-Admin-Key uniquement côté serveur (jamais exposé au navigateur)
       // et bloque tout appel cross-origin tiers.
       // ----------------------------------------------------------------------
-      // Garde globale Same-Origin / X-Admin-Key sur TOUTES les routes d'administration du Tableau de Bord
-      const isDashboardAdminRoute =
-        path.startsWith('/api/admin/') ||
-        path === '/api/payments/admin/reverify' ||
-        path === '/api/storage/update-welcome-and-apply-all' ||
-        path === '/api/storage/update-global-config' ||
-        path === '/api/storage/update-user-quota' ||
-        path === '/api/storage/recalculate-user' ||
-        path === '/api/storage/recalculate-all' ||
-        path === '/api/storage/users' ||
-        path.startsWith('/api/storage-requests/') ||
-        path.startsWith('/api/ai-requests/') ||
-        path === '/api/users/toggle-online' ||
-        path === '/api/users/toggle-block' ||
-        path === '/api/users/delete' ||
-        path === '/api/overview' ||
-        path === '/api/users' ||
-        path === '/api/company-profile/update' ||
-        path === '/api/company-profile/upload-payment-image' ||
-        path === '/api/subscription-plans/reset-tables';
+      // Garde globale Default-Deny sur TOUTES les routes /api/* d'administration du Tableau de Bord :
+      // Seules les routes publiques en lecture seule ou authentifiées par JWT étudiant sont exemptées ;
+      // toutes les autres routes /api/* exigent X-Admin-Key OU (Same-Origin + cookie signé sc_dash_csrf).
+      const isPublicOrUserApiRoute =
+        (path === '/api/dashboard-version' && request.method === 'GET') ||
+        (path === '/api/ai/billing/config' && request.method === 'GET') ||
+        ((path === '/api/ai/user/credits' || path === '/api/ai/user/purchases') && request.method === 'GET') ||
+        (path === '/api/ai/user/deduct-credits' && request.method === 'POST') ||
+        (path === '/api/ai/file-perception' && ['GET', 'POST', 'DELETE'].includes(request.method)) ||
+        ((path === '/api/public/dkd-store' || path === '/api/dkd-store/data') && request.method === 'GET') ||
+        ((path === '/api/dkd-store/user-sites' || path === '/api/user-dashboard-sites') && ['GET', 'POST', 'DELETE'].includes(request.method)) ||
+        ((path === '/api/public/app-ai-config' || path === '/api/public/robot-rouge-config' || path === '/api/public/robot-rouge-models' || path === '/api/robot-rouge/models') && request.method === 'GET') ||
+        (path.startsWith('/api/storage/file/') && request.method === 'GET') ||
+        ((path === '/api/user/storage/upgrade-request' || path === '/api/user/storage/delete-history-item') && request.method === 'POST') ||
+        ((path === '/api/user/storage/upgrade-requests' || path === '/api/user/purchases-history' || path === '/api/user/subscriptions') && request.method === 'GET') ||
+        ((path.startsWith('/api/payment-methods/image/') || path === '/api/company-profile' || path === '/api/subscription-plans') && request.method === 'GET');
 
-      if (isDashboardAdminRoute) {
-        const adminBlocked = requireAdminRequestGuard(request, url, env);
+      if (path.startsWith('/api/') && !isPublicOrUserApiRoute) {
+        const adminBlocked = await requireAdminRequestGuard(request, url, env);
         if (adminBlocked) return adminBlocked;
       }
 
@@ -31637,7 +31724,7 @@ self.addEventListener('fetch', (event) => {
           key.startsWith('avatars/') ||
           key.startsWith('company/');
         if (!isPublicDashAsset) {
-          const isAdminCtx = requireAdminRequestGuard(request, url, env) === null;
+          const isAdminCtx = (await requireAdminRequestGuard(request, url, env)) === null;
           if (!isAdminCtx) {
             const dashJwt = await verifyDashboardJwt(request, env);
             const jwtUid = dashJwt && dashJwt.userId ? String(dashJwt.userId) : '';
@@ -31687,7 +31774,7 @@ self.addEventListener('fetch', (event) => {
         if (jwtPayload && jwtPayload.userId && String(jwtPayload.userId) !== 'default-user') {
           return String(jwtPayload.userId);
         }
-        if (requireAdminRequestGuard(request, url, env) === null && fallbackUserId) {
+        if ((await requireAdminRequestGuard(request, url, env)) === null && fallbackUserId) {
           return String(fallbackUserId);
         }
         return null;
@@ -37097,12 +37184,20 @@ self.addEventListener('fetch', (event) => {
         dkdStoreSites: (dkdStoreSitesRes && dkdStoreSitesRes.results) ? dkdStoreSitesRes.results : []
       });
 
+      const dashHtmlHeaders = new Headers({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      const dashCsrfCookie = await buildDashCsrfSetCookie(url, env);
+      if (dashCsrfCookie) {
+        dashHtmlHeaders.set('Set-Cookie', dashCsrfCookie);
+      }
+
       return new Response(htmlContent, {
         status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache, no-store, must-revalidate'
-        }
+        headers: dashHtmlHeaders
       });
 
     } catch (error) {

@@ -8,6 +8,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { StudyCloudAPI } from '../services/api';
+import { CloudStorageAPI } from '../services/cloudStorageService';
 import { watermarkPDF } from '../utils/pdfWatermark';
 import { getFileBlob } from '../services/localFileStorage';
 import { correctSpellingInText, canonicalizeCategory } from '../utils/spellingCorrector';
@@ -354,14 +355,15 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
             previewProps = { ...previewProps, isImage: true, fileTypeCategory: 'image' };
           }
         } else if (isPdf) {
+          let pdfDoc: any = null;
           try {
             const pdfFile = rawFile;
 
             const arrayBuffer = await pdfFile.arrayBuffer();
             const typedarray = new Uint8Array(arrayBuffer);
             const loadingTask = pdfjsLib.getDocument({ data: typedarray, isEvalSupported: false });
-            const pdf = await loadingTask.promise;
-            const page = await pdf.getPage(1);
+            pdfDoc = await loadingTask.promise;
+            const page = await pdfDoc.getPage(1);
             const viewport = page.getViewport({ scale: 1.5 });
             const canvas = document.createElement('canvas');
             const context = canvas.getContext('2d');
@@ -380,6 +382,10 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
           } catch (pdfErr) {
             console.warn('Aperçu PDF impossible:', pdfErr);
             previewProps = { ...previewProps, isImage: false, fileTypeCategory: 'pdf' };
+          } finally {
+            if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+              try { await pdfDoc.destroy(); } catch { }
+            }
           }
         } else if (isDocx) {
           try {
@@ -1220,12 +1226,18 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
         }
 
         if (pubRes && (pubRes as any).duplicate) {
+          CloudStorageAPI.purgeUploadedR2Key(r2Key).catch(() => {});
+          CloudStorageAPI.purgeUploadedR2Key(`${r2Key}_thumb.png`).catch(() => {});
           duplicateFilesList.push(file.name);
           setSelectedFiles(prev => prev.map(f => f.id === file.id ? { ...f, isDuplicate: true } : f));
         } else if (pubRes && ((pubRes as any).forbiddenType || pubRes.success === false)) {
+          CloudStorageAPI.purgeUploadedR2Key(r2Key).catch(() => {});
+          CloudStorageAPI.purgeUploadedR2Key(`${r2Key}_thumb.png`).catch(() => {});
           rejectedFilesList.push(file.name);
           setSelectedFiles(prev => prev.map(f => f.id === file.id ? { ...f, isRejected: true, rejectReason: pubRes.message || "Fichier non autorisé" } : f));
         } else if (pubRes && (pubRes as any).rejected) {
+          CloudStorageAPI.purgeUploadedR2Key(r2Key).catch(() => {});
+          CloudStorageAPI.purgeUploadedR2Key(`${r2Key}_thumb.png`).catch(() => {});
           rejectedFilesList.push(file.name);
           setSelectedFiles(prev => prev.map(f => f.id === file.id ? { ...f, isRejected: true, rejectReason: pubRes.message } : f));
         } else {

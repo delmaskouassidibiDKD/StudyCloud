@@ -33,6 +33,11 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
     setTimeout(() => setToastMsg(null), 3000);
   };
 
+  const isDownloadAllowed =
+    folder.allowDownload !== false &&
+    (folder as any).allow_download !== false &&
+    (folder as any).allow_download !== 0;
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -45,17 +50,9 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
         setUnlocked(true);
         return;
       }
-      if (folder.password && inputPassword === folder.password) {
-        setUnlocked(true);
-        return;
-      }
       setErrorMsg((res as any).error || 'Mot de passe incorrect. Veuillez réessayer.');
-    } catch {
-      if (folder.password && inputPassword === folder.password) {
-        setUnlocked(true);
-      } else {
-        setErrorMsg('Mot de passe incorrect. Veuillez réessayer.');
-      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Mot de passe incorrect ou trop de tentatives. Veuillez réessayer.');
     }
   };
 
@@ -151,42 +148,56 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
   };
 
   // Gestion du choix de l'utilisateur (Appareil, StudyCloud ou les deux)
-  const handleConfirmDestination = (choice: DownloadDestinationChoice) => {
-    if (!pendingDownload) return;
+  const handleConfirmDestination = async (choice: DownloadDestinationChoice) => {
+    if (!pendingDownload || !isDownloadAllowed) return;
 
-    const isAll = pendingDownload.type === 'all';
-    const filesToImport = isAll ? unlockedFiles : [pendingDownload.file!];
+    const currentPending = pendingDownload;
+    const isAll = currentPending.type === 'all';
+    const filesToImport = isAll ? unlockedFiles : [currentPending.file!];
+    setPendingDownload(null);
 
     // 1. Si choix Appareil ou Les Deux
     if (choice === 'device' || choice === 'both') {
       if (isAll) {
         executeDeviceDownloadAll();
-      } else if (pendingDownload.file) {
-        executeDeviceDownloadSingle(pendingDownload.file);
+      } else if (currentPending.file) {
+        executeDeviceDownloadSingle(currentPending.file);
       }
     }
 
-    // 2. Si choix StudyCloud ou Les Deux
+    // 2. Si choix StudyCloud ou Les Deux -> Sauvegarde réelle côté serveur D1/R2 (multi-appareils)
     if (choice === 'studycloud' || choice === 'both') {
-      const count = importFilesToMesFichiers(filesToImport.map(f => ({
-        name: f.name,
-        size: f.size,
-        url: f.url,
-        type: f.type,
-      })));
-      onIncrementDownload(folder.id);
+      try {
+        const saveRes = await StudyCloudAPI.saveShareToCloud(folder.id, {
+          fileIds: filesToImport.map(f => f.id).filter(Boolean),
+          ...(folder.isPasswordProtected && inputPassword ? { pin: inputPassword } : {}),
+        });
+        if (saveRes?.success) {
+          importFilesToMesFichiers(filesToImport.map(f => ({
+            name: f.name,
+            size: f.size,
+            url: f.url,
+            type: f.type,
+          })));
+          onIncrementDownload(folder.id);
+          showToast(
+            choice === 'studycloud'
+              ? (isAll ? `${filesToImport.length} fichiers enregistrés dans votre espace StudyCloud !` : `"${currentPending.file?.name}" enregistré dans votre espace StudyCloud !`)
+              : (isAll ? "Fichiers téléchargés ET enregistrés dans StudyCloud !" : `"${currentPending.file?.name}" téléchargé et enregistré dans StudyCloud !`)
+          );
+          return;
+        }
+        showToast(saveRes?.error || 'Connectez-vous à StudyCloud pour sauvegarder ces fichiers sur votre compte.');
+        return;
+      } catch (err: any) {
+        showToast(err?.message || 'Connectez-vous à StudyCloud pour sauvegarder ces fichiers sur votre compte.');
+        return;
+      }
     }
 
-    // Feedback Toast à l'utilisateur
     if (choice === 'device') {
-      showToast(isAll ? "Téléchargement de l'archive ZIP sur cet appareil lancé !" : `Téléchargement de ${pendingDownload.file?.name} lancé sur cet appareil !`);
-    } else if (choice === 'studycloud') {
-      showToast(isAll ? `${filesToImport.length} fichiers enregistrés dans votre espace StudyCloud (Mes Fichiers) !` : `"${pendingDownload.file?.name}" enregistré dans votre espace StudyCloud (Mes Fichiers) !`);
-    } else {
-      showToast(isAll ? "Fichiers téléchargés sur l'appareil ET enregistrés dans StudyCloud (Mes Fichiers) !" : `"${pendingDownload.file?.name}" téléchargé et enregistré dans StudyCloud (Mes Fichiers) !`);
+      showToast(isAll ? "Téléchargement de l'archive ZIP sur cet appareil lancé !" : `Téléchargement de ${currentPending.file?.name} lancé sur cet appareil !`);
     }
-
-    setPendingDownload(null);
   };
 
   const formatSize = (bytes: number) => {
@@ -281,21 +292,30 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                 </div>
               </div>
 
-              {/* Download all button - Ouvre le modal de destination */}
-              <button
-                onClick={() => setPendingDownload({ type: 'all' })}
-                disabled={zipping}
-                className="bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm px-6 py-4 rounded-2xl border-3 border-stone-800 shadow-[4px_4px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
-              >
-                <Package className="w-5 h-5" />
-                <span>{zipping ? 'Création de l\'archive...' : 'Télécharger tout (.ZIP)'}</span>
-              </button>
+              {/* Download all button - Ouvre le modal de destination si autorisé par le propriétaire */}
+              {isDownloadAllowed ? (
+                <button
+                  onClick={() => setPendingDownload({ type: 'all' })}
+                  disabled={zipping}
+                  className="bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm px-6 py-4 rounded-2xl border-3 border-stone-800 shadow-[4px_4px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  <Package className="w-5 h-5" />
+                  <span>{zipping ? 'Création de l\'archive...' : 'Télécharger tout (.ZIP)'}</span>
+                </button>
+              ) : (
+                <div className="bg-stone-200/80 text-stone-700 font-bold text-xs px-4 py-3 rounded-2xl border-2 border-stone-700 flex items-center gap-2 shrink-0">
+                  <Lock className="w-4 h-4 text-stone-600" />
+                  <span>Consultation uniquement (téléchargement désactivé)</span>
+                </div>
+              )}
             </div>
 
             {/* Files list */}
             <div>
               <h3 className="text-xs font-bold uppercase tracking-wider text-stone-700 mb-3">
-                Fichiers disponibles en téléchargement direct ({unlockedFiles.length})
+                {isDownloadAllowed
+                  ? `Fichiers disponibles en téléchargement direct (${unlockedFiles.length})`
+                  : `Fichiers partagés en lecture seule (${unlockedFiles.length})`}
               </h3>
               <div className="space-y-3">
                 {unlockedFiles.map((file) => (
@@ -322,18 +342,24 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                       <div className="truncate">
                         <p className="text-sm font-bold text-stone-900 truncate">{file.name}</p>
                         <p className="text-xs text-stone-500 font-mono">
-                          {formatSize(file.size)} • Téléchargement instantané
+                          {formatSize(file.size)} • {isDownloadAllowed ? 'Téléchargement instantané' : 'Lecture seule'}
                         </p>
                       </div>
                     </div>
 
-                    <button
-                      onClick={() => setPendingDownload({ type: 'single', file })}
-                      className="bg-[#F5F1E9] hover:bg-orange-100 text-stone-900 font-bold text-xs px-4 py-2.5 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] flex items-center justify-center gap-2 active:translate-x-0.5 active:translate-y-0.5 transition-all shrink-0 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-orange-600" />
-                      <span>Télécharger</span>
-                    </button>
+                    {isDownloadAllowed ? (
+                      <button
+                        onClick={() => setPendingDownload({ type: 'single', file })}
+                        className="bg-[#F5F1E9] hover:bg-orange-100 text-stone-900 font-bold text-xs px-4 py-2.5 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] flex items-center justify-center gap-2 active:translate-x-0.5 active:translate-y-0.5 transition-all shrink-0 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4 text-orange-600" />
+                        <span>Télécharger</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-bold text-stone-500 px-3 py-1.5 rounded-lg bg-stone-100 border border-stone-300 shrink-0">
+                        Téléchargement désactivé
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

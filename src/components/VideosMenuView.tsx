@@ -43,7 +43,7 @@ import { generateVideoThumbnail, setCachedMediaThumbnail, getCachedMediaThumbnai
 import { FileItem } from './Page1FilesMenuView';
 import { UploadQueue } from '../services/uploadQueue';
 import { VideoCardPreview } from './VideoCardPreview';
-import { SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
 import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { getWorkerApiUrl } from '../services/api';
 import { ClasseurCreatedFolder, lightenColor } from './Folder3DModels';
@@ -123,11 +123,11 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
   isFullscreen = false,
   onToggleFullscreen
 }) => {
-  const { data: serverVideos = [], isLoading: isVideosQueryLoading } = useVideosList();
+  const { data: serverVideos, isLoading: isVideosQueryLoading, isFetching: isVideosFetching } = useVideosList();
   const [videosList, setVideosList] = useState<FileItem[]>(() => {
     return (CloudDataStore.getState().videos || []).filter(v => !isExcludedFromVideos(v));
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !CloudDataStore.getState().loaded.videos && (CloudDataStore.getState().videos || []).length === 0);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOption, setSortOption] = useState<SortOption>('recent');
 
@@ -421,8 +421,10 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         });
       });
       setLoading(false);
+    } else if (!isVideosQueryLoading) {
+      setLoading(false);
     }
-  }, [serverVideos]);
+  }, [serverVideos, isVideosQueryLoading]);
 
   // Reconnexion automatique : rafraîchit uniquement la catégorie active (sans tempête globale)
   useEffect(() => {
@@ -438,6 +440,9 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
     const unsub = CloudDataStore.subscribe((state) => {
       if (state.videos && Array.isArray(state.videos)) {
         const clean = state.videos.filter(v => !isItemDeleted(v.id) && !isExcludedFromVideos(v));
+        if (state.loaded.videos || clean.length > 0) {
+          setLoading(false);
+        }
         setVideosList(prev => {
           if (clean.length === 0 && prev.length === 0) return prev;
           const prevMap = new Map<string, FileItem>(prev.map(p => [p.id, p]));
@@ -2097,8 +2102,10 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
               )}
             </div>
 
-            {loading ? (
-              <SkeletonCardGrid count={8} aspect="card" />
+            <CloudTopLoaderBar active={isVideosFetching && !(loading && filteredVideos.length === 0)} colorClass="bg-purple-500" />
+
+            {(loading || (isVideosQueryLoading && filteredVideos.length === 0)) ? (
+              <SkeletonCardGrid count={12} gridClassName={selectedVideo ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull} />
             ) : filteredVideos.length === 0 ? (
               <div className="py-20 text-center text-stone-500 dark:text-slate-400">
                 {sortOption === 'pinned' ? (
@@ -2136,9 +2143,17 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
               </div>
             ) : (
               <>
-                {/* GRILLE COMPACTE ET CARRÉE DES VIDÉOS */}
+                {/* GRILLE COMPACTE ET CARRÉE DES VIDÉOS (apparition progressive successive) */}
                 <div className={selectedVideo ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                  {displayedVideos.map((vid, idx) => renderVideoCard(vid, idx))}
+                  {displayedVideos.map((vid, idx) => (
+                    <div
+                      key={vid.id}
+                      className="cloud-card-reveal"
+                      style={{ animationDelay: `${Math.min(idx % BATCH_SIZE, 11) * 32}ms` }}
+                    >
+                      {renderVideoCard(vid, idx)}
+                    </div>
+                  ))}
                 </div>
 
                 {/* Sentinelle de Défilement Infini (charge automatiquement le lot suivant de 12) */}

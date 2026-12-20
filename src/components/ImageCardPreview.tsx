@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { FileItem } from './Page1FilesMenuView';
 import { getWorkerApiUrl } from '../services/api';
 import { Image as ImageIcon } from 'lucide-react';
+import { SkeletonWaveBox } from './SkeletonWave';
 
 interface ImageCardPreviewProps {
   img: FileItem;
@@ -95,6 +96,7 @@ export const ImageCardPreview: React.FC<ImageCardPreviewProps> = ({ img, classNa
 
   const [src, setSrc] = useState<string>(computeInitialSrc);
   const [hasFailed, setHasFailed] = useState(false);
+  const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
     triedUrlsRef.current.clear();
@@ -102,9 +104,11 @@ export const ImageCardPreview: React.FC<ImageCardPreviewProps> = ({ img, classNa
     if (nextSrc) triedUrlsRef.current.add(nextSrc);
     setSrc(nextSrc);
     setHasFailed(false);
+    setIsLoaded(nextSrc.startsWith('data:'));
   }, [img.id, img.r2Key, img.previewUrl, img.url]);
 
   const handleError = () => {
+    setIsLoaded(false);
     const r2KeyVal = img.r2Key ? String(img.r2Key).trim() : '';
     const candidates = [
       getCleanR2Url(),
@@ -114,7 +118,6 @@ export const ImageCardPreview: React.FC<ImageCardPreviewProps> = ({ img, classNa
       r2KeyVal ? withCacheVersion(`${baseUrl}/api/cloud/file/images/${encodeURIComponent(r2KeyVal)}`) : '',
       r2KeyVal ? withCacheVersion(`${baseUrl}/api/cloud/file/trash/${encodeURIComponent(r2KeyVal)}`) : '',
       r2KeyVal ? withCacheVersion(`${baseUrl}/api/cloud/file/secure/${encodeURIComponent(r2KeyVal)}`) : '',
-      img.id ? withCacheVersion(`${baseUrl}/api/cloud/thumbnail/${encodeURIComponent(img.id)}`) : '',
     ].filter(Boolean);
 
     for (const candidate of candidates) {
@@ -145,12 +148,19 @@ export const ImageCardPreview: React.FC<ImageCardPreviewProps> = ({ img, classNa
   }
 
   return (
-    <img
-      src={src}
-      alt={alt || img.name}
-      loading="lazy"
-      onError={handleError}
-      className={className || "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 select-none"}
-    />
+    <div className="relative w-full h-full overflow-hidden bg-slate-900/60">
+      {!isLoaded && (
+        <SkeletonWaveBox className="absolute inset-0 w-full h-full rounded-none" />
+      )}
+      <img
+        src={src}
+        alt={alt || img.name}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setIsLoaded(true)}
+        onError={handleError}
+        className={`${className || "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 select-none"} transition-opacity duration-300 ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+      />
+    </div>
   );
 };

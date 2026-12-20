@@ -47,7 +47,8 @@ import { AudioCardPreview } from './AudioCardPreview';
 import { DocumentCardPreview } from './DocumentCardPreview';
 import { ImageCardPreview } from './ImageCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
-import { SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { Classeur3DFolderCard } from './Folder3DModels';
 import { ModernAudioPlayer } from './ModernAudioPlayer';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -86,14 +87,11 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
   const [isSubmittingPin, setIsSubmittingPin] = useState(false);
 
   // Fichiers sécurisés avec TanStack Query
-  const { data: serverSecureFiles = [], isLoading: isSecureQueryLoading } = useSecureList({ enabled: isUnlocked });
+  const { data: serverSecureFiles, isLoading: isSecureQueryLoading, isFetching: isSecureFetching } = useSecureList({ enabled: isUnlocked });
   const [secureFiles, setSecureFiles] = useState<FileItem[]>(() => {
     return CloudDataStore.getState().secure || [];
   });
 
-  // Pagination / Chargement par lots (24 fichiers par lot pour garder le DOM ultra-léger)
-  const BATCH_SIZE = 24;
-  const [visibleCount, setVisibleCount] = useState<number>(BATCH_SIZE);
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -215,7 +213,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
         setPinError(null);
         setSecurePinInput('');
         setSecurePinConfirmInput('');
-        await CloudDataStore.syncSecureFiles().catch(() => {});
         invalidateCloudQueries.secure().catch(() => {});
         showToast('Code secret configuré avec succès ! Coffre-fort déverrouillé.');
       } catch (err: any) {
@@ -244,7 +241,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
         setIsUnlocked(true);
         setPinError(null);
         setSecurePinInput('');
-        await CloudDataStore.syncSecureFiles().catch(() => {});
         invalidateCloudQueries.secure().catch(() => {});
         showToast('Dossier sécurisé déverrouillé ✅');
       } else {
@@ -819,10 +815,18 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     });
   }, [filteredFiles, categoryFilter]);
 
-  // Réinitialiser la pagination lors d'un changement de filtre ou de recherche
-  useEffect(() => {
-    setVisibleCount(BATCH_SIZE);
-  }, [categoryFilter, searchQuery]);
+  const {
+    visibleCount,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore,
+    getRevealStyle,
+  } = useProgressiveGridReveal(displayedFiles.length, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `${categoryFilter}|${searchQuery}`,
+  });
 
   // Navigation vers l'élément précédent dans le lecteur
   const handlePrevFile = () => {
@@ -2273,8 +2277,10 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               </div>
             )}
 
+            <CloudTopLoaderBar active={isSecureFetching && !(isSecureQueryLoading && secureFiles.length === 0)} colorClass="bg-blue-500" />
+
             {isSecureQueryLoading && secureFiles.length === 0 ? (
-              <SkeletonCardGrid count={6} aspect="card" />
+              <SkeletonCardGrid count={12} gridClassName={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full} />
             ) : displayedFiles.length === 0 ? (
               <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
                 <div className="w-20 h-20 rounded-3xl bg-white dark:bg-[#111827] border border-stone-200 dark:border-white/10 flex items-center justify-center mb-4 shadow-sm">
@@ -2294,22 +2300,32 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
                 <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
                   {displayedFiles.slice(0, visibleCount).map((file, idx) => {
                     const fType = getFileType(file);
-                    if (fType === 'audio') return renderAudioCard(file, idx);
-                    if (fType === 'image') return renderImageCard(file, idx);
-                    if (fType === 'video') return renderVideoCard(file, idx);
-                    if (fType === 'folder') return renderClasseurCard(file, idx);
-                    return renderDocumentCard(file, idx);
+                    const cardNode =
+                      fType === 'audio'
+                        ? renderAudioCard(file, idx)
+                        : fType === 'image'
+                          ? renderImageCard(file, idx)
+                          : fType === 'video'
+                            ? renderVideoCard(file, idx)
+                            : fType === 'folder'
+                              ? renderClasseurCard(file, idx)
+                              : renderDocumentCard(file, idx);
+                    return (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {cardNode}
+                      </div>
+                    );
                   })}
                 </div>
 
-                {visibleCount < displayedFiles.length && (
-                  <div className="flex justify-center pt-6 pb-4">
+                {hasMore && (
+                  <div ref={sentinelRef} className="flex justify-center pt-6 pb-4">
                     <button
                       type="button"
-                      onClick={() => setVisibleCount(prev => prev + BATCH_SIZE)}
+                      onClick={loadMore}
                       className="px-6 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-stone-200 text-sm font-semibold border border-stone-800 transition-all hover:scale-105 active:scale-95 shadow-md flex items-center gap-2 cursor-pointer"
                     >
-                      <span>Charger plus de fichiers ({displayedFiles.length - visibleCount} restants)</span>
+                      <span>Charger plus de fichiers ({remainingCount} restants)</span>
                     </button>
                   </div>
                 )}

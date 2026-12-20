@@ -136,7 +136,8 @@ import { VideosMenuView } from './VideosMenuView';
 import { ImagesMenuView } from './ImagesMenuView';
 import { TrashMenuView } from './TrashMenuView';
 import { FavoritesMenuView } from './FavoritesMenuView';
-import { SkeletonWaveBox, SkeletonAudioList, SkeletonCardGrid } from './SkeletonWave';
+import { SkeletonWaveBox, SkeletonAudioList, SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { IncompatibleFormatModal } from './IncompatibleFormatModal';
 import { AppsMenuView } from './AppsMenuView';
 import { CloudSpaceMenuView } from './CloudSpaceMenuView';
@@ -1237,8 +1238,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         const deltaX = Math.abs(e.clientX - p.x);
         const deltaY = Math.abs(e.clientY - p.y);
 
-        // Clic simple sans mouvement : programmer l'ouverture du dossier après un délai de 280ms
-        // pour laisser le temps à l'utilisateur de cliquer une 2ème fois de manière continue s'il veut déplacer
+        // Clic simple sans mouvement : ouverture réactive (110ms) tout en laissant le double-clic continu de déplacement actif
         if (deltaX < 6 && deltaY < 6) {
           const targetFolder = p.folder;
           if (folderClickTimerRef.current) {
@@ -1249,7 +1249,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               setOpened3DFolder(targetFolder);
             }
             lastFolderClickRef.current = null;
-          }, 280);
+          }, 110);
         }
       }
 
@@ -1287,6 +1287,12 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     if (isSelectionMode) return;
+
+    // Préchargement anticipé D1 dès le pointerdown pour que l'ouverture du dossier soit instantanée (0 flash "vide")
+    const preState = CloudDataStore.getState();
+    if (!preState.loadedFolderIds[folder.id] && !preState.loadingFolderIds[folder.id]) {
+      CloudDataStore.syncFolder(folder.id).catch(() => { });
+    }
 
     // Règle d'organisation : on ne peut pas déplacer un élément s'il est seul dans le dossier
     const rootFolders = classeur3DFolders.filter(f => !f.parentId);
@@ -1808,23 +1814,36 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     CloudDataStore.hasData() ? (CloudDataStore.getState().trash as any[]) : []
   );
 
-  // Suivi de l'état de chargement en direct de chaque catégorie / menu
-  const [loadingCategories, setLoadingCategories] = useState(() => {
-    const hasData = CloudDataStore.hasData();
+  // Suivi granulaire par catégorie/dossier synchronisé sur CloudDataStore.loaded (zéro flash "vide" à t=0)
+  const computeLoadingCategories = useCallback((state: ReturnType<typeof CloudDataStore.getState>) => {
+    const ld = state.loaded;
     return {
-      overview: !hasData,
-      classeur: !hasData,
-      documents: !hasData,
-      images: !hasData,
-      videos: !hasData,
-      audio: !hasData,
-      downloads: !hasData,
-      trash: !hasData,
-      secure: !hasData,
-      favorites: !hasData,
-      cloudStorage: !hasData
+      overview: !ld.overview && (state.recentFiles || []).length === 0,
+      classeur: !ld.classeur && (state.classeurFolders || []).length === 0,
+      documents: !ld.documents && (state.documents || []).length === 0,
+      images: !ld.images && (state.images || []).length === 0,
+      videos: !ld.videos && (state.videos || []).length === 0,
+      audio: !ld.audio && (state.audio || []).length === 0,
+      downloads: !ld.downloads && (state.downloads || []).length === 0,
+      trash: !ld.trash && (state.trash || []).length === 0,
+      secure: !ld.secure && (state.secure || []).length === 0,
+      favorites: !ld.favorites && (state.favorites || []).length === 0,
+      cloudStorage: !ld.overview && !state.isLoaded,
     };
-  });
+  }, []);
+
+  const [loadingCategories, setLoadingCategories] = useState(() =>
+    computeLoadingCategories(CloudDataStore.getState())
+  );
+  const [loadingFolderIds, setLoadingFolderIds] = useState<Record<string, boolean>>(() =>
+    CloudDataStore.getState().loadingFolderIds || {}
+  );
+  const [loadedFolderIds, setLoadedFolderIds] = useState<Record<string, boolean>>(() =>
+    CloudDataStore.getState().loadedFolderIds || {}
+  );
+  const [isStoreSyncing, setIsStoreSyncing] = useState<boolean>(() =>
+    Boolean(CloudDataStore.getState().isSyncing)
+  );
   const [cloudOverview, setCloudOverview] = useState<CloudOverviewData | null>(() =>
     CloudDataStore.hasData() ? CloudDataStore.getState().overview : null
   );
@@ -1872,11 +1891,10 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       setSecureFolderFiles(cached.secure);
       setTrashFiles(cached.trash || []);
       setCloudOverview(cached.overview);
-      setLoadingCategories({
-        overview: false, classeur: false, documents: false, images: false,
-        videos: false, audio: false, downloads: false, trash: false,
-        secure: false, favorites: false, cloudStorage: false
-      });
+      setLoadingCategories(computeLoadingCategories(cached));
+      setLoadingFolderIds(cached.loadingFolderIds || {});
+      setLoadedFolderIds(cached.loadedFolderIds || {});
+      setIsStoreSyncing(Boolean(cached.isSyncing));
     }
 
     // ── ÉTAPE 2 : S'abonner aux mises à jour futures du store ─────────────────
@@ -1944,21 +1962,18 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       setSecureFolderFiles(state.secure);
       setTrashFiles(state.trash || []);
       setCloudOverview(state.overview);
-      setLoadingCategories({
-        overview: false, classeur: false, documents: false, images: false,
-        videos: false, audio: false, downloads: false, trash: false,
-        secure: false, favorites: false, cloudStorage: false
-      });
+      setLoadingCategories(computeLoadingCategories(state));
+      setLoadingFolderIds(state.loadingFolderIds || {});
+      setLoadedFolderIds(state.loadedFolderIds || {});
+      setIsStoreSyncing(Boolean(state.isSyncing));
     });
 
     // ── ÉTAPE 3 : Sync réseau légère depuis Cloudflare D1 (respecte le cooldown 30s) ─────────
     CloudDataStore.sync(false).catch(() => { }).finally(() => {
       if (isMounted) {
-        setLoadingCategories({
-          overview: false, classeur: false, documents: false, images: false,
-          videos: false, audio: false, downloads: false, trash: false,
-          secure: false, favorites: false, cloudStorage: false
-        });
+        const finalState = CloudDataStore.getState();
+        setLoadingCategories(computeLoadingCategories(finalState));
+        setIsStoreSyncing(false);
       }
     });
 
@@ -4689,36 +4704,40 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     }
   };
 
-  // Rechargement immédiat depuis Cloudflare D1 dès qu'on ouvre un dossier du Classeur 3D
+  // Synchronisation atomique depuis Cloudflare D1 dès qu'on ouvre un dossier du Classeur 3D
+  // (gère loadingFolderIds + loadedFolderIds, fusionne les uploads en cours, et déduplique strictement par ID)
   useEffect(() => {
     if (!opened3DFolder || !opened3DFolder.id) return;
-    CloudStorageAPI.getClasseurFiles(opened3DFolder.id)
-      .then(files => {
-        if (files && Array.isArray(files)) {
-          const seenIds = new Set<string>();
-          const seenNames = new Set<string>();
-          const deduped = files.filter(f => {
-            if (!f || !f.id) return false;
-            if (seenIds.has(f.id)) return false;
-            seenIds.add(f.id);
-            const normName = (f.name || '').trim().toLowerCase();
-            if (normName && seenNames.has(normName)) return false;
-            if (normName) seenNames.add(normName);
-            return true;
-          });
-          setFolderFilesMap(prev => ({
-            ...prev,
-            [opened3DFolder.id]: deduped
-          }));
-          const currentMap = CloudDataStore.getState().folderFilesMap;
-          CloudDataStore.setFolderFilesMap({
-            ...currentMap,
-            [opened3DFolder.id]: deduped
-          });
-        }
-      })
-      .catch(() => { });
+    CloudDataStore.syncFolder(opened3DFolder.id).catch(() => { });
   }, [opened3DFolder?.id]);
+
+  // Révélation progressive par vagues pour le Classeur (dossiers 3D racine + fichiers d'un dossier ouvert)
+  const classeurRootCount = useMemo(
+    () =>
+      classeur3DFolders.filter(
+        f =>
+          !f.parentId &&
+          (!subSearchQuery.trim() || f.name.toLowerCase().includes(subSearchQuery.toLowerCase().trim()))
+      ).length,
+    [classeur3DFolders, subSearchQuery]
+  );
+
+  const classeurRootReveal = useProgressiveGridReveal(classeurRootCount, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `classeur-root|${subSearchQuery}|${sortOption}`,
+  });
+
+  const openedFolderFileCount = useMemo(
+    () => (opened3DFolder?.id ? (folderFilesMap[opened3DFolder.id] || []).length : 0),
+    [opened3DFolder?.id, folderFilesMap]
+  );
+
+  const openedFolderReveal = useProgressiveGridReveal(openedFolderFileCount, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `classeur-folder|${opened3DFolder?.id || 'none'}|${subSearchQuery}|${sortOption}`,
+  });
 
   // Fonction de tri universelle appliquée aux listes selon l'option sélectionnée (menu 3 traits)
   const applySorting = (list: FileItem[]): FileItem[] => {
@@ -7006,8 +7025,12 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         {/* Bandeau d'action de sélection multiple si activé */}
         {renderSelectionBanner(allOpenedFolderItems)}
 
-        {/* Fichiers et sous-dossiers du dossier OU État vide */}
-        {sortOption === 'pinned' && sortedFiles.length === 0 && sortedSubFolders.length === 0 ? (
+        <CloudTopLoaderBar active={Boolean(loadingFolderIds[folder.id] && totalItems > 0)} colorClass="bg-orange-500" />
+
+        {/* Fichiers et sous-dossiers du dossier : Skeleton D1 (zéro flash "Ce dossier est vide") -> Révélation progressive */}
+        {Boolean(loadingFolderIds[folder.id] || !loadedFolderIds[folder.id]) && totalItems === 0 ? (
+          <SkeletonCardGrid count={12} gridClassName={selectedClasseurFile ? CLOUD_GRID.split : CLOUD_GRID.full} />
+        ) : sortOption === 'pinned' && sortedFiles.length === 0 && sortedSubFolders.length === 0 ? (
           <div className="py-20 sm:py-28 flex flex-col items-center justify-center text-center text-stone-500 dark:text-slate-400 rounded-3xl border-2 border-dashed border-white/10 p-6 bg-black/20">
             <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-3xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mb-4 shadow-sm">
               <Pin className="w-8 h-8 sm:w-10 sm:h-10 stroke-[1.8]" />
@@ -7096,15 +7119,22 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           </div>
         ) : (
           /* Grille carrée unifiée identique à tous les menus Espace Cloud */
+          <>
           <div
             className={`${selectedClasseurFile ? CLOUD_GRID.split : CLOUD_GRID.full} items-start transition-all duration-200 w-full`}
           >
             {/* 1. Sous-dossiers créés dans ce dossier (coque carrée alignée aux fichiers) */}
-            {sortedSubFolders.map((subF) => {
+            {sortedSubFolders.map((subF, subIdx) => {
               const isSubFolderSelected = selectedItemIds.includes(subF.id);
               return (
                 <div
                   key={subF.id}
+                  style={openedFolderReveal.getRevealStyle(subIdx)}
+                  onPointerEnter={() => {
+                    if (!loadedFolderIds[subF.id] && !loadingFolderIds[subF.id]) {
+                      CloudDataStore.syncFolder(subF.id).catch(() => { });
+                    }
+                  }}
                   onClick={() => {
                     if (isSelectionMode) {
                       toggleItemSelection(subF.id);
@@ -7114,7 +7144,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                     setSplitSelectedFile(null);
                     setSubSearchQuery('');
                   }}
-                  className={`group relative ${CLOUD_CARD.squareRadius} p-2 sm:p-2.5 transition-all select-none border ${isSubFolderSelected
+                  className={`cloud-card-reveal group relative ${CLOUD_CARD.squareRadius} p-2 sm:p-2.5 transition-all select-none border ${isSubFolderSelected
                     ? 'border-amber-400 ring-2 ring-amber-400/60 bg-[#14233C]'
                     : 'bg-[#0E1526]/90 hover:bg-[#141E34] border-stone-300/60 dark:border-white/10 hover:border-orange-400/60'
                     } shadow-sm hover:shadow-md cursor-pointer flex flex-col justify-between overflow-hidden`}
@@ -7189,7 +7219,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               );
             })}
 
-            {sortedFiles.map((file, idx) => {
+            {sortedFiles.slice(0, openedFolderReveal.visibleCount).map((file, idx) => {
               const isSaving = savingFileProgress[file.id] !== undefined;
               const isBeingDragged = draggedFileId === file.id;
               const isDropTarget = dragOverFileId === file.id && draggedFileId !== file.id;
@@ -7242,6 +7272,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               return (
                 <div
                   key={file.id}
+                  style={openedFolderReveal.getRevealStyle(idx)}
                   draggable={!isSelectionMode && !isSaving && sortedFiles.length > 1}
                   onDragStart={(e) => {
                     if (sortedFiles.length <= 1) {
@@ -7269,7 +7300,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                     setDraggedFileId(null);
                     setDragOverFileId(null);
                   }}
-                  className={`relative w-full transition-all duration-200 ${isBeingDragged
+                  className={`cloud-card-reveal relative w-full transition-all duration-200 ${isBeingDragged
                     ? `opacity-30 scale-95 border-dashed border-2 border-orange-400 bg-orange-500/10 ${CLOUD_CARD.innerRadius} cursor-grabbing`
                     : isDropTarget
                       ? `border-orange-400 ring-2 ring-orange-400/60 scale-[1.02] ${CLOUD_CARD.innerRadius}`
@@ -7284,6 +7315,18 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               );
             })}
           </div>
+          {openedFolderReveal.hasMore && (
+            <div ref={openedFolderReveal.sentinelRef} className="pt-6 pb-8 flex justify-center">
+              <button
+                type="button"
+                onClick={openedFolderReveal.loadMore}
+                className="px-5 py-2 rounded-full bg-[#0E1526] hover:bg-[#141E34] text-orange-300 border border-orange-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+              >
+                Afficher la suite ({openedFolderReveal.remainingCount} restants)
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
     );
@@ -13079,6 +13122,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                         }
 
                         return (
+                          <>
+                          <CloudTopLoaderBar active={isStoreSyncing && !loadingCategories.classeur} colorClass="bg-orange-500" />
                           <div
                             className="grid grid-cols-3 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(var(--folder-min-w),1fr))] sm:gap-[var(--folder-gap)] transition-all duration-300 w-full"
                             style={{
@@ -13086,7 +13131,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                               '--folder-gap': `${folderGridGap}px`,
                             } as React.CSSProperties}
                           >
-                            {list.map((folder) => {
+                            {list.slice(0, classeurRootReveal.visibleCount).map((folder, folderIdx) => {
                               const isBeingDragged = folderDragState?.folder.id === folder.id;
                               const isBeingHeld = holdingFolderId === folder.id;
                               const isFolderSelected = selectedItemIds.includes(folder.id);
@@ -13094,6 +13139,12 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                                 <motion.div
                                   key={folder.id}
                                   data-classeur-folder-id={folder.id}
+                                  style={classeurRootReveal.getRevealStyle(folderIdx)}
+                                  onPointerEnter={() => {
+                                    if (!loadedFolderIds[folder.id] && !loadingFolderIds[folder.id]) {
+                                      CloudDataStore.syncFolder(folder.id).catch(() => { });
+                                    }
+                                  }}
                                   onPointerDown={(e) => handleFolderPointerDown(e, folder)}
                                   onClick={(e) => {
                                     if (justDraggedFolderRef.current) return;
@@ -13103,7 +13154,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                                       return;
                                     }
                                   }}
-                                  className={`group relative ${getFolderCardPadding(folderZoomLevel)} transition-all select-none touch-none border ${isBeingDragged
+                                  className={`cloud-card-reveal group relative ${getFolderCardPadding(folderZoomLevel)} transition-all select-none touch-none border ${isBeingDragged
                                     ? 'opacity-20 scale-95 border-dashed border-orange-500/60 bg-orange-500/5 cursor-grabbing'
                                     : isBeingHeld
                                       ? 'scale-105 shadow-2xl border-orange-400 bg-[#141E34] cursor-grabbing'
@@ -13185,6 +13236,18 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                               );
                             })}
                           </div>
+                          {classeurRootReveal.hasMore && (
+                            <div ref={classeurRootReveal.sentinelRef} className="pt-6 pb-8 flex justify-center">
+                              <button
+                                type="button"
+                                onClick={classeurRootReveal.loadMore}
+                                className="px-5 py-2 rounded-full bg-[#0E1526] hover:bg-[#141E34] text-orange-300 border border-orange-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+                              >
+                                Afficher la suite ({classeurRootReveal.remainingCount} restants)
+                              </button>
+                            </div>
+                          )}
+                          </>
                         );
                       })()}
                     </div>
@@ -14004,7 +14067,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                         Classeur
                       </span>
                       <span className="text-[10px] sm:text-xs font-bold text-orange-200 block leading-tight">
-                        {classeurTotalBytes > 0
+                        {loadingCategories.overview && classeurTotalBytes === 0 && classeur3DFolders.length === 0 ? (
+                          <SkeletonWaveBox className="h-3 w-14 inline-block rounded align-middle bg-white/25" />
+                        ) : classeurTotalBytes > 0
                           ? formatCategoryDisplaySize(classeurTotalBytes, classeurFiles.length, 'fichier')
                           : (classeur3DFolders.length > 0 ? `${classeur3DFolders.length} dossier${classeur3DFolders.length > 1 ? 's' : ''}` : '0 Mo')}
                       </span>
@@ -14045,7 +14110,11 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                               {cat.name}
                             </h3>
                             <p className="text-[10px] sm:text-[11px] font-bold text-slate-100 truncate mt-0.5">
-                              {cat.size}
+                              {loadingCategories.overview && cat.size === '0 Mo' ? (
+                                <SkeletonWaveBox className="h-2.5 w-12 inline-block rounded align-middle" />
+                              ) : (
+                                cat.size
+                              )}
                             </p>
                           </div>
                         </div>
@@ -14095,7 +14164,11 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                             </h3>
                             {col.subtitle && (
                               <p className="text-[10px] sm:text-[11px] font-bold text-slate-400 truncate mt-0.5">
-                                {col.subtitle}
+                                {loadingCategories.overview && col.subtitle === '0 Mo' ? (
+                                  <SkeletonWaveBox className="h-2.5 w-12 inline-block rounded align-middle" />
+                                ) : (
+                                  col.subtitle
+                                )}
                               </p>
                             )}
                           </div>

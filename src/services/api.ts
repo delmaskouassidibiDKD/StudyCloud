@@ -2214,6 +2214,16 @@ export const StudyCloudAPI = {
     });
   },
 
+  async saveShareToCloud(id: string, payload: { fileIds?: string[]; pin?: string }) {
+    return request<{ success: boolean; savedCount?: number; message?: string; error?: string }>(
+      `/api/shares/${encodeURIComponent(id)}/save-to-cloud`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
   async stageShareFile(fileData: {
     userId: string;
     id: string;

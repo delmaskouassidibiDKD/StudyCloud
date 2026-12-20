@@ -449,27 +449,31 @@ export async function generatePdfThumbnail(
     }
 
     const pdf = await loadingTask.promise;
-    const page = await pdf.getPage(1);
-    const viewport = page.getViewport({ scale: 1.5 });
+    try {
+      const page = await pdf.getPage(1);
+      const viewport = page.getViewport({ scale: 1.5 });
 
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    if (!context) return null;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) return null;
 
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
 
-    await page.render({ canvasContext: context, viewport }).promise;
+      await page.render({ canvasContext: context, viewport }).promise;
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    if (cacheKey) {
-      if (previewMemoryCache.size > 10) {
-        const oldest = previewMemoryCache.keys().next().value;
-        if (oldest) previewMemoryCache.delete(oldest);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      if (cacheKey) {
+        if (previewMemoryCache.size >= 40) {
+          const oldest = previewMemoryCache.keys().next().value;
+          if (oldest) previewMemoryCache.delete(oldest);
+        }
+        previewMemoryCache.set(cacheKey, dataUrl);
       }
-      previewMemoryCache.set(cacheKey, dataUrl);
+      return dataUrl;
+    } finally {
+      try { await pdf.destroy(); } catch {}
     }
-    return dataUrl;
   } catch (err) {
     // Si échec (ex: CORS ou PDF corrompu), on renvoie null pour fallback élégant
     return null;
@@ -953,10 +957,29 @@ export async function generateVideoThumbnail(
       video.src = videoUrl;
       video.currentTime = 0.5;
 
+      const setBoundedCache = (key: string, val: string) => {
+        if (previewMemoryCache.size >= 60) {
+          const oldest = previewMemoryCache.keys().next().value;
+          if (oldest) previewMemoryCache.delete(oldest);
+        }
+        previewMemoryCache.set(key, val);
+      };
+
+      const releaseVideo = () => {
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch {}
+        if (!isString) {
+          try { URL.revokeObjectURL(videoUrl); } catch {}
+        }
+      };
+
       const fallback = () => {
         const poster = generateVideoFallbackPoster(title || (isString ? videoUrl.split('/').pop() || '' : (fileOrUrl as File).name));
-        if (cacheKey) previewMemoryCache.set(cacheKey, poster);
-        if (!isString) URL.revokeObjectURL(videoUrl);
+        if (cacheKey) setBoundedCache(cacheKey, poster);
+        releaseVideo();
         resolve(poster);
       };
 
@@ -981,9 +1004,9 @@ export async function generateVideoThumbnail(
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
             clearTimeout(timeout);
-            if (!isString) URL.revokeObjectURL(videoUrl);
+            releaseVideo();
             if (cacheKey) {
-              previewMemoryCache.set(cacheKey, dataUrl);
+              setBoundedCache(cacheKey, dataUrl);
             }
             resolve(dataUrl);
             return;

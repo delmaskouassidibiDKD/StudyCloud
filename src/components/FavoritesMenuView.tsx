@@ -41,6 +41,8 @@ import { AudioCardPreview } from './AudioCardPreview';
 import { DocumentCardPreview } from './DocumentCardPreview';
 import { ImageCardPreview } from './ImageCardPreview';
 import { VideoCardPreview } from './VideoCardPreview';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
+import { useProgressiveGridReveal } from '../hooks/useProgressiveGridReveal';
 import { Classeur3DFolderCard, TxtDocumentSVG } from './Folder3DModels';
 import { ModernAudioPlayer } from './ModernAudioPlayer';
 import { ModernDocumentViewer } from './ModernDocumentViewer';
@@ -113,9 +115,12 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
     });
   };
 
-  const { data: serverFavData, isLoading: isFavQueryLoading } = useFavoritesList();
+  const { data: serverFavData, isLoading: isFavQueryLoading, isFetching: isFavFetching } = useFavoritesList();
   const [favoritesList, setFavoritesList] = useState<FileItem[]>(() => getFavsFromStore());
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => {
+    const s = CloudDataStore.getState();
+    return !s.loaded.favorites && getFavsFromStore().length === 0;
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'documents' | 'images' | 'videos' | 'audio'>('all');
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
@@ -166,9 +171,12 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
 
   // Synchronisation continue avec CloudDataStore
   useEffect(() => {
-    const unsubscribe = CloudDataStore.subscribe(() => {
-      setFavoritesList(getFavsFromStore());
-      setLoading(false);
+    const unsubscribe = CloudDataStore.subscribe((state) => {
+      const next = getFavsFromStore();
+      setFavoritesList(next);
+      if (state.loaded.favorites || next.length > 0) {
+        setLoading(false);
+      }
     });
     setFavoritesList(getFavsFromStore());
     return () => {
@@ -176,59 +184,44 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
     };
   }, []);
 
-  // Synchronisation continue ultra-légère avec TanStack Query
+  // Synchronisation atomique 1-notify avec TanStack Query -> CloudDataStore (zéro tempête N-renders)
   useEffect(() => {
-    if (!serverFavData) return;
+    if (!serverFavData) {
+      if (!isFavQueryLoading) setLoading(false);
+      return;
+    }
     const { favIds, items } = serverFavData;
     const s = CloudDataStore.getState();
     const trashIds = new Set((s.trash || []).map(t => t.id));
 
-    (favIds || []).forEach(id => {
-      if (trashIds.has(id) || isItemDeleted(id)) {
-        s.favIdSet.delete(id);
-      } else {
-        s.favIdSet.add(id);
+    const validItems: FileItem[] = [];
+    const cleanFavIdSet = new Set<string>(favIds || []);
+
+    (items || []).forEach(item => {
+      if (!item || !item.id || trashIds.has(item.id) || isItemDeleted(item.id)) return;
+      const lowerName = (item.name || '').toLowerCase();
+      const isTxtNote = lowerName.endsWith('.txt');
+      const isFolderItem =
+        Boolean((item as any).isFolder) ||
+        item.category === 'classeur_folder' ||
+        item.category === 'folder' ||
+        (item as any).originalCategory === 'classeur_folder' ||
+        (item as any).sourceCategory === 'classeur_folder' ||
+        Boolean((item as any).model) ||
+        (item.category === 'classeur' && !isTxtNote);
+
+      if (isFolderItem || isMesFichiersItem(item)) {
+        cleanFavIdSet.delete(item.id);
+        CloudStorageAPI.removeFavorite(item.id).catch(() => {});
+        return;
       }
+      validItems.push(item);
     });
 
-    const validItems = (items || []).filter(item => item && item.id && !trashIds.has(item.id) && !isItemDeleted(item.id));
-    if (validItems.length > 0) {
-      validItems.forEach(item => {
-        const lowerName = (item.name || '').toLowerCase();
-        const isTxtNote = lowerName.endsWith('.txt');
-        const isFolderItem =
-          Boolean((item as any).isFolder) ||
-          item.category === 'classeur_folder' ||
-          item.category === 'folder' ||
-          (item as any).originalCategory === 'classeur_folder' ||
-          (item as any).sourceCategory === 'classeur_folder' ||
-          Boolean((item as any).model) ||
-          (item.category === 'classeur' && !isTxtNote);
-
-        if (isFolderItem || isMesFichiersItem(item)) {
-          // Exclure les dossiers et les éléments provenant de "Mes fichiers" / Matières
-          s.favIdSet.delete(item.id);
-          CloudStorageAPI.removeFavorite(item.id).catch(() => {});
-          return;
-        }
-
-        const existingAudio = s.audio?.find(a => a.id === item.id);
-        const resolvedCover = item.coverUrl || item.thumbnailUrl || existingAudio?.coverUrl || existingAudio?.thumbnailUrl;
-        const withFav = {
-          ...item,
-          isFavorite: true,
-          isTrash: false,
-          coverUrl: resolvedCover,
-          thumbnailUrl: resolvedCover || item.thumbnailUrl,
-          artist: item.artist || existingAudio?.artist,
-          title: (item as any).title || (existingAudio as any)?.title || item.name
-        };
-        CloudDataStore.addOptimisticFile(withFav);
-      });
-    }
+    CloudDataStore.syncFavoritesFromServer(Array.from(cleanFavIdSet), validItems);
     setFavoritesList(getFavsFromStore());
     setLoading(false);
-  }, [serverFavData]);
+  }, [serverFavData, isFavQueryLoading]);
 
   // Retirer un élément des favoris
   const handleRemoveFavorite = async (file: FileItem) => {
@@ -343,27 +336,52 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
     return '0 Mo';
   }, [totalFavoritesBytes]);
 
-  // Filtrage et catégorisation dynamique (sans jamais afficher de dossiers)
-  const categorized = useMemo(() => {
+  // Filtrage et tri des favoris + révélation progressive par vagues
+  const sortedFavorites = useMemo(() => {
     let list = favoritesList.filter(f => getFileType(f) !== 'folder');
-
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       list = list.filter(f => f.name.toLowerCase().includes(q));
     }
+    if (activeFilter !== 'all') {
+      list = list.filter(f => {
+        const t = getFileType(f);
+        if (activeFilter === 'audio') return t === 'audio';
+        if (activeFilter === 'images') return t === 'image';
+        if (activeFilter === 'videos') return t === 'video';
+        if (activeFilter === 'documents') return t === 'document' || t === 'note';
+        return true;
+      });
+    }
+    return applyFileSorting(list, sortOption);
+  }, [favoritesList, searchQuery, sortOption, activeFilter]);
 
-    list = applyFileSorting(list, sortOption);
+  const {
+    visibleCount,
+    hasMore,
+    remainingCount,
+    sentinelRef,
+    loadMore,
+    getRevealStyle,
+  } = useProgressiveGridReveal(sortedFavorites.length, {
+    initialBatch: 24,
+    stepBatch: 24,
+    resetKey: `${activeFilter}|${searchQuery}|${sortOption}`,
+  });
 
-    const audios = list.filter(f => getFileType(f) === 'audio');
-    const images = list.filter(f => getFileType(f) === 'image');
-    const videos = list.filter(f => getFileType(f) === 'video');
-    const documents = list.filter(f => {
+  // Filtrage et catégorisation dynamique (sans jamais afficher de dossiers)
+  const categorized = useMemo(() => {
+    const visibleSlice = sortedFavorites.slice(0, visibleCount);
+    const audios = visibleSlice.filter(f => getFileType(f) === 'audio');
+    const images = visibleSlice.filter(f => getFileType(f) === 'image');
+    const videos = visibleSlice.filter(f => getFileType(f) === 'video');
+    const documents = visibleSlice.filter(f => {
       const t = getFileType(f);
       return t === 'document' || t === 'note';
     });
 
-    return { audios, images, videos, documents, total: list.length };
-  }, [favoritesList, searchQuery, sortOption]);
+    return { audios, images, videos, documents, total: sortedFavorites.length };
+  }, [sortedFavorites, visibleCount]);
 
   // =========================================================================
   // MENU D'OPTIONS 3 TRAITS SUR CHAQUE CARTE
@@ -1168,11 +1186,9 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
               : 'w-full px-3 sm:px-6 md:px-10 lg:px-12'
             }`}
         >
-          {loading ? (
-            <div className="py-20 flex flex-col items-center justify-center gap-3">
-              <div className="w-10 h-10 border-3 border-amber-400 border-t-transparent rounded-full animate-spin" />
-              <p className="text-sm font-semibold text-stone-500">Chargement de vos favoris...</p>
-            </div>
+          <CloudTopLoaderBar active={isFavFetching && !(loading && categorized.total === 0)} colorClass="bg-amber-500" />
+          {(loading || (isFavQueryLoading && categorized.total === 0)) ? (
+            <SkeletonCardGrid count={12} gridClassName={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full} />
           ) : categorized.total === 0 ? (
             <div className="py-24 flex flex-col items-center justify-center text-center max-w-md mx-auto">
               <div className="w-20 h-20 rounded-3xl bg-white dark:bg-[#111827] border border-stone-200 dark:border-white/10 flex items-center justify-center mb-4 shadow-sm">
@@ -1216,7 +1232,11 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                     <span>Fichiers Audio ({categorized.audios.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.audios.map((file, idx) => renderAudioCard(file, idx))}
+                    {categorized.audios.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderAudioCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1229,7 +1249,11 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                     <span>Documents ({categorized.documents.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.split : CLOUD_GRID.full}>
-                    {categorized.documents.map((file, idx) => renderDocumentCard(file, idx))}
+                    {categorized.documents.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderDocumentCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1242,7 +1266,11 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                     <span>Images ({categorized.images.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                    {categorized.images.map((file, idx) => renderImageCard(file, idx))}
+                    {categorized.images.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderImageCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}
@@ -1255,9 +1283,25 @@ export const FavoritesMenuView: React.FC<FavoritesMenuViewProps> = ({
                     <span>Vidéos ({categorized.videos.length})</span>
                   </div>
                   <div className={selectedFile ? CLOUD_GRID.mediaSplit : CLOUD_GRID.mediaFull}>
-                    {categorized.videos.map((file, idx) => renderVideoCard(file, idx))}
+                    {categorized.videos.map((file, idx) => (
+                      <div key={file.id} className="cloud-card-reveal" style={getRevealStyle(idx)}>
+                        {renderVideoCard(file, idx)}
+                      </div>
+                    ))}
                   </div>
                 </section>
+              )}
+
+              {hasMore && (
+                <div ref={sentinelRef} className="pt-4 pb-8 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={loadMore}
+                    className="px-5 py-2 rounded-full bg-[#182032] hover:bg-[#222c44] text-amber-300 border border-amber-500/40 text-xs font-bold transition-all cursor-pointer shadow-lg active:scale-95"
+                  >
+                    Afficher la suite ({remainingCount} restants)
+                  </button>
+                </div>
               )}
             </div>
           )}
