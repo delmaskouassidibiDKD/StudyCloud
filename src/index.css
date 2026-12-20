@@ -1751,3 +1751,72 @@ body.dark {
     padding-bottom: 0 !important;
   }
 }
+
+/* ==========================================================================
+   NOTEFLOW ÉTABLISSEMENTS — ISOLATION DU THÈME CLAIR / MODE SOMBRE NOIR PUR
+   Protège le shell Établissements contre les overrides globaux .dark de
+   StudyCloud (header, aside, .bg-white, input, select) pour garantir des
+   bordures nettes, des boutons sombres précis et un vrai mode noir pur.
+   ========================================================================== */
+.nf-school-shell {
+  color-scheme: light;
+}
+.nf-school-shell.nf-dark {
+  color-scheme: dark;
+}
+.dark .nf-school-shell:not(.nf-dark) {
+  background-color: #eef2f6 !important;
+  color: #0f172a !important;
+}
+.dark .nf-school-shell:not(.nf-dark) header {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+.dark .nf-school-shell:not(.nf-dark) header h1,
+.dark .nf-school-shell:not(.nf-dark) header h2,
+.dark .nf-school-shell:not(.nf-dark) header h3,
+.dark .nf-school-shell:not(.nf-dark) header p,
+.dark .nf-school-shell:not(.nf-dark) header span:not(.nf-preserve-color) {
+  color: inherit !important;
+}
+.dark .nf-school-shell:not(.nf-dark) aside {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+.dark .nf-school-shell:not(.nf-dark) .bg-white {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+.dark .nf-school-shell:not(.nf-dark) input:not([type="checkbox"]):not([type="radio"]),
+.dark .nf-school-shell:not(.nf-dark) select,
+.dark .nf-school-shell:not(.nf-dark) textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #94a3b8 !important;
+}
+.dark .nf-school-shell.nf-dark {
+  background-color: #000000 !important;
+  color: #f5f7fa !important;
+}
+.dark .nf-school-shell.nf-dark header {
+  background-color: #090b0f !important;
+  border-color: #2c3342 !important;
+}
+.dark .nf-school-shell.nf-dark aside {
+  background-color: #090b0f !important;
+  border-color: #2c3342 !important;
+}
+.dark .nf-school-shell.nf-dark .bg-white {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+.dark .nf-school-shell.nf-dark input:not([type="checkbox"]):not([type="radio"]),
+.dark .nf-school-shell.nf-dark select,
+.dark .nf-school-shell.nf-dark textarea {
+  background-color: #06070a !important;
+  color: #ffffff !important;
+  border-color: #3a4458 !important;
+}
+
