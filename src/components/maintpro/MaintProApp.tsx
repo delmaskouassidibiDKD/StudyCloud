@@ -2040,13 +2040,13 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
 
           {/* Droite : IA Maintenance + ? Guide + Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Bouton IA Maintenance avec robot bleu animé */}
+            {/* Bouton IA Maintenance avec robot bleu animé (Desktop uniquement : sur téléphone, il est déjà dans le menu latéral gauche) */}
             <button
               type="button"
               onClick={() => selectSection('lia')}
               title="Ouvrir IA Maintenance — Agent Delmas"
               aria-label="Ouvrir IA Maintenance"
-              className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeSection === 'lia'
                   ? 'bg-[#EFF4FF] dark:bg-blue-500/20 border-[#2457D6] dark:border-blue-500 text-[#2457D6] dark:text-blue-300'
                   : 'border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-slate-700 dark:text-[#E7EDF2]'

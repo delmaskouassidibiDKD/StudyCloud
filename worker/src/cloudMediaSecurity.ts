@@ -259,6 +259,8 @@ export function isPublicStorageKey(key: string): boolean {
     norm.startsWith('avatars/') ||
     norm.startsWith('payment-methods/') ||
     norm.startsWith('dkd-store/') ||
+    norm.startsWith('dkd-store-logos/') ||
+    norm.startsWith('dkd-store-promo-images/') ||
     norm.startsWith('company/')
   );
 }
@@ -294,7 +296,13 @@ export function validateStorageUploadKeyForUser(
   if (key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/')) {
     return { ok: false, reason: 'Clé de stockage invalide.' };
   }
-  if (key.startsWith('payment-methods/') || key.startsWith('dkd-store/') || key.startsWith('company/')) {
+  if (
+    key.startsWith('payment-methods/') ||
+    key.startsWith('dkd-store/') ||
+    key.startsWith('dkd-store-logos/') ||
+    key.startsWith('dkd-store-promo-images/') ||
+    key.startsWith('company/')
+  ) {
     return { ok: false, reason: "Emplacement de stockage réservé à l'administration." };
   }
   if (key.startsWith(`${reqUserId}/`)) {

@@ -556,7 +556,7 @@ export const NotesMenuView: React.FC<NotesMenuViewProps> = ({ onBack }) => {
     <>
       <div
         style={{ backgroundColor: editorColor }}
-        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] text-white overflow-y-auto flex-col select-none transition-all duration-300 ease-in-out flex ${viewMode === 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
+        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] text-white overflow-y-auto flex-col select-none flex ${viewMode === 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
       >
         {/* Floating Fixed Buttons Toolbar */}
         <div className="fixed top-[66px] md:top-[70px] left-3 right-3 md:left-[17.5rem] md:right-8 flex items-center justify-between z-50 pointer-events-none">
@@ -788,11 +788,11 @@ export const NotesMenuView: React.FC<NotesMenuViewProps> = ({ onBack }) => {
       {/* ---------------- RENDER MAIN NOTES LIST VIEW ---------------- */}
       <div
         ref={listContainerRef}
-        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex-col select-none transition-all duration-300 ease-in-out flex ${viewMode !== 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
+        className={`absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex-col select-none flex ${viewMode !== 'editor' ? 'opacity-100 z-30 visible' : 'opacity-0 -z-50 invisible pointer-events-none'}`}
       >
 
         {/* Modern Sticky Header */}
-        <div className="sticky top-0 z-40 px-3 sm:px-6 py-2.5 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between shadow-xs">
+        <div className="sticky top-0 z-40 px-3 sm:px-6 py-2.5 bg-white dark:bg-[#0c1222] border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between shadow-xs">
           <button
             onClick={onBack}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs transition-all cursor-pointer active:scale-95"

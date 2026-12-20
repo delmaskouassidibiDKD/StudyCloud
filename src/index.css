@@ -239,11 +239,116 @@ rect,
    MODERN DARK MODE DESIGN SYSTEM (Inspire de la page de connexion)
    ========================================================================== */
 
-/* Transitions fluides pour le changement de theme */
-body, aside, nav, header, button, .app-scroll-container {
-  transition-property: background-color, border-color, color, box-shadow;
-  transition-duration: 200ms;
+/* Transitions douces uniquement sur les conteneurs de mise en page (jamais sur tous les boutons/headers afin d'éviter le flash noir -> blanc -> couleurs à l'ouverture des menus) */
+aside, nav {
+  transition-property: background-color, border-color;
+  transition-duration: 150ms;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Styles FullCalendar préchargés immédiatement (zéro flash blanc/noir au montage du Calendrier) */
+.custom-fullcalendar-container .fc {
+  font-family: inherit;
+}
+.custom-fullcalendar-container .fc-toolbar {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem !important;
+}
+.custom-fullcalendar-container .fc-toolbar-title {
+  font-family: serif;
+  font-weight: 700;
+  color: #2D4A3E;
+  font-size: 1.25rem !important;
+}
+.custom-fullcalendar-container .fc-button {
+  background-color: #E8DFD0 !important;
+  color: #1c1917 !important;
+  border: 2px solid #1c1917 !important;
+  border-radius: 0.75rem !important;
+  font-weight: 700 !important;
+  font-size: 0.75rem !important;
+  padding: 0.35rem 0.65rem !important;
+  box-shadow: 2px 2px 0px 0px #1c1917 !important;
+  text-transform: capitalize !important;
+  opacity: 1 !important;
+  transition: none !important;
+}
+.custom-fullcalendar-container .fc-button:hover {
+  background-color: #D4C9B5 !important;
+}
+.custom-fullcalendar-container .fc-button-active {
+  background-color: #18568A !important;
+  color: #ffffff !important;
+}
+.custom-fullcalendar-container .fc-daygrid-day-number {
+  font-weight: 700;
+  color: #2D4A3E;
+  text-decoration: none !important;
+  font-size: 0.8rem;
+  padding: 4px;
+}
+.custom-fullcalendar-container .fc-col-header-cell-cushion {
+  font-weight: 700;
+  color: #18568A;
+  text-decoration: none !important;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+}
+.custom-fullcalendar-container .fc-day-today {
+  background-color: #FEF3C7 !important;
+}
+.custom-fullcalendar-container .fc-event {
+  border-radius: 6px !important;
+  font-weight: 600 !important;
+  font-size: 0.75rem !important;
+  padding: 2px 4px !important;
+  cursor: pointer !important;
+  border: 1px solid #1c1917 !important;
+  box-shadow: 1px 1px 0px 0px #1c1917 !important;
+}
+.custom-fullcalendar-container .fc-theme-standard td,
+.custom-fullcalendar-container .fc-theme-standard th {
+  border-color: #cbd5e1 !important;
+}
+.custom-fullcalendar-container .fc-scrollgrid {
+  border-color: #94a3b8 !important;
+}
+.dark .custom-fullcalendar-container .fc-toolbar-title {
+  color: #ffffff !important;
+}
+.dark .custom-fullcalendar-container .fc-button {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+  border: 2px solid #334155 !important;
+  box-shadow: none !important;
+}
+.dark .custom-fullcalendar-container .fc-button:hover {
+  background-color: #283852 !important;
+}
+.dark .custom-fullcalendar-container .fc-button-active {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
+  border-color: #3b82f6 !important;
+}
+.dark .custom-fullcalendar-container .fc-daygrid-day-number {
+  color: #f8fafc !important;
+}
+.dark .custom-fullcalendar-container .fc-col-header-cell-cushion {
+  color: #60a5fa !important;
+}
+.dark .custom-fullcalendar-container .fc-day-today {
+  background-color: #162a45 !important;
+}
+.dark .custom-fullcalendar-container .fc-theme-standard td,
+.dark .custom-fullcalendar-container .fc-theme-standard th {
+  border-color: #334155 !important;
+}
+.dark .custom-fullcalendar-container .fc-scrollgrid {
+  border-color: #475569 !important;
+}
+.dark .custom-fullcalendar-container .fc-daygrid-day {
+  background-color: #070a13;
 }
 
 /* Fond general de l'application en mode sombre (Solide Opaque) */

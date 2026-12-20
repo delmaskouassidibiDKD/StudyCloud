@@ -2252,14 +2252,14 @@ export async function readStorageMasterUserState(
     }
 
     const usageRow: any = await db
-      .prepare('SELECT total_bytes_used, r2_bytes_used, d1_bytes_used FROM user_storage_usage WHERE user_id = ? LIMIT 1')
+      .prepare('SELECT total_r2_compressed_bytes, total_d1_database_bytes FROM user_storage_usage WHERE user_id = ? LIMIT 1')
       .bind(userId)
       .first()
       .catch(() => null);
     if (usageRow) {
       usedBytes = Math.max(
         0,
-        Number(usageRow.total_bytes_used ?? (Number(usageRow.r2_bytes_used || 0) + Number(usageRow.d1_bytes_used || 0)))
+        Number(usageRow.total_r2_compressed_bytes || 0) + Number(usageRow.total_d1_database_bytes || 0)
       );
     } else {
       const fStat: any = await db

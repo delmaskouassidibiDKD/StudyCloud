@@ -34,6 +34,10 @@ import {
   extractAndStripProposedActions,
   extractStructuredBlocks,
 } from '../worker/src/maintProAi';
+import {
+  isPublicStorageKey,
+  validateStorageUploadKeyForUser,
+} from '../worker/src/cloudMediaSecurity';
 import { handleMaintProRoutes, MaintProWorkerDeps } from '../worker/src/maintPro';
 import { computeBillingTotals } from '../src/components/maintpro/types';
 import {
@@ -771,4 +775,45 @@ test('12. Agent Delmas final polish: KaTeX fractions, truncated chart cleanup, f
     guideSrc.includes('Comment utiliser Agent Delmas (IA Maintenance)'),
     'MaintGuideView overview/introduction tab must teach how to use Agent Delmas'
   );
+});
+
+test('13. Mobile UX, DKD Store R2 public assets, Storage D1 consistency & zero black-flash menu guards', () => {
+  // 13a. DKD Store public R2 asset keys (logos & promo images) are readable publicly yet blocked from non-admin uploads
+  assert.equal(isPublicStorageKey('dkd-store-logos/site_123.png'), true);
+  assert.equal(isPublicStorageKey('dkd-store-promo-images/site_123_promo_1.jpg'), true);
+  assert.equal(isPublicStorageKey('storage-receipts/user_1/r.png'), false);
+  assert.equal(validateStorageUploadKeyForUser('dkd-store-logos/hack.png', 'user_1').ok, false);
+  assert.equal(validateStorageUploadKeyForUser('dkd-store-promo-images/hack.jpg', 'user_1').ok, false);
+
+  // 13b. Admin Dashboard worker also whitelists dkd-store-logos/ & dkd-store-promo-images/ with CORP cross-origin
+  const dashWorker = fs.readFileSync(path.join(ROOT, 'worker', 'WORKER_TABLEAU_DE_BORD.js'), 'utf8');
+  assert.ok(dashWorker.includes("key.startsWith('dkd-store-logos/')"), 'Admin worker must serve dkd-store-logos publicly');
+  assert.ok(dashWorker.includes("key.startsWith('dkd-store-promo-images/')"), 'Admin worker must serve dkd-store-promo-images publicly');
+  assert.ok(dashWorker.includes("Cross-Origin-Resource-Policy"), 'Admin worker must emit CORP cross-origin for public assets');
+
+  // 13c. MaintPro mobile header hides blue robot on < lg (already in sidebar) & AI composer lifts cleanly above mobile keyboard without horizontal divider lines
+  const maintApp = fs.readFileSync(path.join(ROOT, 'src', 'components', 'maintpro', 'MaintProApp.tsx'), 'utf8');
+  assert.ok(
+    /aria-label="Ouvrir IA Maintenance"[\s\S]{0,160}hidden lg:inline-flex/.test(maintApp),
+    'Header IA Maintenance robot button must be hidden on mobile (< lg) to avoid overlapping Search'
+  );
+  const chatSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'maintpro', 'MaintAiChatView.tsx'), 'utf8');
+  assert.ok(chatSrc.includes('data-kb-self-managed="true"'), 'MaintAiChatView must manage mobile keyboard lift');
+  assert.ok(chatSrc.includes('translateY(-${keyboardLift}px)'), 'MaintAiChatView must lift composer above mobile keyboard');
+
+  // 13d. Storage anti-false-100% guards: getUserStorageQuota never fabricates 100 Mo success fallback & modal ignores fallbacks
+  const apiSrc = fs.readFileSync(path.join(ROOT, 'src', 'services', 'api.ts'), 'utf8');
+  assert.ok(apiSrc.includes('isFallback: true'), 'getUserStorageQuota must mark errors as isFallback: true and success: false');
+  const alertModal = fs.readFileSync(path.join(ROOT, 'src', 'components', 'StorageAlertNotificationModal.tsx'), 'utf8');
+  assert.ok(alertModal.includes('!res.isFallback'), 'StorageAlertNotificationModal must never alert on fallback data');
+  const storageView = fs.readFileSync(path.join(ROOT, 'src', 'components', 'StorageMenuView.tsx'), 'utf8');
+  assert.equal(storageView.includes('storageData?.totalAllowedMb ?? 100'), false, 'StorageMenuView must not render hardcoded 100 Mo before D1 loads');
+
+  // 13e. Zero black-flash in light mode on FoldersView, App & CalendarMenuView
+  const foldersSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'FoldersView.tsx'), 'utf8');
+  assert.ok(foldersSrc.includes("bg-[#FDFBF7] dark:bg-[#0a0e17]"), 'FoldersView must not hardcode pitch black in light mode');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src', 'App.tsx'), 'utf8');
+  assert.ok(appSrc.includes("bg-[#FDFBF7] dark:bg-[#0a0e17]"), 'App root must not hardcode pitch black in light mode');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
+  assert.ok(cssSrc.includes('.custom-fullcalendar-container .fc-button'), 'FullCalendar styles must be preloaded in index.css');
 });

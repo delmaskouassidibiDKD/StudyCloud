@@ -73,23 +73,25 @@ const DkdAppTile: React.FC<DkdAppTileProps> = ({
       {/* ICÔNE SQUIRCLE STYLE MICROSOFT / GOOGLE STORE (Grand format bien visible) */}
       <div className="relative w-full aspect-square rounded-2xl sm:rounded-3xl bg-[#3d4252] border-2 border-white/15 group-hover:border-[#e06b2c]/80 shadow-xs group-hover:shadow-md transition-all duration-200 overflow-hidden flex items-center justify-center p-1 sm:p-1.5">
         <img
+          key={logoSrc}
           src={logoSrc}
           alt={site.name}
           className="w-full h-full object-cover rounded-[14px] sm:rounded-[20px] transition-transform duration-300 group-hover:scale-105"
           loading="lazy"
           onError={(e) => {
             const img = e.currentTarget;
-            if (!img.dataset.fallbackTried) {
-              img.dataset.fallbackTried = '1';
+            const step = img.dataset.fallbackStep || '0';
+            if (step === '0' && logoSrc.includes('/api/storage/file/') && !logoSrc.includes('api-worker.dkd-technologies.com')) {
+              img.dataset.fallbackStep = '1';
+              const idx = logoSrc.indexOf('/api/storage/file/');
+              img.src = `https://api-worker.dkd-technologies.com${logoSrc.slice(idx)}`;
+            } else if (step !== '2' && step !== '3') {
+              img.dataset.fallbackStep = '2';
               img.src = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
               img.className = 'w-10 h-10 sm:w-12 sm:h-12 object-contain';
             } else {
+              img.dataset.fallbackStep = '3';
               img.style.display = 'none';
-              const p = img.parentElement;
-              if (p) {
-                p.classList.add('bg-gradient-to-br', 'from-orange-500/15', 'to-amber-500/20');
-                p.innerHTML = '<span class="text-3xl sm:text-4xl select-none">🌐</span>';
-              }
             }
           }}
         />
@@ -278,6 +280,16 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
 
   useEffect(() => {
     loadStoreData();
+    const handleLiveRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadStoreData(true);
+    };
+    window.addEventListener('focus', handleLiveRefresh);
+    document.addEventListener('visibilitychange', handleLiveRefresh);
+    return () => {
+      window.removeEventListener('focus', handleLiveRefresh);
+      document.removeEventListener('visibilitychange', handleLiveRefresh);
+    };
   }, []);
 
   // Sous-catégories associées à la catégorie actuellement sélectionnée
@@ -878,15 +890,24 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
                     <div className="flex items-start sm:items-center gap-4 min-w-0">
                       <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#3d4252] border border-white/15 p-1.5 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
                         <img
+                          key={detailLogoSrc}
                           src={detailLogoSrc}
                           alt={selectedSiteForDetail.name}
                           className="w-full h-full object-cover rounded-xl"
                           onError={(e) => {
                             const img = e.currentTarget;
-                            if (!img.dataset.fallbackTried) {
-                              img.dataset.fallbackTried = '1';
+                            const step = img.dataset.fallbackStep || '0';
+                            if (step === '0' && detailLogoSrc.includes('/api/storage/file/') && !detailLogoSrc.includes('api-worker.dkd-technologies.com')) {
+                              img.dataset.fallbackStep = '1';
+                              const idx = detailLogoSrc.indexOf('/api/storage/file/');
+                              img.src = `https://api-worker.dkd-technologies.com${detailLogoSrc.slice(idx)}`;
+                            } else if (step !== '2' && step !== '3') {
+                              img.dataset.fallbackStep = '2';
                               img.src = `https://www.google.com/s2/favicons?domain=${detailDomain}&sz=128`;
                               img.className = 'w-12 h-12 object-contain';
+                            } else {
+                              img.dataset.fallbackStep = '3';
+                              img.style.display = 'none';
                             }
                           }}
                         />
@@ -1025,9 +1046,23 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
                           className="relative w-full aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#323644] group cursor-zoom-in flex items-center justify-center shadow-xs"
                         >
                           <img
+                            key={currentHeroPromo}
                             src={currentHeroPromo}
                             alt={`${selectedSiteForDetail.name} - Aperçu ${activePromoImageIdx + 1}`}
                             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.01]"
+                            onError={(e) => {
+                              const img = e.currentTarget;
+                              const step = img.dataset.fallbackStep || '0';
+                              if (step === '0' && currentHeroPromo.includes('/api/storage/file/') && !currentHeroPromo.includes('api-worker.dkd-technologies.com')) {
+                                img.dataset.fallbackStep = '1';
+                                const idx = currentHeroPromo.indexOf('/api/storage/file/');
+                                img.src = `https://api-worker.dkd-technologies.com${currentHeroPromo.slice(idx)}`;
+                              } else if (step !== '2') {
+                                img.dataset.fallbackStep = '2';
+                                img.src = detailLogoSrc;
+                                img.className = 'w-20 h-20 object-contain opacity-90';
+                              }
+                            }}
                           />
                           <div className="absolute bottom-3 right-3 px-3 py-1 rounded-xl bg-black/70 text-white text-[11px] font-bold backdrop-blur-md border border-white/20 flex items-center gap-1.5 opacity-90 group-hover:opacity-100">
                             <Maximize2 className="w-3.5 h-3.5" />
@@ -1042,19 +1077,32 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
                               const isCurrent = idx === activePromoImageIdx;
                               return (
                                 <button
-                                  key={idx}
+                                  key={`${imgUrl}_${idx}`}
                                   type="button"
                                   onClick={() => setActivePromoImageIdx(idx)}
-                                  className={`relative aspect-video rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${
+                                  className={`relative aspect-video rounded-xl overflow-hidden border-2 transition-all cursor-pointer bg-[#2a2e3a] ${
                                     isCurrent
-                                      ? 'border-[#e06b2c] ring-2 ring-[#e06b2c]/30'
-                                      : 'border-white/10 opacity-70 hover:opacity-100'
+                                      ? 'border-[#e06b2c] ring-2 ring-[#e06b2c]/30 opacity-100'
+                                      : 'border-white/15 opacity-90 hover:opacity-100'
                                   }`}
                                 >
                                   <img
                                     src={imgUrl}
                                     alt={`Miniature ${idx + 1}`}
                                     className="w-full h-full object-cover"
+                                    onError={(e) => {
+                                      const img = e.currentTarget;
+                                      const step = img.dataset.fallbackStep || '0';
+                                      if (step === '0' && imgUrl.includes('/api/storage/file/') && !imgUrl.includes('api-worker.dkd-technologies.com')) {
+                                        img.dataset.fallbackStep = '1';
+                                        const idxPos = imgUrl.indexOf('/api/storage/file/');
+                                        img.src = `https://api-worker.dkd-technologies.com${imgUrl.slice(idxPos)}`;
+                                      } else if (step !== '2') {
+                                        img.dataset.fallbackStep = '2';
+                                        img.src = detailLogoSrc;
+                                        img.className = 'w-10 h-10 object-contain mx-auto my-auto';
+                                      }
+                                    }}
                                   />
                                   <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] font-mono font-bold">
                                     #{idx + 1}
@@ -1069,9 +1117,22 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
                       /* Bannière visuelle si aucune image promo */
                       <div className="w-full py-10 px-4 rounded-2xl border border-dashed border-white/15 bg-[#3e4352]/75 flex flex-col items-center justify-center text-center space-y-2">
                         <img
+                          key={detailLogoSrc}
                           src={detailLogoSrc}
                           alt={selectedSiteForDetail.name}
                           className="w-16 h-16 rounded-2xl object-contain opacity-90"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            const step = img.dataset.fallbackStep || '0';
+                            if (step === '0' && detailLogoSrc.includes('/api/storage/file/') && !detailLogoSrc.includes('api-worker.dkd-technologies.com')) {
+                              img.dataset.fallbackStep = '1';
+                              const idxPos = detailLogoSrc.indexOf('/api/storage/file/');
+                              img.src = `https://api-worker.dkd-technologies.com${detailLogoSrc.slice(idxPos)}`;
+                            } else if (step !== '2') {
+                              img.dataset.fallbackStep = '2';
+                              img.src = `https://www.google.com/s2/favicons?domain=${detailDomain}&sz=128`;
+                            }
+                          }}
                         />
                         <p className="text-xs font-bold text-white">
                           Aperçu direct de {selectedSiteForDetail.name}
@@ -1131,15 +1192,24 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstal
                             >
                               <div className="w-12 h-12 rounded-xl bg-[#343844] border border-white/15 p-1 flex items-center justify-center shrink-0 overflow-hidden">
                                 <img
+                                  key={simLogo}
                                   src={simLogo}
                                   alt={simSite.name}
                                   className="w-full h-full object-cover rounded-lg group-hover:scale-105 transition-transform"
                                   onError={(e) => {
                                     const img = e.currentTarget;
-                                    if (!img.dataset.fallbackTried) {
-                                      img.dataset.fallbackTried = '1';
+                                    const step = img.dataset.fallbackStep || '0';
+                                    if (step === '0' && simLogo.includes('/api/storage/file/') && !simLogo.includes('api-worker.dkd-technologies.com')) {
+                                      img.dataset.fallbackStep = '1';
+                                      const idxPos = simLogo.indexOf('/api/storage/file/');
+                                      img.src = `https://api-worker.dkd-technologies.com${simLogo.slice(idxPos)}`;
+                                    } else if (step !== '2' && step !== '3') {
+                                      img.dataset.fallbackStep = '2';
                                       img.src = `https://www.google.com/s2/favicons?domain=${simDomain}&sz=128`;
                                       img.className = 'w-8 h-8 object-contain';
+                                    } else {
+                                      img.dataset.fallbackStep = '3';
+                                      img.style.display = 'none';
                                     }
                                   }}
                                 />

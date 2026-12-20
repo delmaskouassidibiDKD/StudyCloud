@@ -345,7 +345,7 @@ export const CalculatorMenuView: React.FC<CalculatorMenuViewProps> = ({ onBack }
   }, [activeMode, expression, lastAns, angleMode]);
 
   return (
-    <div className="absolute inset-x-0 md:left-64 md:right-0 bottom-0 top-[62px] md:top-[66px] z-30 w-full md:w-[calc(100%-16rem)] bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white px-3 sm:px-6 pt-3 pb-44 sm:pb-48 overflow-y-auto min-h-[calc(100vh-66px)] transition-colors duration-300">
+    <div className="absolute inset-x-0 md:left-64 md:right-0 bottom-0 top-[62px] md:top-[66px] z-30 w-full md:w-[calc(100%-16rem)] bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white px-3 sm:px-6 pt-3 pb-44 sm:pb-48 overflow-y-auto min-h-[calc(100vh-66px)]">
       
       {/* TOP NAVIGATION BAR - Edge to Edge */}
       <div className="w-full flex items-center justify-between gap-2 sm:gap-4 mb-4 pb-3 border-b border-stone-200 dark:border-stone-800">

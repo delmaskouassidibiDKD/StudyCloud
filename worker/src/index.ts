@@ -3396,6 +3396,8 @@ async function isR2KeyStillReferencedAnywhere(
     decodedKey.startsWith('avatars/') ||
     decodedKey.startsWith('payment-methods/') ||
     decodedKey.startsWith('dkd-store/') ||
+    decodedKey.startsWith('dkd-store-logos/') ||
+    decodedKey.startsWith('dkd-store-promo-images/') ||
     decodedKey.startsWith('company/')
   ) {
     return true;
@@ -3575,6 +3577,8 @@ async function deleteR2ObjectAndThumbnails(
       k.startsWith('avatars/') ||
       k.startsWith('payment-methods/') ||
       k.startsWith('dkd-store/') ||
+      k.startsWith('dkd-store-logos/') ||
+      k.startsWith('dkd-store-promo-images/') ||
       k.startsWith('company/')
     ) {
       return false;
@@ -24374,14 +24378,26 @@ a:hover{transform:translateY(-2px)}
 
         const fetchUserDashboardSitesList = async () => {
           const { results } = await env.DB.prepare(`
-            SELECT uds.*,
+            SELECT
+              uds.id,
+              uds.user_id,
+              uds.site_id,
               COALESCE(NULLIF(dss.name, ''), uds.name) AS name,
               COALESCE(NULLIF(dss.url, ''), uds.url) AS url,
-              COALESCE(NULLIF(dss.logo_url, ''), uds.logo_url) AS logo_url,
-              COALESCE(dss.is_external, uds.is_external, 0) AS is_external
+              CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.logo_url, '') ELSE COALESCE(uds.logo_url, '') END AS logo_url,
+              COALESCE(NULLIF(dsc.name, ''), uds.category_name, '') AS category_name,
+              COALESCE(NULLIF(dssub.name, ''), uds.subcategory_name, '') AS subcategory_name,
+              CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.badge, '') ELSE COALESCE(uds.badge, '') END AS badge,
+              CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.description, '') ELSE COALESCE(uds.description, '') END AS description,
+              COALESCE(dss.is_external, uds.is_external, 0) AS is_external,
+              uds.position,
+              uds.installed_at,
+              uds.created_at
             FROM user_dashboard_sites uds
             LEFT JOIN dkd_store_sites dss ON uds.site_id = dss.id
-            WHERE uds.user_id = ?
+            LEFT JOIN dkd_store_categories dsc ON dss.category_id = dsc.id
+            LEFT JOIN dkd_store_subcategories dssub ON dss.subcategory_id = dssub.id
+            WHERE uds.user_id = ? AND (dss.id IS NULL OR COALESCE(dss.is_active, 1) = 1)
             ORDER BY uds.position ASC, uds.installed_at ASC
           `).bind(reqUserId).all<any>();
           return results || [];
@@ -25529,11 +25545,15 @@ a:hover{transform:translateY(-2px)}
         if (!userId) {
           return errorResponse('Authentification requise.', 401, origin);
         }
+        if (!env.DB) {
+          return errorResponse('Base de données indisponible pour lire votre stockage.', 503, origin);
+        }
 
         let globalWelcomeMb = 100.0;
         let welcomeMb = 100.0;
         let paidMb = 0;
         let bonusMb = 0;
+        let isUnlimited = false;
         let purchasedWords = 0;
         let planName = 'Plan Étudiant Gratuit';
         let totalFilesCount = 0;
@@ -25542,94 +25562,115 @@ a:hover{transform:translateY(-2px)}
         let totalDataBytes = 0;
         let telemetryData: any = null;
 
-        if (env.DB) {
-          try {
-            await ensureCloudMediaTables(env.DB);
+        try {
+          await ensureCloudMediaTables(env.DB);
 
-            // 1. Configuration globale de bienvenue
-            const globalCfg: any = await env.DB.prepare(
-              "SELECT default_welcome_total_mb, welcome_storage_mb FROM storage_global_config WHERE id IN ('global', 'default') ORDER BY updated_at DESC LIMIT 1"
-            ).first().catch(() => null);
-            if (globalCfg) {
-              globalWelcomeMb = Number(globalCfg.default_welcome_total_mb ?? globalCfg.welcome_storage_mb ?? 100.0);
-            }
-            welcomeMb = globalWelcomeMb;
-
-            // 2. Quota individuel personnalisé de l'utilisateur
-            const quotaRow: any = await env.DB.prepare(
-              "SELECT * FROM user_storage_quotas WHERE user_id = ?"
-            ).bind(userId).first().catch(() => null);
-
-            if (quotaRow) {
-              if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
-                welcomeMb = Number(quotaRow.welcome_total_mb);
-              }
-              paidMb = Number(quotaRow.paid_total_mb || 0);
-              bonusMb = Number(quotaRow.bonus_total_mb || 0);
-              if (quotaRow.plan_name && quotaRow.plan_name !== 'gratuit') {
-                planName = quotaRow.plan_name;
-              }
-            }
-
-            // 3. Demandes d'extension approuvées
-            try {
-              const reqs: any = await env.DB.prepare(
-                "SELECT COALESCE(SUM(additional_mb), 0) as totalMb, COALESCE(SUM(additional_words), 0) as totalWords FROM storage_upgrade_requests WHERE user_id = ? AND status IN ('active', 'approved', 'completed')"
-              ).bind(userId).first();
-              if (reqs && reqs.totalMb) {
-                const reqMb = Number(reqs.totalMb);
-                // Si l'utilisateur n'a pas encore de quota explicite dans user_storage_quotas,
-                // ou si user_storage_quotas avait 0 alors qu'une extension a été achetée/approuvée :
-                if (quotaRow === null || quotaRow.paid_total_mb === null || (Number(quotaRow.paid_total_mb || 0) === 0 && reqMb > 0)) {
-                  paidMb = reqMb;
-                  // Synchroniser dans user_storage_quotas pour aligner D1
-                  await env.DB.prepare(`
-                    INSERT INTO user_storage_quotas (user_id, welcome_total_mb, welcome_r2_mb, welcome_d1_mb, paid_total_mb, paid_r2_mb, paid_d1_mb, plan_name, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'Plan Avancé', CURRENT_TIMESTAMP)
-                    ON CONFLICT(user_id) DO UPDATE SET paid_total_mb = excluded.paid_total_mb, plan_name = 'Plan Avancé', updated_at = CURRENT_TIMESTAMP
-                  `).bind(userId, welcomeMb, Math.round(welcomeMb / 3), Math.round((welcomeMb * 2) / 3), paidMb, Math.round(paidMb / 2), Math.round(paidMb / 2)).run().catch(() => {});
-                }
-                purchasedWords += Number(reqs.totalWords || 0);
-              }
-            } catch (e) {}
-
-            try {
-              const aiCred: any = await env.DB.prepare(
-                'SELECT remaining_credits FROM user_ai_credits WHERE user_id = ?'
-              ).bind(userId).first();
-              if (aiCred) {
-                purchasedWords += Number(aiCred.remaining_credits || 0);
-              }
-            } catch (e) {}
-
-            // 4. Recalcul réel R2 + D1 (incluant les 9 tables + images R2 du module Calcul de moyenne)
-            const storageUsage: any = await recalculateAndSaveUserStorage(env.DB, userId, rawEnv);
-            if (storageUsage) {
-              totalFilesCount = Number(storageUsage.totalFiles || 0);
-              totalFilesBytes = Number(storageUsage.totalR2Bytes || 0);
-              totalDataCount = Number(storageUsage.totalD1Rows || 0);
-              totalDataBytes = Number(storageUsage.totalD1Bytes || 0);
-              telemetryData = storageUsage;
-            } else {
-              const filesStat: any = await env.DB.prepare(
-                'SELECT COUNT(*) as count, COALESCE(SUM(size), 0) as totalBytes FROM files WHERE user_id = ?'
-              ).bind(userId).first();
-              if (filesStat) {
-                totalFilesCount = Number(filesStat.count || 0);
-                totalFilesBytes = Number(filesStat.totalBytes || 0);
-              }
-              const matieresStat: any = await env.DB.prepare(
-                'SELECT COUNT(*) as count FROM matieres WHERE user_id = ?'
-              ).bind(userId).first();
-              const notesStat: any = await env.DB.prepare(
-                'SELECT COUNT(*) as count FROM notes WHERE user_id = ?'
-              ).bind(userId).first();
-              totalDataCount = Number(matieresStat?.count || 0) + Number(notesStat?.count || 0);
-              totalDataBytes = totalDataCount * 2048;
-            }
-          } catch (dbErr) {
-            console.warn('[Storage Route] Erreur lecture DB:', dbErr);
+          // 1. Configuration globale de bienvenue (ne jamais masquer une panne D1 en 100 Mo fictif)
+          const globalCfg: any = await env.DB.prepare(
+            "SELECT default_welcome_total_mb, welcome_storage_mb FROM storage_global_config WHERE id IN ('global', 'default') ORDER BY updated_at DESC LIMIT 1"
+          ).first();
+          if (globalCfg) {
+            globalWelcomeMb = Number(globalCfg.default_welcome_total_mb ?? globalCfg.welcome_storage_mb ?? 100.0);
           }
+          welcomeMb = globalWelcomeMb;
+
+          // 2. Quota individuel personnalisé de l'utilisateur
+          const quotaRow: any = await env.DB.prepare(
+            "SELECT * FROM user_storage_quotas WHERE user_id = ?"
+          ).bind(userId).first();
+
+          if (quotaRow) {
+            if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
+              welcomeMb = Number(quotaRow.welcome_total_mb);
+            }
+            paidMb = Math.max(0, Number(quotaRow.paid_total_mb || 0));
+            bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb || 0));
+            if (Number(quotaRow.is_unlimited || 0) === 1) {
+              isUnlimited = true;
+            }
+            if (quotaRow.plan_name && quotaRow.plan_name !== 'gratuit') {
+              planName = quotaRow.plan_name;
+            }
+          }
+
+          // 2b. Abonnements stockage actifs (Paystack / formules actives dans active_subscriptions)
+          try {
+            const activeSub: any = await env.DB.prepare(
+              `SELECT plan_name, granted_storage_mb, is_infinite, renewal_mode, status
+               FROM active_subscriptions
+               WHERE user_id = ? AND product_type = 'storage' AND status IN ('active', 'grace', 'trialing')
+               ORDER BY updated_at DESC LIMIT 1`
+            ).bind(userId).first();
+            if (activeSub) {
+              const subMb = Math.max(0, Number(activeSub.granted_storage_mb || 0));
+              if (subMb > paidMb) {
+                paidMb = subMb;
+              }
+              if (Number(activeSub.is_infinite || 0) === 1 || activeSub.renewal_mode === 'infinite') {
+                isUnlimited = true;
+              }
+              if (activeSub.plan_name && (!planName || planName === 'Plan Étudiant Gratuit' || planName === 'gratuit')) {
+                planName = String(activeSub.plan_name);
+              }
+            }
+          } catch {}
+
+          // 3. Demandes d'extension approuvées (Math.max aligné avec checkUserStorageQuota)
+          try {
+            const reqs: any = await env.DB.prepare(
+              "SELECT COALESCE(SUM(additional_mb), 0) as totalMb, COALESCE(SUM(additional_words), 0) as totalWords FROM storage_upgrade_requests WHERE user_id = ? AND status IN ('active', 'approved', 'completed')"
+            ).bind(userId).first();
+            if (reqs && reqs.totalMb) {
+              const reqMb = Math.max(0, Number(reqs.totalMb || 0));
+              if (reqMb > paidMb) {
+                paidMb = reqMb;
+                await env.DB.prepare(`
+                  INSERT INTO user_storage_quotas (user_id, welcome_total_mb, welcome_r2_mb, welcome_d1_mb, paid_total_mb, paid_r2_mb, paid_d1_mb, plan_name, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, 'Plan Avancé', CURRENT_TIMESTAMP)
+                  ON CONFLICT(user_id) DO UPDATE SET paid_total_mb = MAX(COALESCE(paid_total_mb, 0), excluded.paid_total_mb), plan_name = 'Plan Avancé', updated_at = CURRENT_TIMESTAMP
+                `).bind(userId, welcomeMb, Math.round(welcomeMb / 3), Math.round((welcomeMb * 2) / 3), paidMb, Math.round(paidMb / 2), Math.round(paidMb / 2)).run().catch(() => {});
+              }
+              purchasedWords += Number(reqs.totalWords || 0);
+            }
+          } catch {}
+
+          try {
+            const aiCred: any = await env.DB.prepare(
+              'SELECT remaining_credits FROM user_ai_credits WHERE user_id = ?'
+            ).bind(userId).first();
+            if (aiCred) {
+              purchasedWords += Number(aiCred.remaining_credits || 0);
+            }
+          } catch {}
+
+          // 4. Recalcul réel R2 + D1
+          const storageUsage: any = await recalculateAndSaveUserStorage(env.DB, userId, rawEnv);
+          if (storageUsage) {
+            totalFilesCount = Number(storageUsage.totalFiles || 0);
+            totalFilesBytes = Number(storageUsage.totalR2Bytes || 0);
+            totalDataCount = Number(storageUsage.totalD1Rows || 0);
+            totalDataBytes = Number(storageUsage.totalD1Bytes || 0);
+            telemetryData = storageUsage;
+          } else {
+            const filesStat: any = await env.DB.prepare(
+              'SELECT COUNT(*) as count, COALESCE(SUM(size), 0) as totalBytes FROM files WHERE user_id = ?'
+            ).bind(userId).first();
+            if (filesStat) {
+              totalFilesCount = Number(filesStat.count || 0);
+              totalFilesBytes = Number(filesStat.totalBytes || 0);
+            }
+            const matieresStat: any = await env.DB.prepare(
+              'SELECT COUNT(*) as count FROM matieres WHERE user_id = ?'
+            ).bind(userId).first();
+            const notesStat: any = await env.DB.prepare(
+              'SELECT COUNT(*) as count FROM notes WHERE user_id = ?'
+            ).bind(userId).first();
+            totalDataCount = Number(matieresStat?.count || 0) + Number(notesStat?.count || 0);
+            totalDataBytes = totalDataCount * 2048;
+          }
+        } catch (dbErr) {
+          console.warn('[Storage Route] Erreur lecture DB:', dbErr);
+          return errorResponse('Impossible de lire votre quota de stockage depuis la base de données.', 503, origin);
         }
 
         if (paidMb > 0 && (!planName || planName === 'Plan Étudiant Gratuit' || planName === 'gratuit')) {
@@ -25640,24 +25681,28 @@ a:hover{transform:translateY(-2px)}
         const totalAllowedBytes = totalAllowedMb * 1024 * 1024;
         const totalActuallyConsumedBytes = totalFilesBytes + totalDataBytes;
 
-        // RÈGLE STRICTE : Le stockage utilisé affiché (celui de devant) ne doit JAMAIS dépasser le quota autorisé (celui de derrière)
-        // totalUsedMb <= totalAllowedMb garanti mathématiquement et en base de données
-        const clampedConsumedBytes = Math.min(totalActuallyConsumedBytes, totalAllowedBytes);
+        const clampedConsumedBytes = isUnlimited
+          ? totalActuallyConsumedBytes
+          : Math.min(totalActuallyConsumedBytes, totalAllowedBytes);
         const usedFilesMb = Number((totalFilesBytes / (1024 * 1024)).toFixed(2));
         const usedDataMb = Number((totalDataBytes / (1024 * 1024)).toFixed(2));
         const rawUsedMb = Number((usedFilesMb + usedDataMb).toFixed(2));
-        const totalUsedMb = Math.min(rawUsedMb, totalAllowedMb);
-        const totalPercentage = Math.min(100, totalAllowedMb > 0 ? Math.round((totalUsedMb / totalAllowedMb) * 100) : 0);
+        const totalUsedMb = isUnlimited ? rawUsedMb : Math.min(rawUsedMb, totalAllowedMb);
+        const totalPercentage = isUnlimited
+          ? 0
+          : Math.min(100, totalAllowedMb > 0 ? Math.round((totalUsedMb / totalAllowedMb) * 100) : 0);
 
         const formatSize = (bytes: number): string => {
           if (bytes < 1024) return `${bytes} o`;
           if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+          if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} Go`;
           return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
         };
 
         const resultData = {
           userId,
-          planName,
+          planName: isUnlimited ? (planName || 'Plan Illimité') : planName,
+          isUnlimited,
           welcomeStorage: {
             totalMb: welcomeMb,
             filesMb: Math.round(welcomeMb / 3),
@@ -25675,13 +25720,17 @@ a:hover{transform:translateY(-2px)}
             formatted: `${bonusMb} Mo`
           },
           totalAllowedMb,
-          totalAllowedFormatted: totalAllowedMb >= 1024 ? `${(totalAllowedMb / 1024).toFixed(2)} Go` : `${totalAllowedMb} Mo`,
+          totalAllowedFormatted: isUnlimited
+            ? 'Illimité'
+            : totalAllowedMb >= 1024
+            ? `${(totalAllowedMb / 1024).toFixed(2)} Go`
+            : `${totalAllowedMb} Mo`,
           totalUsedBytes: clampedConsumedBytes,
           totalUsedMb,
           totalUsedFormatted: formatSize(clampedConsumedBytes),
           totalPercentage,
-          isFull: totalUsedMb >= totalAllowedMb,
-          remainingBytes: Math.max(0, totalAllowedBytes - totalActuallyConsumedBytes),
+          isFull: !isUnlimited && totalAllowedMb > 0 && totalUsedMb >= totalAllowedMb,
+          remainingBytes: isUnlimited ? Number.MAX_SAFE_INTEGER : Math.max(0, totalAllowedBytes - totalActuallyConsumedBytes),
           filesStorage: {
             name: 'Stockage Documents & Fichiers',
             subtitle: 'Cours personnels, devoirs, PDF, photos élèves et logos établissements (R2)',

@@ -377,22 +377,32 @@ class UploadQueueManager {
     this.abortControllers.set(id, controller);
 
     try {
-      // Étape 0 : Vérification proactive du quota disponible avant transfert
+      // Étape 0 : Vérification proactive UNIQUEMENT sur un cliché D1 récent (< 60s) lié au bon utilisateur (jamais de défaut 100 Mo en dur)
       try {
-        const cached = localStorage.getItem('studycloud_cached_user_storage');
+        let uid = '';
+        try {
+          const rawU = localStorage.getItem('sc_auth_user');
+          if (rawU) uid = String(JSON.parse(rawU)?.id || '');
+        } catch {}
+        if (!uid) uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || '';
+        const cached = uid ? localStorage.getItem(`studycloud_cached_user_storage_${uid}`) : null;
         if (cached) {
-          const parsed = JSON.parse(cached);
-          const totalAllowedMb = Number(parsed?.totalAllowedMb || 100);
-          const totalAllowedBytes = totalAllowedMb * 1024 * 1024;
-          const totalUsedBytes = Number(parsed?.totalUsedBytes || 0);
-          const remainingBytes = Math.max(0, totalAllowedBytes - totalUsedBytes);
+          const envelope = JSON.parse(cached);
+          const isFresh = Number(envelope?.ts || 0) > 0 && Date.now() - Number(envelope.ts) < 60_000;
+          const parsed = envelope?.data;
+          if (isFresh && parsed && !parsed.isUnlimited && Number(parsed.totalAllowedMb) > 0) {
+            const totalAllowedMb = Number(parsed.totalAllowedMb);
+            const totalAllowedBytes = totalAllowedMb * 1024 * 1024;
+            const totalUsedBytes = Number(parsed.totalUsedBytes || 0);
+            const remainingBytes = Math.max(0, totalAllowedBytes - totalUsedBytes);
 
-          if (file.size > remainingBytes) {
-            const formatSizeShort = (b: number) => b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} Ko` : `${(b / (1024 * 1024)).toFixed(2)} Mo`;
-            const err: any = new Error(`Espace de stockage insuffisant. Ce fichier (${formatSizeShort(file.size)}) dépasse votre quota disponible (${formatSizeShort(remainingBytes)} restants sur ${totalAllowedMb} Mo).`);
-            err.isStorageLimitExceeded = true;
-            err.storageMessage = err.message;
-            throw err;
+            if (file.size > remainingBytes) {
+              const formatSizeShort = (b: number) => b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} Ko` : `${(b / (1024 * 1024)).toFixed(2)} Mo`;
+              const err: any = new Error(`Espace de stockage insuffisant. Ce fichier (${formatSizeShort(file.size)}) dépasse votre quota disponible (${formatSizeShort(remainingBytes)} restants sur ${parsed.totalAllowedFormatted || `${totalAllowedMb} Mo`}).`);
+              err.isStorageLimitExceeded = true;
+              err.storageMessage = err.message;
+              throw err;
+            }
           }
         }
       } catch (checkErr: any) {

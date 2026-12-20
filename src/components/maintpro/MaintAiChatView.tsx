@@ -517,15 +517,94 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const [actionResultsByMsg, setActionResultsByMsg] = useState<Record<string, MaintAiActionExecResult[]>>({});
   const [dismissedActionsByMsg, setDismissedActionsByMsg] = useState<Record<string, boolean>>({});
 
+  const chatRootRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Remontée fluide du champ de saisie au-dessus du clavier virtuel mobile (identique Menu Création / DelmasChat)
+  const [keyboardLift, setKeyboardLift] = useState<number>(0);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const lockWindowScroll = () => {
+      if (window.innerWidth >= 1024) return;
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
+      if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    };
+
+    const syncKeyboardLift = (explicitVkHeight?: number) => {
+      if (window.innerWidth >= 1024) {
+        setKeyboardLift(0);
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const vv = window.visualViewport;
+      const layoutH = window.innerHeight;
+      const vvHeight = vv ? vv.height : layoutH;
+      const vvOffsetTop = vv ? vv.offsetTop || 0 : 0;
+      const vvDiff = Math.max(0, Math.round(layoutH - vvHeight - vvOffsetTop));
+      const vkH = typeof explicitVkHeight === 'number' && explicitVkHeight > 0 ? Math.round(explicitVkHeight) : 0;
+      const kbH = Math.max(vvDiff, vkH);
+
+      if (kbH > 70) {
+        const containerBottom = chatRootRef.current
+          ? Math.round(chatRootRef.current.getBoundingClientRect().bottom)
+          : layoutH;
+        const visibleBottom = Math.min(Math.round(vvOffsetTop + vvHeight), layoutH - kbH);
+        const exactOverlap = Math.max(0, containerBottom - visibleBottom);
+        setKeyboardLift(exactOverlap);
+        setIsKeyboardOpen(true);
+        lockWindowScroll();
+      } else {
+        setKeyboardLift(0);
+        setIsKeyboardOpen(false);
+      }
+    };
+
+    const onViewportChange = () => syncKeyboardLift();
+    const onScKbChange = (e: Event) => {
+      const kbH = Number((e as CustomEvent)?.detail?.kbH || 0);
+      syncKeyboardLift(kbH);
+    };
+    const onVkGeometry = (e: any) => {
+      const h = Number(e?.target?.boundingRect?.height || 0);
+      syncKeyboardLift(h);
+    };
+
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('scroll', onViewportChange);
+    window.addEventListener('sc-keyboard-change', onScKbChange);
+    if ('virtualKeyboard' in navigator) {
+      try {
+        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVkGeometry);
+      } catch {}
+    }
+
+    return () => {
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
+      window.visualViewport?.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('sc-keyboard-change', onScKbChange);
+      if ('virtualKeyboard' in navigator) {
+        try {
+          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVkGeometry);
+        } catch {}
+      }
+    };
+  }, []);
 
   const wordCount = useMemo(() => countWords(input), [input]);
   const isOverWordLimit = wordCount > MAX_WORDS;
 
   const scrollToBottom = useCallback(() => {
     window.requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+      }
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     });
   }, []);
@@ -1095,7 +1174,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   );
 
   return (
-    <div className="w-full h-full flex overflow-hidden relative bg-white dark:bg-[#141E27]">
+    <div ref={chatRootRef} className="w-full h-full flex overflow-hidden relative bg-white dark:bg-[#141E27]">
       {/* =================================================================== */}
       {/* 1. HISTORIQUE DES DISCUSSIONS (REPLIABLE)                           */}
       {/* =================================================================== */}
@@ -1334,7 +1413,11 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         </div>
 
         {/* Flux des messages : réponses IA écrites directement sur le fond, sans boîte entourée */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+          style={keyboardLift > 0 ? { paddingBottom: `${keyboardLift + 24}px` } : undefined}
+        >
           {loadingMsgs ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-500 gap-2.5">
               <Loader2 className="w-4 h-4 animate-spin text-[#2457D6]" />
@@ -1579,9 +1662,18 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         </div>
 
         {/* =================================================================== */}
-        {/* 3. CHAMP D'ENVOI FIXE EN BAS : FICHIERS + WEB + MICRO + ENVOYER     */}
+        {/* 3. CHAMP D'ENVOI FLOTTANT (REMONTE AVEC LE CLAVIER MOBILE, SANS TRAITS) */}
         {/* =================================================================== */}
-        <div className="shrink-0 px-3 sm:px-6 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#293746] bg-white dark:bg-[#141E27]">
+        <div
+          data-kb-self-managed="true"
+          className={`shrink-0 px-3 sm:px-6 pt-1.5 relative z-30 bg-white dark:bg-[#141E27] ${
+            isKeyboardOpen ? 'pb-1.5' : 'pb-3'
+          }`}
+          style={{
+            transform: keyboardLift > 0 ? `translateY(-${keyboardLift}px)` : undefined,
+            transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1), padding-bottom 0.15s ease-out',
+          }}
+        >
           <div className="max-w-3xl mx-auto space-y-2">
             {(errorMsg || dictationError) && (
               <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 px-3.5 py-2 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
@@ -1642,13 +1734,30 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 e.preventDefault();
                 void handleSend();
               }}
-              className="rounded-xl border border-slate-300 dark:border-[#2F4152] bg-slate-50/70 dark:bg-[#1B2632] focus-within:border-[#2457D6] dark:focus-within:border-blue-400 transition-colors p-2.5 space-y-2"
+              className="rounded-2xl bg-slate-100/90 dark:bg-[#1B2632] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200/80 dark:ring-[#293746] focus-within:ring-[#2457D6]/70 dark:focus-within:ring-blue-400/70 transition-shadow p-2.5 space-y-1.5"
             >
               <textarea
                 ref={textareaRef}
                 rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onFocus={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    setIsKeyboardOpen(true);
+                    window.scrollTo(0, 0);
+                    document.body.scrollTop = 0;
+                    document.documentElement.scrollTop = 0;
+                    window.setTimeout(() => {
+                      window.scrollTo(0, 0);
+                      scrollToBottom();
+                    }, 120);
+                  }
+                }}
+                onBlur={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    window.scrollTo(0, 0);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -1662,17 +1771,17 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ? 'Transcription de votre voix en cours…'
                     : 'Écrivez ou parlez à Agent Delmas… (ex : analyse un devis, crée un emploi du temps, trace un graphique)'
                 }
-                className="w-full min-h-[44px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
+                className="w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />
 
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-[#293746]">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
                 <div className="flex items-center gap-1.5">
                   {/* Importer image / fichier (recadré automatiquement) */}
                   <input
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt"
+                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
                     onChange={(e) => void handleSelectFiles(e)}
                     className="hidden"
                   />

@@ -35,7 +35,7 @@ const MaintProApp = lazyWithRetry(() => import('./maintpro/MaintProApp').then(m 
 const DriveProApp = lazyWithRetry(() => import('./drive-pro/DriveProApp').then(m => ({ default: m.DriveProApp })), 'DriveProApp');
 
 const FoldersSubViewFallback: React.FC = () => (
-  <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
+  <div className="fixed inset-x-0 top-[64px] md:top-[68px] bottom-16 md:bottom-0 md:left-64 z-30 flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
     <div className="w-9 h-9 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
   </div>
 );
@@ -770,21 +770,24 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             {/* Reflet lumineux 3D en haut */}
             <div className="absolute top-0 inset-x-0 h-2/5 bg-gradient-to-b from-white/40 dark:from-white/15 to-transparent pointer-events-none rounded-t-[16px] sm:rounded-t-[20px]" />
             <img
+              key={logoSrc}
               src={logoSrc}
               alt={site.name}
               className="w-full h-full object-cover rounded-[13px] sm:rounded-[16px] md:rounded-[18px]"
               loading="lazy"
               onError={(e) => {
                 const img = e.currentTarget;
-                if (!img.dataset.fallbackTried) {
-                  img.dataset.fallbackTried = '1';
+                const step = img.dataset.fallbackStep || '0';
+                if (step === '0' && logoSrc.includes('/api/storage/file/') && !logoSrc.includes('api-worker.dkd-technologies.com')) {
+                  img.dataset.fallbackStep = '1';
+                  const idx = logoSrc.indexOf('/api/storage/file/');
+                  img.src = `https://api-worker.dkd-technologies.com${logoSrc.slice(idx)}`;
+                } else if (step !== '2' && step !== '3') {
+                  img.dataset.fallbackStep = '2';
                   img.src = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
                 } else {
+                  img.dataset.fallbackStep = '3';
                   img.style.display = 'none';
-                  const parent = img.parentElement;
-                  if (parent) {
-                    parent.innerHTML = '<span class="text-xl sm:text-2xl font-black text-orange-600 dark:text-orange-400 select-none">🌐</span>';
-                  }
                 }
               }}
             />
@@ -1533,9 +1536,9 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         : viewMode === 'home'
           ? 'items-center justify-start h-full max-h-full overflow-hidden touch-pan-x select-none overscroll-none px-1 sm:px-4 text-center pt-[64px] md:pt-[68px] pb-16 md:pb-24'
           : 'items-center justify-start min-h-[75vh] overflow-y-auto px-1 sm:px-4 text-center pt-[64px] md:pt-[68px] pb-16 md:pb-24'
-      } transition-colors duration-200 ${dashboardWallpaper && viewMode === 'home'
+      } ${dashboardWallpaper && viewMode === 'home'
         ? 'bg-transparent text-white'
-        : 'bg-[#0a0e17] text-white'
+        : 'bg-[#FDFBF7] dark:bg-[#0a0e17] text-stone-900 dark:text-white'
       }`}>
       {/* Fond d'écran personnalisé du tableau de bord (Visible sur la Page 1 et la Page 2) */}
       {dashboardWallpaper && viewMode === 'home' && (
@@ -1592,7 +1595,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       <div
         aria-hidden={viewerExpandLevel >= 1}
         style={viewerExpandLevel >= 1 ? { display: 'none' } : undefined}
-        className={`fixed top-0 left-0 right-0 ${viewerExpandLevel >= 2 ? 'md:left-0' : 'md:left-64'} z-40 px-3 md:px-6 py-2 h-[64px] md:h-[68px] flex items-center justify-between gap-2 md:gap-4 transition-all duration-300 ${viewerExpandLevel >= 1 ? '!hidden pointer-events-none' : ''
+        className={`fixed top-0 left-0 right-0 ${viewerExpandLevel >= 2 ? 'md:left-0' : 'md:left-64'} z-40 px-3 md:px-6 py-2 h-[64px] md:h-[68px] flex items-center justify-between gap-2 md:gap-4 ${viewerExpandLevel >= 1 ? '!hidden pointer-events-none' : ''
         } ${dashboardWallpaper && viewMode === 'home'
           ? 'bg-transparent border-b-2 border-white/50 text-white shadow-sm'
           : isDarkHeader

@@ -28,16 +28,45 @@ export const StorageAlertNotificationModal: React.FC = () => {
     return false;
   };
 
+  const resolveUid = (): string | undefined => {
+    if (typeof localStorage === 'undefined') return undefined;
+    try {
+      const rawUser = localStorage.getItem('sc_auth_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (parsed?.id && parsed.id !== 'default-user' && parsed.id !== 'user_anonymous') {
+          return String(parsed.id);
+        }
+      }
+    } catch {}
+    const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id');
+    if (uid && uid !== 'default-user' && uid !== 'user_anonymous') return uid;
+    return undefined;
+  };
+
   const evaluateThreshold = useCallback((data: UserStorageQuotaDetails) => {
     if (!isUserConnected()) return;
+    if ((data as any)?.isUnlimited) return;
 
-    const pct = data.totalPercentage || 0;
-    
-    // Cas seuil >= 96% : S'affiche À CHAQUE RECHARGEMENT DE L'ÉCRAN
+    const pct = Number(data.totalPercentage || 0);
+    const totalAllowedMb = Number(data.totalAllowedMb || 0);
+    if (!Number.isFinite(pct) || totalAllowedMb <= 0) return;
+
+    // Cas seuil >= 96% : S'affiche À CHAQUE RECHARGEMENT DE L'ÉCRAN (uniquement sur vraie donnée D1)
     if (pct >= 96) {
       setActiveThreshold(pct);
       setIsBlockingUpload(false);
       setIsOpen(true);
+      return;
+    }
+
+    // Si l'utilisateur est redescendu sous 50%, réinitialiser le palier local pour ne pas rester figé
+    const tierKey = `studycloud_last_storage_alert_tier_${resolveUid() || 'cur'}`;
+    if (pct < 50) {
+      try {
+        localStorage.removeItem(tierKey);
+        localStorage.removeItem('studycloud_last_storage_alert_tier');
+      } catch {}
       return;
     }
 
@@ -49,8 +78,7 @@ export const StorageAlertNotificationModal: React.FC = () => {
     else if (pct >= 50) matchedTier = 50;
 
     if (matchedTier > 0) {
-      const storedLastTier = Number(localStorage.getItem('studycloud_last_storage_alert_tier') || 0);
-      // Ne s'affiche que s'il a progressé vers un nouveau seuil supérieur
+      const storedLastTier = Number(localStorage.getItem(tierKey) || localStorage.getItem('studycloud_last_storage_alert_tier') || 0);
       if (matchedTier > storedLastTier) {
         setActiveThreshold(matchedTier);
         setIsBlockingUpload(false);
@@ -62,9 +90,11 @@ export const StorageAlertNotificationModal: React.FC = () => {
   const checkStorageQuota = useCallback(async () => {
     if (!isUserConnected()) return;
     try {
-      const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || undefined;
+      const uid = resolveUid();
+      if (!uid) return;
       const res = await getUserStorageQuota(uid);
-      if (res && res.success && res.data) {
+      // Ne JAMAIS déclencher d'alerte sur un fallback local ou une réponse non authentique D1
+      if (res && res.success && res.data && !res.isFallback) {
         setQuotaData(res.data);
         evaluateThreshold(res.data);
       }
@@ -76,17 +106,17 @@ export const StorageAlertNotificationModal: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // 1. Vérification au chargement initial de l'écran
+    // 1. Vérification au chargement initial après stabilisation du jeton de session
     const timer = setTimeout(() => {
       checkStorageQuota();
-    }, 1200);
+    }, 1800);
 
-    // 2. Écouter les événements d'upload ou de rafraîchissement quota
+    // 2. Écouter les événements d'upload, de rafraîchissement quota ou de renouvellement de session
     const handleRefresh = () => {
       checkStorageQuota();
     };
 
-    // 3. Écouter les blocages stricts d'importation ou d'enregistrement (quota dépassé)
+    // 3. Écouter les blocages stricts d'importation ou d'enregistrement (quota dépassé renvoyé par le serveur)
     const handleStorageExceeded = (e: any) => {
       const detail = e.detail || {};
       const msg = detail.message || "Votre espace de stockage est plein. Aucune nouvelle donnée ne peut être enregistrée. Veuillez libérer de l'espace ou augmenter votre stockage.";
@@ -101,42 +131,46 @@ export const StorageAlertNotificationModal: React.FC = () => {
       setActiveThreshold(100);
       setIsOpen(true);
 
-      // Rafraîchir silencieusement les compteurs exacts en arrière-plan sans refermer la modale bloquante
+      // Rafraîchir les compteurs exacts D1 en arrière-plan
       if (isUserConnected()) {
-        const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || undefined;
-        getUserStorageQuota(uid)
-          .then((res) => {
-            if (res && res.success && res.data) {
-              setQuotaData(res.data);
-            }
-          })
-          .catch(() => {});
+        const uid = resolveUid();
+        if (uid) {
+          getUserStorageQuota(uid)
+            .then((res) => {
+              if (res && res.success && res.data && !res.isFallback) {
+                setQuotaData(res.data);
+              }
+            })
+            .catch(() => {});
+        }
       }
     };
 
     window.addEventListener('studycloud_refresh_storage_quota', handleRefresh);
+    window.addEventListener('studycloud_token_refreshed', handleRefresh);
     window.addEventListener('studycloud_storage_limit_exceeded', handleStorageExceeded);
 
     return () => {
       clearTimeout(timer);
       window.removeEventListener('studycloud_refresh_storage_quota', handleRefresh);
+      window.removeEventListener('studycloud_token_refreshed', handleRefresh);
       window.removeEventListener('studycloud_storage_limit_exceeded', handleStorageExceeded);
     };
   }, [checkStorageQuota]);
 
   const handleDismiss = () => {
     if (!isBlockingUpload && activeThreshold < 96) {
-      // Pour les seuils 50%, 75%, 85%, 95% : enregistrer qu'on a averti l'utilisateur
-      localStorage.setItem('studycloud_last_storage_alert_tier', String(activeThreshold));
+      const tierKey = `studycloud_last_storage_alert_tier_${resolveUid() || 'cur'}`;
+      localStorage.setItem(tierKey, String(activeThreshold));
     }
-    // Pour >= 96%, on ferme la fenêtre pour la session courante, mais elle réapparaîtra au rechargement
     setIsOpen(false);
     setIsBlockingUpload(false);
   };
 
   const handleUpgrade = () => {
     if (!isBlockingUpload && activeThreshold < 96) {
-      localStorage.setItem('studycloud_last_storage_alert_tier', String(activeThreshold));
+      const tierKey = `studycloud_last_storage_alert_tier_${resolveUid() || 'cur'}`;
+      localStorage.setItem(tierKey, String(activeThreshold));
     }
     setIsOpen(false);
     setIsBlockingUpload(false);

@@ -315,10 +315,10 @@ export const CalendarMenuView: React.FC<CalendarMenuViewProps> = ({ onBack }) =>
   };
 
   return (
-    <div className="absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex flex-col transition-colors duration-300">
+    <div className="absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-slate-50 dark:bg-[#070a13] text-slate-800 dark:text-slate-100 overflow-y-auto flex flex-col">
 
       {/* Modern Sticky Header */}
-      <div className="sticky top-0 z-40 px-3 sm:px-6 py-2.5 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-md border-b border-slate-300 dark:border-slate-700 flex items-center justify-between shadow-xs">
+      <div className="sticky top-0 z-40 px-3 sm:px-6 py-2.5 bg-white dark:bg-[#0c1222] border-b border-slate-300 dark:border-slate-700 flex items-center justify-between shadow-xs">
         <button
           onClick={onBack}
           className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl border border-slate-300 dark:border-slate-600 shadow-2xs transition-all cursor-pointer active:scale-95"
@@ -643,114 +643,6 @@ export const CalendarMenuView: React.FC<CalendarMenuViewProps> = ({ onBack }) =>
           </div>
         </div>
       )}
-
-      {/* Global CSS Customizations for FullCalendar */}
-      <style>{`
-        .custom-fullcalendar-container .fc {
-          font-family: inherit;
-        }
-        .custom-fullcalendar-container .fc-toolbar {
-          flex-wrap: wrap;
-          gap: 0.5rem;
-          margin-bottom: 0.75rem !important;
-        }
-        .custom-fullcalendar-container .fc-toolbar-title {
-          font-family: serif;
-          font-weight: 700;
-          color: #2D4A3E;
-          font-size: 1.25rem !important;
-        }
-        .custom-fullcalendar-container .fc-button {
-          background-color: #E8DFD0 !important;
-          color: #1c1917 !important;
-          border: 2px solid #1c1917 !important;
-          border-radius: 0.75rem !important;
-          font-weight: 700 !important;
-          font-size: 0.75rem !important;
-          padding: 0.35rem 0.65rem !important;
-          box-shadow: 2px 2px 0px 0px #1c1917 !important;
-          text-transform: capitalize !important;
-          opacity: 1 !important;
-        }
-        .custom-fullcalendar-container .fc-button:hover {
-          background-color: #D4C9B5 !important;
-        }
-        .custom-fullcalendar-container .fc-button-active {
-          background-color: #18568A !important;
-          color: #ffffff !important;
-        }
-        .custom-fullcalendar-container .fc-daygrid-day-number {
-          font-weight: 700;
-          color: #2D4A3E;
-          text-decoration: none !important;
-          font-size: 0.8rem;
-          padding: 4px;
-        }
-        .custom-fullcalendar-container .fc-col-header-cell-cushion {
-          font-weight: 700;
-          color: #18568A;
-          text-decoration: none !important;
-          font-size: 0.85rem;
-          text-transform: uppercase;
-        }
-        .custom-fullcalendar-container .fc-day-today {
-          background-color: #FEF3C7 !important;
-        }
-        .custom-fullcalendar-container .fc-event {
-          border-radius: 6px !important;
-          font-weight: 600 !important;
-          font-size: 0.75rem !important;
-          padding: 2px 4px !important;
-          cursor: pointer !important;
-          border: 1px solid #1c1917 !important;
-          box-shadow: 1px 1px 0px 0px #1c1917 !important;
-        }
-        .custom-fullcalendar-container .fc-theme-standard td,
-        .custom-fullcalendar-container .fc-theme-standard th {
-          border-color: #cbd5e1 !important;
-        }
-        .custom-fullcalendar-container .fc-scrollgrid {
-          border-color: #94a3b8 !important;
-        }
-
-        /* Mode Sombre Spécifique pour FullCalendar */
-        .dark .custom-fullcalendar-container .fc-toolbar-title {
-          color: #ffffff !important;
-        }
-        .dark .custom-fullcalendar-container .fc-button {
-          background-color: #1e293b !important;
-          color: #ffffff !important;
-          border: 2px solid #334155 !important;
-          box-shadow: none !important;
-        }
-        .dark .custom-fullcalendar-container .fc-button:hover {
-          background-color: #283852 !important;
-        }
-        .dark .custom-fullcalendar-container .fc-button-active {
-          background-color: #2563eb !important;
-          color: #ffffff !important;
-          border-color: #3b82f6 !important;
-        }
-        .dark .custom-fullcalendar-container .fc-daygrid-day-number {
-          color: #f8fafc !important;
-        }
-        .dark .custom-fullcalendar-container .fc-col-header-cell-cushion {
-          color: #60a5fa !important;
-        }
-        .dark .custom-fullcalendar-container .fc-day-today {
-          background-color: #162a45 !important;
-        }
-        .dark .custom-fullcalendar-container .fc-theme-standard td,
-        .dark .custom-fullcalendar-container .fc-theme-standard th {
-          border-color: #334155 !important;
-        }
-        .dark .custom-fullcalendar-container .fc-scrollgrid {
-          border-color: #475569 !important;
-        }
-        .dark .custom-fullcalendar-container .fc-daygrid-day {
-          background-color: #070a13;
-        }
-      `}</style>
 
     </div>
   );

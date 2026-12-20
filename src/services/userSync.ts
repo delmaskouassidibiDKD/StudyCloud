@@ -99,6 +99,7 @@ export function clearUserDataOnLogout(): void {
         key.startsWith('study_') ||
         key.startsWith('sc_onb_') ||
         key.startsWith('sc_resend_') ||
+        key.startsWith('sc_user_dashboard_sites_') ||
         key.startsWith('dkd_studio_')
       )
     ) {

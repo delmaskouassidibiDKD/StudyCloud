@@ -30258,7 +30258,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env 
       }
     }
 
-    await safeRun(db, "UPDATE user_dashboard_sites SET name = ?, url = ?, logo_url = ?, is_external = ? WHERE site_id = ?", [name, siteUrl, logoUrl, isExternal, id]);
+    await safeRun(db, "UPDATE user_dashboard_sites SET name = ?, url = ?, logo_url = ?, badge = ?, description = ?, is_external = ? WHERE site_id = ?", [name, siteUrl, logoUrl, badge || '', description || '', isExternal, id]);
 
     const state = await getFullDkdState();
     const savedSite = state.sites.find(s => s.id === id);
@@ -30645,14 +30645,26 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env 
     const loadUserSites = async () => {
       const rowsRes = await safeQuery(
         db,
-        `SELECT uds.*,
+        `SELECT
+          uds.id,
+          uds.user_id,
+          uds.site_id,
           COALESCE(NULLIF(dss.name, ''), uds.name) AS name,
           COALESCE(NULLIF(dss.url, ''), uds.url) AS url,
-          COALESCE(NULLIF(dss.logo_url, ''), uds.logo_url) AS logo_url,
-          COALESCE(dss.is_external, uds.is_external, 0) AS is_external
+          CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.logo_url, '') ELSE COALESCE(uds.logo_url, '') END AS logo_url,
+          COALESCE(NULLIF(dsc.name, ''), uds.category_name, '') AS category_name,
+          COALESCE(NULLIF(dssub.name, ''), uds.subcategory_name, '') AS subcategory_name,
+          CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.badge, '') ELSE COALESCE(uds.badge, '') END AS badge,
+          CASE WHEN dss.id IS NOT NULL THEN COALESCE(dss.description, '') ELSE COALESCE(uds.description, '') END AS description,
+          COALESCE(dss.is_external, uds.is_external, 0) AS is_external,
+          uds.position,
+          uds.installed_at,
+          uds.created_at
          FROM user_dashboard_sites uds
          LEFT JOIN dkd_store_sites dss ON uds.site_id = dss.id
-         WHERE uds.user_id = ?
+         LEFT JOIN dkd_store_categories dsc ON dss.category_id = dsc.id
+         LEFT JOIN dkd_store_subcategories dssub ON dss.subcategory_id = dssub.id
+         WHERE uds.user_id = ? AND (dss.id IS NULL OR COALESCE(dss.is_active, 1) = 1)
          ORDER BY uds.position ASC, uds.installed_at ASC`,
         [userId],
         { results: [] }
@@ -31733,6 +31745,8 @@ self.addEventListener('fetch', (event) => {
         const isPublicDashAsset =
           key.startsWith('payment-methods/') ||
           key.startsWith('dkd-store/') ||
+          key.startsWith('dkd-store-logos/') ||
+          key.startsWith('dkd-store-promo-images/') ||
           key.startsWith('published/') ||
           key.startsWith('avatars/') ||
           key.startsWith('company/');
@@ -31759,8 +31773,11 @@ self.addEventListener('fetch', (event) => {
               headers.set('etag', object.httpEtag);
               headers.set('Cache-Control', isPublicDashAsset ? 'public, max-age=31536000, immutable' : 'private, no-store');
               headers.set('X-Content-Type-Options', 'nosniff');
+              headers.set('Cross-Origin-Resource-Policy', isPublicDashAsset ? 'cross-origin' : 'same-site');
               const cHeaders = corsHeaders(origin);
-              if (cHeaders['Access-Control-Allow-Origin']) {
+              if (isPublicDashAsset) {
+                headers.set('Access-Control-Allow-Origin', '*');
+              } else if (cHeaders['Access-Control-Allow-Origin']) {
                 headers.set('Access-Control-Allow-Origin', cHeaders['Access-Control-Allow-Origin']);
               }
               const ext = (key.split('.').pop() || '').toLowerCase();

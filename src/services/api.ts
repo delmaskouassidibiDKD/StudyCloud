@@ -4129,79 +4129,83 @@ function resolveActiveStorageUserId(explicitUserId?: string): string {
 export async function getUserStorageQuota(userId?: string): Promise<{
   success: boolean;
   data: UserStorageQuotaDetails;
+  isFallback?: boolean;
   error?: string;
 }> {
   const currentUserId = resolveActiveStorageUserId(userId);
-  const fallbackData = computeFallbackUserStorage(currentUserId);
-  const authToken =
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token')
-      : null;
-  const reqHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-user-id': currentUserId,
-    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-  };
-
-  try {
-    const primaryUrl = `${getWorkerApiUrl().replace(/\/+$/, '')}/api/user/storage?userId=${encodeURIComponent(currentUserId)}`;
-    const res = await fetch(primaryUrl, {
-      method: 'GET',
-      credentials: 'include',
-      headers: reqHeaders,
-    });
-
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json && json.success && json.data) {
-        try {
-          localStorage.setItem('studycloud_cached_user_storage', JSON.stringify(json.data));
-        } catch {}
-        return { success: true, data: json.data };
-      }
-    }
-
-    // Essai sur le worker miroir de production API (l'interface reste découplée du tableau de bord admin)
-    const fallbackUrls = [
-      `https://studycloud-worker.delmaskouassidibi.workers.dev/api/user/storage?userId=${encodeURIComponent(currentUserId)}`,
-    ];
-
-    for (const fbUrl of fallbackUrls) {
-      try {
-        const fbToken = getStoredAuthToken();
-        const fbRes = await fetch(fbUrl, {
-          method: 'GET',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': currentUserId,
-            ...(fbToken ? { Authorization: `Bearer ${fbToken}` } : {}),
-          },
-        });
-        if (fbRes.ok) {
-          const fbJson = await fbRes.json().catch(() => null);
-          if (fbJson && fbJson.success && fbJson.data) {
-            try {
-              localStorage.setItem('studycloud_cached_user_storage', JSON.stringify(fbJson.data));
-            } catch {}
-            return { success: true, data: fbJson.data };
-          }
-        }
-      } catch {}
-    }
-
-    // Si les routes distantes ne répondent pas ou retournent 404, utiliser le calcul local fluide
+  if (!currentUserId || currentUserId === 'default-user' || currentUserId === 'user_anonymous') {
     return {
-      success: true,
-      data: fallbackData,
-    };
-  } catch (err) {
-    console.warn('[API] Utilisation du calcul de stockage local (résilience):', err);
-    return {
-      success: true,
-      data: fallbackData,
+      success: false,
+      data: null as any,
+      isFallback: true,
+      error: 'Session utilisateur non initialisée.',
     };
   }
+
+  let authToken = getStoredAuthToken() || '';
+  let sessionRefreshed = false;
+
+  const candidateUrls = [
+    `${getWorkerApiUrl().replace(/\/+$/, '')}/api/user/storage?userId=${encodeURIComponent(currentUserId)}&_t=${Date.now()}`,
+    `https://studycloud-worker.delmaskouassidibi.workers.dev/api/user/storage?userId=${encodeURIComponent(currentUserId)}&_t=${Date.now()}`,
+  ];
+  const uniqueUrls = Array.from(new Set(candidateUrls));
+
+  const fetchOnce = (url: string, token: string) =>
+    fetch(url, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+        'x-user-id': currentUserId,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+  let lastError = 'Impossible de lire votre stockage depuis la base de données.';
+
+  for (const targetUrl of uniqueUrls) {
+    try {
+      let res = await fetchOnce(targetUrl, authToken);
+      if (res.status === 401 && !sessionRefreshed) {
+        sessionRefreshed = true;
+        const fresh = await refreshStudyCloudSession(true).catch(() => null);
+        if (fresh) {
+          authToken = fresh;
+          res = await fetchOnce(targetUrl, authToken);
+        }
+      }
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && json.success && json.data) {
+          try {
+            localStorage.setItem(
+              `studycloud_cached_user_storage_${currentUserId}`,
+              JSON.stringify({ data: json.data, ts: Date.now() })
+            );
+            localStorage.removeItem('studycloud_cached_user_storage');
+          } catch {}
+          return { success: true, data: json.data, isFallback: false };
+        }
+      } else {
+        const errJson = await res.json().catch(() => null);
+        if (errJson?.error) lastError = String(errJson.error);
+      }
+    } catch (err: any) {
+      if (err?.message) lastError = String(err.message);
+    }
+  }
+
+  // Ne JAMAIS fabriquer un faux quota 100 Mo en cas d'erreur réseau/session (évite la fausse alerte « Stockage 100% plein »)
+  return {
+    success: false,
+    data: null as any,
+    isFallback: true,
+    error: lastError,
+  };
 }
 
 /**
@@ -5338,15 +5342,16 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
   const resolvedUserId = resolveAuthenticatedUserId(userId);
   if (!resolvedUserId) return [];
 
-  const token = getStoredAuthToken() || '';
+  let token = getStoredAuthToken() || '';
+  let sessionRefreshed = false;
   const cachedSites = getCachedUserDashboardSites(resolvedUserId);
   const candidateUrls = getDashboardSitesCandidateUrls();
 
-  for (const baseUrl of candidateUrls) {
+  const doFetch = async (baseUrl: string, authToken: string): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
-      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
+      return await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
@@ -5354,12 +5359,27 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
           'Content-Type': 'application/json',
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           Pragma: 'no-cache',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           'x-user-id': resolvedUserId
         },
         signal: controller ? controller.signal : undefined
       });
+    } finally {
       if (timeoutId) clearTimeout(timeoutId);
+    }
+  };
+
+  for (const baseUrl of candidateUrls) {
+    try {
+      let res = await doFetch(baseUrl, token);
+      if (res.status === 401 && !sessionRefreshed) {
+        sessionRefreshed = true;
+        const fresh = await refreshStudyCloudSession(true).catch(() => null);
+        if (fresh) {
+          token = fresh;
+          res = await doFetch(baseUrl, token);
+        }
+      }
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.sites)) {
@@ -5384,7 +5404,8 @@ export async function addUserDashboardSite(site: DkdStoreSite, userId?: string):
     throw new Error('Veuillez vous connecter à votre compte pour ajouter cette application.');
   }
 
-  const token = getStoredAuthToken() || '';
+  let token = getStoredAuthToken() || '';
+  let sessionRefreshed = false;
   const previousList = getCachedUserDashboardSites(resolvedUserId);
 
   const installedSite: UserDashboardSite = {
@@ -5420,23 +5441,38 @@ export async function addUserDashboardSite(site: DkdStoreSite, userId?: string):
   const candidateUrls = getDashboardSitesCandidateUrls();
   let lastError = '';
 
-  for (const baseUrl of candidateUrls) {
+  const doPost = async (baseUrl: string, authToken: string): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
-      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
+      return await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'POST',
         credentials: 'include',
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           'x-user-id': resolvedUserId
         },
         body: JSON.stringify(installedSite),
         signal: controller ? controller.signal : undefined
       });
+    } finally {
       if (timeoutId) clearTimeout(timeoutId);
+    }
+  };
+
+  for (const baseUrl of candidateUrls) {
+    try {
+      let res = await doPost(baseUrl, token);
+      if (res.status === 401 && !sessionRefreshed) {
+        sessionRefreshed = true;
+        const fresh = await refreshStudyCloudSession(true).catch(() => null);
+        if (fresh) {
+          token = fresh;
+          res = await doPost(baseUrl, token);
+        }
+      }
       const data = await res.json().catch(() => null);
       if (res.ok && data && data.success) {
         const finalSite: UserDashboardSite = data.site || installedSite;
@@ -5477,7 +5513,8 @@ export async function removeUserDashboardSite(siteId: string, userId?: string): 
     throw new Error('Veuillez vous connecter à votre compte pour modifier vos applications.');
   }
 
-  const token = getStoredAuthToken() || '';
+  let token = getStoredAuthToken() || '';
+  let sessionRefreshed = false;
   const previousList = getCachedUserDashboardSites(resolvedUserId);
 
   // 1. Retrait optimiste immédiat SANS GET concurrent
@@ -5493,31 +5530,39 @@ export async function removeUserDashboardSite(siteId: string, userId?: string): 
   let lastError = '';
 
   for (const baseUrl of candidateUrls) {
-    const headers: Record<string, string> = {
+    const buildHeaders = (authToken: string): Record<string, string> => ({
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       'x-user-id': resolvedUserId
-    };
+    });
 
-    const attempts: Array<() => Promise<Response>> = [
-      () => fetch(`${baseUrl}/api/dkd-store/user-sites?site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
+    const attempts: Array<(authToken: string) => Promise<Response>> = [
+      (authToken) => fetch(`${baseUrl}/api/dkd-store/user-sites?site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'DELETE',
         credentials: 'include',
         cache: 'no-store',
-        headers
+        headers: buildHeaders(authToken)
       }),
-      () => fetch(`${baseUrl}/api/dkd-store/user-sites?action=delete&site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
+      (authToken) => fetch(`${baseUrl}/api/dkd-store/user-sites?action=delete&site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'POST',
         credentials: 'include',
         cache: 'no-store',
-        headers,
+        headers: buildHeaders(authToken),
         body: JSON.stringify({ site_id: siteId })
       })
     ];
 
     for (const runAttempt of attempts) {
       try {
-        const res = await runAttempt();
+        let res = await runAttempt(token);
+        if (res.status === 401 && !sessionRefreshed) {
+          sessionRefreshed = true;
+          const fresh = await refreshStudyCloudSession(true).catch(() => null);
+          if (fresh) {
+            token = fresh;
+            res = await runAttempt(token);
+          }
+        }
         const data = await res.json().catch(() => null);
         if (res.ok && (!data || data.success !== false)) {
           const finalList: UserDashboardSite[] = Array.isArray(data?.sites) ? data.sites : optimisticList;

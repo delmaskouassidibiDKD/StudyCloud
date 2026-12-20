@@ -53,28 +53,19 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
     return uid;
   };
 
-  const initialCache = (() => {
-    try {
-      const uid = resolveStorageUserId();
-      const raw = localStorage.getItem(`studycloud_cached_storage_${uid}`);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  })();
-
-  const [loading, setLoading] = useState(!initialCache?.storageData);
+  // Toujours charger directement depuis la base D1 (zéro valeur en dur / zéro cache périmé au démarrage)
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [storageData, setStorageData] = useState<UserStorageQuotaDetails | null>(initialCache?.storageData || null);
+  const [storageData, setStorageData] = useState<UserStorageQuotaDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [activeRequestTab, setActiveRequestTab] = useState<'pending' | 'history'>('pending');
-  const [allRequests, setAllRequests] = useState<any[]>(Array.isArray(initialCache?.allRequests) ? initialCache.allRequests : []);
+  const [allRequests, setAllRequests] = useState<any[]>([]);
 
   // Vraies formules d'abonnements stockage issues de la base D1
-  const [storagePlans, setStoragePlans] = useState<SubscriptionPlan[]>(Array.isArray(initialCache?.storagePlans) ? initialCache.storagePlans : []);
-  const [loadingPlans, setLoadingPlans] = useState<boolean>(!Array.isArray(initialCache?.storagePlans) || initialCache.storagePlans.length === 0);
-  const [selectedPlanId, setSelectedPlanId] = useState<string>(initialCache?.storagePlans?.[0]?.id || '');
+  const [storagePlans, setStoragePlans] = useState<SubscriptionPlan[]>([]);
+  const [loadingPlans, setLoadingPlans] = useState<boolean>(true);
+  const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [contactPhone, setContactPhone] = useState('');
@@ -89,7 +80,13 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
 
     try {
       const currentUserId = resolveStorageUserId();
-      // Requêtes en parallèle (4x plus rapide, aucun blocage séquentiel)
+      // Nettoyage des anciens caches locaux périmés pour garantir la cohérence D1 mobile/desktop
+      try {
+        localStorage.removeItem(`studycloud_cached_storage_${currentUserId}`);
+        localStorage.removeItem('studycloud_cached_user_storage');
+      } catch {}
+
+      // Requêtes en parallèle directement sur la base D1
       const [quotaSettled, reqSettled, purSettled, plansSettled] = await Promise.allSettled([
         getUserStorageQuota(currentUserId),
         getUserStorageRequests(currentUserId),
@@ -97,13 +94,16 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
         getSubscriptionPlans(),
       ]);
 
-      let nextStorageData = storageData;
-      if (quotaSettled.status === 'fulfilled' && quotaSettled.value?.success && quotaSettled.value.data) {
-        nextStorageData = quotaSettled.value.data;
-        setStorageData(nextStorageData);
+      if (
+        quotaSettled.status === 'fulfilled' &&
+        quotaSettled.value?.success &&
+        quotaSettled.value.data &&
+        !quotaSettled.value.isFallback
+      ) {
+        setStorageData(quotaSettled.value.data);
       } else if (!storageData) {
         const msg = quotaSettled.status === 'fulfilled' ? quotaSettled.value?.error : (quotaSettled.reason as any)?.message;
-        setError(msg || "Impossible de charger les données de stockage");
+        setError(msg || "Impossible de charger votre stockage depuis la base de données.");
       }
 
       const serverReqs =
@@ -115,14 +115,8 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
           ? purSettled.value.purchases
           : [];
 
-      let localReqs: any[] = [];
-      try {
-        const saved = localStorage.getItem('studycloud_storage_upgrade_requests');
-        if (saved) localReqs = JSON.parse(saved);
-      } catch {}
-
       const allMap = new Map<string, any>();
-      [...localReqs, ...serverReqs, ...serverPurs].forEach((item) => {
+      [...serverReqs, ...serverPurs].forEach((item) => {
         if (item && (item.id || item.requestId)) {
           const key = item.id || item.requestId;
           allMap.set(key, item);
@@ -134,30 +128,14 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
       );
       setAllRequests(combined);
 
-      let nextPlans = storagePlans;
       if (plansSettled.status === 'fulfilled' && plansSettled.value?.success && Array.isArray(plansSettled.value.storagePlans)) {
-        nextPlans = plansSettled.value.storagePlans;
+        const nextPlans = plansSettled.value.storagePlans;
         setStoragePlans(nextPlans);
         if (nextPlans.length > 0) {
           setSelectedPlanId(prev => prev || nextPlans[0].id);
         }
       }
       setLoadingPlans(false);
-
-      // Mettre en cache local pour une ouverture instantanée (0 ms) et hors-ligne
-      if (nextStorageData) {
-        try {
-          localStorage.setItem(
-            `studycloud_cached_storage_${currentUserId}`,
-            JSON.stringify({
-              storageData: nextStorageData,
-              allRequests: combined.slice(0, 30),
-              storagePlans: nextPlans,
-              ts: Date.now(),
-            })
-          );
-        } catch {}
-      }
     } catch (err: any) {
       console.error("[StorageMenuView] Erreur chargement:", err);
       if (!storageData) setError(err?.message || "Erreur de connexion au serveur");
@@ -169,7 +147,21 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   };
 
   useEffect(() => {
-    loadStorage();
+    void loadStorage();
+    const handleSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadStorage(true);
+    };
+    window.addEventListener('studycloud_refresh_storage_quota', handleSync);
+    window.addEventListener('studycloud_token_refreshed', handleSync);
+    window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleSync);
+    return () => {
+      window.removeEventListener('studycloud_refresh_storage_quota', handleSync);
+      window.removeEventListener('studycloud_token_refreshed', handleSync);
+      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleSync);
+    };
   }, []);
 
   const pendingRequests = allRequests.filter(r => {
@@ -239,15 +231,26 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
     }
   };
 
-  // Valeurs calculées
-  const welcomeMb = storageData?.welcomeStorage.totalMb ?? 100;
+  // Valeurs calculées uniquement depuis les vraies données D1 (aucun 100 Mo / 0 Mo fictif pendant le chargement)
+  const hasRealData = Boolean(storageData);
+  const welcomeMb = storageData?.welcomeStorage.totalMb ?? 0;
   const paidMb = storageData?.paidStorage.totalMb ?? 0;
-  const totalAllowedMb = storageData?.totalAllowedMb ?? 100;
-  // RÈGLE STRICTE : Le stockage utilisé affiché (devant) ne doit JAMAIS dépasser le quota autorisé (derrière) : used <= allowed
+  const totalAllowedMb = storageData?.totalAllowedMb ?? 0;
+  const isUnlimited = Boolean((storageData as any)?.isUnlimited);
   const rawUsedMb = storageData?.totalUsedMb ?? 0;
-  const totalUsedMb = Math.min(rawUsedMb, totalAllowedMb);
-  const totalPercentage = Math.min(100, storageData?.totalPercentage ?? (totalAllowedMb > 0 ? Math.round((totalUsedMb / totalAllowedMb) * 100) : 0));
-  const isStorageSaturated = rawUsedMb >= totalAllowedMb;
+  const totalUsedMb = isUnlimited ? rawUsedMb : Math.min(rawUsedMb, totalAllowedMb);
+  const totalPercentage = !hasRealData || isUnlimited
+    ? 0
+    : Math.min(100, storageData?.totalPercentage ?? (totalAllowedMb > 0 ? Math.round((totalUsedMb / totalAllowedMb) * 100) : 0));
+  const isStorageSaturated = hasRealData && !isUnlimited && totalAllowedMb > 0 && rawUsedMb >= totalAllowedMb;
+  const remainingMb = Math.max(0, totalAllowedMb - totalUsedMb);
+  const remainingFormatted = !hasRealData
+    ? '—'
+    : isUnlimited
+    ? 'Illimité'
+    : remainingMb >= 1024
+    ? `${(remainingMb / 1024).toFixed(2)} Go`
+    : `${Math.round(remainingMb * 10) / 10} Mo`;
   const filesStorage = storageData?.filesStorage;
   const dataStorage = storageData?.dataStorage;
   const teacherStorage = storageData?.teacherGradebookStorage;
@@ -280,7 +283,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const strokeDashoffset = circumference - (Math.min(totalPercentage, 100) / 100) * circumference;
 
   return (
-    <div className="absolute inset-x-0 bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden transition-colors duration-300">
+    <div className="absolute inset-x-0 bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#F5F2EC] dark:bg-[#0b0f19] text-[#2D4A3E] dark:text-slate-100 overflow-y-auto overflow-x-hidden">
 
       {/* ======================================================================
           HERO HEADER — occupe entièrement la zone marron en haut
@@ -378,16 +381,20 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   />
                   {/* Texte central */}
                   <text x="70" y="64" textAnchor="middle" className="font-black" fill="white" fontSize="22" fontWeight="900">
-                    {loading ? '...' : `${totalPercentage}%`}
+                    {!hasRealData ? '...' : isUnlimited ? '∞' : `${totalPercentage}%`}
                   </text>
                   <text x="70" y="82" textAnchor="middle" fill="rgba(255,255,255,0.7)" fontSize="10">
                     utilisé
                   </text>
                 </svg>
                 <p className="text-white/80 text-xs mt-1 font-medium text-center">
-                  {loading ? '...' : (isStorageSaturated ? (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`) : (storageData?.totalUsedFormatted || `${totalUsedMb} Mo`))}
-                  <span className="text-white/50"> / </span>
-                  {storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}
+                  {!hasRealData ? 'Chargement...' : (isStorageSaturated ? (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`) : (storageData?.totalUsedFormatted || `${totalUsedMb} Mo`))}
+                  {hasRealData && (
+                    <>
+                      <span className="text-white/50"> / </span>
+                      {storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -401,7 +408,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Gratuit offert</span>
                 </div>
                 <p className="text-2xl md:text-3xl font-black text-white leading-none">
-                  {storageData?.welcomeStorage?.formatted || `${welcomeMb} Mo`}
+                  {!hasRealData ? '—' : (storageData?.welcomeStorage?.formatted || `${welcomeMb} Mo`)}
                 </p>
                 <p className="text-white/50 text-[10px] mt-1">Plan de base</p>
               </div>
@@ -413,7 +420,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Acheté</span>
                 </div>
                 <p className="text-2xl md:text-3xl font-black text-white leading-none">
-                  {paidMb > 0 ? (storageData?.paidStorage?.formatted || `${paidMb} Mo`) : '0 Mo'}
+                  {!hasRealData ? '—' : (paidMb > 0 ? (storageData?.paidStorage?.formatted || `${paidMb} Mo`) : '0 Mo')}
                 </p>
                 <p className="text-white/50 text-[10px] mt-1">Extensions actives</p>
               </div>
@@ -425,11 +432,15 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Utilisé</span>
                 </div>
                 <p className="text-xl md:text-2xl font-black text-white leading-none">
-                  {isStorageSaturated
+                  {!hasRealData
+                    ? '—'
+                    : isStorageSaturated
                     ? (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`)
                     : (storageData?.totalUsedFormatted || `${totalUsedMb} Mo`)}
                 </p>
-                <p className="text-white/50 text-[10px] mt-1">{totalPercentage}% du quota total</p>
+                <p className="text-white/50 text-[10px] mt-1">
+                  {!hasRealData ? 'Synchronisation...' : isUnlimited ? 'Plan illimité' : `${totalPercentage}% du quota total`}
+                </p>
               </div>
 
               {/* Espace disponible */}
@@ -439,10 +450,10 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Disponible</span>
                 </div>
                 <p className="text-xl md:text-2xl font-black text-white leading-none">
-                  {`${Math.max(0, Math.round((totalAllowedMb - totalUsedMb) * 10) / 10)} Mo`}
+                  {remainingFormatted}
                 </p>
                 <p className="text-white/50 text-[10px] mt-1">
-                  sur {storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}
+                  {!hasRealData ? 'Lecture du quota...' : `sur ${storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}`}
                 </p>
               </div>
             </div>
@@ -453,9 +464,19 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
             <div className="flex items-center justify-between text-[11px] text-white/60">
               <span>0</span>
               <span className="font-semibold text-white/80">
-                {totalPercentage < 70 ? '✓ Espace disponible confortable' : totalPercentage < 90 ? '⚠ Espace en cours de saturation' : totalPercentage < 100 ? '🔴 Espace presque saturé' : '⛔ Espace saturé (100% atteint) — Importations bloquées'}
+                {!hasRealData
+                  ? 'Chargement de votre stockage en cours...'
+                  : isUnlimited
+                  ? '✓ Stockage illimité actif'
+                  : totalPercentage < 70
+                  ? '✓ Espace disponible confortable'
+                  : totalPercentage < 90
+                  ? '⚠ Espace en cours de saturation'
+                  : totalPercentage < 100
+                  ? '🔴 Espace presque saturé'
+                  : '⛔ Espace saturé (100% atteint) — Importations bloquées'}
               </span>
-              <span>{storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}</span>
+              <span>{!hasRealData ? '—' : (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`)}</span>
             </div>
             <div className="w-full h-3 bg-white/10 rounded-full border border-white/20 overflow-hidden p-0.5">
               <div
