@@ -5,13 +5,36 @@
 
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 
-// URL du Worker Cloudflare déployé (configurable via variable d'environnement ou localStorage)
+const DEFAULT_WORKER_API_URL = 'https://api-worker.dkd-technologies.com';
+
+const isAllowedWorkerApiUrl = (candidate?: string | null): boolean => {
+  const raw = String(candidate || '').trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'api-worker.dkd-technologies.com' ||
+      host.endsWith('.dkd-technologies.com') ||
+      host.endsWith('.workers.dev') ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    );
+  } catch {
+    return false;
+  }
+};
+
+// URL du Worker Cloudflare déployé (configurable via variable d'environnement ou localStorage sur domaines autorisés uniquement)
 export const getWorkerApiUrl = (): string => {
-  return (
-    (import.meta as any).env?.VITE_WORKER_API_URL ||
-    localStorage.getItem('studycloud_worker_url') ||
-    'https://api-worker.dkd-technologies.com'
-  );
+  const envUrl = (import.meta as any).env?.VITE_WORKER_API_URL;
+  if (isAllowedWorkerApiUrl(envUrl)) return String(envUrl).trim();
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('studycloud_worker_url') : null;
+    if (isAllowedWorkerApiUrl(stored)) return String(stored).trim();
+  } catch {}
+  return DEFAULT_WORKER_API_URL;
 };
 
 // Rafraîchit le cache TanStack Query APRÈS confirmation de l'écriture D1
@@ -1908,27 +1931,42 @@ export const StudyCloudAPI = {
     const url = `${baseUrl}/api/storage/upload?key=${encodeURIComponent(r2Key)}`;
     const finalContentType = contentType || (file as any).type || 'application/octet-stream';
 
-    const headers: Record<string, string> = {
-      'Content-Type': finalContentType,
+    const buildUploadHeaders = () => {
+      const headers: Record<string, string> = {
+        'Content-Type': finalContentType,
+      };
+      const userId = (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : '') || '';
+      if (userId && userId !== 'default-user') {
+        headers['x-user-id'] = userId;
+      }
+      const authToken = getStoredAuthToken();
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      if (originalSizeBytes) {
+        headers['x-original-size-bytes'] = String(originalSizeBytes);
+      }
+      return headers;
     };
-    const userId = (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') : '') || '';
-    if (userId && userId !== 'default-user') {
-      headers['x-user-id'] = userId;
-    }
-    const authToken = getStoredAuthToken();
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    if (originalSizeBytes) {
-      headers['x-original-size-bytes'] = String(originalSizeBytes);
-    }
 
-    const response = await fetch(url, {
+    let response = await fetch(url, {
       method: 'PUT',
       credentials: 'include',
-      headers,
+      headers: buildUploadHeaders(),
       body: file,
     });
+
+    if (response.status === 401) {
+      const refreshed = await refreshStudyCloudSession(true).catch(() => null);
+      if (refreshed) {
+        response = await fetch(url, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: buildUploadHeaders(),
+          body: file,
+        });
+      }
+    }
 
     if (!response.ok) throw new Error("Échec de l'envoi du fichier vers Cloudflare R2");
     return response.json();
@@ -1942,98 +1980,123 @@ export const StudyCloudAPI = {
     onProgress?: (percent: number) => void,
     abortSignal?: AbortSignal
   ): Promise<{ success: boolean; key?: string; url?: string; error?: string; message?: string; aborted?: boolean; isStorageLimitExceeded?: boolean; isForbiddenFormat?: boolean; status?: number }> {
-    return new Promise((resolve) => {
-      try {
-        if (abortSignal?.aborted) {
-          resolve({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
-          return;
-        }
-        const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-        const url = `${baseUrl}/api/storage/upload?key=${encodeURIComponent(r2Key)}`;
-        const finalContentType = contentType || (file as any).type || 'application/octet-stream';
+    const attemptUpload = (): Promise<{ success: boolean; key?: string; url?: string; error?: string; message?: string; aborted?: boolean; isStorageLimitExceeded?: boolean; isForbiddenFormat?: boolean; status?: number }> =>
+      new Promise((resolve) => {
+        try {
+          if (abortSignal?.aborted) {
+            resolve({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+            return;
+          }
+          const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
+          const url = `${baseUrl}/api/storage/upload?key=${encodeURIComponent(r2Key)}`;
+          const finalContentType = contentType || (file as any).type || 'application/octet-stream';
 
-        const xhr = new XMLHttpRequest();
-        let settled = false;
-        const finish = (val: any) => {
-          if (settled) return;
-          settled = true;
-          if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
-          resolve(val);
-        };
-        const onAbort = () => {
-          try { xhr.abort(); } catch {}
-          finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
-        };
-        if (abortSignal) abortSignal.addEventListener('abort', onAbort, { once: true });
-
-        xhr.open('PUT', url, true);
-        xhr.withCredentials = true;
-        xhr.timeout = 240000;
-        xhr.setRequestHeader('Content-Type', finalContentType);
-        const userId = resolveAuthenticatedUserId();
-        if (userId) xhr.setRequestHeader('x-user-id', userId);
-        const authToken = getStoredAuthToken();
-        if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
-        if (originalSizeBytes) xhr.setRequestHeader('x-original-size-bytes', String(originalSizeBytes));
-
-        if (xhr.upload && onProgress) {
-          xhr.upload.onprogress = (e) => {
-            if (abortSignal?.aborted) return;
-            if (e.lengthComputable && e.total > 0) {
-              onProgress(Math.round((e.loaded / e.total) * 100));
-            }
+          const xhr = new XMLHttpRequest();
+          let settled = false;
+          const finish = (val: any) => {
+            if (settled) return;
+            settled = true;
+            if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
+            resolve(val);
           };
-        }
+          const onAbort = () => {
+            try { xhr.abort(); } catch {}
+            finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+          };
+          if (abortSignal) abortSignal.addEventListener('abort', onAbort, { once: true });
 
-        xhr.onload = () => {
-          try {
-            const json = JSON.parse(xhr.responseText);
-            if (xhr.status >= 200 && xhr.status < 300 && json.success) {
-              finish(json);
-            } else {
-              const isStorageLimit = json.error === 'STORAGE_LIMIT_EXCEEDED' || xhr.status === 413;
-              const isForbidden = json.error === 'FORBIDDEN_FILE_TYPE';
+          xhr.open('PUT', url, true);
+          xhr.withCredentials = true;
+          xhr.timeout = 240000;
+          xhr.setRequestHeader('Content-Type', finalContentType);
+          const userId = resolveAuthenticatedUserId();
+          if (userId) xhr.setRequestHeader('x-user-id', userId);
+          const authToken = getStoredAuthToken();
+          if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+          if (originalSizeBytes) xhr.setRequestHeader('x-original-size-bytes', String(originalSizeBytes));
+
+          if (xhr.upload && onProgress) {
+            xhr.upload.onprogress = (e) => {
+              if (abortSignal?.aborted) return;
+              if (e.lengthComputable && e.total > 0) {
+                onProgress(Math.round((e.loaded / e.total) * 100));
+              }
+            };
+          }
+
+          xhr.onload = () => {
+            try {
+              const json = JSON.parse(xhr.responseText);
+              if (xhr.status >= 200 && xhr.status < 300 && json.success) {
+                finish(json);
+              } else {
+                const isStorageLimit = json.error === 'STORAGE_LIMIT_EXCEEDED' || xhr.status === 413;
+                const isForbidden = json.error === 'FORBIDDEN_FILE_TYPE';
+                finish({
+                  success: false,
+                  error: json.error || `Erreur serveur (${xhr.status})`,
+                  message: json.message || (isStorageLimit ? "Votre espace de stockage est insuffisant." : undefined),
+                  isStorageLimitExceeded: isStorageLimit,
+                  isForbiddenFormat: isForbidden,
+                  status: xhr.status,
+                });
+              }
+            } catch {
               finish({
-                success: false,
-                error: json.error || `Erreur serveur (${xhr.status})`,
-                message: json.message || (isStorageLimit ? "Votre espace de stockage est insuffisant." : undefined),
-                isStorageLimitExceeded: isStorageLimit,
-                isForbiddenFormat: isForbidden,
+                success: xhr.status >= 200 && xhr.status < 300,
+                error: xhr.status >= 200 && xhr.status < 300 ? undefined : `Erreur serveur HTTP ${xhr.status}`,
                 status: xhr.status,
               });
             }
-          } catch {
-            finish({
-              success: xhr.status >= 200 && xhr.status < 300,
-              error: xhr.status >= 200 && xhr.status < 300 ? undefined : `Erreur serveur HTTP ${xhr.status}`,
-              status: xhr.status,
-            });
-          }
-        };
-        xhr.onabort = () => finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
-        xhr.onerror = () => finish({ success: false, error: 'Connexion réseau perdue ou interrompue' });
-        xhr.ontimeout = () => finish({ success: false, error: "Délai d'envoi dépassé" });
-        xhr.send(file);
-      } catch (e: any) {
-        resolve({ success: false, error: e?.message || 'Erreur réseau lors du téléversement' });
+          };
+          xhr.onabort = () => finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+          xhr.onerror = () => finish({ success: false, error: 'Connexion réseau perdue ou interrompue' });
+          xhr.ontimeout = () => finish({ success: false, error: "Délai d'envoi dépassé" });
+          xhr.send(file);
+        } catch (e: any) {
+          resolve({ success: false, error: e?.message || 'Erreur réseau lors du téléversement' });
+        }
+      });
+
+    const firstRes = await attemptUpload();
+    if (!firstRes.success && !firstRes.aborted && firstRes.status === 401) {
+      const refreshed = await refreshStudyCloudSession(true).catch(() => null);
+      if (refreshed) {
+        return await attemptUpload();
       }
-    });
+    }
+    return firstRes;
   },
 
   async purgeAbortedUpload(fileId: string, r2Key?: string, category?: string): Promise<boolean> {
     try {
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const userId = resolveAuthenticatedUserId();
-      if (userId) headers['x-user-id'] = userId;
-      const authToken = getStoredAuthToken();
-      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-      const res = await fetch(`${baseUrl}/api/cloud/purge-upload`, {
+      const buildHeaders = () => {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const userId = resolveAuthenticatedUserId();
+        if (userId) headers['x-user-id'] = userId;
+        const authToken = getStoredAuthToken();
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        return headers;
+      };
+      const payload = JSON.stringify({ fileId, r2Key: r2Key || '', category: category || '' });
+      let res = await fetch(`${baseUrl}/api/cloud/purge-upload`, {
         method: 'POST',
         credentials: 'include',
-        headers,
-        body: JSON.stringify({ fileId, r2Key: r2Key || '', category: category || '' }),
+        headers: buildHeaders(),
+        body: payload,
       });
+      if (res.status === 401) {
+        const refreshed = await refreshStudyCloudSession(true).catch(() => null);
+        if (refreshed) {
+          res = await fetch(`${baseUrl}/api/cloud/purge-upload`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildHeaders(),
+            body: payload,
+          });
+        }
+      }
       return res.ok;
     } catch {
       return false;

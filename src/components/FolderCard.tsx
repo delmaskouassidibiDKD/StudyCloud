@@ -587,17 +587,18 @@ export const FolderCard: React.FC<FolderCardProps> = ({
                     {isPublic && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const updated: SharedFolder = {
-                            ...folder,
-                            isPasswordProtected: true,
-                            isPublic: false,
-                          };
-                          if (onUpdateFolder) {
-                            onUpdateFolder(updated);
-                          }
-                          StudyCloudAPI.toggleSharePublic(folder.id, false).catch(() => {});
-                          setShowPublishModal(false);
+                        onClick={async () => {
+                          try {
+                            await StudyCloudAPI.toggleSharePublic(folder.id, false);
+                            const updated: SharedFolder = {
+                              ...folder,
+                              isPublic: false,
+                            };
+                            if (onUpdateFolder) {
+                              onUpdateFolder(updated);
+                            }
+                            setShowPublishModal(false);
+                          } catch {}
                         }}
                         className="w-full bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-bold py-2 px-3 rounded-xl border border-amber-200 dark:border-amber-500/30 transition cursor-pointer text-center"
                       >

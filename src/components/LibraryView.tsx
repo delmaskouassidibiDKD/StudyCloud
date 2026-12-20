@@ -1528,23 +1528,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   };
 
-  const handleDownloadSingle = (file: SharedFile, folderTitle: string, e?: React.MouseEvent) => {
+  const handleDownloadSingle = async (file: SharedFile, _folderTitle: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const content = file.url || `Ceci est le fichier ${file.name} téléchargé depuis UniFolder Share.\nDossier: ${folderTitle}`;
-    const blob = file.url && file.url.startsWith('data:') 
-      ? fetch(file.url).then(r => r.blob()).catch(() => new Blob([content], { type: 'text/plain;charset=utf-8' }))
-      : Promise.resolve(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    
-    blob.then((b) => {
-      const url = URL.createObjectURL(b);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    });
+    const rawUrl = String(file.url || '').trim();
+    if (!rawUrl) {
+      triggerToast(`Lien de téléchargement indisponible pour "${file.name}".`);
+      return;
+    }
+    try {
+      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://') || rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) {
+        const dlUrl = (rawUrl.includes('/api/storage/file/') || rawUrl.includes('/api/cloud/file/'))
+          ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}download=1&filename=${encodeURIComponent(file.name || 'fichier')}`
+          : rawUrl;
+        const resp = await fetch(dlUrl, { credentials: 'include' });
+        if (!resp.ok) {
+          triggerToast(`Impossible de télécharger "${file.name}" (fichier indisponible).`);
+          return;
+        }
+        const b = await resp.blob();
+        const blobUrl = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = file.name || 'document';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+        return;
+      }
+    } catch {
+      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+        const a = document.createElement('a');
+        a.href = rawUrl;
+        a.download = file.name || 'document';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return;
+      }
+      triggerToast(`Erreur lors du téléchargement de "${file.name}".`);
+    }
   };
   const allFilesWithFolder: { file: SharedFile; folder: SharedFolder }[] = [];
   folders.forEach((folder) => {

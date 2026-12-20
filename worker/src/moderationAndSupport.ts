@@ -1102,24 +1102,35 @@ async function permanentlyDeleteTarget(
       .all()
       .catch(() => ({ results: [] }));
     if (bucket && filesRes?.results?.length) {
+      const protectedPrefixes = ['published/', 'marketplace/', 'avatars/', 'payment-methods/', 'dkd-store/', 'dkd-store-logos/', 'dkd-store-promo-images/', 'company/'];
+      const refTables = ['files', 'document_files', 'classeur_files', 'image_files', 'video_files', 'audio_files', 'download_files', 'secure_files', 'trash_files', 'study_imported_files', 'published_documents', 'dp_files', 'dp_file_versions', 'mp_task_photos', 'mp_documents'];
       for (const f of filesRes.results) {
-        if (!f.r2_key) continue;
+        const rk = String(f.r2_key || '').trim();
+        if (!rk || protectedPrefixes.some((p) => rk.startsWith(p))) continue;
         const otherShare = await db
           .prepare('SELECT COUNT(*) as cnt FROM shared_folder_files WHERE shared_folder_id != ? AND r2_key = ?')
-          .bind(targetId, f.r2_key)
+          .bind(targetId, rk)
           .first()
-          .catch(() => ({ cnt: 0 }));
-        const userFile = await db
-          .prepare('SELECT COUNT(*) as cnt FROM files WHERE r2_key = ?')
-          .bind(f.r2_key)
-          .first()
-          .catch(() => ({ cnt: 0 }));
-        if (Number(otherShare?.cnt || 0) + Number(userFile?.cnt || 0) === 0) {
-          await bucket.delete(String(f.r2_key)).catch(() => {});
+          .catch(() => ({ cnt: 1 }));
+        let totalRefs = Number(otherShare?.cnt || 0);
+        if (totalRefs === 0) {
+          for (const tbl of refTables) {
+            const row = await db
+              .prepare(`SELECT COUNT(*) as cnt FROM ${tbl} WHERE r2_key = ?`)
+              .bind(rk)
+              .first()
+              .catch(() => ({ cnt: 0 }));
+            totalRefs += Number(row?.cnt || 0);
+            if (totalRefs > 0) break;
+          }
+        }
+        if (totalRefs === 0) {
+          await bucket.delete(rk).catch(() => {});
         }
       }
     }
     await db.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(targetId).run().catch(() => {});
+    await db.prepare('DELETE FROM shared_folder_downloads WHERE shared_folder_id = ?').bind(targetId).run().catch(() => {});
     await db.prepare('DELETE FROM shared_folders WHERE id = ?').bind(targetId).run().catch(() => {});
     return true;
   }
@@ -3202,8 +3213,9 @@ export async function handleModerationAndSupportRoutes(
           .bind(sf.id)
           .all()
           .catch(() => ({ results: [] }));
+        const { password_hash: _strippedPwdHash, ...safeSf } = sf || {};
         linksWithFiles.push({
-          ...sf,
+          ...safeSf,
           is_public: Number(sf.is_public || 0) === 1,
           public_blocked: Number(sf.public_blocked || 0) === 1,
           files: (fRes?.results || []).map((f: any) => ({

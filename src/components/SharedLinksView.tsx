@@ -17,9 +17,10 @@ import {
 } from 'lucide-react';
 import { SharedFolder } from '../types';
 import { FolderCard } from './FolderCard';
-import { useUserShares, useDeleteShareMutation, useToggleSharePublicMutation } from '../hooks/useCloudQueries';
+import { useUserShares, useDeleteShareMutation } from '../hooks/useCloudQueries';
 import { useBackHandler } from '../services/backNavigation';
 import { invalidateCloudQueries } from '../services/queryClient';
+import { SkeletonCardGrid, CloudTopLoaderBar } from './SkeletonWave';
 
 interface SharedLinksViewProps {
   folders?: SharedFolder[];
@@ -70,18 +71,22 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
   }, [menuOpen]);
 
   // TanStack Query : synchronisation réactive avec Cloudflare D1
-  const { data: serverFolders = [], isLoading: isQueryLoading, refetch } = useUserShares(userId);
+  const { data: serverFolders, isLoading: isQueryLoading, isFetched: isQueryFetched, refetch } = useUserShares(userId);
   const deleteMutation = useDeleteShareMutation();
-  const togglePublicMutation = useToggleSharePublicMutation();
 
-  // Les données D1 gérées par TanStack Query sont la source de vérité absolue
-  const activeFolders = serverFolders.length > 0 ? serverFolders : (propFolders || []);
+  // Les données D1 gérées par TanStack Query sont la source de vérité absolue (zéro retour fantôme sur propFolders après suppression du dernier lien)
+  const activeFolders = isQueryFetched && Array.isArray(serverFolders)
+    ? serverFolders
+    : (Array.isArray(serverFolders) && serverFolders.length > 0 ? serverFolders : (propFolders || []));
   const effectiveLoading = isLoading || (isQueryLoading && activeFolders.length === 0);
 
   const handleDeleteItem = (folderId: string) => {
-    deleteMutation.mutate(folderId);
-    if (onDeleteFolder) onDeleteFolder(folderId);
-    if (setFolders) setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    if (onDeleteFolder) {
+      onDeleteFolder(folderId);
+    } else {
+      deleteMutation.mutate(folderId);
+      if (setFolders) setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    }
   };
 
   const handleRefresh = async () => {
@@ -291,7 +296,14 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
 
       {/* Content Area */}
       <div className="pt-2 max-w-7xl mx-auto w-full">
-        {sortedFolders.length === 0 ? (
+        <CloudTopLoaderBar active={Boolean(effectiveLoading && sortedFolders.length > 0)} colorClass="bg-orange-500" />
+        {effectiveLoading && sortedFolders.length === 0 ? (
+          <SkeletonCardGrid
+            count={8}
+            aspect="card"
+            gridClassName="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-3.5 w-full"
+          />
+        ) : sortedFolders.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center space-y-4">
             <div className="w-14 h-14 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl shadow-lg flex items-center justify-center text-[#EF4B34] dark:text-orange-400">
               <Share2 className="w-7 h-7 stroke-[1.8]" />
@@ -312,15 +324,11 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
                 onDelete={handleDeleteItem}
                 isPublicView={false}
                 onUpdateFolder={(updated) => {
-                  togglePublicMutation.mutate({
-                    shareId: updated.id,
-                    isPublic: updated.isPublic ?? false,
-                    description: updated.description,
-                    allowDownload: updated.allowDownload,
-                  });
+                  // FolderCard a déjà persisté toggleSharePublic en D1 — mettre à jour le state local et invalider le cache sans double PUT
                   if (setFolders) {
                     setFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
                   }
+                  invalidateCloudQueries.shares();
                 }}
               />
             ))}

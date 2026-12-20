@@ -463,12 +463,20 @@ class UploadQueueManager {
           throw new Error((stageRes as any).error || "Impossible d'enregistrer le fichier en base D1.");
         }
 
+        const finalSignedShareUrl =
+          (stageRes && typeof (stageRes as any).url === 'string' && (stageRes as any).url) || r2Res.url;
+        const prevTempUrl = task.fileItem?.url;
+        if (typeof prevTempUrl === 'string' && prevTempUrl.startsWith('blob:')) {
+          try { URL.revokeObjectURL(prevTempUrl); } catch {}
+        }
+        deleteFileBlob(id).catch(() => {});
+
         task.status = 'completed';
         task.progress = 100;
         task.completedAt = Date.now();
         task.r2Key = shareKey;
         if (task.fileItem) {
-          task.fileItem.url = r2Res.url;
+          task.fileItem.url = finalSignedShareUrl;
           task.fileItem.r2Key = shareKey;
           task.fileItem.isUploading = false;
           task.fileItem.uploadProgress = 100;
@@ -476,7 +484,7 @@ class UploadQueueManager {
 
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('studycloud_share_file_uploaded', {
-            detail: { id, url: r2Res.url, r2Key: shareKey, name: file.name, size: file.size, type: file.type || defaultType, isImage }
+            detail: { id, url: finalSignedShareUrl, r2Key: shareKey, name: file.name, size: file.size, type: file.type || defaultType, isImage }
           }));
         }
         try { invalidateCloudQueries.stagingShareFiles(); } catch {}

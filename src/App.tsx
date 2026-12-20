@@ -1007,8 +1007,7 @@ export default function App() {
             : [],
           totalSize: row.total_size || 0,
           downloadsCount: row.downloads_count || 0,
-          isPasswordProtected: false,
-          password: row.password_hash || undefined,
+          isPasswordProtected: Boolean(row.is_password_protected),
           viewsCount: row.views_count || 0,
           shareCode: row.share_code,
           shareUrl: row.share_url || `${getWorkerApiUrl().replace(/\/+$/, '')}/s/${row.share_code || row.id}`,
@@ -1273,9 +1272,10 @@ export default function App() {
         allowDownload: true,
       };
 
-      // 1. Enregistrer d'abord dans D1 : le lien n'existe que si le serveur confirme les fichiers
+      // 1. Enregistrer d'abord dans D1 : le lien n'existe que si le serveur confirme les fichiers et renvoie le code canonique
       let created = false;
       let serverError = '';
+      let serverRes: any = null;
       try {
         const res: any = await StudyCloudAPI.createShare({
           id: folderId,
@@ -1295,6 +1295,7 @@ export default function App() {
           totalSize,
           files: validFiles,
         });
+        serverRes = res;
         created = Boolean(res && res.success !== false);
         if (!created) serverError = res?.message || res?.error || '';
       } catch (err: any) {
@@ -1308,9 +1309,23 @@ export default function App() {
         return;
       }
 
+      // Aligner strictement l'objet local sur l'ID, le shareCode et la shareUrl renvoyés par le serveur (zéro lien 404!)
+      const finalServerCode = String(serverRes?.shareCode || shareCode);
+      const finalServerShareUrl = String(serverRes?.shareUrl || `${workerUrl}/s/${encodeURIComponent(finalServerCode)}`);
+      const confirmedFolder: SharedFolder = {
+        ...newFolder,
+        id: String(serverRes?.id || folderId),
+        shareCode: finalServerCode,
+        shareUrl: finalServerShareUrl,
+        qrCodeData: String(serverRes?.qrCodeData || finalServerShareUrl),
+        totalSize: typeof serverRes?.totalSize === 'number' && serverRes.totalSize > 0 ? serverRes.totalSize : totalSize,
+        isPublic: typeof serverRes?.isPublic === 'boolean' ? serverRes.isPublic : newFolder.isPublic,
+        allowDownload: typeof serverRes?.allowDownload === 'boolean' ? serverRes.allowDownload : newFolder.allowDownload,
+      };
+
       // 2. Succès confirmé par le serveur : afficher le lien.
-      // Les fichiers importés restent dans le menu d'importation pour permettre d'autres créations ou retraits
-      setFolders((prev) => [newFolder, ...prev]);
+      // Les fichiers importés restent dans le menu Partager (D1) pour permettre d'autres créations ou ajouts
+      setFolders((prev) => [confirmedFolder, ...prev]);
       setSelectedItemIds([]);
       showToast(`✨ Votre lien "${linkName.trim()}" a été créé avec succès (${validFiles.length} fichier${validFiles.length > 1 ? 's' : ''}) ! Retrouvez-le dans Liens Actifs.`);
 
@@ -1320,7 +1335,7 @@ export default function App() {
       invalidateCloudQueries.stagingShareFiles();
 
       if (onComplete) {
-        onComplete(newFolder);
+        onComplete(confirmedFolder);
       }
     }, 150);
   };
@@ -2112,10 +2127,16 @@ export default function App() {
       }
 
       const currentUserId = user?.id || localStorage.getItem('unifolder_user_id') || 'default-user';
+      const existingReplaced = uploadedItems.find((item) => item.id === targetItemId);
+      const oldReplacedR2Key = existingReplaced?.r2Key || '';
       const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
       const isImg = !isPdf && (f.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name));
       const r2Key = buildShareFileR2Key(currentUserId, targetItemId, f.name);
       const tempUrl = isImg ? URL.createObjectURL(f) : undefined;
+
+      if (oldReplacedR2Key && oldReplacedR2Key !== r2Key) {
+        StudyCloudAPI.deleteStagingShareFiles(currentUserId, [], [oldReplacedR2Key]).catch(() => {});
+      }
 
       storeFileBlob(targetItemId, f).catch((err) => console.warn('Erreur stockage IndexedDB:', err));
       setUploadedItems((prev) =>
@@ -2292,9 +2313,11 @@ export default function App() {
   const [shareId, setShareId] = useState<string | null>(() => {
     const hash = window.location.hash;
     if (hash.startsWith('#share=')) {
-      const id = hash.replace('#share=', '');
-      const workerUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      window.location.replace(`${workerUrl}/s/${id}`);
+      const id = hash.replace('#share=', '').trim();
+      if (/^[a-zA-Z0-9_-]{4,128}$/.test(id)) {
+        const workerUrl = getWorkerApiUrl().replace(/\/+$/, '');
+        window.location.replace(`${workerUrl}/s/${encodeURIComponent(id)}`);
+      }
       return null;
     }
     return null;
@@ -2308,9 +2331,11 @@ export default function App() {
     const handleHashChange = () => {
       const hash = window.location.hash;
       if (hash.startsWith('#share=')) {
-        const id = hash.replace('#share=', '');
-        const workerUrl = getWorkerApiUrl().replace(/\/+$/, '');
-        window.location.replace(`${workerUrl}/s/${id}`);
+        const id = hash.replace('#share=', '').trim();
+        if (/^[a-zA-Z0-9_-]{4,128}$/.test(id)) {
+          const workerUrl = getWorkerApiUrl().replace(/\/+$/, '');
+          window.location.replace(`${workerUrl}/s/${encodeURIComponent(id)}`);
+        }
       } else {
         setShareId(null);
       }
@@ -2360,8 +2385,7 @@ export default function App() {
               : [],
             totalSize: row.total_size || 0,
             downloadsCount: row.downloads_count || 0,
-            isPasswordProtected: false,
-            password: row.password_hash || undefined,
+            isPasswordProtected: Boolean(row.is_password_protected),
             viewsCount: row.views_count || 0,
             shareCode: row.share_code,
             shareUrl: `${getWorkerApiUrl().replace(/\/+$/, '')}/s/${row.share_code || row.id}`,
@@ -3589,13 +3613,19 @@ export default function App() {
             setShareModalTargetItems(null);
             setShareModalInitialName('');
 
-            if (isExternal && !wasCreated) {
-              // L'utilisateur a annulé la procédure de partage depuis un menu externe
+            if (isExternal) {
               const currentUserId = user?.id || localStorage.getItem('unifolder_user_id') || 'default-user';
-              if (keysToPurge.length > 0 || fileIdsToPurge.length > 0) {
-                await StudyCloudAPI.deleteStagingShareFiles(currentUserId, fileIdsToPurge, keysToPurge).catch(() => { });
+              if (!wasCreated) {
+                // L'utilisateur a annulé la procédure de partage depuis un menu externe : purger staging + R2 orphelins
+                if (keysToPurge.length > 0 || fileIdsToPurge.length > 0) {
+                  await StudyCloudAPI.deleteStagingShareFiles(currentUserId, fileIdsToPurge, keysToPurge).catch(() => { });
+                }
+                setToastMessage('Échec de partage vous avez annulé les procédures');
+              } else if (fileIdsToPurge.length > 0) {
+                // Lien créé depuis un menu externe : retirer uniquement les lignes temporaires de staging (les objets R2 restent protégés par le nouveau lien)
+                await StudyCloudAPI.deleteStagingShareFiles(currentUserId, fileIdsToPurge).catch(() => { });
+                invalidateCloudQueries.stagingShareFiles();
               }
-              setToastMessage('Échec de partage vous avez annulé les procédures');
             }
           }}
           onStartBackgroundCreation={(linkName, comment, items, onComplete, isPublic) => {
@@ -3603,7 +3633,6 @@ export default function App() {
               if (folder) {
                 // Le lien est créé avec succès : conserver définitivement les fichiers dans R2
                 setExternalShareUploadedR2Keys([]);
-                setExternalShareUploadedFileIds([]);
               }
               if (onComplete) onComplete(folder, error);
             }, isPublic);

@@ -17,6 +17,7 @@ import {
 } from './drivePro';
 import {
   SERVER_MAX_UPLOAD_BYTES,
+  computeSharePasswordFingerprint,
   createMediaSignedToken,
   verifyMediaSignedToken,
   stripMediaTokenFromUrl,
@@ -870,84 +871,198 @@ function renderShareLandingHtml(
 ): string {
   const isLocked = Boolean(options.locked);
   const allowDownload = folder.allow_download === undefined || folder.allow_download === null || Number(folder.allow_download) !== 0;
-  const shareCode = escapeHtml(folder.share_code || 'DKD-SHARE');
+  const isPublicShare = Number(folder.is_public || 0) === 1;
+  const isPasswordProtected = Number(folder.is_password_protected || 0) === 1;
+  const shouldNoIndex = !isPublicShare || isPasswordProtected;
   const title = escapeHtml(folder.title || 'Document Partagé');
   const description = escapeHtml(folder.description || '');
-  const authorName = escapeHtml(folder.author_name || 'DKD');
-  const category = escapeHtml(folder.category || 'Cours');
+  const authorName = escapeHtml(folder.author_name || 'Utilisateur StudyCloud');
+  const category = escapeHtml(folder.category || 'Partage');
   const visibleFiles = isLocked ? [] : (files || []);
   const totalFiles = isLocked ? (files ? files.length : 0) : visibleFiles.length;
   const totalSize = isLocked
     ? Number(folder.total_size || 0)
-    : (visibleFiles.length > 0 ? visibleFiles.reduce((acc, f) => acc + (f.size || 0), 0) : (folder.total_size || 0));
+    : (visibleFiles.length > 0 ? visibleFiles.reduce((acc, f) => acc + (Number(f.size) || 0), 0) : (Number(folder.total_size) || 0));
   const formattedSize = formatBytes(totalSize);
+  const expiresLabel = (() => {
+    const raw = String(folder.expires_at || '').trim();
+    if (!raw || raw.toLowerCase() === 'never') return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+  })();
+
   const siteUrl = 'https://studycloud.dkd-technologies.com';
   const logoUrl = 'https://studycloud.dkd-technologies.com/assets/studycloud-brand-logo.png';
-  const faviconUrl = 'https://studycloud.dkd-technologies.com/assets/dna-logo.png';
   const shareUrl = `${originUrl}/s/${encodeURIComponent(folder.share_code || folder.id)}`;
   const ogTitle = `${title} • StudyCloud`;
-  const appDesc = escapeHtml('Téléchargez votre fichier en cliquant sur ce lien. StudyCloud : Plateforme cloud de stockage sécurisé pour élèves, étudiants, entreprises et professionnels.');
+  const appDesc = escapeHtml(
+    isPasswordProtected
+      ? 'Partage sécurisé StudyCloud protégé par code d’accès.'
+      : 'Consultez et téléchargez vos fichiers en toute sécurité sur StudyCloud.'
+  );
 
-  const filesJson = safeInlineJson(visibleFiles.map((f: any) => ({
-    id: String(f.id || ''),
-    name: String(f.name || ''),
-    size: Number(f.size || 0),
-    type: String(f.type || 'application/octet-stream'),
-    url: allowDownload ? String(f.file_url || f.url || '') : ''
-  })));
+  const classifyShareFile = (name: string, mime: string) => {
+    const lowerName = String(name || '').toLowerCase();
+    const ext = lowerName.includes('.') ? (lowerName.split('.').pop() || '').trim() : '';
+    const m = String(mime || '').toLowerCase();
+    if (m.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'].includes(ext)) {
+      return { kind: 'image', ext: (ext || 'IMG').toUpperCase(), color: '#0ea5e9', bg: '#f0f9ff', label: (ext || 'IMG').toUpperCase() };
+    }
+    if (m.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v'].includes(ext)) {
+      return { kind: 'video', ext: (ext || 'MP4').toUpperCase(), color: '#7c3aed', bg: '#f5f3ff', label: (ext || 'VID').toUpperCase() };
+    }
+    if (m.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(ext)) {
+      return { kind: 'audio', ext: (ext || 'MP3').toUpperCase(), color: '#ec4899', bg: '#fdf2f8', label: (ext || 'AUD').toUpperCase() };
+    }
+    if (m === 'application/pdf' || ext === 'pdf') {
+      return { kind: 'pdf', ext: 'PDF', color: '#dc2626', bg: '#fef2f2', label: 'PDF' };
+    }
+    if (['doc', 'docx', 'odt', 'rtf'].includes(ext) || m.includes('wordprocessingml') || m.includes('msword')) {
+      return { kind: 'word', ext: (ext || 'DOCX').toUpperCase(), color: '#2563eb', bg: '#eff6ff', label: (ext || 'DOC').toUpperCase() };
+    }
+    if (['xls', 'xlsx', 'ods', 'csv'].includes(ext) || m.includes('spreadsheetml') || m.includes('excel')) {
+      return { kind: 'excel', ext: (ext || 'XLSX').toUpperCase(), color: '#16a34a', bg: '#f0fdf4', label: (ext || 'XLS').toUpperCase() };
+    }
+    if (['ppt', 'pptx', 'odp'].includes(ext) || m.includes('presentationml') || m.includes('powerpoint')) {
+      return { kind: 'ppt', ext: (ext || 'PPTX').toUpperCase(), color: '#ea580c', bg: '#fff7ed', label: (ext || 'PPT').toUpperCase() };
+    }
+    if (m.startsWith('text/') || ['txt', 'md', 'json', 'log', 'ini', 'sql', 'css', 'ts', 'tsx'].includes(ext)) {
+      return { kind: 'text', ext: (ext || 'TXT').toUpperCase(), color: '#475569', bg: '#f8fafc', label: (ext || 'TXT').toUpperCase() };
+    }
+    const fallbackMeta = getFileIconMeta(name);
+    return { kind: 'other', ext: (ext || fallbackMeta.label || 'FILE').toUpperCase(), color: fallbackMeta.color || '#64748b', bg: '#f8fafc', label: (ext || fallbackMeta.label || 'FILE').toUpperCase() };
+  };
+
+  const normalizedFiles = visibleFiles.map((f: any, idx: number) => {
+    const rawUrl = String(f.file_url || f.url || '').trim();
+    const cls = classifyShareFile(String(f.name || ''), String(f.type || ''));
+    return {
+      idx,
+      id: String(f.id || `file-${idx}`),
+      name: String(f.name || `Fichier ${idx + 1}`),
+      size: Number(f.size || 0),
+      type: String(f.type || 'application/octet-stream'),
+      kind: cls.kind,
+      ext: cls.ext,
+      color: cls.color,
+      bg: cls.bg,
+      label: cls.label,
+      previewUrl: rawUrl,
+      downloadUrl: allowDownload ? rawUrl : '',
+    };
+  });
+
+  const filesJson = safeInlineJson(normalizedFiles);
 
   const filesGridHtml = isLocked
-    ? `<div style="padding: 32px 20px; text-align: center; grid-column: 1 / -1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px;">
-        <div style="font-size: 16px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">Partage protégé par code d'accès</div>
-        <p style="font-size: 13px; color: #64748b; margin-bottom: 16px;">Saisissez le code PIN / mot de passe communiqué par l'auteur pour déverrouiller les fichiers.</p>
-        <form id="sharePinForm" onsubmit="return handleVerifySharePin(event)" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;max-width:360px;margin:0 auto;">
-          <input id="sharePinInput" type="password" required autocomplete="off" placeholder="Code d'accès..." style="flex:1;min-width:180px;padding:10px 14px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;outline:none;" />
-          <button type="submit" id="btnUnlockShare" style="padding:10px 18px;border:none;border-radius:10px;background:#ea580c;color:#fff;font-weight:700;font-size:14px;cursor:pointer;">Déverrouiller</button>
+    ? `<div class="lock-card">
+        <div class="lock-icon-ring">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ea580c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+        </div>
+        <h2 class="lock-title">Partage protégé par mot de passe</h2>
+        <p class="lock-subtitle">Saisissez le code d’accès transmis par l’auteur pour consulter et télécharger les fichiers en toute sécurité.</p>
+        <form id="sharePinForm" onsubmit="return handleVerifySharePin(event)" class="lock-form">
+          <input id="sharePinInput" type="password" required autocomplete="off" placeholder="Code d’accès ou mot de passe..." class="lock-input" />
+          <button type="submit" id="btnUnlockShare" class="lock-btn">Déverrouiller</button>
         </form>
-        <div id="sharePinError" style="margin-top:10px;font-size:13px;color:#dc2626;display:none;"></div>
+        <div id="sharePinError" class="lock-error" style="display:none;"></div>
       </div>`
-    : (visibleFiles.length > 0)
-    ? visibleFiles.map((f: any) => {
-        const safeId = escapeHtml(String(f.id || ''));
-        const meta = getFileIconMeta(f.name);
-        const iconSvg = renderFileDocIconSvg(meta.color, meta.label);
-        const rawUrl = String(f.file_url || f.url || '');
-        const isImgFile = /\.(jpe?g|png|webp|gif)$/i.test(String(f.name || '')) && /^https?:\/\//i.test(rawUrl);
-        const previewInner = isImgFile
-          ? `<img src="${escapeHtml(rawUrl)}" alt="${escapeHtml(f.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;border-radius:8px;display:block;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">${iconSvg}</div>`
-          : iconSvg;
+    : (normalizedFiles.length > 0)
+    ? normalizedFiles.map((f) => {
+        const safeId = escapeHtml(f.id);
+        const safeName = escapeHtml(f.name);
+        const safeExt = escapeHtml(f.ext.slice(0, 5));
+        const iconSvg = renderFileDocIconSvg(f.color, safeExt);
+        const hasHttpUrl = /^https?:\/\//i.test(f.previewUrl);
+
+        let thumbHtml = '';
+        if (f.kind === 'image' && hasHttpUrl) {
+          thumbHtml = `
+            <div class="thumb-shimmer"></div>
+            <img
+              src="${escapeHtml(f.previewUrl)}"
+              alt="${safeName}"
+              loading="lazy"
+              decoding="async"
+              class="thumb-img"
+              onload="this.classList.add('loaded');if(this.previousElementSibling)this.previousElementSibling.style.display='none';"
+              onerror="this.style.display='none';if(this.previousElementSibling)this.previousElementSibling.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';"
+            />
+            <div class="thumb-fallback" style="display:none;">${iconSvg}</div>
+            <span class="thumb-ext-pill">${safeExt}</span>`;
+        } else if (f.kind === 'video' && hasHttpUrl) {
+          thumbHtml = `
+            <video src="${escapeHtml(f.previewUrl)}#t=0.5" preload="metadata" muted playsinline class="thumb-video"></video>
+            <div class="thumb-play-overlay">
+              <div class="play-circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="#ffffff" stroke="none"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></div>
+            </div>
+            <span class="thumb-ext-pill" style="background:rgba(124,58,237,0.88);">${safeExt}</span>`;
+        } else if (f.kind === 'audio') {
+          thumbHtml = `
+            <div class="thumb-doc-tile" style="background:linear-gradient(135deg,#fdf2f8 0%,#ede9fe 100%);">
+              <div class="audio-waves" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+              <span class="thumb-doc-badge" style="background:#ec4899;">${safeExt}</span>
+            </div>`;
+        } else {
+          thumbHtml = `
+            <div class="thumb-doc-tile" style="background:${f.bg};">
+              <div class="thumb-doc-icon">${iconSvg}</div>
+              <span class="thumb-doc-badge" style="background:${f.color};">${safeExt}</span>
+            </div>`;
+        }
+
+        const selectBadgeHtml = allowDownload
+          ? `<button type="button" class="file-select-btn" title="Sélectionner / Désélectionner" aria-label="Sélectionner ${safeName}" onclick="event.stopPropagation();toggleFileSelection(this.closest('.file-card').getAttribute('data-id'))">
+               <svg class="check-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+             </button>`
+          : '';
+
+        const dlMiniBtn = allowDownload
+          ? `<button type="button" class="card-mini-btn card-mini-dl" title="Télécharger ce fichier" aria-label="Télécharger ${safeName}" onclick="event.stopPropagation();handleDownloadSingle(${f.idx})">
+               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+             </button>`
+          : '';
+
         return `
-        <div class="file-grid-item selected" data-id="${safeId}" onclick="toggleFileSelection(this.getAttribute('data-id'))">
-          <div class="file-select-badge">
-            <svg class="check-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
+        <article class="file-card${allowDownload ? ' selected' : ''}" data-id="${safeId}" data-name="${escapeHtml(f.name.toLowerCase())}" data-idx="${f.idx}">
+          <div class="file-thumb-box" role="button" tabindex="0" title="Aperçu / Lire ${safeName}" onclick="openFilePreview(${f.idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openFilePreview(${f.idx});}">
+            ${thumbHtml}
+            ${selectBadgeHtml}
+            <span class="thumb-read-chip">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              Lire
+            </span>
           </div>
-          <div class="file-icon-wrapper"${isImgFile ? ' style="width:46px;height:46px;overflow:hidden;border-radius:8px;background:#f1f5f9;"' : ''}>
-            ${previewInner}
+          <div class="file-card-body">
+            <div class="file-meta">
+              <span class="file-name" title="${safeName}">${safeName}</span>
+              <span class="file-size">${formatBytes(f.size)}</span>
+            </div>
+            <div class="file-card-actions">
+              <button type="button" class="card-mini-btn card-mini-eye" title="Aperçu / Lire" aria-label="Aperçu ${safeName}" onclick="event.stopPropagation();openFilePreview(${f.idx})">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </button>
+              ${dlMiniBtn}
+            </div>
           </div>
-          <div class="file-meta">
-            <span class="file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
-            <span class="file-size">${formatBytes(f.size || 0)}</span>
-          </div>
-        </div>`;
+        </article>`;
       }).join('')
-    : '<div style="padding: 32px; text-align: center; color: #94a3b8; font-size: 14px; grid-column: 1 / -1;">Aucun fichier disponible dans ce partage.</div>';
+    : '<div class="empty-card">Aucun fichier disponible dans ce partage.</div>';
 
   return `<!DOCTYPE html>
 <html lang="fr" prefix="og: https://ogp.me/ns#">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>${ogTitle}</title>
 
-  <!-- Métadonnées de l'application & Aperçu WhatsApp / Réseaux Sociaux -->
+  <!-- Métadonnées & Open Graph -->
   <meta name="description" content="${appDesc}">
   <meta name="author" content="DKD Technologies">
   <meta name="application-name" content="StudyCloud">
-  <meta name="robots" content="index, follow">
+  <meta name="robots" content="${shouldNoIndex ? 'noindex, nofollow' : 'index, follow'}">
 
-  <!-- Open Graph / WhatsApp / Facebook / LinkedIn / Telegram -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="StudyCloud">
   <meta property="og:title" content="${ogTitle}">
@@ -958,39 +1073,43 @@ function renderShareLandingHtml(
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="300">
   <meta property="og:image:height" content="300">
-  <meta property="og:image:alt" content="Logo StudyCloud - Stockage et Partage Sécurisé">
+  <meta property="og:image:alt" content="Logo StudyCloud - Partage Sécurisé">
 
-  <!-- Twitter Cards -->
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="${ogTitle}">
   <meta name="twitter:description" content="${appDesc}">
   <meta name="twitter:image" content="${logoUrl}">
 
-  <!-- Favicon / Icônes -->
   <link rel="icon" type="image/png" href="${logoUrl}">
   <link rel="apple-touch-icon" href="${logoUrl}">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <style>
     :root {
-      --bg: #ffffff;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
       --text-main: #0f172a;
       --text-muted: #64748b;
-      --primary-orange: #ea580c;
-      --primary-blue: #2563eb;
+      --accent: #ea580c;
+      --accent-hover: #c2410c;
+      --accent-soft: #fff7ed;
+      --blue: #2563eb;
+      --radius: 12px;
     }
     * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background: #ffffff;
+      background: var(--bg);
       color: var(--text-main);
       min-height: 100vh;
       display: flex;
       flex-direction: column;
-      line-height: 1.5;
+      line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -998,13 +1117,14 @@ function renderShareLandingHtml(
     header {
       position: sticky;
       top: 0;
-      z-index: 50;
-      background: #ffffff;
-      padding: 12px 16px;
-      border-bottom: 1px solid #f1f5f9;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
     }
     .header-container {
-      max-width: 760px;
+      max-width: 1040px;
       margin: 0 auto;
       display: flex;
       align-items: center;
@@ -1016,35 +1136,23 @@ function renderShareLandingHtml(
       align-items: center;
       gap: 10px;
       text-decoration: none;
-    }
-    .brand-logo-wrap {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .brand-titles {
-      display: flex;
-      flex-direction: column;
+      min-width: 0;
     }
     .brand-title-row {
       display: flex;
       align-items: center;
-      font-size: 19px;
-      font-weight: 900;
+      font-size: 18px;
+      font-weight: 800;
       letter-spacing: -0.02em;
-      line-height: 1.15;
+      line-height: 1.1;
     }
-    .brand-study { color: #ea580c; }
-    .brand-cloud { color: #2563eb; }
+    .brand-study { color: var(--accent); }
+    .brand-cloud { color: var(--blue); }
     .brand-tagline {
-      font-size: 10.5px;
-      color: #64748b;
+      font-size: 11px;
+      color: var(--text-muted);
       font-weight: 600;
-      margin-top: 1px;
     }
-
-    /* Bouton Accéder à l'application */
     .btn-top-site {
       display: inline-flex;
       align-items: center;
@@ -1052,458 +1160,1050 @@ function renderShareLandingHtml(
       background: #0f172a;
       color: #ffffff;
       text-decoration: none;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 700;
-      padding: 9px 14px;
-      border-radius: 12px;
-      transition: all 0.2s;
+      padding: 8px 14px;
+      border-radius: 10px;
+      transition: background 0.15s;
       flex-shrink: 0;
       white-space: nowrap;
     }
-    .btn-top-site:hover {
-      background: #1e293b;
-    }
+    .btn-top-site:hover { background: #1e293b; }
 
-    /* MAIN CONTAINER */
+    /* MAIN */
     main {
       flex: 1;
-      max-width: 760px;
+      max-width: 1040px;
       width: 100%;
       margin: 0 auto;
-      padding: 16px 16px 110px;
+      padding: 18px 14px 112px;
       display: flex;
       flex-direction: column;
       gap: 16px;
     }
 
-    /* INFORMATIONS SUR LE DOSSIER */
-    .info-section {
+    /* HERO CARD */
+    .hero-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 10px;
     }
-    .meta-stats {
-      font-size: 13.5px;
-      font-weight: 600;
-      color: #64748b;
+    .hero-top-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .hero-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: #334155;
+    }
+    .pill-secure {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #047857;
+    }
+    .pill-readonly {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      color: #1d4ed8;
+    }
+    .pill-expiry {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #b45309;
     }
     .folder-title {
-      font-size: 28px;
-      font-weight: 900;
-      color: #0f172a;
+      font-size: clamp(20px, 4vw, 26px);
+      font-weight: 800;
+      color: var(--text-main);
       letter-spacing: -0.02em;
       line-height: 1.2;
-      margin-top: 2px;
+      word-break: break-word;
     }
     .folder-desc {
-      font-size: 14px;
-      color: #64748b;
-      line-height: 1.5;
+      font-size: 13.5px;
+      color: var(--text-muted);
       font-weight: 500;
-      margin-top: 2px;
+      line-height: 1.5;
+    }
+    .hero-meta-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding-top: 8px;
+      border-top: 1px solid #f1f5f9;
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+    }
+    .hero-meta-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
     }
 
-    /* SECTION DES FICHIERS */
-    .files-section {
-      margin-top: 6px;
+    /* TOOLBAR */
+    .files-toolbar {
       display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .files-section-header {
-      display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+    }
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
     }
     .files-section-title {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: #475569;
     }
-    .btn-toggle-all {
-      background: none;
-      border: none;
-      font-size: 13px;
+    .selection-badge {
+      font-size: 11.5px;
       font-weight: 700;
-      color: #ea580c;
-      cursor: pointer;
-      padding: 4px 6px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid #fed7aa;
+      padding: 2px 9px;
+      border-radius: 999px;
     }
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      color: #94a3b8;
+      pointer-events: none;
+    }
+    .search-input {
+      height: 34px;
+      width: 185px;
+      padding: 0 10px 0 30px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface);
+      font-family: inherit;
+      font-size: 12.5px;
+      color: var(--text-main);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .view-toggle {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 2px;
+    }
+    .view-btn {
+      width: 28px;
+      height: 28px;
+      border: none;
+      background: transparent;
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #64748b;
+      cursor: pointer;
+    }
+    .view-btn.active {
+      background: #0f172a;
+      color: #ffffff;
+    }
+    .btn-toggle-all {
+      height: 34px;
+      padding: 0 11px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn-toggle-all:hover { background: var(--accent-soft); border-color: #fdba74; }
 
-    /* GRILLE DE FICHIERS (3 PAR LIGNE SUR MOBILE) */
+    /* FILES GRID (COMPACT CARDS WITH REAL THUMBNAILS) */
     .files-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
       width: 100%;
     }
+    @media (min-width: 480px) {
+      .files-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+    }
+    @media (min-width: 768px) {
+      .files-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    }
+    @media (min-width: 1024px) {
+      .files-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 13px; }
+    }
 
-    /* CARTE DE FICHIER (CADRE ORANGE RAPPROCHÉ DU FICHIER, FOND BLANC, COCHÉ EN HAUT À DROITE) */
-    .file-grid-item {
-      position: relative;
+    .file-card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 13px;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      align-items: center;
-      text-align: center;
-      padding: 7px 6px 7px;
-      border-radius: 13px;
-      cursor: pointer;
-      user-select: none;
-      transition: all 0.15s ease-in-out;
-      border: 1.8px solid #ea580c;
-      background: #ffffff;
-      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.03);
+      transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
-    .file-grid-item:active {
-      transform: scale(0.97);
+    .file-card:hover {
+      border-color: #cbd5e1;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07);
     }
-    .file-grid-item:not(.selected) {
-      border-color: #e2e8f0;
-      background: #fafafa;
-      opacity: 0.65;
-    }
-    .file-select-badge {
-      position: absolute;
-      top: 5px;
-      right: 5px;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #ea580c;
-      transition: all 0.2s;
-    }
-    .file-grid-item:not(.selected) .file-select-badge {
-      background: #cbd5e1;
-    }
-    .file-grid-item:not(.selected) .check-icon {
-      display: none;
+    .file-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.16), 0 4px 12px rgba(234, 88, 12, 0.08);
     }
 
-    /* ICÔNE DE FICHIER DIMINUÉE */
-    .file-icon-wrapper {
-      width: 36px;
-      height: 46px;
+    /* THUMBNAIL AREA */
+    .file-thumb-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #f1f5f9;
+      overflow: hidden;
+      cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
-      margin: 3px auto 6px;
     }
-    .doc-icon-svg {
+    .thumb-shimmer {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+      background-size: 200% 100%;
+      animation: shimmerWave 1.3s ease-in-out infinite;
+    }
+    @keyframes shimmerWave {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .thumb-img {
       width: 100%;
       height: 100%;
-      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.08));
+      object-fit: cover;
+      display: block;
+      opacity: 0;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      position: relative;
+      z-index: 1;
     }
-    .file-meta {
+    .thumb-img.loaded { opacity: 1; }
+    .file-thumb-box:hover .thumb-img.loaded { transform: scale(1.03); }
+    .thumb-fallback {
       width: 100%;
+      height: 100%;
+      align-items: center;
+      justify-content: center;
+      background: #f8fafc;
+    }
+    .thumb-fallback svg { width: 42px; height: 50px; }
+    .thumb-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #0f172a;
+      display: block;
+    }
+    .thumb-play-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.24);
+      z-index: 2;
+    }
+    .play-circle {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+    .thumb-doc-tile {
+      width: 100%;
+      height: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 1.5px;
+      justify-content: center;
+      gap: 6px;
+      position: relative;
+    }
+    .thumb-doc-icon {
+      width: 40px;
+      height: 48px;
+      filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.1));
+    }
+    .thumb-doc-icon svg { width: 100%; height: 100%; }
+    .thumb-doc-badge {
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      padding: 2px 7px;
+      border-radius: 5px;
+    }
+    .audio-waves {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 30px;
+    }
+    .audio-waves span {
+      width: 5px;
+      border-radius: 99px;
+      background: linear-gradient(180deg, #ec4899, #7c3aed);
+    }
+    .audio-waves span:nth-child(1) { height: 12px; }
+    .audio-waves span:nth-child(2) { height: 24px; }
+    .audio-waves span:nth-child(3) { height: 30px; }
+    .audio-waves span:nth-child(4) { height: 18px; }
+    .audio-waves span:nth-child(5) { height: 14px; }
+
+    .thumb-ext-pill {
+      position: absolute;
+      bottom: 6px;
+      left: 6px;
+      z-index: 3;
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(4px);
+      color: #ffffff;
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 5px;
+      letter-spacing: 0.04em;
+    }
+    .thumb-read-chip {
+      position: absolute;
+      bottom: 6px;
+      right: 6px;
+      z-index: 3;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 6px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+      opacity: 0.94;
+      transition: transform 0.15s, background 0.15s;
+    }
+    .file-thumb-box:hover .thumb-read-chip {
+      background: #0f172a;
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+
+    /* CHECKBOX BADGE TOP-RIGHT */
+    .file-select-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      z-index: 4;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 2px solid rgba(255, 255, 255, 0.95);
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+    }
+    .file-card.selected .file-select-btn {
+      background: var(--accent);
+      border-color: #ffffff;
+    }
+    .file-card:not(.selected) .file-select-btn .check-icon { display: none; }
+
+    /* CARD FOOTER */
+    .file-card-body {
+      padding: 8px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      border-top: 1px solid #f1f5f9;
+      background: var(--surface);
+    }
+    .file-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }
     .file-name {
-      font-size: 11px;
-      font-weight: 750;
-      color: #0f172a;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-main);
       line-height: 1.25;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
       word-break: break-word;
-      max-width: 100%;
     }
     .file-size {
       font-size: 10px;
       font-weight: 600;
-      color: #94a3b8;
+      color: var(--text-muted);
+    }
+    .file-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .card-mini-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: #334155;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .card-mini-eye:hover { background: #eff6ff; border-color: #93c5fd; color: var(--blue); }
+    .card-mini-dl:hover { background: var(--accent-soft); border-color: #fdba74; color: var(--accent); }
+
+    /* LIST MODE */
+    .files-grid.list-mode {
+      grid-template-columns: 1fr !important;
+      gap: 8px;
+    }
+    .files-grid.list-mode .file-card {
+      flex-direction: row;
+      align-items: center;
+      padding: 6px;
+      gap: 10px;
+    }
+    .files-grid.list-mode .file-thumb-box {
+      width: 66px;
+      height: 52px;
+      aspect-ratio: auto;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+    .files-grid.list-mode .thumb-read-chip,
+    .files-grid.list-mode .thumb-ext-pill { display: none; }
+    .files-grid.list-mode .file-select-btn {
+      top: 4px;
+      right: 4px;
+      width: 18px;
+      height: 18px;
+    }
+    .files-grid.list-mode .file-card-body {
+      flex: 1;
+      border-top: none;
+      padding: 0 4px 0 0;
+    }
+    .files-grid.list-mode .file-name {
+      -webkit-line-clamp: 1;
+      font-size: 13px;
     }
 
-    /* SUR ORDINATEUR : 5 FICHIERS PAR LIGNE, TAILLE RÉDUITE & CADRE ORANGE RAPPROCHÉ */
-    @media (min-width: 768px) {
-      main {
-        max-width: 1080px;
-      }
-      .files-grid {
-        grid-template-columns: repeat(5, 1fr);
-        gap: 10px;
-      }
-      .file-grid-item {
-        padding: 6px 6px 6px;
-        border-radius: 12px;
-      }
-      .file-select-badge {
-        top: 4px;
-        right: 4px;
-        width: 16px;
-        height: 16px;
-      }
-      .file-select-badge .check-icon {
-        width: 9px;
-        height: 9px;
-      }
-      .file-icon-wrapper {
-        width: 32px;
-        height: 40px;
-        margin: 2px auto 5px;
-      }
-      .file-name {
-        font-size: 10.5px;
-        line-height: 1.2;
-      }
-      .file-size {
-        font-size: 9.5px;
-      }
+    /* LOCK & EMPTY CARDS */
+    .lock-card, .empty-card {
+      grid-column: 1 / -1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 36px 20px;
+      text-align: center;
     }
+    .lock-icon-ring {
+      width: 54px;
+      height: 54px;
+      border-radius: 14px;
+      background: var(--accent-soft);
+      border: 1px solid #fed7aa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 14px;
+    }
+    .lock-title { font-size: 18px; font-weight: 800; color: var(--text-main); margin-bottom: 6px; }
+    .lock-subtitle { font-size: 13px; color: var(--text-muted); max-width: 390px; margin: 0 auto 18px; }
+    .lock-form { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; max-width: 390px; margin: 0 auto; }
+    .lock-input {
+      flex: 1;
+      min-width: 180px;
+      padding: 10px 14px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+    .lock-input:focus { border-color: var(--accent); }
+    .lock-btn {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      font-family: inherit;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .lock-btn:hover { background: var(--accent-hover); }
+    .lock-error { margin-top: 12px; font-size: 13px; font-weight: 600; color: #dc2626; }
 
-    /* BARRE FIXE EN BAS - 100% RESPONSIVE ET JAMAIS COUPÉE SUR AUCUN APPAREIL */
+    /* STICKY BOTTOM ACTION BAR */
     .bottom-bar {
       position: fixed;
       bottom: 0;
       left: 0;
       right: 0;
-      background: #ffffff;
-      border-top: 1px solid #f1f5f9;
-      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.08);
-      padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 10px));
-      z-index: 100;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(12px);
+      border-top: 1px solid var(--border);
+      box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.08);
+      padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 8px));
+      z-index: 45;
     }
     .bottom-bar-inner {
-      max-width: 600px;
+      max-width: 720px;
       margin: 0 auto;
       display: flex;
       align-items: center;
       gap: 10px;
-      width: 100%;
-      box-sizing: border-box;
     }
     .btn-bottom {
       flex: 1 1 0;
       min-width: 0;
-      height: 48px;
-      border-radius: 14px;
-      font-weight: 800;
-      font-size: clamp(11px, 2.7vw, 13.5px);
+      height: 46px;
+      border-radius: 12px;
+      font-family: inherit;
+      font-weight: 700;
+      font-size: clamp(11.5px, 2.7vw, 13.5px);
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      padding: 0 8px;
+      gap: 7px;
+      padding: 0 12px;
       cursor: pointer;
-      user-select: none;
-      box-sizing: border-box;
-      transition: all 0.15s ease;
-      white-space: nowrap;
-      text-decoration: none;
-    }
-    .btn-bottom:active {
-      transform: scale(0.97);
-    }
-    .btn-bottom svg {
-      flex-shrink: 0;
-      width: 17px;
-      height: 17px;
-    }
-    .btn-bottom span {
-      overflow: hidden;
-      text-overflow: ellipsis;
+      transition: all 0.15s;
       white-space: nowrap;
     }
+    .btn-bottom:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-bottom-zip {
-      background: #f8fafc;
-      border: 1.5px solid #cbd5e1;
-      color: #0f172a;
+      background: #ffffff;
+      border: 1.5px solid var(--border-strong);
+      color: var(--text-main);
     }
-    .btn-bottom-zip:hover {
-      background: #f1f5f9;
-    }
+    .btn-bottom-zip:hover:not(:disabled) { background: #f1f5f9; }
     .btn-bottom-action {
-      background: #ea580c;
+      background: var(--accent);
       border: none;
       color: #ffffff;
-      box-shadow: 0 4px 14px rgba(234, 88, 12, 0.3);
+      box-shadow: 0 4px 14px rgba(234, 88, 12, 0.28);
     }
-    .btn-bottom-action:hover {
-      background: #c2410c;
-    }
-    .btn-bottom-action:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-      box-shadow: none;
-    }
+    .btn-bottom-action:hover:not(:disabled) { background: var(--accent-hover); }
 
-    @media (max-width: 440px) {
-      .files-grid {
-        gap: 6px;
-      }
-      .file-grid-item {
-        padding: 6px 4px 6px;
-        border-radius: 11px;
-      }
-      .file-select-badge {
-        top: 4px;
-        right: 4px;
-        width: 15px;
-        height: 15px;
-      }
-      .file-select-badge .check-icon {
-        width: 8px;
-        height: 8px;
-      }
-      .file-icon-wrapper {
-        width: 30px;
-        height: 38px;
-        margin: 2px auto 4px;
-      }
-      .file-name {
-        font-size: 10px;
-      }
-      .file-size {
-        font-size: 9px;
-      }
-      .bottom-bar-inner {
-        gap: 8px;
-      }
-      .btn-bottom {
-        height: 46px;
-        padding: 0 4px;
-        font-size: 11.5px;
-      }
-      .btn-zip-full { display: none; }
-      .btn-zip-short { display: inline; }
+    /* READER / PREVIEW LIGHTBOX MODAL */
+    .preview-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
     }
-    @media (min-width: 441px) {
-      .btn-zip-short { display: none; }
-      .btn-zip-full { display: inline; }
+    .preview-overlay.open { display: flex; }
+    .preview-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: #0f172a;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+    }
+    .preview-file-info {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .preview-ext-tag {
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+    .preview-title-wrap { min-width: 0; }
+    .preview-filename {
+      font-size: 13.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .preview-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      font-weight: 500;
+    }
+    .preview-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .pv-btn {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .pv-btn:hover { background: rgba(255, 255, 255, 0.18); }
+    .pv-btn-dl { background: var(--accent); border-color: var(--accent); }
+    .pv-btn-dl:hover { background: var(--accent-hover); }
+    .pv-btn-close { width: 34px; padding: 0; justify-content: center; }
+
+    .preview-stage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      padding: 16px;
+    }
+    .preview-nav-btn {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 105;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(15, 23, 42, 0.72);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .preview-nav-btn:hover { background: var(--accent); border-color: var(--accent); }
+    .preview-nav-prev { left: 12px; }
+    .preview-nav-next { right: 12px; }
+    .preview-img-el {
+      max-width: 100%;
+      max-height: calc(100vh - 130px);
+      object-fit: contain;
+      border-radius: 10px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+      transition: transform 0.2s ease;
+    }
+    .preview-video-el {
+      max-width: 100%;
+      max-height: calc(100vh - 130px);
+      border-radius: 10px;
+      background: #000000;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+    .preview-audio-card {
+      background: #1e293b;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 16px;
+      padding: 28px 24px;
+      width: min(440px, 94vw);
+      text-align: center;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      align-items: center;
+    }
+    .preview-audio-card audio { width: 100%; }
+    .preview-pdf-wrap {
+      width: min(980px, 96vw);
+      height: calc(100vh - 125px);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .preview-pdf-frame {
+      flex: 1;
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      background: #ffffff;
+    }
+    .preview-doc-sheet {
+      width: min(860px, 95vw);
+      max-height: calc(100vh - 130px);
+      overflow: auto;
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 12px;
+      padding: 24px 26px;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    .preview-doc-sheet p { margin-bottom: 10px; white-space: pre-wrap; word-break: break-word; }
+    .preview-doc-sheet pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .preview-slide-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      background: #f8fafc;
+    }
+    .preview-slide-title {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .preview-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .preview-table th, .preview-table td {
+      border: 1px solid #cbd5e1;
+      padding: 6px 9px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .preview-table tr:first-child td, .preview-table th {
+      background: #f1f5f9;
+      font-weight: 700;
+    }
+    .preview-zoom-bar {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 106;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 6px 10px;
+      border-radius: 999px;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .preview-zoom-bar.show { display: flex; }
+    .preview-zoom-bar button {
+      background: rgba(255, 255, 255, 0.12);
+      border: none;
+      color: #ffffff;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      cursor: pointer;
+      font-weight: 800;
+    }
+    .preview-loading {
+      color: #e2e8f0;
+      font-size: 14px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
 
     /* TOAST */
     .toast {
       position: fixed;
-      top: 24px;
+      top: 18px;
       left: 50%;
-      transform: translateX(-50%) translateY(-100px);
+      transform: translateX(-50%) translateY(-90px);
       background: #0f172a;
       color: #ffffff;
-      padding: 12px 22px;
-      border-radius: 14px;
+      padding: 11px 20px;
+      border-radius: 12px;
       font-size: 13px;
       font-weight: 700;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.28);
       z-index: 200;
       opacity: 0;
-      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      max-width: 90%;
+      transition: all 0.25s ease;
+      max-width: 92vw;
       text-align: center;
     }
-    .toast.show {
-      transform: translateX(-50%) translateY(0);
-      opacity: 1;
+    .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+
+    @media (max-width: 520px) {
+      .hero-card { padding: 14px 14px; }
+      .search-input { width: 145px; }
+      .btn-zip-full { display: none; }
+      .btn-zip-short { display: inline; }
+      .pv-btn-label { display: none; }
+      .preview-nav-btn { width: 34px; height: 34px; }
+      .preview-nav-prev { left: 6px; }
+      .preview-nav-next { right: 6px; }
+    }
+    @media (min-width: 521px) {
+      .btn-zip-short { display: none; }
+      .btn-zip-full { display: inline; }
     }
   </style>
 </head>
 <body>
 
-  <!-- HEADER -->
   <header>
     <div class="header-container">
-      <a href="${siteUrl}" target="_blank" class="header-left">
-        <!-- Logo ADN Officiel StudyCloud (identique aux emails envoyés aux utilisateurs et à l'application) -->
-        <div class="brand-logo-wrap">
-          <img src="https://studycloud.dkd-technologies.com/assets/dna-logo.png" width="34" height="34" alt="Logo StudyCloud" style="display:block;border:0;width:34px;height:34px;object-fit:contain;margin:0;" onerror="this.onerror=null;this.src='data:image/png;base64,${DNA_LOGO_PNG_B64}'" />
-        </div>
-        <div class="brand-titles notranslate">
-          <div class="brand-title-row">
-            <span class="brand-study">Study</span><span class="brand-cloud">Cloud</span>
-          </div>
-          <span class="brand-tagline">Portail de téléchargement direct</span>
+      <a href="${siteUrl}" target="_blank" rel="noopener noreferrer" class="header-left">
+        <img src="https://studycloud.dkd-technologies.com/assets/dna-logo.png" width="32" height="32" alt="Logo StudyCloud" style="display:block;width:32px;height:32px;object-fit:contain;flex-shrink:0;" onerror="this.onerror=null;this.src='data:image/png;base64,${DNA_LOGO_PNG_B64}'" />
+        <div class="notranslate" style="min-width:0;">
+          <div class="brand-title-row"><span class="brand-study">Study</span><span class="brand-cloud">Cloud</span></div>
+          <div class="brand-tagline">Portail de partage sécurisé</div>
         </div>
       </a>
-
-      <!-- Bouton Accéder à l'application -->
-      <a href="${siteUrl}" target="_blank" class="btn-top-site">
-        <span>Accéder à l'application</span>
+      <a href="${siteUrl}" target="_blank" rel="noopener noreferrer" class="btn-top-site">
+        <span>Accéder à l’app</span>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
       </a>
     </div>
   </header>
 
-  <!-- MAIN -->
   <main>
-    <!-- INFORMATIONS SUR LE DOSSIER -->
-    <div class="info-section">
-      <span class="meta-stats">${formattedSize} • ${totalFiles} fichier(s)</span>
-      <h1 class="folder-title">${title}</h1>
-      <p class="folder-desc">${description || ('Dossier partagé contenant ' + totalFiles + ' élément(s).')}</p>
-    </div>
-
-    <!-- FICHIERS DISPONIBLES -->
-    <div class="files-section">
-      <div class="files-section-header">
-        <span class="files-section-title">FICHIERS DISPONIBLES (${totalFiles})</span>
-        <button type="button" class="btn-toggle-all" onclick="toggleSelectAll()">Tout cocher / décocher</button>
+    <section class="hero-card">
+      <div class="hero-top-row">
+        <div style="min-width:0;flex:1;">
+          <h1 class="folder-title">${title}</h1>
+          <p class="folder-desc">${description || ('Dossier partagé contenant ' + totalFiles + ' élément(s). Cliquez sur un fichier pour le lire avant téléchargement.')}</p>
+        </div>
+        <div class="hero-pills">
+          <span class="pill pill-secure">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+            Lien sécurisé
+          </span>
+          ${!allowDownload ? '<span class="pill pill-readonly">Lecture seule</span>' : ''}
+          ${expiresLabel ? `<span class="pill pill-expiry">Expire le ${escapeHtml(expiresLabel)}</span>` : ''}
+        </div>
       </div>
+      <div class="hero-meta-line">
+        <span class="hero-meta-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+          ${authorName}
+        </span>
+        <span class="hero-meta-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+          ${category}
+        </span>
+        <span class="hero-meta-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+          ${totalFiles} fichier(s) • ${formattedSize}
+        </span>
+      </div>
+    </section>
 
-      <div class="files-grid">
+    <section style="display:flex;flex-direction:column;gap:12px;">
+      ${isLocked ? '' : `<div class="files-toolbar">
+        <div class="toolbar-left">
+          <span class="files-section-title">Fichiers disponibles (${totalFiles})</span>
+          ${allowDownload ? `<span id="selectionBadge" class="selection-badge">${totalFiles} / ${totalFiles} sélectionné(s)</span>` : ''}
+        </div>
+        <div class="toolbar-right">
+          ${totalFiles >= 4 ? `<div class="search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <input type="search" id="fileSearchInput" class="search-input" placeholder="Filtrer un fichier..." oninput="filterShareFiles(this.value)" />
+          </div>` : ''}
+          <div class="view-toggle" role="group" aria-label="Mode d'affichage">
+            <button type="button" id="btnViewGrid" class="view-btn active" title="Vue grille" onclick="setFilesViewMode('grid')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+            </button>
+            <button type="button" id="btnViewList" class="view-btn" title="Vue liste" onclick="setFilesViewMode('list')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+            </button>
+          </div>
+          ${allowDownload ? '<button type="button" id="btnToggleAll" class="btn-toggle-all" onclick="toggleSelectAll()">Tout décocher</button>' : ''}
+        </div>
+      </div>`}
+
+      <div id="filesGrid" class="files-grid">
         ${filesGridHtml}
       </div>
-    </div>
+    </section>
   </main>
 
-  <!-- BARRE EN BAS : PARFAITEMENT VISIBLE SUR TOUS LES APPAREILS SANS AUCUNE COUPURE -->
   ${isLocked ? '' : allowDownload ? `<div class="bottom-bar">
     <div class="bottom-bar-inner">
-      <button type="button" id="btnDownloadZip" onclick="handleDownloadZip()" class="btn-bottom btn-bottom-zip" title="Tout télécharger en fichier zip">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-        <span class="btn-zip-full">Tout télécharger en fichier zip</span>
-        <span class="btn-zip-short">Télécharger en ZIP</span>
+      <button type="button" id="btnDownloadZip" onclick="handleDownloadZip()" class="btn-bottom btn-bottom-zip" title="Télécharger la sélection en archive ZIP">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        <span id="btnZipText" class="btn-zip-full">Télécharger en archive ZIP</span>
+        <span id="btnZipTextShort" class="btn-zip-short">Format ZIP</span>
       </button>
-
-      <button type="button" id="btnDownloadAction" onclick="handleDownloadAction()" class="btn-bottom btn-bottom-action">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-        <span id="btnDownloadActionText">Tout télécharger</span>
+      <button type="button" id="btnDownloadAction" onclick="handleDownloadAction()" class="btn-bottom btn-bottom-action" title="Télécharger les fichiers séparément">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        <span id="btnDownloadActionText">Télécharger (fichiers directs)</span>
       </button>
     </div>
-  </div>` : `<div class="bottom-bar"><div class="bottom-bar-inner" style="justify-content:center;color:#64748b;font-size:13px;font-weight:600;">Téléchargement désactivé par l'auteur de ce partage.</div></div>`}
+  </div>` : `<div class="bottom-bar"><div class="bottom-bar-inner" style="justify-content:center;color:#475569;font-size:13px;font-weight:700;">Mode lecture seule : cliquez sur un fichier pour le consulter. Le téléchargement a été désactivé par l’auteur.</div></div>`}
 
-  <!-- TOAST -->
-  <div id="toast" class="toast">
-    <span id="toastMsg">Notification</span>
+  <!-- LECTEUR / APERÇU PLEIN ÉCRAN INTÉGRÉ -->
+  <div id="previewOverlay" class="preview-overlay" role="dialog" aria-modal="true" aria-label="Lecteur de fichier" onclick="if(event.target===this)closeFilePreview()">
+    <div class="preview-header">
+      <div class="preview-file-info">
+        <span id="pvExtTag" class="preview-ext-tag">FILE</span>
+        <div class="preview-title-wrap">
+          <div id="pvFileName" class="preview-filename">Fichier</div>
+          <div id="pvFileSub" class="preview-sub"></div>
+        </div>
+      </div>
+      <div class="preview-controls">
+        ${allowDownload ? `<button type="button" id="pvBtnDownload" class="pv-btn pv-btn-dl" onclick="handleDownloadCurrentPreview()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span class="pv-btn-label">Télécharger</span>
+        </button>` : ''}
+        <button type="button" class="pv-btn pv-btn-close" title="Fermer (Échap)" aria-label="Fermer" onclick="closeFilePreview()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+    </div>
+    <button type="button" id="pvBtnPrev" class="preview-nav-btn preview-nav-prev" title="Précédent" aria-label="Fichier précédent" onclick="stepFilePreview(-1)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"></polyline></svg>
+    </button>
+    <button type="button" id="pvBtnNext" class="preview-nav-btn preview-nav-next" title="Suivant" aria-label="Fichier suivant" onclick="stepFilePreview(1)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"></polyline></svg>
+    </button>
+    <div id="previewStage" class="preview-stage"></div>
+    <div id="previewZoomBar" class="preview-zoom-bar">
+      <button type="button" onclick="adjustImageZoom(-0.25)">−</button>
+      <span id="pvZoomLabel">100%</span>
+      <button type="button" onclick="adjustImageZoom(0.25)">+</button>
+      <button type="button" onclick="resetImageZoom()" style="width:auto;padding:0 8px;border-radius:99px;font-size:11px;">1:1</button>
+    </div>
   </div>
 
-  <script>
-    // URL réelle de téléchargement direct préservée dans la barre d'adresse
+  <div id="toast" class="toast"><span id="toastMsg">Notification</span></div>
 
+  <script>
     window.__SHARE_ID__ = ${safeInlineJson(String(folder.id || ''))};
     window.__SHARE_TITLE__ = ${safeInlineJson(String(folder.title || 'StudyCloud_Partage'))};
+    window.__ALLOW_DOWNLOAD__ = ${allowDownload ? 'true' : 'false'};
     window.__FILES__ = ${filesJson};
-    // TOUT EST COCHÉ PAR DÉFAUT
-    window.__SELECTED_FILES__ = new Set(window.__FILES__.map(f => String(f.id)));
+    window.__SELECTED_FILES__ = new Set(window.__ALLOW_DOWNLOAD__ ? window.__FILES__.map(function(f){ return String(f.id); }) : []);
+    window.__PREVIEW_IDX__ = -1;
+    window.__IMG_ZOOM__ = 1;
+
+    function formatSizeClient(bytes) {
+      var b = Number(bytes || 0);
+      if (b < 1024) return b + ' o';
+      if (b < 1048576) return (b / 1024).toFixed(1) + ' Ko';
+      if (b < 1073741824) return (b / 1048576).toFixed(1) + ' Mo';
+      return (b / 1073741824).toFixed(2) + ' Go';
+    }
+
+    function appendDownloadParams(rawUrl, fileName) {
+      if (!rawUrl) return '';
+      var sep = rawUrl.indexOf('?') !== -1 ? '&' : '?';
+      return rawUrl + sep + 'download=1&filename=' + encodeURIComponent(fileName || 'fichier');
+    }
 
     async function handleVerifySharePin(ev) {
       if (ev && ev.preventDefault) ev.preventDefault();
-      const input = document.getElementById('sharePinInput');
-      const errEl = document.getElementById('sharePinError');
-      const btn = document.getElementById('btnUnlockShare');
-      const pin = input ? String(input.value || '').trim() : '';
+      var input = document.getElementById('sharePinInput');
+      var errEl = document.getElementById('sharePinError');
+      var btn = document.getElementById('btnUnlockShare');
+      var pin = input ? String(input.value || '').trim() : '';
       if (!pin) return false;
       if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
       if (btn) { btn.disabled = true; btn.textContent = 'Vérification...'; }
       try {
-        const res = await fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/verify-pin', {
+        var res = await fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/verify-pin', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin })
+          body: JSON.stringify({ pin: pin })
         });
-        const data = await res.json().catch(() => ({}));
+        var data = await res.json().catch(function(){ return {}; });
         if (res.ok && data.success) {
           window.location.reload();
           return false;
@@ -1524,141 +2224,506 @@ function renderShareLandingHtml(
     }
 
     function showToast(msg, duration) {
-      const dur = duration || 3000;
-      const t = document.getElementById('toast');
-      const tm = document.getElementById('toastMsg');
+      var t = document.getElementById('toast');
+      var tm = document.getElementById('toastMsg');
       if (!t || !tm) return;
       tm.textContent = msg;
       t.classList.add('show');
       clearTimeout(window.__toastTimeout);
-      window.__toastTimeout = setTimeout(() => t.classList.remove('show'), dur);
+      window.__toastTimeout = setTimeout(function(){ t.classList.remove('show'); }, duration || 3000);
+    }
+
+    function setFilesViewMode(mode) {
+      var grid = document.getElementById('filesGrid');
+      var bGrid = document.getElementById('btnViewGrid');
+      var bList = document.getElementById('btnViewList');
+      if (!grid) return;
+      if (mode === 'list') {
+        grid.classList.add('list-mode');
+        if (bList) bList.classList.add('active');
+        if (bGrid) bGrid.classList.remove('active');
+      } else {
+        grid.classList.remove('list-mode');
+        if (bGrid) bGrid.classList.add('active');
+        if (bList) bList.classList.remove('active');
+      }
+    }
+
+    function filterShareFiles(query) {
+      var q = String(query || '').trim().toLowerCase();
+      var cards = document.querySelectorAll('.file-card');
+      cards.forEach(function(card) {
+        var name = card.getAttribute('data-name') || '';
+        card.style.display = (!q || name.indexOf(q) !== -1) ? '' : 'none';
+      });
     }
 
     function updateActionButtons() {
-      const total = window.__FILES__.length;
-      const selectedCount = window.__SELECTED_FILES__.size;
-      const btnAction = document.getElementById('btnDownloadAction');
-      const btnText = document.getElementById('btnDownloadActionText');
+      var total = window.__FILES__.length;
+      var selectedCount = window.__SELECTED_FILES__.size;
+      var badge = document.getElementById('selectionBadge');
+      var btnToggleAll = document.getElementById('btnToggleAll');
+      var btnAction = document.getElementById('btnDownloadAction');
+      var btnZip = document.getElementById('btnDownloadZip');
+      var btnText = document.getElementById('btnDownloadActionText');
+
+      if (badge) badge.textContent = selectedCount + ' / ' + total + ' sélectionné(s)';
+      if (btnToggleAll) btnToggleAll.textContent = (selectedCount === total && total > 0) ? 'Tout décocher' : 'Tout cocher';
+      if (!btnAction || !btnText) return;
 
       if (selectedCount === 0) {
-        btnText.textContent = 'Sélectionner';
+        btnText.textContent = 'Sélectionnez un fichier';
         btnAction.disabled = true;
+        if (btnZip) btnZip.disabled = true;
+      } else if (selectedCount === 1) {
+        btnText.textContent = 'Télécharger (1 fichier)';
+        btnAction.disabled = false;
+        if (btnZip) btnZip.disabled = false;
       } else if (selectedCount === total) {
-        // TOUT EST COCHÉ -> Tout télécharger
-        btnText.textContent = 'Tout télécharger';
+        btnText.textContent = 'Télécharger séparément (' + total + ')';
         btnAction.disabled = false;
-      } else if (selectedCount < 2) {
-        // INFÉRIEUR À 2 (1 fichier coché) -> Télécharger
-        btnText.textContent = 'Télécharger';
-        btnAction.disabled = false;
+        if (btnZip) btnZip.disabled = false;
       } else {
-        // Plusieurs fichiers cochés
-        btnText.textContent = 'Télécharger (' + selectedCount + ')';
+        btnText.textContent = 'Télécharger (' + selectedCount + ' fichiers)';
         btnAction.disabled = false;
+        if (btnZip) btnZip.disabled = false;
       }
     }
 
     function toggleFileSelection(fileId) {
-      const fid = String(fileId);
-      const el = document.querySelector('.file-grid-item[data-id="' + fid + '"]');
+      if (!window.__ALLOW_DOWNLOAD__) return;
+      var fid = String(fileId);
+      var cards = document.querySelectorAll('.file-card');
+      var targetEl = null;
+      cards.forEach(function(c){ if (c.getAttribute('data-id') === fid) targetEl = c; });
       if (window.__SELECTED_FILES__.has(fid)) {
         window.__SELECTED_FILES__.delete(fid);
-        if (el) el.classList.remove('selected');
+        if (targetEl) targetEl.classList.remove('selected');
       } else {
         window.__SELECTED_FILES__.add(fid);
-        if (el) el.classList.add('selected');
+        if (targetEl) targetEl.classList.add('selected');
       }
       updateActionButtons();
     }
 
     function toggleSelectAll() {
-      const total = window.__FILES__.length;
-      const allSelected = window.__SELECTED_FILES__.size === total;
-      const items = document.querySelectorAll('.file-grid-item');
-
+      if (!window.__ALLOW_DOWNLOAD__) return;
+      var total = window.__FILES__.length;
+      var allSelected = window.__SELECTED_FILES__.size === total;
+      var items = document.querySelectorAll('.file-card');
       if (allSelected) {
         window.__SELECTED_FILES__.clear();
-        items.forEach(el => el.classList.remove('selected'));
+        items.forEach(function(el){ el.classList.remove('selected'); });
       } else {
-        window.__SELECTED_FILES__ = new Set(window.__FILES__.map(f => String(f.id)));
-        items.forEach(el => el.classList.add('selected'));
+        window.__SELECTED_FILES__ = new Set(window.__FILES__.map(function(f){ return String(f.id); }));
+        items.forEach(function(el){ el.classList.add('selected'); });
       }
       updateActionButtons();
     }
 
-    function downloadDirectFile(url, name) {
-      if (!url) return;
-      const a = document.createElement('a');
-      a.href = url;
+    function downloadDirectFile(rawUrl, name) {
+      if (!rawUrl || !window.__ALLOW_DOWNLOAD__) return;
+      var dlUrl = appendDownloadParams(rawUrl, name);
+      var a = document.createElement('a');
+      a.href = dlUrl;
       a.download = name || 'document';
-      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
     }
 
-    // BOUTON 1: Tout télécharger en fichier ZIP
+    function handleDownloadSingle(idx) {
+      if (!window.__ALLOW_DOWNLOAD__) return;
+      var f = window.__FILES__[idx];
+      if (!f || !f.downloadUrl) return;
+      showToast('Téléchargement de ' + f.name + '...');
+      fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/track-download', { method: 'POST' }).catch(function(){});
+      downloadDirectFile(f.downloadUrl, f.name);
+    }
+
+    function handleDownloadCurrentPreview() {
+      if (window.__PREVIEW_IDX__ >= 0) handleDownloadSingle(window.__PREVIEW_IDX__);
+    }
+
     async function handleDownloadZip() {
-      const selected = window.__FILES__.filter(f => window.__SELECTED_FILES__.has(String(f.id)));
+      if (!window.__ALLOW_DOWNLOAD__) return;
+      var selected = window.__FILES__.filter(function(f){ return window.__SELECTED_FILES__.has(String(f.id)); });
       if (selected.length === 0) {
         showToast('Veuillez cocher au moins un fichier.');
         return;
       }
-
-      showToast('Préparation de votre fichier ZIP...');
-      fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/track-download', { method: 'POST' }).catch(() => {});
+      var btnZip = document.getElementById('btnDownloadZip');
+      var txtFull = document.getElementById('btnZipText');
+      var txtShort = document.getElementById('btnZipTextShort');
+      if (btnZip) btnZip.disabled = true;
+      showToast('Préparation de votre archive ZIP (' + selected.length + ' fichier(s))...');
+      fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/track-download', { method: 'POST' }).catch(function(){});
 
       if (window.JSZip) {
         try {
-          const zip = new JSZip();
-          for (const file of selected) {
-            if (!file.url) continue;
-            const resp = await fetch(file.url);
-            const blob = await resp.blob();
-            zip.file(file.name, blob);
+          var zip = new JSZip();
+          var usedNames = Object.create(null);
+          for (var i = 0; i < selected.length; i++) {
+            var file = selected[i];
+            if (!file.downloadUrl) continue;
+            if (txtFull) txtFull.textContent = 'ZIP ' + (i + 1) + '/' + selected.length + '...';
+            if (txtShort) txtShort.textContent = 'ZIP ' + (i + 1) + '/' + selected.length;
+            var resp = await fetch(file.downloadUrl);
+            if (!resp.ok) continue;
+            var blob = await resp.blob();
+            var entryName = String(file.name || ('fichier_' + (i + 1))).replace(/[\\\\/:*?"<>|]/g, '_');
+            if (usedNames[entryName]) {
+              var dot = entryName.lastIndexOf('.');
+              var suffix = ' (' + (++usedNames[entryName]) + ')';
+              entryName = dot > 0 ? (entryName.slice(0, dot) + suffix + entryName.slice(dot)) : (entryName + suffix);
+            } else {
+              usedNames[entryName] = 1;
+            }
+            zip.file(entryName, blob);
           }
-          const content = await zip.generateAsync({ type: 'blob' });
-          const url = URL.createObjectURL(content);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = (window.__SHARE_TITLE__ || 'StudyCloud_Dossier') + '.zip';
+          var content = await zip.generateAsync({ type: 'blob' });
+          var blobUrl = URL.createObjectURL(content);
+          var a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = String(window.__SHARE_TITLE__ || 'StudyCloud_Dossier').replace(/[\\\\/:*?"<>|]/g, '_') + '.zip';
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-          showToast('Téléchargement du ZIP lancé !');
+          setTimeout(function(){ URL.revokeObjectURL(blobUrl); }, 5000);
+          showToast('Archive ZIP téléchargée avec succès !');
           return;
         } catch (err) {
           console.warn('Erreur création ZIP:', err);
+          showToast('Téléchargement ZIP impossible, bascule en téléchargement direct...');
+        } finally {
+          if (txtFull) txtFull.textContent = 'Télécharger en archive ZIP';
+          if (txtShort) txtShort.textContent = 'Format ZIP';
+          if (btnZip) btnZip.disabled = false;
         }
       }
-
-      // Fallback si JSZip indisponible
       triggerFilesDownload(selected);
     }
 
-    // BOUTON 2: Tout télécharger / Télécharger
     function handleDownloadAction() {
-      const selected = window.__FILES__.filter(f => window.__SELECTED_FILES__.has(String(f.id)));
+      if (!window.__ALLOW_DOWNLOAD__) return;
+      var selected = window.__FILES__.filter(function(f){ return window.__SELECTED_FILES__.has(String(f.id)); });
       if (selected.length === 0) {
         showToast('Veuillez cocher au moins un fichier.');
         return;
       }
-      showToast('Téléchargement de ' + selected.length + ' fichier(s)...');
-      fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/track-download', { method: 'POST' }).catch(() => {});
+      showToast('Téléchargement direct de ' + selected.length + ' fichier(s)...');
+      fetch('/api/shares/' + encodeURIComponent(window.__SHARE_ID__) + '/track-download', { method: 'POST' }).catch(function(){});
       triggerFilesDownload(selected);
     }
 
     function triggerFilesDownload(files) {
-      files.forEach((file, idx) => {
-        if (!file.url) return;
-        setTimeout(() => {
-          downloadDirectFile(file.url, file.name);
-        }, idx * 350);
+      files.forEach(function(file, idx) {
+        if (!file.downloadUrl) return;
+        setTimeout(function() {
+          downloadDirectFile(file.downloadUrl, file.name);
+        }, idx * 400);
       });
     }
 
-    // Initialisation immédiate de l'état des boutons
+    /* ================= LECTEUR / APERÇU INTÉGRÉ (ANTI-XSS 100% textContent) ================= */
+    function resetImageZoom() {
+      window.__IMG_ZOOM__ = 1;
+      applyImageZoom();
+    }
+    function adjustImageZoom(delta) {
+      window.__IMG_ZOOM__ = Math.max(0.5, Math.min(3, Math.round((window.__IMG_ZOOM__ + delta) * 100) / 100));
+      applyImageZoom();
+    }
+    function applyImageZoom() {
+      var img = document.getElementById('pvActiveImg');
+      var lbl = document.getElementById('pvZoomLabel');
+      if (img) img.style.transform = 'scale(' + window.__IMG_ZOOM__ + ')';
+      if (lbl) lbl.textContent = Math.round(window.__IMG_ZOOM__ * 100) + '%';
+    }
+
+    function closeFilePreview() {
+      var overlay = document.getElementById('previewOverlay');
+      var stage = document.getElementById('previewStage');
+      var zoomBar = document.getElementById('previewZoomBar');
+      if (overlay) overlay.classList.remove('open');
+      if (stage) stage.innerHTML = '';
+      if (zoomBar) zoomBar.classList.remove('show');
+      window.__PREVIEW_IDX__ = -1;
+      document.body.style.overflow = '';
+    }
+
+    function stepFilePreview(dir) {
+      var total = window.__FILES__.length;
+      if (total <= 1 || window.__PREVIEW_IDX__ < 0) return;
+      var next = (window.__PREVIEW_IDX__ + dir + total) % total;
+      openFilePreview(next);
+    }
+
+    async function openFilePreview(idx) {
+      var f = window.__FILES__[idx];
+      if (!f) return;
+      window.__PREVIEW_IDX__ = idx;
+      window.__IMG_ZOOM__ = 1;
+
+      var overlay = document.getElementById('previewOverlay');
+      var stage = document.getElementById('previewStage');
+      var extTag = document.getElementById('pvExtTag');
+      var nameEl = document.getElementById('pvFileName');
+      var subEl = document.getElementById('pvFileSub');
+      var zoomBar = document.getElementById('previewZoomBar');
+      var btnPrev = document.getElementById('pvBtnPrev');
+      var btnNext = document.getElementById('pvBtnNext');
+      if (!overlay || !stage) return;
+
+      if (extTag) { extTag.textContent = f.ext || 'FILE'; extTag.style.background = f.color || '#ea580c'; }
+      if (nameEl) nameEl.textContent = f.name;
+      if (subEl) subEl.textContent = formatSizeClient(f.size) + ' • Fichier ' + (idx + 1) + ' / ' + window.__FILES__.length;
+      if (btnPrev) btnPrev.style.display = window.__FILES__.length > 1 ? 'flex' : 'none';
+      if (btnNext) btnNext.style.display = window.__FILES__.length > 1 ? 'flex' : 'none';
+      if (zoomBar) zoomBar.classList.remove('show');
+
+      overlay.classList.add('open');
+      document.body.style.overflow = 'hidden';
+      stage.innerHTML = '';
+
+      if (!f.previewUrl) {
+        var noPrev = document.createElement('div');
+        noPrev.className = 'preview-doc-sheet';
+        noPrev.textContent = 'Aperçu indisponible pour ce fichier.';
+        stage.appendChild(noPrev);
+        return;
+      }
+
+      if (f.kind === 'image') {
+        var img = document.createElement('img');
+        img.id = 'pvActiveImg';
+        img.className = 'preview-img-el';
+        img.src = f.previewUrl;
+        img.alt = f.name;
+        stage.appendChild(img);
+        if (zoomBar) zoomBar.classList.add('show');
+        applyImageZoom();
+        return;
+      }
+
+      if (f.kind === 'video') {
+        var vid = document.createElement('video');
+        vid.className = 'preview-video-el';
+        vid.src = f.previewUrl;
+        vid.controls = true;
+        vid.playsInline = true;
+        vid.autoplay = true;
+        if (!window.__ALLOW_DOWNLOAD__) vid.setAttribute('controlsList', 'nodownload');
+        stage.appendChild(vid);
+        return;
+      }
+
+      if (f.kind === 'audio') {
+        var acard = document.createElement('div');
+        acard.className = 'preview-audio-card';
+        var atitle = document.createElement('div');
+        atitle.style.fontWeight = '800';
+        atitle.style.fontSize = '15px';
+        atitle.textContent = f.name;
+        var asub = document.createElement('div');
+        asub.style.fontSize = '12px';
+        asub.style.color = '#94a3b8';
+        asub.textContent = 'Lecture audio • ' + formatSizeClient(f.size);
+        var aud = document.createElement('audio');
+        aud.src = f.previewUrl;
+        aud.controls = true;
+        aud.autoplay = true;
+        if (!window.__ALLOW_DOWNLOAD__) aud.setAttribute('controlsList', 'nodownload');
+        acard.appendChild(atitle);
+        acard.appendChild(asub);
+        acard.appendChild(aud);
+        stage.appendChild(acard);
+        return;
+      }
+
+      if (f.kind === 'pdf') {
+        var wrap = document.createElement('div');
+        wrap.className = 'preview-pdf-wrap';
+        var frame = document.createElement('iframe');
+        frame.className = 'preview-pdf-frame';
+        frame.title = f.name;
+        frame.src = f.previewUrl + (window.__ALLOW_DOWNLOAD__ ? '' : '#toolbar=0');
+        var hint = document.createElement('div');
+        hint.style.textAlign = 'center';
+        hint.style.fontSize = '12px';
+        hint.style.color = '#cbd5e1';
+        var openLink = document.createElement('a');
+        openLink.href = f.previewUrl;
+        openLink.target = '_blank';
+        openLink.rel = 'noopener noreferrer';
+        openLink.style.color = '#fb923c';
+        openLink.style.fontWeight = '700';
+        openLink.textContent = 'Ouvrir le PDF dans un nouvel onglet (recommandé sur mobile)';
+        hint.appendChild(openLink);
+        wrap.appendChild(frame);
+        wrap.appendChild(hint);
+        stage.appendChild(wrap);
+        return;
+      }
+
+      var loader = document.createElement('div');
+      loader.className = 'preview-loading';
+      loader.textContent = 'Chargement de l’aperçu...';
+      stage.appendChild(loader);
+
+      try {
+        if (f.kind === 'text' || f.ext === 'CSV') {
+          var tRes = await fetch(f.previewUrl);
+          if (!tRes.ok) throw new Error('HTTP ' + tRes.status);
+          var txt = await tRes.text();
+          stage.innerHTML = '';
+          var sheet = document.createElement('div');
+          sheet.className = 'preview-doc-sheet';
+          if (f.ext === 'CSV') {
+            var rows = txt.split(/\\r?\\n/).filter(Boolean).slice(0, 200);
+            var sep = (rows[0] && rows[0].indexOf(';') !== -1 && rows[0].indexOf(',') === -1) ? ';' : ',';
+            var tbl = document.createElement('table');
+            tbl.className = 'preview-table';
+            rows.forEach(function(r) {
+              var tr = document.createElement('tr');
+              r.split(sep).slice(0, 24).forEach(function(cell) {
+                var td = document.createElement('td');
+                td.textContent = cell.replace(/^"|"$/g, '');
+                tr.appendChild(td);
+              });
+              tbl.appendChild(tr);
+            });
+            sheet.appendChild(tbl);
+          } else {
+            var pre = document.createElement('pre');
+            pre.textContent = txt.slice(0, 120000);
+            sheet.appendChild(pre);
+          }
+          stage.appendChild(sheet);
+          return;
+        }
+
+        if ((f.kind === 'word' || f.kind === 'excel' || f.kind === 'ppt') && window.JSZip && /^(DOCX|XLSX|PPTX)$/.test(f.ext)) {
+          var oRes = await fetch(f.previewUrl);
+          if (!oRes.ok) throw new Error('HTTP ' + oRes.status);
+          var buf = await oRes.arrayBuffer();
+          var z = await JSZip.loadAsync(buf);
+          var parser = new DOMParser();
+          var docSheet = document.createElement('div');
+          docSheet.className = 'preview-doc-sheet';
+
+          if (f.ext === 'DOCX' && z.file('word/document.xml')) {
+            var xmlStr = await z.file('word/document.xml').async('string');
+            var xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
+            var paras = xmlDoc.getElementsByTagName('w:p');
+            var added = 0;
+            for (var pi = 0; pi < paras.length && pi < 400; pi++) {
+              var text = (paras[pi].textContent || '').trim();
+              if (!text) continue;
+              var pEl = document.createElement('p');
+              pEl.textContent = text;
+              docSheet.appendChild(pEl);
+              added++;
+            }
+            if (added === 0) docSheet.textContent = 'Document Word sans texte extractible (images ou mise en page complexe).';
+          } else if (f.ext === 'XLSX') {
+            var sharedStrings = [];
+            if (z.file('xl/sharedStrings.xml')) {
+              var ssXml = await z.file('xl/sharedStrings.xml').async('string');
+              var ssDoc = parser.parseFromString(ssXml, 'application/xml');
+              var sis = ssDoc.getElementsByTagName('si');
+              for (var si = 0; si < sis.length; si++) sharedStrings.push(sis[si].textContent || '');
+            }
+            var sheetPath = Object.keys(z.files).find(function(k){ return /^xl\\/worksheets\\/sheet\\d+\\.xml$/i.test(k); });
+            if (sheetPath && z.file(sheetPath)) {
+              var shXml = await z.file(sheetPath).async('string');
+              var shDoc = parser.parseFromString(shXml, 'application/xml');
+              var xRows = shDoc.getElementsByTagName('row');
+              var xTbl = document.createElement('table');
+              xTbl.className = 'preview-table';
+              for (var ri = 0; ri < xRows.length && ri < 150; ri++) {
+                var trEl = document.createElement('tr');
+                var cells = xRows[ri].getElementsByTagName('c');
+                for (var ci = 0; ci < cells.length && ci < 20; ci++) {
+                  var tdEl = document.createElement('td');
+                  var tAttr = cells[ci].getAttribute('t');
+                  var vNode = cells[ci].getElementsByTagName('v')[0];
+                  var rawV = vNode ? (vNode.textContent || '') : (cells[ci].textContent || '');
+                  tdEl.textContent = (tAttr === 's' && sharedStrings[Number(rawV)] !== undefined) ? sharedStrings[Number(rawV)] : rawV;
+                  trEl.appendChild(tdEl);
+                }
+                xTbl.appendChild(trEl);
+              }
+              docSheet.appendChild(xTbl);
+            } else {
+              docSheet.textContent = 'Feuille Excel introuvable dans ce classeur.';
+            }
+          } else if (f.ext === 'PPTX') {
+            var slidePaths = Object.keys(z.files)
+              .filter(function(k){ return /^ppt\\/slides\\/slide\\d+\\.xml$/i.test(k); })
+              .sort(function(a, b){
+                var na = Number((a.match(/slide(\\d+)/i) || [])[1] || 0);
+                var nb = Number((b.match(/slide(\\d+)/i) || [])[1] || 0);
+                return na - nb;
+              });
+            for (var sIdx = 0; sIdx < slidePaths.length && sIdx < 60; sIdx++) {
+              var slXml = await z.file(slidePaths[sIdx]).async('string');
+              var slDoc = parser.parseFromString(slXml, 'application/xml');
+              var tNodes = slDoc.getElementsByTagName('a:t');
+              var lines = [];
+              for (var ti = 0; ti < tNodes.length; ti++) {
+                var lt = (tNodes[ti].textContent || '').trim();
+                if (lt) lines.push(lt);
+              }
+              var box = document.createElement('div');
+              box.className = 'preview-slide-box';
+              var st = document.createElement('div');
+              st.className = 'preview-slide-title';
+              st.textContent = 'Diapositive ' + (sIdx + 1);
+              box.appendChild(st);
+              var sp = document.createElement('p');
+              sp.textContent = lines.join(' — ') || '(Diapositive visuelle)';
+              box.appendChild(sp);
+              docSheet.appendChild(box);
+            }
+            if (slidePaths.length === 0) docSheet.textContent = 'Aucune diapositive lisible détectée.';
+          }
+
+          stage.innerHTML = '';
+          stage.appendChild(docSheet);
+          return;
+        }
+
+        stage.innerHTML = '';
+        var infoBox = document.createElement('div');
+        infoBox.className = 'preview-audio-card';
+        var h = document.createElement('div');
+        h.style.fontWeight = '800';
+        h.textContent = f.name;
+        var p = document.createElement('div');
+        p.style.fontSize = '13px';
+        p.style.color = '#cbd5e1';
+        p.textContent = 'Aperçu direct non pris en charge pour le format .' + f.ext + ' (' + formatSizeClient(f.size) + ').';
+        infoBox.appendChild(h);
+        infoBox.appendChild(p);
+        stage.appendChild(infoBox);
+      } catch (err) {
+        stage.innerHTML = '';
+        var errBox = document.createElement('div');
+        errBox.className = 'preview-audio-card';
+        errBox.textContent = 'Impossible de charger l’aperçu de ce fichier. Vous pouvez le télécharger directement.';
+        stage.appendChild(errBox);
+      }
+    }
+
+    document.addEventListener('keydown', function(ev) {
+      if (window.__PREVIEW_IDX__ < 0) return;
+      if (ev.key === 'Escape') closeFilePreview();
+      else if (ev.key === 'ArrowLeft') stepFilePreview(-1);
+      else if (ev.key === 'ArrowRight') stepFilePreview(1);
+    });
+
     updateActionButtons();
   </script>
 </body>
@@ -2964,8 +4029,11 @@ function getAllBuckets(rawEnv: any): any[] {
  * Vérification ultra-rapide (HEAD uniquement, sans lire les octets) de l'existence
  * réelle d'une clé dans n'importe quel bucket R2 configuré.
  */
-async function hasObjectInAnyBucket(rawEnv: any, key?: string | null): Promise<boolean> {
-  if (!rawEnv || !key || typeof key !== 'string' || !key.trim()) return false;
+async function headObjectInAnyBucket(
+  rawEnv: any,
+  key?: string | null
+): Promise<{ key: string; size: number; httpMetadata?: any } | null> {
+  if (!rawEnv || !key || typeof key !== 'string' || !key.trim()) return null;
   let decodedKey = key.trim();
   try {
     while (decodedKey.includes('%')) {
@@ -2987,11 +4055,21 @@ async function hasObjectInAnyBucket(rawEnv: any, key?: string | null): Promise<b
     for (const k of candidateKeys) {
       try {
         const meta = await b.head(k);
-        if (meta) return true;
+        if (meta) {
+          return {
+            key: k,
+            size: typeof meta.size === 'number' && Number.isFinite(meta.size) ? Math.max(0, meta.size) : 0,
+            httpMetadata: meta.httpMetadata,
+          };
+        }
       } catch {}
     }
   }
-  return false;
+  return null;
+}
+
+async function hasObjectInAnyBucket(rawEnv: any, key?: string | null): Promise<boolean> {
+  return Boolean(await headObjectInAnyBucket(rawEnv, key));
 }
 
 /**
@@ -3391,10 +4469,11 @@ async function isR2KeyStillReferencedAnywhere(
     decodedKey = decodeURIComponent(rawKey);
   } catch {}
 
-  // Protéger définitivement les avatars, logos et méthodes de paiement contre toute suppression collatérale
+  // Protéger définitivement les avatars, logos, marketplace et méthodes de paiement contre toute suppression collatérale
   if (
     decodedKey.startsWith('avatars/') ||
     decodedKey.startsWith('payment-methods/') ||
+    decodedKey.startsWith('marketplace/') ||
     decodedKey.startsWith('dkd-store/') ||
     decodedKey.startsWith('dkd-store-logos/') ||
     decodedKey.startsWith('dkd-store-promo-images/') ||
@@ -3459,6 +4538,9 @@ async function isR2KeyStillReferencedAnywhere(
     const maintProR2Checks: Array<{ sql: string; binds: any[] }> = [
       { sql: 'SELECT COUNT(*) as c FROM mp_tasks WHERE voice_note_r2_key = ? OR voice_note_r2_key = ?', binds: [rawKey, decodedKey] },
       { sql: 'SELECT COUNT(*) as c FROM mp_vouchers WHERE photo_r2_key = ? OR photo_r2_key = ? OR signature_r2_key = ? OR signature_r2_key = ?', binds: [rawKey, decodedKey, rawKey, decodedKey] },
+      { sql: 'SELECT COUNT(*) as c FROM dp_files WHERE storage_key = ? OR storage_key = ?', binds: [rawKey, decodedKey] },
+      { sql: 'SELECT COUNT(*) as c FROM dp_file_versions WHERE storage_key = ? OR storage_key = ?', binds: [rawKey, decodedKey] },
+      { sql: 'SELECT COUNT(*) as c FROM study_files WHERE r2_key = ? OR r2_key = ? OR file_url LIKE ? OR file_url LIKE ?', binds: [rawKey, decodedKey, encodedLike, rawLike] },
     ];
     for (const mpChk of maintProR2Checks) {
       try {
@@ -4725,7 +5807,22 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(item_id) + LENGTH(category)), 0) as textBytes FROM user_favorites WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(item_id) + LENGTH(category)), 0) as textBytes FROM pinned_items WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(share_code, ''))), 0) as textBytes FROM shared_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN r2_key LIKE 'shared-links/files/%' THEN COALESCE(size, 0) ELSE 0 END), 0) as r2Bytes, COALESCE(SUM(LENGTH(COALESCE(file_id, '')) + LENGTH(COALESCE(name, ''))), 0) as textBytes FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) OR shared_folder_id = ?").bind(userId, `staging_${userId}`).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
+      db.prepare(`
+        SELECT
+          COUNT(*) as cnt,
+          COALESCE((
+            SELECT SUM(max_sz) FROM (
+              SELECT MAX(COALESCE(size, 0)) as max_sz
+              FROM shared_folder_files
+              WHERE (shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) OR shared_folder_id = ?)
+                AND r2_key LIKE 'shared-links/files/%'
+              GROUP BY r2_key
+            )
+          ), 0) as r2Bytes,
+          COALESCE(SUM(LENGTH(COALESCE(file_id, '')) + LENGTH(COALESCE(name, ''))), 0) as textBytes
+        FROM shared_folder_files
+        WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) OR shared_folder_id = ?
+      `).bind(userId, `staging_${userId}`, userId, `staging_${userId}`).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(pin_hash, ''))), 0) as textBytes FROM secure_folder_config WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(name) + LENGTH(email) + LENGTH(COALESCE(avatar_url, '')) + LENGTH(COALESCE(school, '')) + LENGTH(COALESCE(filiere, '')) + LENGTH(COALESCE(country, '')) + LENGTH(COALESCE(phone, '')) + LENGTH(COALESCE(bio, ''))), 0) as textBytes FROM users WHERE id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
@@ -5447,7 +6544,7 @@ a:hover{transform:translateY(-2px)}
         rawUrl: string | null | undefined,
         uid: string,
         fallbackResource = '',
-        opts?: { secure?: boolean; ttlSec?: number; allowDownload?: boolean }
+        opts?: { secure?: boolean; ttlSec?: number; allowDownload?: boolean; pwdVer?: string }
       ): Promise<string> {
         const s = String(rawUrl || '').trim();
         if (!s || !uid || !JWT_SECRET || s.startsWith('data:') || s.startsWith('blob:')) return s;
@@ -5460,6 +6557,7 @@ a:hover{transform:translateY(-2px)}
           sec: Boolean(opts?.secure),
           ttlSec: opts?.ttlSec,
           allowDownload: opts?.allowDownload,
+          pwdVer: opts?.pwdVer,
         });
         return tok ? appendSignedMediaToken(clean, tok) : clean;
       }
@@ -5467,16 +6565,21 @@ a:hover{transform:translateY(-2px)}
       async function signShareFilesList(
         shareId: string,
         filesList: any[],
-        opts?: { allowDownload?: boolean }
+        opts?: { allowDownload?: boolean; pwdVer?: string }
       ): Promise<any[]> {
         if (!Array.isArray(filesList) || filesList.length === 0) return [];
         const shareUid = `share:${shareId}`;
         return Promise.all(
           filesList.map(async (f: any) => {
-            const rawUrl = String(f.file_url || f.url || '').trim();
-            if (!rawUrl || !JWT_SECRET) return f;
-            const signed = await signUserMediaUrl(rawUrl, shareUid, String(f.r2_key || f.id || ''), {
+            let rawUrl = stripMediaTokenFromUrl(String(f.file_url || f.url || '').trim());
+            const r2k = String(f.r2_key || f.r2Key || '').trim();
+            if ((!rawUrl || !rawUrl.startsWith('http') || rawUrl.includes('localhost') || rawUrl.startsWith('blob:')) && r2k) {
+              rawUrl = `${url.origin}/api/storage/file/${encodeURIComponent(r2k)}`;
+            }
+            if (!rawUrl || !JWT_SECRET) return { ...f, file_url: rawUrl };
+            const signed = await signUserMediaUrl(rawUrl, shareUid, String(r2k || f.id || ''), {
               allowDownload: opts?.allowDownload,
+              pwdVer: opts?.pwdVer,
             });
             return {
               ...f,
@@ -5487,14 +6590,23 @@ a:hover{transform:translateY(-2px)}
         );
       }
 
-      async function hasValidShareUnlockCookie(req: Request, shareId: string): Promise<boolean> {
+      async function hasValidShareUnlockCookie(
+        req: Request,
+        shareId: string,
+        expectedPasswordHash?: string | null
+      ): Promise<boolean> {
         if (!JWT_SECRET || !shareId) return false;
         const cookieHeader = req.headers.get('Cookie') || '';
         const match = cookieHeader.match(/(?:^|;\s*)sc_share_unlock=([^;]+)/);
         if (!match || !match[1]) return false;
         let rawVal = '';
         try { rawVal = decodeURIComponent(match[1]).trim(); } catch { return false; }
-        const verified = await verifyMediaSignedToken(JWT_SECRET, rawVal, [shareId]);
+        const expectedPwdVer = expectedPasswordHash
+          ? await computeSharePasswordFingerprint(expectedPasswordHash)
+          : '';
+        const verified = await verifyMediaSignedToken(JWT_SECRET, rawVal, [shareId], {
+          expectedPwdVer: expectedPwdVer || undefined,
+        });
         return Boolean(verified && verified.u === `share_unlock:${shareId}`);
       }
 
@@ -5503,13 +6615,15 @@ a:hover{transform:translateY(-2px)}
         "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; " +
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
         "img-src 'self' data: blob: https://studycloud.dkd-technologies.com https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
-        "connect-src 'self' https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "media-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "frame-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
+        "connect-src 'self' blob: https://api-worker.dkd-technologies.com https://studycloud-worker.delmaskouassidibi.workers.dev; " +
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
       async function renderHardenedShareResponse(
         folder: any,
         cleanCode: string,
-        opts: { setLastCookie?: boolean } = {}
+        opts: { setLastCookie?: boolean; incrementView?: boolean } = {}
       ): Promise<Response> {
         // Bloquer strictement les dossiers de staging internes et les liens modérés/expirés
         if (!folder || String(folder.id || '').startsWith('staging_') || String(folder.share_code || '').startsWith('staging_')) {
@@ -5519,6 +6633,7 @@ a:hover{transform:translateY(-2px)}
               'Content-Type': 'text/html; charset=utf-8',
               'X-Content-Type-Options': 'nosniff',
               'X-Frame-Options': 'DENY',
+              'X-Robots-Tag': 'noindex, nofollow',
               'Content-Security-Policy': SHARE_LANDING_CSP,
               ...corsHeaders(origin),
             },
@@ -5535,6 +6650,7 @@ a:hover{transform:translateY(-2px)}
               'Content-Type': 'text/html; charset=utf-8',
               'X-Content-Type-Options': 'nosniff',
               'X-Frame-Options': 'DENY',
+              'X-Robots-Tag': 'noindex, nofollow',
               'Content-Security-Policy': SHARE_LANDING_CSP,
               ...corsHeaders(origin),
             },
@@ -5550,6 +6666,7 @@ a:hover{transform:translateY(-2px)}
                 'Content-Type': 'text/html; charset=utf-8',
                 'X-Content-Type-Options': 'nosniff',
                 'X-Frame-Options': 'DENY',
+                'X-Robots-Tag': 'noindex, nofollow',
                 'Content-Security-Policy': SHARE_LANDING_CSP,
                 ...corsHeaders(origin),
               },
@@ -5568,29 +6685,40 @@ a:hover{transform:translateY(-2px)}
               'Content-Type': 'text/html; charset=utf-8',
               'X-Content-Type-Options': 'nosniff',
               'X-Frame-Options': 'DENY',
+              'X-Robots-Tag': 'noindex, nofollow',
               'Content-Security-Policy': SHARE_LANDING_CSP,
               ...corsHeaders(origin),
             },
           });
         }
 
+        // Incrémenter views_count uniquement pour un partage actif, non bloqué et non expiré
+        if (opts.incrementView) {
+          await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run().catch(() => {});
+        }
+
         const isPasswordProtected = Number(folder.is_password_protected || 0) === 1;
+        const pwdVer = isPasswordProtected ? await computeSharePasswordFingerprint(folder.password_hash) : '';
         let isUnlocked = !isPasswordProtected;
         if (isPasswordProtected) {
-          isUnlocked = await hasValidShareUnlockCookie(request, String(folder.id));
+          isUnlocked = await hasValidShareUnlockCookie(request, String(folder.id), folder.password_hash);
         }
 
         const signedFiles = isUnlocked
           ? await signShareFilesList(String(folder.id), reconciled.files, {
               allowDownload: Number(folder.allow_download ?? 1) !== 0,
+              pwdVer: pwdVer || undefined,
             })
           : [];
         const html = renderShareLandingHtml(reconciled.folder, signedFiles, url.origin, { locked: !isUnlocked });
+        const shouldNoIndex = Number(folder.is_public || 0) !== 1 || isPasswordProtected;
         const headers: Record<string, string> = {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store, no-cache',
           'X-Content-Type-Options': 'nosniff',
           'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+          ...(shouldNoIndex ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
           'Content-Security-Policy': SHARE_LANDING_CSP,
           ...corsHeaders(origin),
         };
@@ -5608,26 +6736,38 @@ a:hover{transform:translateY(-2px)}
         const code = path.split('/')[2];
         if (code && env.DB) {
           if (!isSchemaInitialized) await ensureDatabaseSchema(env.DB);
-          const cleanCode = decodeURIComponent(code).trim();
-          if (cleanCode.startsWith('staging_')) {
+          let cleanCode = '';
+          try { cleanCode = decodeURIComponent(code).trim(); } catch { cleanCode = String(code).trim(); }
+          if (!cleanCode || cleanCode.length > 128 || cleanCode.startsWith('staging_')) {
             return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
               status: 404,
               headers: {
                 'Content-Type': 'text/html; charset=utf-8',
                 'X-Content-Type-Options': 'nosniff',
                 'X-Frame-Options': 'DENY',
+                'X-Robots-Tag': 'noindex, nofollow',
                 'Content-Security-Policy': SHARE_LANDING_CSP,
                 ...corsHeaders(origin),
               },
             });
           }
+          // Anti-énumération par IP sur les liens publics (60 requêtes / min)
+          const lookupIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+          const lookupRateKey = `share_lookup_ip_${lookupIp}`;
+          if (await isRateLimitedD1(env.DB, lookupRateKey, 60)) {
+            return new Response('Trop de requêtes. Veuillez patienter une minute.', {
+              status: 429,
+              headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' },
+            });
+          }
+          await recordRateLimitHitD1(env.DB, lookupRateKey, 60 * 1000);
+
           const folder: any = await env.DB.prepare(
-            "SELECT * FROM shared_folders WHERE (share_code = ? OR id = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
-          ).bind(cleanCode, cleanCode).first();
+            "SELECT * FROM shared_folders WHERE (share_code = ? OR id = ?) AND id NOT LIKE 'staging_%' ORDER BY CASE WHEN share_code = ? THEN 0 ELSE 1 END ASC LIMIT 1"
+          ).bind(cleanCode, cleanCode, cleanCode).first();
 
           if (folder) {
-            await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run().catch(() => {});
-            return await renderHardenedShareResponse(folder, cleanCode, { setLastCookie: true });
+            return await renderHardenedShareResponse(folder, cleanCode, { setLastCookie: true, incrementView: true });
           } else {
             return new Response(renderShareNotFoundHtml(cleanCode, url.origin), {
               status: 404,
@@ -5635,6 +6775,7 @@ a:hover{transform:translateY(-2px)}
                 'Content-Type': 'text/html; charset=utf-8',
                 'X-Content-Type-Options': 'nosniff',
                 'X-Frame-Options': 'DENY',
+                'X-Robots-Tag': 'noindex, nofollow',
                 'Content-Security-Policy': SHARE_LANDING_CSP,
                 ...corsHeaders(origin),
               },
@@ -6103,7 +7244,12 @@ a:hover{transform:translateY(-2px)}
         authRateLimitTableReady = true;
       }
 
-      async function isRateLimitedD1(db: D1Database, rawKey: string, maxAttempts: number): Promise<boolean> {
+      async function isRateLimitedD1(
+        db: D1Database,
+        rawKey: string,
+        maxAttempts: number,
+        opts?: { failClosed?: boolean }
+      ): Promise<boolean> {
         try {
           await ensureAuthRateLimitTable(db);
           const keyHash = await hashToken(rawKey);
@@ -6118,7 +7264,7 @@ a:hover{transform:translateY(-2px)}
           }
           return Number(row.attempts || 0) >= maxAttempts;
         } catch {
-          return false;
+          return Boolean(opts?.failClosed);
         }
       }
 
@@ -6128,18 +7274,13 @@ a:hover{transform:translateY(-2px)}
           const keyHash = await hashToken(rawKey);
           const nowMs = Date.now();
           const resetAt = nowMs + windowMs;
-          const row: any = await db.prepare(
-            'SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1'
-          ).bind(keyHash).first();
-          if (!row || Number(row.reset_at || 0) <= nowMs) {
-            await db.prepare(
-              'INSERT OR REPLACE INTO auth_rate_limits (rate_key, attempts, reset_at) VALUES (?, 1, ?)'
-            ).bind(keyHash, resetAt).run();
-          } else {
-            await db.prepare(
-              'UPDATE auth_rate_limits SET attempts = attempts + 1 WHERE rate_key = ?'
-            ).bind(keyHash).run();
-          }
+          await db.prepare(`
+            INSERT INTO auth_rate_limits (rate_key, attempts, reset_at)
+            VALUES (?, 1, ?)
+            ON CONFLICT(rate_key) DO UPDATE SET
+              attempts = CASE WHEN auth_rate_limits.reset_at <= ? THEN 1 ELSE auth_rate_limits.attempts + 1 END,
+              reset_at = CASE WHEN auth_rate_limits.reset_at <= ? THEN excluded.reset_at ELSE auth_rate_limits.reset_at END
+          `).bind(keyHash, resetAt, nowMs, nowMs).run();
         } catch {}
       }
 
@@ -6879,13 +8020,16 @@ a:hover{transform:translateY(-2px)}
               }
             } catch (e) {}
           }
+          // Inclure aussi les fichiers staging_${userId}
+          try {
+            const stRes = await db.prepare('SELECT r2_key AS k FROM shared_folder_files WHERE shared_folder_id = ? AND r2_key IS NOT NULL').bind(`staging_${userId}`).all();
+            for (const row of (stRes?.results || [])) {
+              if (row?.k) allR2Keys.add(String(row.k));
+            }
+          } catch {}
 
-          for (const k of allR2Keys) {
-            await deleteR2KeyFromAllBuckets(k);
-          }
-
-          // Balayage direct par préfixe utilisateur dans tous les buckets R2 pour ne laisser aucun fichier orphelin
-          const r2Prefixes = [
+          // Sécurité anti-suppression cross-tenant : ne supprimer que les objets appartenant au préfixe de userId
+          const ownedUserPrefixes = [
             `user-files/${userId}/`,
             `users/${userId}/`,
             `${userId}/`,
@@ -6910,14 +8054,32 @@ a:hover{transform:translateY(-2px)}
             `drive-pro/${userId}/`,
             `maintpro/${userId}/`,
           ];
+          const isOwnedByUser = (rk: string): boolean => {
+            const s = String(rk || '').trim();
+            if (!s) return false;
+            if (s.startsWith('marketplace/') || s.startsWith('payment-methods/') || s.startsWith('dkd-store') || s.startsWith('company/')) return false;
+            return ownedUserPrefixes.some((p) => s.startsWith(p));
+          };
 
+          for (const k of allR2Keys) {
+            if (isOwnedByUser(k)) {
+              await deleteR2KeyFromAllBuckets(k);
+            }
+          }
+
+          // Balayage direct paginé par préfixe utilisateur dans tous les buckets R2 pour ne laisser aucun fichier orphelin
           for (const b of r2Buckets) {
             if (typeof (b as any).list !== 'function') continue;
-            for (const prefix of r2Prefixes) {
+            for (const prefix of ownedUserPrefixes) {
               try {
-                const listed = await (b as any).list({ prefix, limit: 500 });
-                for (const obj of (listed?.objects || [])) {
-                  if (obj?.key) await (b as any).delete(obj.key).catch(() => {});
+                let cursor: string | undefined = undefined;
+                for (let page = 0; page < 20; page++) {
+                  const listed: any = await (b as any).list({ prefix, limit: 500, ...(cursor ? { cursor } : {}) });
+                  for (const obj of (listed?.objects || [])) {
+                    if (obj?.key) await (b as any).delete(obj.key).catch(() => {});
+                  }
+                  if (!listed?.truncated || !listed?.cursor) break;
+                  cursor = listed.cursor;
                 }
               } catch (e) {}
             }
@@ -6931,9 +8093,10 @@ a:hover{transform:translateY(-2px)}
           { sql: 'DELETE FROM dkd_studio_users WHERE studycloud_user_id = ?', params: [userId] },
           { sql: 'DELETE FROM dkd_studio_published_sites WHERE user_id = ?', params: [userId] },
           { sql: 'DELETE FROM dkd_studio_projects WHERE user_id = ?', params: [userId] },
-          { sql: 'DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
+          { sql: 'DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) OR shared_folder_id = ?', params: [userId, `staging_${userId}`] },
           { sql: 'DELETE FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
-          { sql: 'DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
+          { sql: 'DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?) OR shared_folder_id IN (SELECT share_code FROM shared_folders WHERE user_id = ?)', params: [userId, userId] },
+          { sql: 'DELETE FROM shared_folders WHERE id = ?', params: [`staging_${userId}`] },
           { sql: 'DELETE FROM published_document_downloads WHERE document_id IN (SELECT id FROM published_documents WHERE user_id = ?) OR user_id = ?', params: [userId, userId] },
           { sql: 'DELETE FROM user_document_interactions WHERE document_id IN (SELECT id FROM published_documents WHERE user_id = ?) OR user_id = ?', params: [userId, userId] },
           { sql: 'DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ? OR user_id = ?) OR user_id = ?', params: [userId, userId, userId] },
@@ -10142,14 +11305,30 @@ a:hover{transform:translateY(-2px)}
             // Vérifier le statut réel du partage en base D1 (staging / mot de passe / modération / expiration / allow_download)
             let shareAllowed = false;
             if (env.DB) {
-              const shareRow: any = await env.DB.prepare(
-                `SELECT sf.id, sf.user_id, sf.is_password_protected, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at, sff.shared_folder_id
-                 FROM shared_folder_files sff
-                 LEFT JOIN shared_folders sf ON sf.id = sff.shared_folder_id
-                 WHERE sff.r2_key = ? OR sff.r2_key = ?
-                 ORDER BY CASE WHEN sff.shared_folder_id LIKE 'staging_%' THEN 1 ELSE 0 END ASC
-                 LIMIT 1`
-              ).bind(key, rawEncodedKey).first().catch(() => null);
+              const tokenShareId = stPayload && stPayload.u.startsWith('share:')
+                ? stPayload.u.slice('share:'.length)
+                : '';
+              let shareRow: any = null;
+              if (tokenShareId) {
+                // C-7 : cibler STRICTEMENT le partage porté par le jeton signé (évite toute collision multi-liens!)
+                shareRow = await env.DB.prepare(
+                  `SELECT sf.id, sf.user_id, sf.is_public, sf.is_password_protected, sf.password_hash, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at, sff.shared_folder_id
+                   FROM shared_folder_files sff
+                   LEFT JOIN shared_folders sf ON sf.id = sff.shared_folder_id
+                   WHERE sff.shared_folder_id = ? AND (sff.r2_key = ? OR sff.r2_key = ?)
+                   LIMIT 1`
+                ).bind(tokenShareId, key, rawEncodedKey).first().catch(() => null);
+              }
+              if (!shareRow && !tokenShareId) {
+                shareRow = await env.DB.prepare(
+                  `SELECT sf.id, sf.user_id, sf.is_public, sf.is_password_protected, sf.password_hash, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at, sff.shared_folder_id
+                   FROM shared_folder_files sff
+                   LEFT JOIN shared_folders sf ON sf.id = sff.shared_folder_id
+                   WHERE sff.r2_key = ? OR sff.r2_key = ?
+                   ORDER BY CASE WHEN sff.shared_folder_id LIKE 'staging_%' THEN 1 ELSE 0 END ASC
+                   LIMIT 1`
+                ).bind(key, rawEncodedKey).first().catch(() => null);
+              }
 
               if (shareRow) {
                 const sfId = String(shareRow.shared_folder_id || shareRow.id || '');
@@ -10172,16 +11351,23 @@ a:hover{transform:translateY(-2px)}
                       downloadAllowedForRequest = false;
                     }
                     if (Number(shareRow.is_password_protected || 0) === 1) {
-                      const unlockedByToken = Boolean(stPayload && stPayload.u === `share:${sfId}`);
-                      const unlockedByCookie = await hasValidShareUnlockCookie(request, sfId);
+                      const expectedPwdFp = await computeSharePasswordFingerprint(shareRow.password_hash);
+                      const unlockedByToken = Boolean(
+                        stPayload &&
+                        stPayload.u === `share:${sfId}` &&
+                        (!expectedPwdFp || String(stPayload.pv || '') === expectedPwdFp)
+                      );
+                      const unlockedByCookie = await hasValidShareUnlockCookie(request, sfId, shareRow.password_hash);
                       shareAllowed = unlockedByToken || unlockedByCookie;
                     } else {
-                      shareAllowed = true;
-                      isPrivateStorageRead = false;
+                      // Exiger un jeton signé ?st=, une session propriétaire ou un partage explicitement public
+                      const hasSignedShareToken = Boolean(stPayload && stPayload.u === `share:${sfId}`);
+                      const isPublicShare = Number(shareRow.is_public || 0) === 1;
+                      shareAllowed = hasSignedShareToken || isPublicShare;
                     }
                   }
                 }
-              } else {
+              } else if (!tokenShareId) {
                 // Fichier en cours d'upload dans shared-links/files/<userId>/... avant insertion DB
                 shareAllowed = Boolean(
                   (reqStorageUserId && key.startsWith(`shared-links/files/${reqStorageUserId}/`)) ||
@@ -10192,6 +11378,8 @@ a:hover{transform:translateY(-2px)}
             if (!shareAllowed) {
               return errorResponse('Accès non autorisé à ce fichier partagé', reqStorageUserId ? 403 : 401, origin);
             }
+            // Toujours servir les fichiers shared-links en cache privé court (jamais 1 an immutable!)
+            isPrivateStorageRead = true;
           } else {
             // Fichier privé utilisateur : propriété stricte par session JWT OU jeton signé ?st=
             let allowedPrivate = false;
@@ -10202,7 +11390,7 @@ a:hover{transform:translateY(-2px)}
             } else if (stPayload && stPayload.u.startsWith('share:') && env.DB) {
               const shareIdFromTok = stPayload.u.slice('share:'.length);
               const refRow: any = await env.DB.prepare(
-                `SELECT sff.id, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at
+                `SELECT sff.id, sf.is_password_protected, sf.password_hash, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at
                  FROM shared_folder_files sff
                  INNER JOIN shared_folders sf ON sf.id = sff.shared_folder_id
                  WHERE sff.shared_folder_id = ? AND (sff.r2_key = ? OR sff.r2_key = ?)
@@ -10211,7 +11399,11 @@ a:hover{transform:translateY(-2px)}
               if (refRow) {
                 const isBlocked = Number(refRow.public_blocked || 0) === 1 || (refRow.moderation_status && String(refRow.moderation_status).toLowerCase() !== 'active');
                 const isExpired = Boolean(refRow.expires_at && refRow.expires_at !== 'never' && !Number.isNaN(new Date(refRow.expires_at).getTime()) && new Date(refRow.expires_at).getTime() < Date.now());
-                if (!isBlocked && !isExpired) {
+                const expectedPwdFp = Number(refRow.is_password_protected || 0) === 1
+                  ? await computeSharePasswordFingerprint(refRow.password_hash)
+                  : '';
+                const pwdMatches = !expectedPwdFp || String(stPayload.pv || '') === expectedPwdFp;
+                if (!isBlocked && !isExpired && pwdMatches) {
                   allowedPrivate = true;
                   if (refRow.allow_download !== undefined && refRow.allow_download !== null && Number(refRow.allow_download) === 0) {
                     downloadAllowedForRequest = false;
@@ -10230,24 +11422,34 @@ a:hover{transform:translateY(-2px)}
           return errorResponse("Téléchargement désactivé par l'auteur du partage", 403, origin);
         }
 
-        let found = await getObjectFromAnyBucket(rawEnv, 'documents', key);
-        let object = found?.object || (env.BUCKET ? await env.BUCKET.get(key) : null);
+        const ext = (key.split('.').pop() || '').toLowerCase();
+        const isDocExtForStorage = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'].includes(ext);
+        const storageRangeHeader = request.headers.get('Range');
+        const storageRangeOpts = (storageRangeHeader && !isDocExtForStorage) ? { range: request.headers } : undefined;
+
+        let found = await getObjectFromAnyBucket(rawEnv, 'documents', key, storageRangeOpts);
+        let object = found?.object || (env.BUCKET ? await env.BUCKET.get(key, storageRangeOpts) : null);
 
         if (!object) return errorResponse('Fichier introuvable dans R2', 404, origin);
 
         const headers = new Headers();
         object.writeHttpMetadata(headers);
         headers.set('etag', object.httpEtag);
+        headers.set('Accept-Ranges', 'bytes');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         headers.set('Access-Control-Allow-Headers', 'Authorization, Range, Content-Type');
         headers.set('Cross-Origin-Resource-Policy', isPrivateStorageRead ? 'same-site' : 'cross-origin');
 
-        const ext = (key.split('.').pop() || '').toLowerCase();
         let ct = (headers.get('Content-Type') || '').toLowerCase();
         if (!ct || ct.includes('octet-stream')) {
           const mimeMap: Record<string, string> = {
-            pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
-            mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', txt: 'text/plain; charset=utf-8'
+            pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif',
+            mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska',
+            mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac',
+            txt: 'text/plain; charset=utf-8', csv: 'text/csv; charset=utf-8', md: 'text/plain; charset=utf-8', json: 'application/json; charset=utf-8',
+            docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
           };
           if (mimeMap[ext]) {
             headers.set('Content-Type', mimeMap[ext]);
@@ -10255,15 +11457,17 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
-        // Protection anti-XSS stocké + CORS validé + Cache-Control privé/public + respect strict allowDownload
+        const storageDownloadName = url.searchParams.get('filename') || key.split('/').pop() || 'file';
+        // Protection anti-XSS stocké + CORS validé + Cache-Control privé/court sur shared-links + respect strict allowDownload
         applyHardenedMediaHeaders(headers, {
           origin,
           isTrustedOrigin,
           ext,
           mime: ct,
-          fileName: key.split('/').pop() || 'file',
+          fileName: storageDownloadName,
           isPrivate: isPrivateStorageRead,
           isDownload: downloadAllowedForRequest && requestedDownloadFlag,
+          cacheControlOverride: key.startsWith('shared-links/') ? 'private, max-age=60, must-revalidate' : undefined,
         });
 
         if (method === 'HEAD') {
@@ -10274,7 +11478,7 @@ a:hover{transform:translateY(-2px)}
         }
 
         // Décompression transparente GZIP si un PDF/document avait été stocké compressé
-        if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'].includes(ext)) {
+        if (isDocExtForStorage) {
           const rawBuf = await object.arrayBuffer();
           const u8 = new Uint8Array(rawBuf);
           if (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
@@ -10287,6 +11491,16 @@ a:hover{transform:translateY(-2px)}
           }
           headers.set('Content-Length', String(rawBuf.byteLength));
           return new Response(rawBuf, { status: 200, headers });
+        }
+
+        if (storageRangeHeader && object.range && typeof object.size === 'number') {
+          const rangeObj: any = object.range;
+          const start = typeof rangeObj.offset === 'number' ? rangeObj.offset : 0;
+          const length = typeof rangeObj.length === 'number' ? rangeObj.length : Math.max(0, object.size - start);
+          const end = Math.max(start, start + length - 1);
+          headers.set('Content-Range', `bytes ${start}-${end}/${object.size}`);
+          headers.set('Content-Length', String(length));
+          return new Response(object.body, { status: 206, headers });
         }
 
         return new Response(object.body, { headers });
@@ -10340,6 +11554,11 @@ a:hover{transform:translateY(-2px)}
           requireSecure: isSecureCat,
         });
 
+        let cloudDownloadAllowed = true;
+        if (stPayload && stPayload.dl === 0) {
+          cloudDownloadAllowed = false;
+        }
+
         if (isSecureCat) {
           let secureAuthorized = false;
           if (stPayload && stPayload.s === 1 && key.startsWith(`${stPayload.u}/`)) {
@@ -10365,9 +11584,26 @@ a:hover{transform:translateY(-2px)}
           } else if (stPayload && stPayload.u.startsWith('share:') && env.DB) {
             const shId = stPayload.u.slice('share:'.length);
             const shRef: any = await env.DB.prepare(
-              'SELECT id FROM shared_folder_files WHERE shared_folder_id = ? AND (r2_key = ? OR r2_key = ?) LIMIT 1'
+              `SELECT sff.id, sf.is_password_protected, sf.password_hash, sf.allow_download, sf.public_blocked, sf.moderation_status, sf.expires_at
+               FROM shared_folder_files sff
+               INNER JOIN shared_folders sf ON sf.id = sff.shared_folder_id
+               WHERE sff.shared_folder_id = ? AND (sff.r2_key = ? OR sff.r2_key = ?)
+               LIMIT 1`
             ).bind(shId, key, rawKey).first().catch(() => null);
-            if (shRef) authorized = true;
+            if (shRef) {
+              const isBlocked = Number(shRef.public_blocked || 0) === 1 || (shRef.moderation_status && String(shRef.moderation_status).toLowerCase() !== 'active');
+              const isExpired = Boolean(shRef.expires_at && shRef.expires_at !== 'never' && !Number.isNaN(new Date(shRef.expires_at).getTime()) && new Date(shRef.expires_at).getTime() < Date.now());
+              const expectedPwdFp = Number(shRef.is_password_protected || 0) === 1
+                ? await computeSharePasswordFingerprint(shRef.password_hash)
+                : '';
+              const pwdMatches = !expectedPwdFp || String(stPayload.pv || '') === expectedPwdFp;
+              if (!isBlocked && !isExpired && pwdMatches) {
+                authorized = true;
+                if (shRef.allow_download !== undefined && shRef.allow_download !== null && Number(shRef.allow_download) === 0) {
+                  cloudDownloadAllowed = false;
+                }
+              }
+            }
           } else if (reqUserId && reqUserId !== 'default-user' && env.DB) {
             // Compatibilité clés historiques sans préfixe userId/ : vérifier appartenance réelle en D1
             const legacyOwned: any = await env.DB.prepare(`
@@ -10417,6 +11653,9 @@ a:hover{transform:translateY(-2px)}
         headers.set('Accept-Ranges', 'bytes');
 
         const isDownloadReq = url.searchParams.get('download') === '1' || url.searchParams.get('download') === 'true';
+        if (isDownloadReq && !cloudDownloadAllowed) {
+          return errorResponse("Téléchargement désactivé par l'auteur du partage", 403, origin);
+        }
         const downloadName = url.searchParams.get('filename') || key.split('/').pop() || 'download';
 
         // Correction automatique du type MIME pour garantir la lecture par le lecteur vidéo HTML5 et PDF
@@ -11723,6 +12962,10 @@ a:hover{transform:translateY(-2px)}
           ].filter(Boolean)));
 
           for (const k of r2KeysToDelete) {
+            if (env.DB) {
+              const stillReferenced = await isR2KeyStillReferencedAnywhere(env.DB, k);
+              if (stillReferenced) continue;
+            }
             for (const b of allBuckets) {
               try { await b.delete(k); } catch {}
             }
@@ -16990,20 +18233,32 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'POST') {
           const body: any = await request.json().catch(() => ({}));
-          const { id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
+          const { id, name, size, type, r2Key, r2_key } = body;
           if (!name || !env.DB) return errorResponse('name requis', 400, origin);
-          const finalKey = r2Key || r2_key || null;
-          if (finalKey) {
-            const keyStr = String(finalKey).trim();
-            const isOwnedStagingKey =
-              keyStr.startsWith(`${userId}/`) ||
-              keyStr.startsWith(`shared-links/files/${userId}/`) ||
-              keyStr.startsWith(`published/files/${userId}/`);
-            if (!isOwnedStagingKey) {
-              return errorResponse('Clé de fichier non autorisée pour ce compte', 403, origin);
-            }
+          const finalKey = String(r2Key || r2_key || '').trim();
+          if (!finalKey || finalKey.includes('..') || finalKey.includes('\\') || finalKey.includes('\0') || finalKey.includes('/secure/')) {
+            return errorResponse('Clé de stockage R2 invalide ou manquante', 400, origin);
           }
-          const finalUrl = stripMediaTokenFromUrl(fileUrl || file_url || (finalKey ? `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}` : ''));
+          const isOwnedStagingKey =
+            finalKey.startsWith(`${userId}/`) ||
+            finalKey.startsWith(`shared-links/files/${userId}/`) ||
+            finalKey.startsWith(`published/files/${userId}/`);
+          if (!isOwnedStagingKey) {
+            return errorResponse('Clé de fichier non autorisée pour ce compte', 403, origin);
+          }
+          // C-4 : vérifier existence + taille réelle côté serveur via R2 HEAD (jamais faire confiance à body.size)
+          const r2Meta = await headObjectInAnyBucket(rawEnv, finalKey);
+          if (!r2Meta) {
+            return errorResponse("Le fichier n'existe pas encore dans le stockage cloud R2", 400, origin);
+          }
+          const verifiedSize = r2Meta.size > 0 ? r2Meta.size : Math.max(0, Number(size) || 0);
+          // H-3 : URL canonique strictement dérivée côté serveur (anti-phishing / anti-URL externe)
+          const finalUrl = `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}`;
+          const safeFileName = String(name).trim().slice(0, 255) || 'Fichier';
+          const safeFileType = String(type || r2Meta.httpMetadata?.contentType || 'application/octet-stream').trim().slice(0, 128);
+          const safeRowId = (typeof id === 'string' && id.trim().length > 0 && id.trim().length <= 128)
+            ? id.trim()
+            : crypto.randomUUID();
 
           await env.DB.prepare(`
             INSERT OR IGNORE INTO shared_folders (id, user_id, share_code, share_url, title, author_name)
@@ -17030,11 +18285,11 @@ a:hover{transform:translateY(-2px)}
                 file_url = excluded.file_url
               WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
             `).bind(
-              id || crypto.randomUUID(),
+              safeRowId,
               `staging_${userId}`,
-              name,
-              size || 0,
-              type || 'file',
+              safeFileName,
+              verifiedSize,
+              safeFileType,
               finalKey,
               finalUrl
             ).run();
@@ -17052,11 +18307,11 @@ a:hover{transform:translateY(-2px)}
                   file_url = excluded.file_url
                 WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
               `).bind(
-                id || crypto.randomUUID(),
+                safeRowId,
                 `staging_${userId}`,
-                name,
-                size || 0,
-                type || 'file',
+                safeFileName,
+                verifiedSize,
+                safeFileType,
                 finalKey,
                 finalUrl
               ).run();
@@ -17065,7 +18320,18 @@ a:hover{transform:translateY(-2px)}
               console.warn('[Staging] Erreur insertion staging:', e2);
             }
           }
-          return jsonResponse({ success: stagingInsertSuccess, r2Key: finalKey, url: finalUrl }, 200, origin);
+          if (stagingInsertSuccess) {
+            const stgRecalc = recalculateAndSaveUserStorage(env.DB, userId, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(stgRecalc);
+          }
+          const signedPreviewUrl = await signUserMediaUrl(`${finalUrl}?v=2`, userId, finalKey);
+          return jsonResponse({
+            success: stagingInsertSuccess,
+            id: safeRowId,
+            size: verifiedSize,
+            r2Key: finalKey,
+            url: signedPreviewUrl,
+          }, 200, origin);
         }
 
         if (method === 'DELETE') {
@@ -17080,16 +18346,34 @@ a:hover{transform:translateY(-2px)}
             }
           } catch (e) {}
 
-          const targetIds: string[] | null = Array.isArray(body.ids) && body.ids.length > 0 ? body.ids : null;
-          const targetR2Keys: string[] = Array.isArray(body.r2Keys) ? body.r2Keys : [];
+          const targetIds: string[] | null = Array.isArray(body.ids) && body.ids.length > 0
+            ? body.ids.map((x: any) => String(x || '').trim()).filter(Boolean)
+            : null;
+          // Sécurité anti-IDOR : n'accepter targetR2Keys que si la clé appartient strictement au préfixe de userId
+          const safeTargetR2Keys: string[] = Array.isArray(body.r2Keys)
+            ? body.r2Keys
+                .map((k: any) => String(k || '').trim())
+                .filter((s: string) => Boolean(s && !s.includes('..') && (s.startsWith(`shared-links/files/${userId}/`) || s.startsWith(`${userId}/`))))
+            : [];
+          const hasIdsFilter = Boolean(targetIds && targetIds.length > 0);
+          const hasR2Filter = safeTargetR2Keys.length > 0;
 
           try {
             let selectQuery = 'SELECT id, file_id, r2_key FROM shared_folder_files WHERE shared_folder_id = ?';
             const selectParams: any[] = [stagingId];
-            if (targetIds && targetIds.length > 0) {
-              const placeholders = targetIds.map(() => '?').join(',');
-              selectQuery += ` AND (file_id IN (${placeholders}) OR id IN (${placeholders}))`;
-              selectParams.push(...targetIds, ...targetIds);
+            if (hasIdsFilter && hasR2Filter) {
+              const idPh = targetIds!.map(() => '?').join(',');
+              const r2Ph = safeTargetR2Keys.map(() => '?').join(',');
+              selectQuery += ` AND (file_id IN (${idPh}) OR id IN (${idPh}) OR r2_key IN (${r2Ph}))`;
+              selectParams.push(...targetIds!, ...targetIds!, ...safeTargetR2Keys);
+            } else if (hasIdsFilter) {
+              const idPh = targetIds!.map(() => '?').join(',');
+              selectQuery += ` AND (file_id IN (${idPh}) OR id IN (${idPh}))`;
+              selectParams.push(...targetIds!, ...targetIds!);
+            } else if (hasR2Filter) {
+              const r2Ph = safeTargetR2Keys.map(() => '?').join(',');
+              selectQuery += ` AND r2_key IN (${r2Ph})`;
+              selectParams.push(...safeTargetR2Keys);
             }
 
             const { results: stagedFiles } = await env.DB.prepare(selectQuery)
@@ -17101,41 +18385,44 @@ a:hover{transform:translateY(-2px)}
             if (stagedFiles && stagedFiles.length > 0) {
               stagedFiles.forEach((f: any) => { if (f.r2_key) allKeysToCheck.add(String(f.r2_key)); });
             }
-            // Sécurité anti-IDOR : n'accepter targetR2Keys que si la clé appartient strictement au préfixe de userId
-            targetR2Keys.forEach((k: string) => {
-              const s = String(k || '').trim();
-              if (s && (s.startsWith(`shared-links/files/${userId}/`) || s.startsWith(`${userId}/`))) {
-                allKeysToCheck.add(s);
-              }
-            });
+            safeTargetR2Keys.forEach((s: string) => allKeysToCheck.add(s));
 
+            // Supprimer d'abord les lignes D1 ciblées (sans jamais effacer tout le staging quand seul r2Keys est passé!)
+            if (hasIdsFilter && hasR2Filter) {
+              const idPh = targetIds!.map(() => '?').join(',');
+              const r2Ph = safeTargetR2Keys.map(() => '?').join(',');
+              await env.DB.prepare(
+                `DELETE FROM shared_folder_files WHERE shared_folder_id = ? AND (file_id IN (${idPh}) OR id IN (${idPh}) OR r2_key IN (${r2Ph}))`
+              ).bind(stagingId, ...targetIds!, ...targetIds!, ...safeTargetR2Keys).run().catch(() => {});
+            } else if (hasIdsFilter) {
+              const idPh = targetIds!.map(() => '?').join(',');
+              await env.DB.prepare(
+                `DELETE FROM shared_folder_files WHERE shared_folder_id = ? AND (file_id IN (${idPh}) OR id IN (${idPh}))`
+              ).bind(stagingId, ...targetIds!, ...targetIds!).run().catch(() => {});
+            } else if (hasR2Filter) {
+              const r2Ph = safeTargetR2Keys.map(() => '?').join(',');
+              await env.DB.prepare(
+                `DELETE FROM shared_folder_files WHERE shared_folder_id = ? AND r2_key IN (${r2Ph})`
+              ).bind(stagingId, ...safeTargetR2Keys).run().catch(() => {});
+            } else {
+              await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(stagingId).run().catch(() => {});
+            }
+
+            // Ne supprimer l'objet R2 physique que s'il n'est plus référencé par AUCUN lien actif ni aucune table cloud
             for (const r2Key of allKeysToCheck) {
-              if (r2Key && env.BUCKET) {
+              if (r2Key && !r2Key.startsWith('published/')) {
                 const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, r2Key, {
                   excludeShareFolderId: stagingId,
                   ignoreStagingRows: true,
                 });
-
-                if (!stillUsed && !r2Key.startsWith('published/')) {
-                  await env.BUCKET.delete(r2Key).catch((err: any) => console.warn('Erreur suppression R2 staging:', err));
+                if (!stillUsed) {
+                  await deleteKeyFromAllBuckets(rawEnv, r2Key).catch((err: any) => console.warn('Erreur suppression R2 staging:', err));
                 }
               }
             }
 
-            let deleteQuery = 'DELETE FROM shared_folder_files WHERE shared_folder_id = ?';
-            const deleteParams: any[] = [stagingId];
-            if (targetIds && targetIds.length > 0) {
-              const placeholders = targetIds.map(() => '?').join(',');
-              deleteQuery += ` AND (file_id IN (${placeholders}) OR id IN (${placeholders}))`;
-              deleteParams.push(...targetIds, ...targetIds);
-            }
-            await env.DB.prepare(deleteQuery).bind(...deleteParams).run().catch(() => {});
-
-            if (targetR2Keys && targetR2Keys.length > 0) {
-              const r2Placeholders = targetR2Keys.map(() => '?').join(',');
-              await env.DB.prepare(`DELETE FROM shared_folder_files WHERE shared_folder_id = ? AND r2_key IN (${r2Placeholders})`)
-                .bind(stagingId, ...targetR2Keys).run().catch(() => {});
-            }
+            const stgDelRecalc = recalculateAndSaveUserStorage(env.DB, userId, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(stgDelRecalc);
           } catch (e) {
             console.warn('Erreur purge staging R2/D1:', e);
           }
@@ -17186,8 +18473,12 @@ a:hover{transform:translateY(-2px)}
               if (folder.is_password_protected && !isOwner) {
                 return { ...safeFolder, files: [], requiresPassword: true };
               }
+              const pwdVer = folder.is_password_protected
+                ? await computeSharePasswordFingerprint(folder.password_hash)
+                : '';
               const signedShareFiles = await signShareFilesList(String(folder.id), checked.files, {
                 allowDownload: isOwner || Number(folder.allow_download ?? 1) !== 0,
+                pwdVer: pwdVer || undefined,
               });
               return { ...safeFolder, files: signedShareFiles };
             })
@@ -17201,6 +18492,7 @@ a:hover{transform:translateY(-2px)}
           if (!userId) return errorResponse('Authentification requise pour créer un partage', 401, origin);
           if (!(globalThis as any).__scSharesExpiresColReady) {
             await env.DB.prepare('ALTER TABLE shared_folders ADD COLUMN expires_at TEXT').run().catch(() => {});
+            await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_folders_share_code_unique ON shared_folders(share_code)').run().catch(() => {});
             (globalThis as any).__scSharesExpiresColReady = true;
           }
           const body: any = await request.json().catch(() => ({}));
@@ -17218,21 +18510,32 @@ a:hover{transform:translateY(-2px)}
             allowDownload,
             expiresAt,
             expires_at,
-            totalSize,
             files
           } = body;
-          if (!id || !title) return errorResponse('id et title requis', 400, origin);
-          if (String(id).startsWith('staging_')) {
+          const cleanTitle = String(title || '').trim().slice(0, 180);
+          if (!cleanTitle) return errorResponse('title requis', 400, origin);
+          const rawClientId = String(id || '').trim();
+          if (rawClientId.startsWith('staging_')) {
             return errorResponse('Identifiant de partage réservé', 400, origin);
           }
 
-          // Sécurité anti-IDOR : vérifier que l'ID de partage n'appartient pas déjà à un autre utilisateur AVANT toute modification
-          const existingShareOwner: any = await env.DB.prepare(
-            'SELECT user_id, password_hash, share_code FROM shared_folders WHERE id = ? LIMIT 1'
-          ).bind(id).first().catch(() => null);
-          if (existingShareOwner && existingShareOwner.user_id && String(existingShareOwner.user_id) !== userId) {
+          // Sécurité anti-IDOR (C-6) : vérifier la propriété positive stricte si l'ID existe déjà
+          const existingShareOwner: any = rawClientId
+            ? await env.DB.prepare(
+                'SELECT user_id, password_hash, share_code FROM shared_folders WHERE id = ? LIMIT 1'
+              ).bind(rawClientId).first().catch(() => null)
+            : null;
+          if (
+            existingShareOwner &&
+            (!existingShareOwner.user_id ||
+              existingShareOwner.user_id === 'default-user' ||
+              String(existingShareOwner.user_id) !== userId)
+          ) {
             return errorResponse('Non autorisé : cet identifiant de partage appartient à un autre utilisateur', 403, origin);
           }
+
+          // C-3 : toujours générer un UUID fort côté serveur pour toute nouvelle création (jamais d'ID faible prévisible)
+          const finalShareId = existingShareOwner ? rawClientId : crypto.randomUUID();
 
           // Limite anti-abus : 50 partages actifs max par compte lors d'une création
           if (!existingShareOwner) {
@@ -17244,9 +18547,35 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
+          // Prise en charge stricte et robuste de isPublic (booléen, nombre ou chaîne) + vérification modération (H-5)
+          const finalIsPublic = (isPublic === true || isPublic === 1 || isPublic === '1' || isPublic === 'true') ? 1 : 0;
+          if (finalIsPublic === 1) {
+            await ensureModerationAndSupportTables(env.DB);
+            const userModRestr: any = await env.DB.prepare(
+              'SELECT public_link_blocked, public_link_block_reason FROM user_moderation_restrictions WHERE user_id = ? LIMIT 1'
+            ).bind(userId).first().catch(() => null);
+            if (Number(userModRestr?.public_link_blocked || 0) === 1) {
+              return jsonResponse({
+                success: false,
+                publicBlocked: true,
+                error: String(userModRestr?.public_link_block_reason || '').trim() || PUBLIC_LINK_BLOCKED_MESSAGE,
+              }, 403, origin);
+            }
+            if (existingShareOwner) {
+              const blockCheck = await isSharedFolderPublicBlocked(env.DB, finalShareId);
+              if (blockCheck.blocked) {
+                return jsonResponse({
+                  success: false,
+                  publicBlocked: true,
+                  error: blockCheck.reason || PUBLIC_LINK_BLOCKED_MESSAGE,
+                }, 403, origin);
+              }
+            }
+          }
+
           // RÈGLE : un lien de partage DOIT contenir au moins 1 fichier (et max 100) réellement présent dans R2 et appartenant à l'utilisateur
           const candidateShareFiles = Array.isArray(files)
-            ? files.filter((f: any) => f && (f.r2Key || f.r2_key || (typeof (f.url || f.file_url) === 'string' && String(f.url || f.file_url).startsWith('http'))))
+            ? files.filter((f: any) => f && (f.r2Key || f.r2_key || (typeof (f.url || f.file_url || f.fileUrl) === 'string' && String(f.url || f.file_url || f.fileUrl).includes('/api/'))))
             : [];
           if (candidateShareFiles.length === 0) {
             return jsonResponse({
@@ -17259,10 +18588,11 @@ a:hover{transform:translateY(-2px)}
             return errorResponse('Un lien de partage ne peut pas dépasser 100 fichiers.', 400, origin);
           }
 
-          // Vérification d'intégrité R2 ET de propriété stricte : aucun fichier d'un autre utilisateur ne peut être attaché
+          // Vérification d'intégrité R2, taille réelle (C-4) ET propriété stricte (C-1, H-3) : aucune clé d'un autre tenant ni URL externe
           const downloadableFiles: any[] = [];
+          let computedTotalSize = 0;
           for (const f of candidateShareFiles) {
-            const rawKey = f.r2Key || f.r2_key || '';
+            const rawKey = String(f.r2Key || f.r2_key || '').trim();
             const rawUrl = stripMediaTokenFromUrl(String(f.url || f.file_url || f.fileUrl || ''));
             let keyToCheck = rawKey;
             if (!keyToCheck && rawUrl.includes('/api/storage/file/')) {
@@ -17272,40 +18602,51 @@ a:hover{transform:translateY(-2px)}
             } else if (!keyToCheck && rawUrl.includes('/api/cloud/file/')) {
               keyToCheck = extractR2Keys('', rawUrl)[0] || '';
             }
-            if (keyToCheck) {
-              // Interdire absolument le partage direct d'un fichier du coffre-fort
-              if (keyToCheck.includes('/secure/')) continue;
-              const isDirectOwnerPrefix =
-                keyToCheck.startsWith(`${userId}/`) ||
-                keyToCheck.startsWith(`shared-links/files/${userId}/`) ||
-                keyToCheck.startsWith(`published/files/${userId}/`);
-              if (!isDirectOwnerPrefix && !isPublicStorageKey(keyToCheck)) {
-                // Vérifier si l'utilisateur possède bien cette clé en base D1
-                const ownsKey: any = await env.DB.prepare(`
-                  SELECT id FROM files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM document_files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM image_files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM video_files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM audio_files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM classeur_files WHERE user_id = ? AND r2_key = ?
-                  UNION ALL SELECT id FROM download_files WHERE user_id = ? AND r2_key = ?
-                  LIMIT 1
-                `).bind(
-                  userId, keyToCheck, userId, keyToCheck, userId, keyToCheck, userId, keyToCheck,
-                  userId, keyToCheck, userId, keyToCheck, userId, keyToCheck
-                ).first().catch(() => null);
-                if (!ownsKey) {
-                  console.warn('[Shares] Fichier refusé car n\'appartient pas à l\'utilisateur:', keyToCheck);
-                  continue;
-                }
-              }
-              const existsInR2 = await hasObjectInAnyBucket(rawEnv, keyToCheck);
-              if (!existsInR2) {
-                console.warn('[Shares] Fichier refusé car absent de R2:', keyToCheck);
+            keyToCheck = String(keyToCheck || '').trim();
+            // H-3 : exiger obligatoirement une clé R2 valide (jamais d'URL externe arbitraire / phishing)
+            if (!keyToCheck || keyToCheck.includes('..') || keyToCheck.includes('\\') || keyToCheck.includes('\0') || keyToCheck.includes('/secure/')) {
+              continue;
+            }
+            // C-1 : propriété stricte (AUCUN bypass isPublicStorageKey ! Empêche d'attacher marketplace/*, avatars/*, dkd-store/* d'autrui)
+            const isDirectOwnerPrefix =
+              keyToCheck.startsWith(`${userId}/`) ||
+              keyToCheck.startsWith(`shared-links/files/${userId}/`) ||
+              keyToCheck.startsWith(`published/files/${userId}/`);
+            if (!isDirectOwnerPrefix) {
+              const ownsKey: any = await env.DB.prepare(`
+                SELECT id FROM files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM document_files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM image_files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM video_files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM audio_files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM classeur_files WHERE user_id = ? AND r2_key = ?
+                UNION ALL SELECT id FROM download_files WHERE user_id = ? AND r2_key = ?
+                LIMIT 1
+              `).bind(
+                userId, keyToCheck, userId, keyToCheck, userId, keyToCheck, userId, keyToCheck,
+                userId, keyToCheck, userId, keyToCheck, userId, keyToCheck
+              ).first().catch(() => null);
+              if (!ownsKey) {
+                console.warn("[Shares] Fichier refusé car n'appartient pas à l'utilisateur:", keyToCheck);
                 continue;
               }
             }
-            downloadableFiles.push({ ...f, __resolvedR2Key: keyToCheck, __cleanUrl: rawUrl });
+            const r2Meta = await headObjectInAnyBucket(rawEnv, keyToCheck);
+            if (!r2Meta) {
+              console.warn('[Shares] Fichier refusé car absent de R2:', keyToCheck);
+              continue;
+            }
+            const realFileSize = r2Meta.size > 0 ? r2Meta.size : Math.max(0, Number(f.size) || Number(f.sizeBytes) || 0);
+            computedTotalSize += realFileSize;
+            // H-3 : dériver toujours l'URL canonique côté serveur depuis la clé R2 vérifiée
+            const canonicalUrl = `${url.origin}/api/storage/file/${encodeURIComponent(keyToCheck)}`;
+            downloadableFiles.push({
+              ...f,
+              __resolvedR2Key: keyToCheck,
+              __verifiedSize: realFileSize,
+              __canonicalUrl: canonicalUrl,
+              __verifiedType: String(f.type || r2Meta.httpMetadata?.contentType || 'application/octet-stream').trim().slice(0, 128),
+            });
           }
           if (downloadableFiles.length === 0) {
             return jsonResponse({
@@ -17321,9 +18662,7 @@ a:hover{transform:translateY(-2px)}
             : generateCleanShareCode();
           const finalShareUrl = `${url.origin}/s/${finalShareCode}`;
           const finalQrCodeData = finalShareUrl;
-          const finalCountry = country || "Côte d'Ivoire";
-          // Prise en charge stricte et robuste de isPublic (booléen, nombre ou chaîne)
-          const finalIsPublic = (isPublic === true || isPublic === 1 || isPublic === '1' || isPublic === 'true') ? 1 : 0;
+          const finalCountry = String(country || "Côte d'Ivoire").trim().slice(0, 80);
           const finalAllowDownload = allowDownload !== undefined ? (allowDownload ? 1 : 0) : 1;
 
           // Validation de la date d'expiration optionnelle (ISO 8601 ou null si jamais)
@@ -17336,19 +18675,16 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          // Hacher le mot de passe/PIN côté serveur (PBKDF2) s'il est fourni en clair
+          // H-4 : TOUJOURS hacher le mot de passe/PIN côté serveur (PBKDF2 100k itérations — ne jamais accepter de hash forgé par le client)
           let finalPasswordHash: string | null = null;
           if (isPasswordProtected) {
             const rawPwd = String(passwordHash || '').trim();
             if (rawPwd) {
-              let alreadyPbkdf2 = false;
-              try {
-                const parsed = JSON.parse(atob(rawPwd));
-                if (parsed && Array.isArray(parsed.salt) && Array.isArray(parsed.hash)) alreadyPbkdf2 = true;
-              } catch {}
-              finalPasswordHash = alreadyPbkdf2 ? rawPwd : await hashPassword(rawPwd);
+              finalPasswordHash = await hashPassword(rawPwd);
             } else if (existingShareOwner?.password_hash) {
               finalPasswordHash = String(existingShareOwner.password_hash);
+            } else {
+              return errorResponse('Veuillez saisir un mot de passe / code PIN valide.', 400, origin);
             }
           }
 
@@ -17357,7 +18693,7 @@ a:hover{transform:translateY(-2px)}
           if (existingShareOwner) {
             const { results: prevRows } = await env.DB.prepare(
               'SELECT r2_key FROM shared_folder_files WHERE shared_folder_id = ? AND r2_key IS NOT NULL'
-            ).bind(id).all<any>().catch(() => ({ results: [] }));
+            ).bind(finalShareId).all<any>().catch(() => ({ results: [] }));
             for (const pr of prevRows || []) {
               if (pr?.r2_key) prevShareKeys.add(String(pr.r2_key));
             }
@@ -17389,44 +18725,41 @@ a:hover{transform:translateY(-2px)}
               updated_at = CURRENT_TIMESTAMP
             WHERE shared_folders.user_id = excluded.user_id
           `).bind(
-            id,
+            finalShareId,
             userId,
             finalShareCode,
             finalShareUrl,
             finalQrCodeData,
-            title,
-            description || '',
-            category || 'Cours',
-            authorName || 'Étudiant',
-            school || '',
+            cleanTitle,
+            String(description || '').trim().slice(0, 1500),
+            String(category || 'Cours').trim().slice(0, 80),
+            String(authorName || 'Étudiant').trim().slice(0, 100),
+            String(school || '').trim().slice(0, 120),
             finalCountry,
             finalIsPublic,
             isPasswordProtected ? 1 : 0,
             finalPasswordHash,
             finalAllowDownload,
             finalExpiresAt,
-            Number(totalSize) || 0
+            computedTotalSize
           ).run();
 
           const newShareKeys = new Set<string>();
           {
             // 1. Nettoyer les fichiers préexistants pour ce dossier partagé (propriété déjà vérifiée)
-            await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(id).run().catch(() => {});
+            await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(finalShareId).run().catch(() => {});
 
             // 2. Insérer chaque fichier avec un identifiant primaire UNIQUE (UUID)
             let insertedCount = 0;
             for (const f of downloadableFiles) {
               try {
                 const sffId = crypto.randomUUID();
-                const fileName = f.name || f.fileName || f.title || 'Fichier';
-                const fileSize = Number(f.size) || Number(f.sizeBytes) || 0;
-                const fileType = f.type || 'application/octet-stream';
-                const fileR2Key = f.__resolvedR2Key || f.r2Key || f.r2_key || null;
-                if (fileR2Key) newShareKeys.add(String(fileR2Key));
-                let fileUrl = stripMediaTokenFromUrl(f.__cleanUrl || f.url || f.file_url || f.fileUrl || '');
-                if ((!fileUrl || !String(fileUrl).startsWith('http')) && fileR2Key) {
-                  fileUrl = `${url.origin}/api/storage/file/${encodeURIComponent(fileR2Key)}`;
-                }
+                const fileName = String(f.name || f.fileName || f.title || 'Fichier').trim().slice(0, 255);
+                const fileSize = Number(f.__verifiedSize) || 0;
+                const fileType = f.__verifiedType || 'application/octet-stream';
+                const fileR2Key = f.__resolvedR2Key;
+                newShareKeys.add(String(fileR2Key));
+                const fileUrl = f.__canonicalUrl;
 
                 // Insérer dans shared_folder_files : file_id est mis à NULL pour satisfaire
                 // toute contrainte FOREIGN KEY (file_id) REFERENCES files(id) existante
@@ -17435,14 +18768,14 @@ a:hover{transform:translateY(-2px)}
                   await env.DB.prepare(`
                     INSERT INTO shared_folder_files (id, shared_folder_id, file_id, name, size, type, r2_key, file_url)
                     VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
-                  `).bind(sffId, id, fileName, fileSize, fileType, fileR2Key, fileUrl).run();
+                  `).bind(sffId, finalShareId, fileName, fileSize, fileType, fileR2Key, fileUrl).run();
                   success = true;
                 } catch (insErr1) {
                   try {
                     await env.DB.prepare(`
                       INSERT INTO shared_folder_files (id, shared_folder_id, name, size, type, r2_key, file_url)
                       VALUES (?, ?, ?, ?, ?, ?, ?)
-                    `).bind(sffId, id, fileName, fileSize, fileType, fileR2Key, fileUrl).run();
+                    `).bind(sffId, finalShareId, fileName, fileSize, fileType, fileR2Key, fileUrl).run();
                     success = true;
                   } catch (insErr2) {
                     console.warn('[Shares] Erreur insertion fichier partage:', insErr2);
@@ -17459,7 +18792,7 @@ a:hover{transform:translateY(-2px)}
 
             // 3. Vérification finale dans D1 : jamais de lien vide (rollback scopé user_id)
             if (insertedCount === 0) {
-              await env.DB.prepare('DELETE FROM shared_folders WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
+              await env.DB.prepare('DELETE FROM shared_folders WHERE id = ? AND user_id = ?').bind(finalShareId, userId).run().catch(() => {});
               return jsonResponse({
                 success: false,
                 error: 'SHARE_FILES_NOT_SAVED',
@@ -17467,12 +18800,11 @@ a:hover{transform:translateY(-2px)}
               }, 500, origin);
             }
 
-            // 4. Purger de R2 les anciens fichiers dédiés au partage qui ont été retirés lors d'une mise à jour
+            // 4. Purger de R2 les anciens fichiers retirés UNIQUEMENT s'ils ne sont plus utilisés ni en staging ni ailleurs (H-6)
             for (const oldKey of prevShareKeys) {
               if (!newShareKeys.has(oldKey) && oldKey.startsWith(`shared-links/files/${userId}/`)) {
                 const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, oldKey, {
-                  excludeShareFolderId: id,
-                  ignoreStagingRows: true,
+                  excludeShareFolderId: finalShareId,
                 });
                 if (!stillUsed) {
                   await deleteKeyFromAllBuckets(rawEnv, oldKey);
@@ -17486,11 +18818,12 @@ a:hover{transform:translateY(-2px)}
 
           return jsonResponse({
             success: true,
-            id,
+            id: finalShareId,
             shareCode: finalShareCode,
             shareUrl: finalShareUrl,
             qrCodeData: finalQrCodeData,
             country: finalCountry,
+            totalSize: computedTotalSize,
             isPublic: finalIsPublic === 1,
             allowDownload: finalAllowDownload === 1,
             expiresAt: finalExpiresAt,
@@ -17500,8 +18833,17 @@ a:hover{transform:translateY(-2px)}
 
       // Recherche de partage par Code Unique (pour scan QR code ou lien direct)
       if (path.startsWith('/api/shares/code/') && method === 'GET') {
-        const code = decodeURIComponent(path.split('/')[4] || '').trim();
-        if (!code || code.startsWith('staging_')) return errorResponse('Code de partage introuvable', 404, origin);
+        let code = '';
+        try { code = decodeURIComponent(path.split('/')[4] || '').trim(); } catch { code = String(path.split('/')[4] || '').trim(); }
+        if (!code || code.length > 128 || code.startsWith('staging_')) return errorResponse('Code de partage introuvable', 404, origin);
+
+        const codeIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const codeRateKey = `share_lookup_ip_${codeIp}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, codeRateKey, 60))) {
+          return errorResponse('Trop de requêtes. Veuillez patienter une minute.', 429, origin);
+        }
+        if (env.DB) await recordRateLimitHitD1(env.DB, codeRateKey, 60 * 1000);
+
         const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE share_code = ? AND id NOT LIKE 'staging_%'").bind(code).first<any>();
         if (!folder) return errorResponse('Code de partage introuvable', 404, origin);
 
@@ -17520,10 +18862,12 @@ a:hover{transform:translateY(-2px)}
 
         await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
         const { password_hash: _ph, ...safeFolder } = folder;
-        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id)));
+        const pwdVer = folder.is_password_protected ? await computeSharePasswordFingerprint(folder.password_hash) : '';
+        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id), folder.password_hash));
         const signedFiles = isUnlocked
           ? await signShareFilesList(String(folder.id), checked.files, {
               allowDownload: isOwner || Number(folder.allow_download ?? 1) !== 0,
+              pwdVer: pwdVer || undefined,
             })
           : [];
 
@@ -17537,23 +18881,26 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // Basculer la visibilité publique d'un partage (C-8 : vérification propriétaire stricte)
+      // Basculer la visibilité publique d'un partage (C-6 : vérification propriétaire positive stricte)
       if (path.startsWith('/api/shares/') && path.endsWith('/public') && method === 'PUT') {
-        const shareId = path.split('/')[3];
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
         const requestingUserId = await extractRequestUserId();
         if (!requestingUserId || requestingUserId === 'default-user') {
           return errorResponse('Authentification requise pour modifier un partage', 401, origin);
         }
-        const owner = await env.DB.prepare('SELECT user_id FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
+        const owner = await env.DB.prepare('SELECT user_id, allow_download FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
         if (!owner) return errorResponse('Partage introuvable', 404, origin);
-        if (owner.user_id && owner.user_id !== 'default-user' && owner.user_id !== requestingUserId) {
+        if (!owner.user_id || owner.user_id === 'default-user' || String(owner.user_id) !== requestingUserId) {
           return errorResponse('Non autorisé : vous ne pouvez modifier que vos propres partages', 403, origin);
         }
 
-        const body: any = await request.json();
+        const body: any = await request.json().catch(() => ({}));
         const isPublic = body.isPublic ? 1 : 0;
-        const allowDownload = body.allowDownload !== undefined ? (body.allowDownload ? 1 : 0) : 1;
-        const description = body.description !== undefined ? body.description : null;
+        const existingAllowDl = owner.allow_download !== undefined && owner.allow_download !== null ? Number(owner.allow_download) : 1;
+        const allowDownload = body.allowDownload !== undefined ? (body.allowDownload ? 1 : 0) : existingAllowDl;
+        const description = body.description !== undefined ? String(body.description || '').trim().slice(0, 1500) : null;
 
         if (isPublic === 1) {
           const blockCheck = await isSharedFolderPublicBlocked(env.DB, shareId);
@@ -17574,14 +18921,14 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare(`
             UPDATE shared_folders 
             SET is_public = ?, allow_download = ?, description = ?, updated_at = CURRENT_TIMESTAMP 
-            WHERE id = ?
-          `).bind(isPublic, allowDownload, description, shareId).run();
+            WHERE id = ? AND user_id = ?
+          `).bind(isPublic, allowDownload, description, shareId, requestingUserId).run();
         } else {
           await env.DB.prepare(`
             UPDATE shared_folders 
             SET is_public = ?, allow_download = ?, updated_at = CURRENT_TIMESTAMP 
-            WHERE id = ?
-          `).bind(isPublic, allowDownload, shareId).run();
+            WHERE id = ? AND user_id = ?
+          `).bind(isPublic, allowDownload, shareId, requestingUserId).run();
         }
 
         return jsonResponse({
@@ -17593,14 +18940,16 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/shares/') && method === 'DELETE') {
-        const shareId = path.split('/')[3];
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
         const requestingUserId = await extractRequestUserId();
         if (!requestingUserId || requestingUserId === 'default-user') {
           return errorResponse('Authentification requise pour supprimer un partage', 401, origin);
         }
-        const owner = await env.DB.prepare('SELECT user_id FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
+        const owner = await env.DB.prepare('SELECT user_id, share_code FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
         if (!owner) return errorResponse('Partage introuvable', 404, origin);
-        if (owner.user_id && owner.user_id !== 'default-user' && owner.user_id !== requestingUserId) {
+        if (!owner.user_id || owner.user_id === 'default-user' || String(owner.user_id) !== requestingUserId) {
           return errorResponse('Non autorisé : vous ne pouvez supprimer que vos propres partages', 403, origin);
         }
         try {
@@ -17609,10 +18958,10 @@ a:hover{transform:translateY(-2px)}
             for (const f of filesToDelete) {
               const fk = String(f?.r2_key || '').trim();
               if (fk && !fk.startsWith('published/')) {
-                // Vérification stricte multi-tables (fail-safe) en ignorant staging_ et ce partage supprimé
+                // H-6 : vérifier TOUTES les références y compris staging_<userId> et les autres liens actifs !
+                // Ainsi supprimer le Lien 1 ne casse JAMAIS le fichier encore présent dans "Partager" ni un Lien 2 !
                 const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, fk, {
                   excludeShareFolderId: shareId,
-                  ignoreStagingRows: true,
                 });
                 if (!stillUsed) {
                   await deleteKeyFromAllBuckets(rawEnv, fk);
@@ -17623,9 +18972,10 @@ a:hover{transform:translateY(-2px)}
         } catch (e) {}
 
         await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).run();
-        await env.DB.prepare('DELETE FROM shared_folders WHERE id = ?').bind(shareId).run();
+        await env.DB.prepare('DELETE FROM shared_folders WHERE id = ? AND user_id = ?').bind(shareId, requestingUserId).run();
         try {
-          await env.DB.prepare('DELETE FROM shared_folder_downloads WHERE shared_folder_id = ?').bind(shareId).run();
+          await env.DB.prepare('DELETE FROM shared_folder_downloads WHERE shared_folder_id = ? OR shared_folder_id = ?')
+            .bind(shareId, String(owner.share_code || shareId)).run();
         } catch (e) {}
         const delShareRecalc = recalculateAndSaveUserStorage(env.DB, requestingUserId, rawEnv).catch(() => {});
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delShareRecalc);
@@ -17633,9 +18983,20 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/shares/') && method === 'GET') {
-        const shareId = decodeURIComponent(path.split('/')[3] || '').trim();
-        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
-        const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first<any>();
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
+        if (!shareId || shareId.length > 128 || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
+
+        const getIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const getRateKey = `share_lookup_ip_${getIp}`;
+        if (env.DB && (await isRateLimitedD1(env.DB, getRateKey, 60))) {
+          return errorResponse('Trop de requêtes. Veuillez patienter une minute.', 429, origin);
+        }
+        if (env.DB) await recordRateLimitHitD1(env.DB, getRateKey, 60 * 1000);
+
+        const folder = await env.DB.prepare(
+          "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' ORDER BY CASE WHEN share_code = ? THEN 0 ELSE 1 END ASC LIMIT 1"
+        ).bind(shareId, shareId, shareId).first<any>();
         if (!folder) return errorResponse('Partage introuvable', 404, origin);
 
         const reqShareUserId = await extractRequestUserId();
@@ -17648,17 +19009,19 @@ a:hover{transform:translateY(-2px)}
         }
 
         // Récupérer et réconcilier les fichiers liés contre R2
-        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
+        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).all();
         const checked = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
         if (!checked) return errorResponse('Partage introuvable', 404, origin);
 
         // Incrémenter le compteur de vues
-        await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(shareId).run();
+        await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
         const { password_hash: _ph, ...safeFolder } = folder;
-        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id)));
+        const pwdVer = folder.is_password_protected ? await computeSharePasswordFingerprint(folder.password_hash) : '';
+        const isUnlocked = !folder.is_password_protected || isOwner || (await hasValidShareUnlockCookie(request, String(folder.id), folder.password_hash));
         const signedFiles = isUnlocked
           ? await signShareFilesList(String(folder.id), checked.files, {
               allowDownload: isOwner || Number(folder.allow_download ?? 1) !== 0,
+              pwdVer: pwdVer || undefined,
             })
           : [];
 
@@ -17673,18 +19036,21 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (/^\/api\/shares\/[^/]+\/verify-pin$/.test(path) && method === 'POST') {
-        const shareId = decodeURIComponent(path.split('/')[3] || '').trim();
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
         if (!shareId || shareId.startsWith('staging_')) return errorResponse('Dossier partagé introuvable', 404, origin);
 
-        // Anti-brute-force persistant D1 (5 échecs max / 10 min par partage et IP)
+        // Anti-brute-force persistant D1 (5 échecs max / 10 min par partage et IP, fail-closed)
         const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const sharePinRateKey = `share_pin_${shareId}_${clientIp}`;
-        if (env.DB && (await isRateLimitedD1(env.DB, sharePinRateKey, 5))) {
+        if (env.DB && (await isRateLimitedD1(env.DB, sharePinRateKey, 5, { failClosed: true }))) {
           return errorResponse('Trop de tentatives incorrectes. Veuillez patienter 10 minutes.', 429, origin);
         }
 
         const { pin } = (await request.json().catch(() => ({}))) as any;
-        const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ? AND id NOT LIKE 'staging_%'").bind(shareId).first<any>();
+        const folder = await env.DB.prepare(
+          "SELECT * FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
+        ).bind(shareId, shareId).first<any>();
         if (!folder) return errorResponse('Dossier partagé introuvable', 404, origin);
 
         if (Number(folder.public_blocked || 0) === 1 || (folder.moderation_status && String(folder.moderation_status).toLowerCase() !== 'active')) {
@@ -17720,18 +19086,22 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (env.DB) await clearRateLimitD1(env.DB, sharePinRateKey);
-        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
-        const signedFiles = await signShareFilesList(shareId, rawFiles || [], {
+        const canonicalShareId = String(folder.id);
+        const pwdVer = await computeSharePasswordFingerprint(storedPin);
+        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(canonicalShareId).all();
+        const signedFiles = await signShareFilesList(canonicalShareId, rawFiles || [], {
           allowDownload: Number(folder.allow_download ?? 1) !== 0,
+          pwdVer: pwdVer || undefined,
         });
         const { password_hash: _ph, ...safeFolder } = folder;
 
-        // Cookie HttpOnly signé de déverrouillage (2 heures) pour /s/:code et téléchargements directs
+        // Cookie HttpOnly signé de déverrouillage (2 heures) lié cryptographiquement à la version du mot de passe (H-4)
         let unlockCookie: string | undefined;
         if (JWT_SECRET) {
           const unlockTok = await createMediaSignedToken(JWT_SECRET, {
-            uid: `share_unlock:${shareId}`,
-            res: shareId,
+            uid: `share_unlock:${canonicalShareId}`,
+            res: canonicalShareId,
+            pwdVer: pwdVer || undefined,
             ttlSec: 7200,
           });
           if (unlockTok) {
@@ -17863,11 +19233,11 @@ a:hover{transform:translateY(-2px)}
             return errorResponse("L'auteur de ce partage n'autorise pas l'enregistrement ni le téléchargement.", 403, origin);
           }
           if (Number(folder.is_password_protected || 0) === 1) {
-            let unlocked = await hasValidShareUnlockCookie(request, shareId);
+            let unlocked = await hasValidShareUnlockCookie(request, String(folder.id), folder.password_hash);
             if (!unlocked) {
               const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
-              const savePinRateKey = `share_pin_${shareId}_${clientIp}`;
-              if (env.DB && (await isRateLimitedD1(env.DB, savePinRateKey, 5))) {
+              const savePinRateKey = `share_pin_${folder.id}_${clientIp}`;
+              if (env.DB && (await isRateLimitedD1(env.DB, savePinRateKey, 5, { failClosed: true }))) {
                 return errorResponse('Trop de tentatives incorrectes. Veuillez patienter 10 minutes.', 429, origin);
               }
               const providedPin = String(saveBody?.pin || '').trim();
@@ -18001,27 +19371,45 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // Comptabiliser un téléchargement d'appareil (avec anti-spam D1)
+      // Comptabiliser un téléchargement d'appareil (avec anti-spam D1 et validation d'existence/droits M-1)
       if (path.startsWith('/api/shares/') && path.endsWith('/track-download') && method === 'POST') {
-        const shareId = path.split('/')[3];
+        let shareId = '';
+        try { shareId = decodeURIComponent(path.split('/')[3] || '').trim(); } catch { shareId = String(path.split('/')[3] || '').trim(); }
+        if (!shareId || shareId.startsWith('staging_')) return errorResponse('Partage introuvable', 404, origin);
+
         const clientIp = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'unknown';
         const dlRateKey = `share_dl_${shareId}_${clientIp}`;
         if (env.DB && (await isRateLimitedD1(env.DB, dlRateKey, 15))) {
           return errorResponse('Trop de requêtes de téléchargement en peu de temps.', 429, origin);
         }
-        if (env.DB) await recordRateLimitHitD1(env.DB, dlRateKey, 10 * 60 * 1000);
 
-        await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ? OR share_code = ?').bind(shareId, shareId).run();
+        const targetFolder: any = await env.DB.prepare(
+          "SELECT id, downloads_count, allow_download, public_blocked, moderation_status, expires_at FROM shared_folders WHERE (id = ? OR share_code = ?) AND id NOT LIKE 'staging_%' LIMIT 1"
+        ).bind(shareId, shareId).first().catch(() => null);
+        if (!targetFolder) return errorResponse('Partage introuvable', 404, origin);
+        if (Number(targetFolder.public_blocked || 0) === 1 || (targetFolder.moderation_status && String(targetFolder.moderation_status).toLowerCase() !== 'active')) {
+          return errorResponse('Ce partage a été désactivé par la modération', 403, origin);
+        }
+        if (isShareFolderExpired(targetFolder)) {
+          return errorResponse('Ce lien de partage a expiré', 410, origin);
+        }
+        if (targetFolder.allow_download !== undefined && targetFolder.allow_download !== null && Number(targetFolder.allow_download) === 0) {
+          return errorResponse("Téléchargement désactivé par l'auteur du partage", 403, origin);
+        }
+
+        if (env.DB) await recordRateLimitHitD1(env.DB, dlRateKey, 10 * 60 * 1000);
+        const canonicalId = String(targetFolder.id);
+        await env.DB.prepare('UPDATE shared_folders SET downloads_count = downloads_count + 1 WHERE id = ?').bind(canonicalId).run();
 
         try {
           const dlId = 'dl-' + generateId();
           await env.DB.prepare(`
             INSERT INTO shared_folder_downloads (id, shared_folder_id, ip_address, created_at)
             VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-          `).bind(dlId, shareId, clientIp).run();
+          `).bind(dlId, canonicalId, clientIp).run();
         } catch (e) {}
 
-        const updatedFolder: any = await env.DB.prepare('SELECT downloads_count FROM shared_folders WHERE id = ? OR share_code = ?').bind(shareId, shareId).first();
+        const updatedFolder: any = await env.DB.prepare('SELECT downloads_count FROM shared_folders WHERE id = ?').bind(canonicalId).first();
 
         return jsonResponse({
           success: true,
@@ -27404,7 +28792,6 @@ a:hover{transform:translateY(-2px)}
               if (fk && !fk.startsWith('published/')) {
                 const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, fk, {
                   excludeShareFolderId: efId,
-                  ignoreStagingRows: true,
                 });
                 if (!stillUsed) {
                   await deleteKeyFromAllBuckets(env, fk);
@@ -27415,11 +28802,11 @@ a:hover{transform:translateY(-2px)}
             expiredSharesPurged++;
           }
 
-          // Purger les fichiers staging_ abandonnés depuis plus de 48 h
+          // Purger uniquement les fichiers staging_ très anciens (> 30 jours) pour permettre à l'utilisateur de réutiliser ses fichiers dans "Partager"
           const { results: staleStaging } = await env.DB.prepare(`
             SELECT id, shared_folder_id, r2_key FROM shared_folder_files
             WHERE shared_folder_id LIKE 'staging_%'
-              AND created_at < datetime('now', '-2 days')
+              AND created_at < datetime('now', '-30 days')
             LIMIT 150
           `).all().catch(() => ({ results: [] }));
 

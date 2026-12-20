@@ -79,6 +79,22 @@ export interface MediaTokenPayload {
   s?: 1;
   /** 0 when share explicitly forbids file download (`allow_download = 0`) */
   dl?: 0 | 1;
+  /** Short cryptographic fingerprint of share password_hash (invalidates tokens on password change) */
+  pv?: string;
+}
+
+/**
+ * Calcule une empreinte courte (12 hex) du hash de mot de passe d'un partage afin de lier
+ * les cookies `sc_share_unlock` et jetons `?st=` à la version courante du mot de passe.
+ */
+export async function computeSharePasswordFingerprint(passwordHash?: string | null): Promise<string> {
+  const raw = String(passwordHash || '').trim();
+  if (!raw) return '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`sc-pwd-v1:${raw}`));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < 6; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return hex;
 }
 
 /**
@@ -86,7 +102,7 @@ export interface MediaTokenPayload {
  */
 export async function createMediaSignedToken(
   secret: string,
-  params: { uid: string; res: string; sec?: boolean; allowDownload?: boolean; ttlSec?: number }
+  params: { uid: string; res: string; sec?: boolean; allowDownload?: boolean; pwdVer?: string; ttlSec?: number }
 ): Promise<string> {
   if (!secret || secret.length < 16 || !params.uid || !params.res) return '';
   const nowSec = Math.floor(Date.now() / 1000);
@@ -98,6 +114,7 @@ export async function createMediaSignedToken(
   };
   if (params.sec) payload.s = 1;
   if (params.allowDownload === false) payload.dl = 0;
+  if (params.pwdVer) payload.pv = String(params.pwdVer).trim();
 
   const body = utf8ToB64Url(JSON.stringify(payload));
   const encoder = new TextEncoder();
@@ -119,7 +136,7 @@ export async function verifyMediaSignedToken(
   secret: string,
   token: string | null | undefined,
   expectedResources: string[],
-  opts: { requireSecure?: boolean; nowSec?: number } = {}
+  opts: { requireSecure?: boolean; expectedPwdVer?: string; nowSec?: number } = {}
 ): Promise<MediaTokenPayload | null> {
   try {
     if (!secret || secret.length < 16 || !token) return null;
@@ -150,6 +167,7 @@ export async function verifyMediaSignedToken(
     const nowSec = typeof opts.nowSec === 'number' ? opts.nowSec : Math.floor(Date.now() / 1000);
     if (payload.e <= nowSec) return null;
     if (opts.requireSecure && payload.s !== 1) return null;
+    if (opts.expectedPwdVer && String(payload.pv || '') !== String(opts.expectedPwdVer)) return null;
 
     if (expectedResources.length > 0) {
       const normalizedCandidates = new Set(
@@ -460,8 +478,8 @@ export function detectForbiddenUploadStrict(
     normMime.includes('application/javascript') ||
     normMime.includes('application/x-javascript') ||
     normMime.includes('application/x-httpd-php') ||
-    normMime === 'text/xml' ||
-    normMime === 'application/xml' ||
+    normMime.includes('text/xml') ||
+    normMime.includes('application/xml') ||
     normMime.includes('macroenabled') ||
     normMime.includes('android.package-archive') ||
     normMime.includes('application/x-msdownload') ||
@@ -491,7 +509,7 @@ export function detectForbiddenUploadStrict(
   const len = headBytes.length;
 
   // Pour les documents bureautiques ZIP-based (.docx, .xlsx, .pptx, .odt, .epub...),
-  // vérifier l'en-tête binaire ZIP réel (PK\x03\x04 / PK\x05\x06) et bloquer tout faux document HTML/SVG/exécutable
+  // vérifier l'en-tête binaire ZIP réel (PK\x03\x04 / PK\x05\x06) et bloquer tout faux document, macro VBA cachée ou APK déguisé
   if (SERVER_SAFE_ZIP_DOC_EXTS.has(ext)) {
     if (normMime.includes('image/svg')) {
       return {
@@ -500,20 +518,58 @@ export function detectForbiddenUploadStrict(
         reason: 'Le type MIME SVG est interdit pour un document bureautique.',
       };
     }
-    if (len >= 4) {
-      const isZipMagic =
-        headBytes[0] === 0x50 &&
-        headBytes[1] === 0x4b &&
-        (headBytes[2] === 0x03 || headBytes[2] === 0x05 || headBytes[2] === 0x07);
-      if (!isZipMagic) {
+    const isZipMagic =
+      len >= 4 &&
+      headBytes[0] === 0x50 &&
+      headBytes[1] === 0x4b &&
+      (headBytes[2] === 0x03 || headBytes[2] === 0x05 || headBytes[2] === 0x07);
+    if (!isZipMagic) {
+      return {
+        blocked: true,
+        label: 'Document bureautique invalide ou falsifié',
+        reason: `Le contenu binaire ne correspond pas à un document .${ext} authentique.`,
+      };
+    }
+    // Inspecter la structure ZIP (jusqu'à 4 Mo) pour bloquer les macros VBA (vbaProject.bin) et APK déguisés (AndroidManifest.xml / classes.dex)
+    try {
+      const scanBytes = new Uint8Array(fileBuffer, 0, Math.min(fileBuffer.byteLength, 4 * 1024 * 1024));
+      const zipMetaText = new TextDecoder('latin1', { fatal: false }).decode(scanBytes).toLowerCase();
+      if (zipMetaText.includes('vbaproject.bin') || zipMetaText.includes('vbadata.xml')) {
         return {
           blocked: true,
-          label: 'Document bureautique invalide ou falsifié',
-          reason: `Le contenu binaire ne correspond pas à un document .${ext} authentique.`,
+          label: 'Document avec macro VBA cachée bloqué',
+          reason: `Ce document .${ext} contient des macros exécutables (vbaProject.bin) bloquées par sécurité.`,
         };
       }
-    }
+      if (zipMetaText.includes('androidmanifest.xml') || zipMetaText.includes('classes.dex')) {
+        return {
+          blocked: true,
+          label: 'Application APK déguisée bloquée',
+          reason: `Ce fichier .${ext} est un paquet Android (APK) déguisé et a été bloqué par sécurité.`,
+        };
+      }
+    } catch {}
     return { blocked: false, label: '', reason: '' };
+  }
+
+  // Vérification binaire authentique des fichiers PDF (%PDF- dans les 1024 premiers octets)
+  if (ext === 'pdf' && fileBuffer && fileBuffer.byteLength > 0) {
+    try {
+      const pdfHead = new TextDecoder('latin1', { fatal: false }).decode(fileBuffer.slice(0, 1024));
+      if (!pdfHead.includes('%PDF-')) {
+        return {
+          blocked: true,
+          label: 'Fichier PDF invalide ou falsifié',
+          reason: "L'en-tête binaire de ce fichier ne correspond pas à un document PDF authentique (%PDF-).",
+        };
+      }
+    } catch {
+      return {
+        blocked: true,
+        label: 'Fichier PDF illisible',
+        reason: 'Impossible de vérifier la signature binaire de ce document PDF.',
+      };
+    }
   }
 
   // Refuser application/zip hors documents bureautiques autorisés
@@ -525,13 +581,24 @@ export function detectForbiddenUploadStrict(
     };
   }
 
-  // Inspection anti-XSS COMPLÈTE sur tout fichier SVG (pas uniquement les 32 premiers Ko)
+  // Inspection anti-XSS COMPLÈTE sur tout fichier SVG (pas uniquement les 32 premiers Ko, anti-UTF-16 & anti-XXE)
   if (ext === 'svg' || normMime.includes('image/svg')) {
     if (fileBuffer && fileBuffer.byteLength > SERVER_MAX_SVG_INSPECT_BYTES) {
       return {
         blocked: true,
         label: 'Fichier SVG trop volumineux',
         reason: 'Les fichiers SVG dépassant 2 Mo sont bloqués par sécurité.',
+      };
+    }
+    // Bloquer les BOM UTF-16 ou octets nuls utilisés pour contourner l'analyse UTF-8
+    if (
+      (len >= 2 && ((headBytes[0] === 0xff && headBytes[1] === 0xfe) || (headBytes[0] === 0xfe && headBytes[1] === 0xff))) ||
+      (fileBuffer && new Uint8Array(fileBuffer, 0, Math.min(fileBuffer.byteLength, 2048)).includes(0x00))
+    ) {
+      return {
+        blocked: true,
+        label: 'Fichier SVG encodage suspect bloqué',
+        reason: 'Les fichiers SVG en UTF-16 ou contenant des octets nuls sont bloqués par sécurité.',
       };
     }
     try {
@@ -541,6 +608,8 @@ export function detectForbiddenUploadStrict(
         /\bon[a-z]+\s*=/.test(fullText) ||
         /javascript\s*:/.test(fullText) ||
         /vbscript\s*:/.test(fullText) ||
+        /<!entity\b/.test(fullText) ||
+        /<!doctype\b/.test(fullText) ||
         /<foreignobject[\s>]/.test(fullText) ||
         /data\s*:\s*text\/html/.test(fullText) ||
         /<iframe[\s>]/.test(fullText) ||
@@ -549,13 +618,14 @@ export function detectForbiddenUploadStrict(
         /<animate[\s>a-z]/.test(fullText) ||
         /<set[\s>]/.test(fullText) ||
         /<use[\s>]/.test(fullText) ||
+        /<style[\s>][\s\S]*(?:url\s*\(|@import|expression\s*\()/i.test(fullText) ||
         /xlink\s*:\s*href\s*=/.test(fullText) ||
         /\bhref\s*=\s*["']?\s*(?:javascript|data|http|\/\/)/i.test(fullText)
       ) {
         return {
           blocked: true,
           label: 'Fichier SVG contenant du code dangereux',
-          reason: 'Les fichiers SVG contenant des scripts, animations actives, liens externes ou événements sont bloqués par sécurité.',
+          reason: 'Les fichiers SVG contenant des scripts, animations actives, entités XML, liens externes ou événements sont bloqués par sécurité.',
         };
       }
     } catch {

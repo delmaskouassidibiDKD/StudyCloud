@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { X, FileText, Download, Check } from 'lucide-react';
+import { X, Download, Check, Eye, Lock } from 'lucide-react';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
 import { importFilesToMesFichiers } from '../services/userSync';
+import { StudyCloudAPI } from '../services/api';
 
 interface FolderDetailModalProps {
   folder: SharedFolder;
@@ -74,31 +75,51 @@ export const FolderDetailModal: React.FC<FolderDetailModalProps> = ({ folder, on
     showToast(`Lien de téléchargement indisponible pour "${file.name}".`);
   };
 
-  const handleConfirmDestination = (choice: DownloadDestinationChoice) => {
-    if (!pendingFile) return;
+  const isDownloadAllowed =
+    folder.allowDownload !== false &&
+    (folder as any).allow_download !== false &&
+    (folder as any).allow_download !== 0;
+
+  const handleConfirmDestination = async (choice: DownloadDestinationChoice) => {
+    if (!pendingFile || !isDownloadAllowed) return;
+    const target = pendingFile;
+    setPendingFile(null);
 
     if (choice === 'device' || choice === 'both') {
-      executeDeviceDownload(pendingFile);
+      executeDeviceDownload(target);
+      StudyCloudAPI.trackShareDownload(folder.id).catch(() => {});
     }
 
     if (choice === 'studycloud' || choice === 'both') {
-      importFilesToMesFichiers([{
-        name: pendingFile.name,
-        size: pendingFile.size,
-        url: pendingFile.url,
-        type: pendingFile.type,
-      }]);
+      try {
+        const saveRes = await StudyCloudAPI.saveShareToCloud(folder.id, {
+          fileIds: [target.id].filter(Boolean),
+        });
+        if (saveRes?.success) {
+          importFilesToMesFichiers([{
+            name: target.name,
+            size: target.size,
+            url: target.url,
+            type: target.type,
+          }]);
+          showToast(
+            choice === 'studycloud'
+              ? `"${target.name}" enregistré dans votre espace StudyCloud (Mes Fichiers) !`
+              : `"${target.name}" téléchargé et enregistré dans StudyCloud (Mes Fichiers) !`
+          );
+          return;
+        }
+        showToast(saveRes?.error || 'Impossible de sauvegarder dans StudyCloud.');
+        return;
+      } catch (err: any) {
+        showToast(err?.message || 'Impossible de sauvegarder dans StudyCloud.');
+        return;
+      }
     }
 
     if (choice === 'device') {
-      showToast(`Téléchargement de "${pendingFile.name}" lancé sur cet appareil !`);
-    } else if (choice === 'studycloud') {
-      showToast(`"${pendingFile.name}" enregistré dans votre espace StudyCloud (Mes Fichiers) !`);
-    } else {
-      showToast(`"${pendingFile.name}" téléchargé et enregistré dans StudyCloud (Mes Fichiers) !`);
+      showToast(`Téléchargement de "${target.name}" lancé sur cet appareil !`);
     }
-
-    setPendingFile(null);
   };
 
   const formatSize = (bytes: number) => {
@@ -169,17 +190,33 @@ export const FolderDetailModal: React.FC<FolderDetailModalProps> = ({ folder, on
                     </div>
                   )}
 
-                  {/* Download button top-left */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingFile(file);
-                    }}
-                    className="absolute top-1 left-1 w-6 h-6 bg-black/75 hover:bg-black text-orange-400 rounded-full flex items-center justify-center shadow transition-colors cursor-pointer z-10"
-                    title="Options de téléchargement"
-                  >
-                    <Download className="w-3 h-3" />
-                  </button>
+                  {/* Download button top-left (only when allowed by owner) */}
+                  {isDownloadAllowed ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingFile(file);
+                      }}
+                      className="absolute top-1 left-1 w-6 h-6 bg-black/75 hover:bg-black text-orange-400 rounded-full flex items-center justify-center shadow transition-colors cursor-pointer z-10"
+                      title="Options de téléchargement"
+                    >
+                      <Download className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <span
+                      className="absolute top-1 left-1 px-1.5 py-0.5 bg-black/75 text-stone-200 rounded-md text-[8px] font-bold flex items-center gap-0.5 z-10"
+                      title="Lecture seule"
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+
+                  {/* Preview badge bottom-right */}
+                  <span className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/75 group-hover:bg-orange-500 text-white rounded-md text-[9px] font-bold flex items-center gap-1 transition-colors z-10">
+                    <Eye className="w-2.5 h-2.5" />
+                    <span className="hidden sm:inline">Lire</span>
+                  </span>
                 </div>
 
                 <div>
