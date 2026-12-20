@@ -6690,10 +6690,21 @@ async function checkUserStorageQuota(db: any, userId: string, incomingBytes: num
         isUnlimited = true;
       }
       if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
-        welcomeMb = Number(quotaRow.welcome_total_mb);
+        welcomeMb = Math.max(0, Number(quotaRow.welcome_total_mb));
+      } else {
+        const legacyWelcome = Number(quotaRow.welcome_r2_mb || 0) + Number(quotaRow.welcome_d1_mb || 0);
+        if (legacyWelcome > 0) welcomeMb = legacyWelcome;
       }
-      paidMb = Number(quotaRow.paid_total_mb || 0);
-      bonusMb = Number(quotaRow.bonus_total_mb || 0);
+      if (quotaRow.paid_total_mb !== null && quotaRow.paid_total_mb !== undefined) {
+        paidMb = Math.max(0, Number(quotaRow.paid_total_mb));
+      } else {
+        paidMb = Math.max(0, Number(quotaRow.paid_r2_mb || 0) + Number(quotaRow.paid_d1_mb || 0));
+      }
+      if (quotaRow.bonus_total_mb !== null && quotaRow.bonus_total_mb !== undefined) {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb));
+      } else {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_r2_mb || 0) + Number(quotaRow.bonus_d1_mb || 0));
+      }
     }
 
     // 3. Lire les demandes d'extension payantes approuvées
@@ -6702,22 +6713,34 @@ async function checkUserStorageQuota(db: any, userId: string, incomingBytes: num
         "SELECT COALESCE(SUM(additional_mb), 0) as totalMb FROM storage_upgrade_requests WHERE user_id = ? AND status IN ('active', 'approved', 'completed')"
       ).bind(userId).first().catch(() => null);
       if (reqs && reqs.totalMb) {
-        const reqMb = Number(reqs.totalMb);
+        const reqMb = Math.max(0, Number(reqs.totalMb));
         if (reqMb > paidMb) paidMb = reqMb;
       }
     } catch (e) {}
 
-    // 3b. Si l'abonnement stockage Paystack est suspendu (impayé après grâce) ou annulé, suspendre le quota payant pour les nouveaux uploads
+    // 3b. Abonnements stockage actifs (Paystack / formules actives ou illimitées) alignés avec /api/storage/usage
     try {
-      const subState: any = await db.prepare(
-        "SELECT status, is_infinite FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' ORDER BY updated_at DESC LIMIT 1"
+      const activeSub: any = await db.prepare(
+        "SELECT status, granted_storage_mb, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' AND status IN ('active', 'grace', 'trialing') ORDER BY updated_at DESC LIMIT 1"
       ).bind(userId).first().catch(() => null);
-      if (
-        subState &&
-        Number(subState.is_infinite || 0) !== 1 &&
-        ['blocked', 'cancelled'].includes(String(subState.status || '').toLowerCase())
-      ) {
-        paidMb = 0;
+      if (activeSub) {
+        const subMb = Math.max(0, Number(activeSub.granted_storage_mb || 0));
+        if (subMb > paidMb) paidMb = subMb;
+        if (Number(activeSub.is_infinite || 0) === 1 || String(activeSub.renewal_mode || '').toLowerCase() === 'infinite') {
+          isUnlimited = true;
+        }
+      } else {
+        const latestSub: any = await db.prepare(
+          "SELECT status, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' ORDER BY updated_at DESC LIMIT 1"
+        ).bind(userId).first().catch(() => null);
+        if (
+          latestSub &&
+          Number(latestSub.is_infinite || 0) !== 1 &&
+          String(latestSub.renewal_mode || '').toLowerCase() !== 'infinite' &&
+          ['blocked', 'cancelled'].includes(String(latestSub.status || '').toLowerCase())
+        ) {
+          paidMb = 0;
+        }
       }
     } catch (e) {}
 
@@ -6771,7 +6794,7 @@ async function checkUserStorageQuota(db: any, userId: string, incomingBytes: num
     if (totalAllowedBytes <= 0 || currentUsedBytes >= totalAllowedBytes || projectedUsedBytes > totalAllowedBytes) {
       const isAlreadyFull = totalAllowedBytes <= 0 || currentUsedBytes >= totalAllowedBytes;
       const errorText = isAlreadyFull
-        ? `Votre espace de stockage est plein (${totalAllowedMb} Mo atteints). Impossible d'enregistrer de nouvelles données. Veuillez libérer de l'espace ou souscrire à une extension de stockage.`
+        ? `Votre espace de stockage est plein (${formatBytes(totalAllowedBytes)} atteints). Impossible d'enregistrer de nouvelles données. Veuillez libérer de l'espace ou souscrire à une extension de stockage.`
         : `Espace de stockage insuffisant. Ce contenu (${formatBytes(incomingBytes)}) dépasse votre quota disponible (${formatBytes(remainingBytes)} restants sur ${formatBytes(totalAllowedBytes)}). Veuillez libérer de l'espace ou souscrire à une extension de stockage.`;
       return {
         allowed: false,
@@ -28392,10 +28415,21 @@ a:hover{transform:translateY(-2px)}
 
           if (quotaRow) {
             if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
-              welcomeMb = Number(quotaRow.welcome_total_mb);
+              welcomeMb = Math.max(0, Number(quotaRow.welcome_total_mb));
+            } else {
+              const legacyWelcome = Number(quotaRow.welcome_r2_mb || 0) + Number(quotaRow.welcome_d1_mb || 0);
+              if (legacyWelcome > 0) welcomeMb = legacyWelcome;
             }
-            paidMb = Math.max(0, Number(quotaRow.paid_total_mb || 0));
-            bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb || 0));
+            if (quotaRow.paid_total_mb !== null && quotaRow.paid_total_mb !== undefined) {
+              paidMb = Math.max(0, Number(quotaRow.paid_total_mb));
+            } else {
+              paidMb = Math.max(0, Number(quotaRow.paid_r2_mb || 0) + Number(quotaRow.paid_d1_mb || 0));
+            }
+            if (quotaRow.bonus_total_mb !== null && quotaRow.bonus_total_mb !== undefined) {
+              bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb));
+            } else {
+              bonusMb = Math.max(0, Number(quotaRow.bonus_r2_mb || 0) + Number(quotaRow.bonus_d1_mb || 0));
+            }
             if (Number(quotaRow.is_unlimited || 0) === 1) {
               isUnlimited = true;
             }
@@ -28417,11 +28451,23 @@ a:hover{transform:translateY(-2px)}
               if (subMb > paidMb) {
                 paidMb = subMb;
               }
-              if (Number(activeSub.is_infinite || 0) === 1 || activeSub.renewal_mode === 'infinite') {
+              if (Number(activeSub.is_infinite || 0) === 1 || String(activeSub.renewal_mode || '').toLowerCase() === 'infinite') {
                 isUnlimited = true;
               }
               if (activeSub.plan_name && (!planName || planName === 'Plan Étudiant Gratuit' || planName === 'gratuit')) {
                 planName = String(activeSub.plan_name);
+              }
+            } else {
+              const latestSub: any = await env.DB.prepare(
+                `SELECT status, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' ORDER BY updated_at DESC LIMIT 1`
+              ).bind(userId).first().catch(() => null);
+              if (
+                latestSub &&
+                Number(latestSub.is_infinite || 0) !== 1 &&
+                String(latestSub.renewal_mode || '').toLowerCase() !== 'infinite' &&
+                ['blocked', 'cancelled'].includes(String(latestSub.status || '').toLowerCase())
+              ) {
+                paidMb = 0;
               }
             }
           } catch {}

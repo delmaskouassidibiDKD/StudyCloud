@@ -2558,8 +2558,11 @@ export async function generateStudyImage(options: {
   if (!res.ok || !data?.url) {
     throw new Error(data?.error || `Erreur génération d'image (${res.status}).`);
   }
-  if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+  if (typeof window !== 'undefined') {
+    if (typeof data.remainingCredits === 'number') {
+      window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+    }
+    window.dispatchEvent(new CustomEvent('studycloud_refresh_storage_quota'));
   }
   return `${SANDBOX_WORKER_URL}${data.url}?token=${encodeURIComponent(sessionToken)}`;
 }
@@ -2603,8 +2606,11 @@ export async function generateStudyInfographicPoster(options: {
   if (!res.ok || !data?.url) {
     throw new Error(data?.error || `Erreur génération de l'infographie (${res.status}).`);
   }
-  if (typeof data.remainingCredits === 'number' && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+  if (typeof window !== 'undefined') {
+    if (typeof data.remainingCredits === 'number') {
+      window.dispatchEvent(new CustomEvent('studycloud:credits-updated', { detail: { remainingCredits: data.remainingCredits } }));
+    }
+    window.dispatchEvent(new CustomEvent('studycloud_refresh_storage_quota'));
   }
 
   return {

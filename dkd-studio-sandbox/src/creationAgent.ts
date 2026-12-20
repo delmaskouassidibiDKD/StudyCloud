@@ -1589,12 +1589,15 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             const quotaCheck = await checkUserStudyCloudStorageQuota(this.env.DB, ownerId, 750 * 1024).catch(() => ({
               allowed: false,
               usedBytes: 0,
-              quotaBytes: 0,
+              limitBytes: 0,
+              error: "Impossible de vérifier votre quota de stockage pour le moment. Réessayez dans quelques secondes.",
             }));
             if (!quotaCheck.allowed) {
               return {
                 ok: false,
-                error: "Votre quota de stockage StudyCloud est plein ou temporairement indisponible. Libérez de l'espace avant de générer une nouvelle image.",
+                error:
+                  quotaCheck.error ||
+                  "Votre espace de stockage StudyCloud est insuffisant. Libérez de l'espace ou augmentez votre stockage dans « Mon stockage ».",
               };
             }
             // Réservation atomique dédiée AVANT d'invoquer Workers AI (bloque toute course parallèle)
@@ -1700,12 +1703,15 @@ Quand l'utilisateur demande explicitement (à l'écrit OU en vocal) de créer un
             const quotaCheck = await checkUserStudyCloudStorageQuota(this.env.DB, ownerId, 1_500_000).catch(() => ({
               allowed: false,
               usedBytes: 0,
-              quotaBytes: 0,
+              limitBytes: 0,
+              error: "Impossible de vérifier votre quota de stockage pour le moment. Réessayez dans quelques secondes.",
             }));
             if (!quotaCheck.allowed) {
               return {
                 ok: false,
-                error: "Votre quota de stockage StudyCloud est plein ou temporairement indisponible. Libérez de l'espace avant de générer une infographie HD.",
+                error:
+                  quotaCheck.error ||
+                  "Votre espace de stockage StudyCloud est insuffisant pour générer une infographie HD. Libérez de l'espace ou augmentez votre stockage dans « Mon stockage ».",
               };
             }
             // Réservation atomique dédiée AVANT d'invoquer le pipeline Infographie HD

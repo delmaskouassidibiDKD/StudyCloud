@@ -89,72 +89,208 @@ export async function ensureEnterpriseStudioSchema(db: D1Database): Promise<void
   }
 }
 
+export function formatStorageBytes(bytes: number): string {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${Math.round(b)} o`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} Ko`;
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+  return `${(b / (1024 * 1024)).toFixed(2)} Mo`;
+}
+
 /**
  * Vérifie en temps réel que le compte StudyCloud de l'utilisateur dispose d'assez
  * d'espace dans son forfait stockage avant d'écrire de nouveaux octets R2/D1.
+ *
+ * Source de vérité unique alignée à 100 % sur `worker/src/index.ts` (« Mon stockage ») :
+ *  - `storage_global_config` (quota de bienvenue par défaut)
+ *  - `user_storage_quotas` (`welcome_total_mb`, `paid_total_mb`, `bonus_total_mb`, `is_unlimited` + fallback `*_r2_mb + *_d1_mb`)
+ *  - `storage_upgrade_requests` (extensions approuvées)
+ *  - `active_subscriptions` (`product_type = 'storage'` : `granted_storage_mb`, `is_infinite`, `renewal_mode`, ou suspension)
+ *  - `user_storage_usage` (`total_r2_compressed_bytes + total_d1_database_bytes` — table maîtresse de consommation)
  */
 export async function checkUserStudyCloudStorageQuota(
   db: D1Database,
   userId: string,
   incomingDeltaBytes: number
-): Promise<{ allowed: boolean; usedBytes: number; limitBytes: number; error?: string }> {
-  if (!db || !userId || incomingDeltaBytes <= 0) {
-    return { allowed: true, usedBytes: 0, limitBytes: 0 };
+): Promise<{
+  allowed: boolean;
+  usedBytes: number;
+  limitBytes: number;
+  remainingBytes?: number;
+  isUnlimited?: boolean;
+  error?: string;
+}> {
+  if (!db || !userId || userId === "default-user" || incomingDeltaBytes <= 0) {
+    return { allowed: true, usedBytes: 0, limitBytes: 0, remainingBytes: 0 };
   }
   try {
-    const [userRow, quotaRow, usageRow]: any[] = await Promise.all([
+    // 1. Lire en parallèle les vraies tables D1 (colonnes vérifiées contre le schéma live)
+    const [globalCfg, quotaRow, usageRow, upgradeReqs, activeSub, latestSub]: any[] = await Promise.all([
       db
-        .prepare("SELECT storage_used_bytes, storage_limit_bytes, plan, role FROM users WHERE id = ? LIMIT 1")
+        .prepare(
+          "SELECT default_welcome_total_mb, welcome_storage_mb, default_welcome_r2_mb, default_welcome_d1_mb FROM storage_global_config WHERE id IN ('global', 'default') ORDER BY updated_at DESC LIMIT 1"
+        )
+        .first()
+        .catch(() => null),
+      db
+        .prepare(
+          "SELECT welcome_total_mb, welcome_r2_mb, welcome_d1_mb, paid_total_mb, paid_r2_mb, paid_d1_mb, bonus_total_mb, bonus_r2_mb, bonus_d1_mb, is_unlimited, plan_name FROM user_storage_quotas WHERE user_id = ? LIMIT 1"
+        )
+        .bind(userId)
+        .first(),
+      db
+        .prepare(
+          "SELECT (COALESCE(total_r2_compressed_bytes, 0) + COALESCE(total_d1_database_bytes, 0)) AS totalBytes FROM user_storage_usage WHERE user_id = ? LIMIT 1"
+        )
+        .bind(userId)
+        .first(),
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(additional_mb), 0) AS totalMb FROM storage_upgrade_requests WHERE user_id = ? AND status IN ('active', 'approved', 'completed')"
+        )
         .bind(userId)
         .first()
         .catch(() => null),
       db
-        .prepare("SELECT welcome_total_mb, paid_total_mb, bonus_total_mb, is_infinite FROM user_storage_quotas WHERE user_id = ? LIMIT 1")
+        .prepare(
+          "SELECT status, granted_storage_mb, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' AND status IN ('active', 'grace', 'trialing') ORDER BY updated_at DESC LIMIT 1"
+        )
         .bind(userId)
         .first()
         .catch(() => null),
       db
-        .prepare("SELECT (COALESCE(total_r2_compressed_bytes, 0) + COALESCE(total_d1_database_bytes, 0)) AS totalBytes FROM user_storage_usage WHERE user_id = ? LIMIT 1")
+        .prepare(
+          "SELECT status, is_infinite, renewal_mode FROM active_subscriptions WHERE user_id = ? AND product_type = 'storage' ORDER BY updated_at DESC LIMIT 1"
+        )
         .bind(userId)
         .first()
         .catch(() => null),
     ]);
 
-    if (quotaRow && Number(quotaRow.is_infinite || 0) === 1) {
-      return { allowed: true, usedBytes: 0, limitBytes: 0 };
+    // 2. Configuration globale de bienvenue
+    let globalWelcomeMb = 100.0;
+    if (globalCfg) {
+      const legacyGlobal =
+        Number(globalCfg.default_welcome_r2_mb || 0) + Number(globalCfg.default_welcome_d1_mb || 0);
+      const rawGlobal =
+        globalCfg.default_welcome_total_mb ??
+        globalCfg.welcome_storage_mb ??
+        (legacyGlobal > 0 ? legacyGlobal : 100.0);
+      if (Number.isFinite(Number(rawGlobal)) && Number(rawGlobal) >= 0) {
+        globalWelcomeMb = Number(rawGlobal);
+      }
     }
 
-    const usedFromUsers = Number(userRow?.storage_used_bytes || 0);
-    const usedFromUsage = Number(usageRow?.totalBytes || 0);
-    const usedBytes = Math.max(usedFromUsers, usedFromUsage);
+    // 3. Quota individuel (table user_storage_quotas)
+    let welcomeMb = globalWelcomeMb;
+    let paidMb = 0;
+    let bonusMb = 0;
+    let isUnlimited = false;
 
-    const quotaMb = quotaRow
-      ? Number(quotaRow.welcome_total_mb || 0) + Number(quotaRow.paid_total_mb || 0) + Number(quotaRow.bonus_total_mb || 0)
-      : 0;
-    const limitFromQuota = quotaMb > 0 ? Math.round(quotaMb * 1024 * 1024) : 0;
-    const limitFromUsers = Number(userRow?.storage_limit_bytes || 0);
-    // Par défaut 100 Mo si aucune limite explicite n'est renseignée
-    const limitBytes = Math.max(limitFromQuota, limitFromUsers) || 100 * 1024 * 1024;
-    if (limitBytes <= 0) return { allowed: true, usedBytes, limitBytes };
+    if (quotaRow) {
+      if (Number(quotaRow.is_unlimited || 0) === 1) {
+        isUnlimited = true;
+      }
+      if (quotaRow.welcome_total_mb !== null && quotaRow.welcome_total_mb !== undefined) {
+        welcomeMb = Math.max(0, Number(quotaRow.welcome_total_mb));
+      } else {
+        const legacyWelcome = Number(quotaRow.welcome_r2_mb || 0) + Number(quotaRow.welcome_d1_mb || 0);
+        if (legacyWelcome > 0) welcomeMb = legacyWelcome;
+      }
 
-    if (usedBytes + incomingDeltaBytes > limitBytes) {
-      const remainingMb = Math.max(0, Math.round(((limitBytes - usedBytes) / (1024 * 1024)) * 10) / 10);
+      if (quotaRow.paid_total_mb !== null && quotaRow.paid_total_mb !== undefined) {
+        paidMb = Math.max(0, Number(quotaRow.paid_total_mb));
+      } else {
+        paidMb = Math.max(0, Number(quotaRow.paid_r2_mb || 0) + Number(quotaRow.paid_d1_mb || 0));
+      }
+
+      if (quotaRow.bonus_total_mb !== null && quotaRow.bonus_total_mb !== undefined) {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_total_mb));
+      } else {
+        bonusMb = Math.max(0, Number(quotaRow.bonus_r2_mb || 0) + Number(quotaRow.bonus_d1_mb || 0));
+      }
+    }
+
+    // 4. Demandes d'extension payantes approuvées
+    const reqMb = Math.max(0, Number(upgradeReqs?.totalMb || 0));
+    if (reqMb > paidMb) {
+      paidMb = reqMb;
+    }
+
+    // 5. Abonnements stockage actifs (Paystack / formules actives ou illimitées)
+    if (activeSub) {
+      const subMb = Math.max(0, Number(activeSub.granted_storage_mb || 0));
+      if (subMb > paidMb) {
+        paidMb = subMb;
+      }
+      if (
+        Number(activeSub.is_infinite || 0) === 1 ||
+        String(activeSub.renewal_mode || "").toLowerCase() === "infinite"
+      ) {
+        isUnlimited = true;
+      }
+    } else if (
+      latestSub &&
+      Number(latestSub.is_infinite || 0) !== 1 &&
+      String(latestSub.renewal_mode || "").toLowerCase() !== "infinite" &&
+      ["blocked", "cancelled"].includes(String(latestSub.status || "").toLowerCase())
+    ) {
+      // Abonnement stockage suspendu/résilié sans autre abonnement actif
+      paidMb = 0;
+    }
+
+    const usedBytes = Math.max(0, Number(usageRow?.totalBytes || 0));
+    const totalAllowedMb = welcomeMb + paidMb + bonusMb;
+    const limitBytes = Math.round(totalAllowedMb * 1024 * 1024);
+
+    if (isUnlimited) {
+      return {
+        allowed: true,
+        usedBytes,
+        limitBytes: Math.max(limitBytes, usedBytes + 1024 * 1024 * 1024),
+        remainingBytes: Number.MAX_SAFE_INTEGER,
+        isUnlimited: true,
+      };
+    }
+
+    const remainingBytes = Math.max(0, limitBytes - usedBytes);
+    if (limitBytes <= 0 || usedBytes >= limitBytes || usedBytes + incomingDeltaBytes > limitBytes) {
+      const isAlreadyFull = limitBytes <= 0 || usedBytes >= limitBytes;
+      const error = isAlreadyFull
+        ? `Votre espace de stockage est plein (${formatStorageBytes(limitBytes)} atteints). Libérez de l'espace ou augmentez votre stockage dans « Mon stockage » pour continuer.`
+        : `Espace de stockage StudyCloud insuffisant : ce contenu (${formatStorageBytes(incomingDeltaBytes)}) dépasse votre espace disponible (${formatStorageBytes(remainingBytes)} restants sur ${formatStorageBytes(limitBytes)}).`;
       return {
         allowed: false,
         usedBytes,
         limitBytes,
-        error: `Espace de stockage StudyCloud insuffisant (reste ${remainingMb} Mo). Augmentez votre stockage dans Mon stockage pour continuer.`,
+        remainingBytes,
+        isUnlimited: false,
+        error,
       };
     }
-    return { allowed: true, usedBytes, limitBytes };
-  } catch {
-    return { allowed: true, usedBytes: 0, limitBytes: 0 };
+
+    return {
+      allowed: true,
+      usedBytes,
+      limitBytes,
+      remainingBytes,
+      isUnlimited: false,
+    };
+  } catch (err) {
+    console.warn("[checkUserStudyCloudStorageQuota] Erreur lecture D1 (fail-closed):", err);
+    return {
+      allowed: false,
+      usedBytes: 0,
+      limitBytes: 0,
+      remainingBytes: 0,
+      error: "Impossible de vérifier votre quota de stockage pour le moment. Réessayez dans quelques secondes.",
+    };
   }
 }
 
 /**
  * Comptabilise immédiatement un nouvel objet binaire R2 (image / infographie IA)
- * dans `users.storage_used_bytes` et `user_storage_usage.total_r2_compressed_bytes`.
+ * dans la table maîtresse `user_storage_usage` (colonnes réelles du schéma D1).
  */
 export async function recordUserR2StorageDelta(
   db: D1Database | undefined,
@@ -163,25 +299,54 @@ export async function recordUserR2StorageDelta(
 ): Promise<void> {
   if (!db || !userId || !Number.isFinite(addedBytes) || addedBytes <= 0) return;
   const delta = Math.round(addedBytes);
-  await Promise.all([
-    db
-      .prepare("UPDATE users SET storage_used_bytes = COALESCE(storage_used_bytes, 0) + ? WHERE id = ?")
-      .bind(delta, userId)
-      .run()
-      .catch(() => {}),
-    db
+  try {
+    const cur: any = await db
+      .prepare(
+        "SELECT total_r2_compressed_bytes, total_original_bytes, total_files_count FROM user_storage_usage WHERE user_id = ? LIMIT 1"
+      )
+      .bind(userId)
+      .first()
+      .catch(() => null);
+    const nextR2 = Math.max(0, Number(cur?.total_r2_compressed_bytes || 0)) + delta;
+    const nextOrig = Math.max(0, Number(cur?.total_original_bytes || 0)) + delta;
+    const nextCount = Math.max(0, Number(cur?.total_files_count || 0)) + 1;
+
+    await db
       .prepare(`
-        INSERT INTO user_storage_usage (user_id, total_r2_compressed_bytes, total_r2_raw_bytes, updated_at)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO user_storage_usage (
+          user_id,
+          total_original_bytes,
+          total_original_formatted,
+          total_r2_compressed_bytes,
+          total_r2_formatted,
+          total_files_count,
+          updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id) DO UPDATE SET
-          total_r2_compressed_bytes = COALESCE(user_storage_usage.total_r2_compressed_bytes, 0) + excluded.total_r2_compressed_bytes,
-          total_r2_raw_bytes = COALESCE(user_storage_usage.total_r2_raw_bytes, 0) + excluded.total_r2_raw_bytes,
+          total_original_bytes = COALESCE(user_storage_usage.total_original_bytes, 0) + ?,
+          total_original_formatted = ?,
+          total_r2_compressed_bytes = COALESCE(user_storage_usage.total_r2_compressed_bytes, 0) + ?,
+          total_r2_formatted = ?,
+          total_files_count = COALESCE(user_storage_usage.total_files_count, 0) + 1,
           updated_at = CURRENT_TIMESTAMP
       `)
-      .bind(userId, delta, delta)
-      .run()
-      .catch(() => {}),
-  ]);
+      .bind(
+        userId,
+        nextOrig,
+        formatStorageBytes(nextOrig),
+        nextR2,
+        formatStorageBytes(nextR2),
+        nextCount,
+        delta,
+        formatStorageBytes(nextOrig),
+        delta,
+        formatStorageBytes(nextR2)
+      )
+      .run();
+  } catch (err) {
+    console.warn("[recordUserR2StorageDelta] Impossible de mettre à jour user_storage_usage:", err);
+  }
 }
 
 /**

@@ -3366,6 +3366,21 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
     quotaRow.plan_name = 'payant';
   }
 
+  let isUnlimitedQuota = Number(quotaRow.is_unlimited || 0) === 1;
+  const activeSub = await safeFirst(db, `
+    SELECT granted_storage_mb, is_infinite, renewal_mode, status
+    FROM active_subscriptions
+    WHERE user_id = ? AND product_type = 'storage' AND status IN ('active', 'grace', 'trialing')
+    ORDER BY updated_at DESC LIMIT 1
+  `, [userId]);
+  if (activeSub) {
+    const subMb = Math.max(0, Number(activeSub.granted_storage_mb || 0));
+    if (subMb > paidTotalMb) paidTotalMb = subMb;
+    if (Number(activeSub.is_infinite || 0) === 1 || String(activeSub.renewal_mode || '').toLowerCase() === 'infinite') {
+      isUnlimitedQuota = true;
+    }
+  }
+
   const paidR2Mb = Number(quotaRow.paid_r2_mb ?? Math.round(paidTotalMb / 2));
   const paidD1Mb = Number(quotaRow.paid_d1_mb ?? Math.round(paidTotalMb / 2));
 
@@ -3422,7 +3437,9 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
   const totalFilesCount = Number(usage?.total_files_count || 0);
 
   // Pourcentage par rapport au quota total alloué (basé sur le volume original non compressé pour ne pas perdre d'argent)
-  const usagePercentage = totalAllowedBytes > 0 
+  const usagePercentage = isUnlimitedQuota
+    ? 0
+    : totalAllowedBytes > 0
     ? Math.min(100, parseFloat(((origTotalBytes / totalAllowedBytes) * 100).toFixed(1)))
     : 0;
 
