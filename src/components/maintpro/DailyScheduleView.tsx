@@ -335,7 +335,7 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
       const dataUrl = await compressImageFile(file);
       const ok = await onUploadTaskPhoto(task.id, label, dataUrl);
       if (ok) {
-        onToast(`Photo "${label}" enregistrée dans le Cloud R2.`);
+        onToast(`Photo "${label}" enregistrée.`);
       }
     } catch {
       onToast('Impossible de charger cette image.');
@@ -362,7 +362,7 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
         reader.onloadend = async () => {
           const ok = await onUploadTaskVoice(task.id, String(reader.result), Math.max(1, capturedSec));
           if (ok) {
-            onToast('Note vocale enregistrée dans le Cloud R2.');
+            onToast('Note vocale enregistrée.');
           }
         };
         reader.readAsDataURL(blob);
@@ -1015,7 +1015,10 @@ export const DailyScheduleView: React.FC<DailyScheduleViewProps> = ({
                 </div>
                 <div className="space-y-2">
                   {state.settings.hseChecklist.map((item) => {
-                    const checked = Boolean(activeTask.hseChecks[item]);
+                    const checked =
+                      Boolean(activeTask.hseChecks) &&
+                      Object.prototype.hasOwnProperty.call(activeTask.hseChecks, item) &&
+                      Boolean(activeTask.hseChecks[item]);
                     return (
                       <label
                         key={item}

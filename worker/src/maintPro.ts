@@ -33,8 +33,10 @@ import {
   computeMaintProKpis,
   decodeBase64DataUrlSafe,
   isSafeUserR2Key,
+  readJsonBodyLimited,
   resolveMaintProMediaKeyFromToken,
   safeDecodeSegment,
+  sanitizeHseChecks,
   sanitizeIsoDate,
   validateAudioBytesStrict,
   validateEnum,
@@ -394,10 +396,39 @@ async function deleteR2KeySafe(rawEnv: any, key: string | null | undefined, user
   }
 }
 
-async function verifyOwnedRef(db: any, table: string, id: string | null | undefined, userId: string): Promise<boolean> {
+async function verifyOwnedRef(
+  db: any,
+  table: 'mp_assets' | 'mp_sites' | 'mp_suppliers' | 'mp_tasks' | 'mp_team_members',
+  id: string | null | undefined,
+  userId: string
+): Promise<boolean> {
   if (!id || id === 'custom') return true;
-  const row = await db.prepare(`SELECT id FROM ${table} WHERE id = ? AND user_id = ?`).bind(id, userId).first();
+  const sql =
+    table === 'mp_assets'
+      ? 'SELECT id FROM mp_assets WHERE id = ? AND user_id = ? AND archived_at IS NULL'
+      : `SELECT id FROM ${table} WHERE id = ? AND user_id = ?`;
+  const row = await db.prepare(sql).bind(id, userId).first();
   return Boolean(row);
+}
+
+async function wouldCreateAssetParentCycle(
+  db: any,
+  assetId: string,
+  candidateParentId: string,
+  userId: string
+): Promise<boolean> {
+  let cursor: string | null = candidateParentId;
+  const visited = new Set<string>([assetId]);
+  for (let depth = 0; depth < 16 && cursor; depth++) {
+    if (visited.has(cursor)) return true;
+    visited.add(cursor);
+    const row: any = await db
+      .prepare('SELECT parent_asset_id FROM mp_assets WHERE id = ? AND user_id = ?')
+      .bind(cursor, userId)
+      .first();
+    cursor = row?.parent_asset_id || null;
+  }
+  return false;
 }
 
 // ============================================================================
@@ -791,7 +822,7 @@ export async function handleMaintProRoutes(
     }
 
     const bucket = getPrimaryBucket(rawEnv);
-    if (!bucket) return errorResponse('Stockage R2 indisponible.', 503, origin);
+    if (!bucket) return errorResponse('Service de fichiers temporairement indisponible.', 503, origin);
 
     const obj = await bucket.get(resolvedKey);
     if (!obj) return errorResponse('Fichier introuvable.', 404, origin);
@@ -799,6 +830,10 @@ export async function handleMaintProRoutes(
     const fileName = resolvedKey.split('/').pop() || 'media';
     const ext = fileName.includes('.') ? fileName.split('.').pop() || '' : '';
     const mime = obj.httpMetadata?.contentType || 'application/octet-stream';
+    const isDocumentDownload =
+      url.searchParams.get('download') === '1' ||
+      resolvedKey.includes('/documents/') ||
+      (!mime.startsWith('image/') && !mime.startsWith('audio/'));
     const headers = new Headers(corsHeaders(origin));
     headers.set('Content-Type', mime);
     applyHardenedMediaHeaders(headers, {
@@ -808,13 +843,16 @@ export async function handleMaintProRoutes(
       mime,
       fileName,
       isPrivate: true,
-      isDownload: url.searchParams.get('download') === '1',
+      isDownload: isDocumentDownload,
     });
+    // Sandbox CSP & CORP systématiques sur tous les médias privés MaintPro (y compris PDF)
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    headers.set('Cross-Origin-Resource-Policy', 'same-site');
     return new Response(obj.body, { status: 200, headers });
   }
 
   // --------------------------------------------------------------------------
-  // A2. ROUTES QR CODE CONTRÔLÉES (RATE-LIMITÉES, DONNÉES MINIMALES §16)
+  // A2. ROUTES QR CODE CONTRÔLÉES (RATE-LIMITÉES FAIL-CLOSED, QUOTA & DONNÉES MINIMALES)
   // --------------------------------------------------------------------------
   if (path.startsWith('/api/maintpro/qr/')) {
     const qrRes = await handlePublicQrRoutes(request, path, method, {
@@ -822,6 +860,8 @@ export async function handleMaintProRoutes(
       origin,
       jsonResponse,
       errorResponse,
+      ensureTables: () => ensureMaintProTables(db),
+      checkStorageQuota: deps.checkStorageQuota,
     });
     if (qrRes) return qrRes;
   }
@@ -862,7 +902,7 @@ export async function handleMaintProRoutes(
           code: 'STORAGE_QUOTA_EXCEEDED',
           error:
             check.error ||
-            'Votre quota de stockage StudyCloud (D1/R2) est atteint. Augmentez votre espace dans "Mon Stockage" pour continuer.',
+            'Votre quota de stockage StudyCloud est atteint. Augmentez votre espace dans « Mon Stockage » pour continuer.',
           quota: check,
         },
         413,
@@ -1324,15 +1364,17 @@ export async function handleMaintProRoutes(
   // D. PARAMÈTRES ATELIER (PUT /api/maintpro/settings)
   // --------------------------------------------------------------------------
   if (path === '/api/maintpro/settings' && method === 'PUT') {
-    const body = (await request.json().catch(() => ({}))) as any;
+    const parsed = await readJsonBodyLimited(request, 64 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+    const body = parsed.data;
     const quotaErr = await enforceQuota(estimateJsonBytes(body));
     if (quotaErr) return quotaErr;
 
     const categories = Array.isArray(body.categories)
-      ? body.categories.map((c: any) => cleanStr(c, 80)).filter(Boolean).slice(0, 60)
+      ? body.categories.slice(0, 60).map((c: any) => cleanStr(c, 80)).filter(Boolean)
       : safeJsonParse(workshop.categories_json, DEFAULT_CATEGORIES);
     const hseChecklist = Array.isArray(body.hseChecklist)
-      ? body.hseChecklist.map((c: any) => cleanStr(c, 200)).filter(Boolean).slice(0, 40)
+      ? body.hseChecklist.slice(0, 40).map((c: any) => cleanStr(c, 200)).filter(Boolean)
       : safeJsonParse(workshop.hse_checklist_json, DEFAULT_HSE);
 
     const now = Date.now();
@@ -1470,17 +1512,20 @@ export async function handleMaintProRoutes(
         .first();
       if (!existing) return errorResponse('Équipement introuvable.', 404, origin);
 
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 64 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const quotaErr = await enforceQuota(estimateJsonBytes(body));
       if (quotaErr) return quotaErr;
 
       const nextStatus = validateEnum(body.status ?? existing.status, ASSET_STATUSES, existing.status);
       const nextCrit = validateEnum(body.criticality ?? existing.criticality, ASSET_CRITICALITIES, existing.criticality || 'B');
       const nextSiteId = body.siteId !== undefined ? (body.siteId ? cleanStr(body.siteId, 100) : null) : existing.site_id;
+      const cleanedParentRaw = body.parentAssetId !== undefined ? cleanStr(body.parentAssetId, 100) : null;
       const nextParentId =
         body.parentAssetId !== undefined
-          ? body.parentAssetId && body.parentAssetId !== assetId
-            ? cleanStr(body.parentAssetId, 100)
+          ? cleanedParentRaw && cleanedParentRaw !== assetId
+            ? cleanedParentRaw
             : null
           : existing.parent_asset_id;
       const nextSupplierId = body.supplierId !== undefined ? (body.supplierId ? cleanStr(body.supplierId, 100) : null) : existing.supplier_id;
@@ -1488,8 +1533,13 @@ export async function handleMaintProRoutes(
       if (nextSiteId && !(await verifyOwnedRef(db, 'mp_sites', nextSiteId, userId))) {
         return errorResponse('Site référencé introuvable.', 400, origin);
       }
-      if (nextParentId && !(await verifyOwnedRef(db, 'mp_assets', nextParentId, userId))) {
-        return errorResponse('Équipement parent introuvable.', 400, origin);
+      if (nextParentId) {
+        if (!(await verifyOwnedRef(db, 'mp_assets', nextParentId, userId))) {
+          return errorResponse('Équipement parent introuvable.', 400, origin);
+        }
+        if (await wouldCreateAssetParentCycle(db, assetId, nextParentId, userId)) {
+          return errorResponse('Hiérarchie circulaire détectée : cet équipement ne peut pas dépendre d’un de ses sous-ensembles.', 400, origin);
+        }
       }
       if (nextSupplierId && !(await verifyOwnedRef(db, 'mp_suppliers', nextSupplierId, userId))) {
         return errorResponse('Fournisseur référencé introuvable.', 400, origin);
@@ -1574,7 +1624,9 @@ export async function handleMaintProRoutes(
   // F. ORDRES DE TRAVAIL & PROGRAMME (/api/maintpro/tasks)
   // --------------------------------------------------------------------------
   if (path === '/api/maintpro/tasks' && method === 'POST') {
-    const body = (await request.json().catch(() => ({}))) as any;
+    const parsed = await readJsonBodyLimited(request, 64 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+    const body = parsed.data;
     const title = cleanStr(body.title, 200);
     const assetName = cleanStr(body.assetName, 160);
     if (!title || !assetName) {
@@ -1601,10 +1653,14 @@ export async function handleMaintProRoutes(
     const scheduledDate = sanitizeIsoDate(body.scheduledDate, todayIso);
     const dueDate = sanitizeIsoDate(body.dueDate, scheduledDate);
     const completedDate = status === 'RESOLUE' || status === 'CLOTUREE' ? todayIso : null;
-    const techIds = Array.isArray(body.technicianIds)
-      ? body.technicianIds.map((x: any) => cleanStr(x, 80)).filter(Boolean).slice(0, 15)
+    const rawTechIds = Array.isArray(body.technicianIds)
+      ? body.technicianIds.slice(0, 15).map((x: any) => cleanStr(x, 80)).filter(Boolean)
       : [];
-    const hseChecks = body.hseChecks && typeof body.hseChecks === 'object' ? body.hseChecks : {};
+    const techIds: string[] = [];
+    for (const tid of rawTechIds) {
+      if (await verifyOwnedRef(db, 'mp_team_members', tid, userId)) techIds.push(tid);
+    }
+    const hseChecks = sanitizeHseChecks(body.hseChecks);
 
     const countRow: any = await db.prepare('SELECT COUNT(*) as cnt FROM mp_tasks WHERE user_id = ?').bind(userId).first();
     const workOrderNumber =
@@ -1746,7 +1802,9 @@ export async function handleMaintProRoutes(
       return errorResponse('Maximum 12 photos par intervention atteint.', 400, origin);
     }
 
-    const body = (await request.json().catch(() => ({}))) as any;
+    const parsed = await readJsonBodyLimited(request, 2500 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+    const body = parsed.data;
     const decoded = decodeBase64DataUrlSafe(String(body.dataUrl || ''), MAX_IMAGE_BYTES);
     if (!decoded) return errorResponse('Image invalide ou trop volumineuse (max 1.5 Mo).', 400, origin);
     const valid = validateImageBytesStrict(decoded.bytes);
@@ -1756,7 +1814,7 @@ export async function handleMaintProRoutes(
     if (quotaErr) return quotaErr;
 
     const bucket = getPrimaryBucket(rawEnv);
-    if (!bucket) return errorResponse('Stockage R2 indisponible.', 503, origin);
+    if (!bucket) return errorResponse('Espace de stockage temporairement indisponible.', 503, origin);
 
     const photoId = generateId('mph');
     const r2Key = `maintpro/${userId}/tasks/${taskId}/${photoId}.${valid.ext}`;
@@ -1823,7 +1881,9 @@ export async function handleMaintProRoutes(
     if (!task) return errorResponse('Ordre de travail introuvable.', 404, origin);
 
     if (method === 'POST') {
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 4500 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const decoded = decodeBase64DataUrlSafe(String(body.dataUrl || ''), MAX_AUDIO_BYTES);
       if (!decoded) return errorResponse('Fichier audio invalide ou trop volumineux (max 3 Mo).', 400, origin);
       const valid = validateAudioBytesStrict(decoded.mime, decoded.bytes);
@@ -1833,7 +1893,7 @@ export async function handleMaintProRoutes(
       if (quotaErr) return quotaErr;
 
       const bucket = getPrimaryBucket(rawEnv);
-      if (!bucket) return errorResponse('Stockage R2 indisponible.', 503, origin);
+      if (!bucket) return errorResponse('Espace de stockage temporairement indisponible.', 503, origin);
 
       const oldKey = task.voice_note_r2_key;
       const r2Key = `maintpro/${userId}/voice/${taskId}_${Date.now()}.${valid.ext}`;
@@ -1885,7 +1945,9 @@ export async function handleMaintProRoutes(
         .first();
       if (!existing) return errorResponse('Ordre de travail introuvable.', 404, origin);
 
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 64 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const quotaErr = await enforceQuota(estimateJsonBytes(body));
       if (quotaErr) return quotaErr;
 
@@ -1896,6 +1958,22 @@ export async function handleMaintProRoutes(
       if (nextAssetId !== 'custom' && !(await verifyOwnedRef(db, 'mp_assets', nextAssetId, userId))) {
         return errorResponse('Équipement associé introuvable.', 400, origin);
       }
+
+      let nextTechIdsJson = existing.technician_ids_json;
+      if (body.technicianIds !== undefined) {
+        const rawTechIds = Array.isArray(body.technicianIds)
+          ? body.technicianIds.slice(0, 15).map((x: any) => cleanStr(x, 80)).filter(Boolean)
+          : [];
+        const ownedTechIds: string[] = [];
+        for (const tid of rawTechIds) {
+          if (await verifyOwnedRef(db, 'mp_team_members', tid, userId)) ownedTechIds.push(tid);
+        }
+        nextTechIdsJson = JSON.stringify(ownedTechIds);
+      }
+      const nextHseChecksJson =
+        body.hseChecks !== undefined
+          ? JSON.stringify(sanitizeHseChecks(body.hseChecks))
+          : existing.hse_checks_json;
 
       const now = Date.now();
       const todayIso = new Date().toISOString().slice(0, 10);
@@ -1938,12 +2016,8 @@ export async function handleMaintProRoutes(
           cleanStr(body.resolutionNotes ?? existing.resolution_notes, 1500),
           nextPriority,
           nextStatus,
-          body.technicianIds !== undefined
-            ? JSON.stringify(Array.isArray(body.technicianIds) ? body.technicianIds.slice(0, 15) : [])
-            : existing.technician_ids_json,
-          body.hseChecks !== undefined
-            ? JSON.stringify(body.hseChecks && typeof body.hseChecks === 'object' ? body.hseChecks : {})
-            : existing.hse_checks_json,
+          nextTechIdsJson,
+          nextHseChecksJson,
           body.timerRunning !== undefined ? (body.timerRunning ? 1 : 0) : existing.timer_running,
           body.timerRunning === true ? now : body.timerRunning === false ? null : existing.timer_started_at,
           body.elapsedSeconds !== undefined ? Math.round(clampNum(body.elapsedSeconds, 0, 8_640_000, 0)) : existing.elapsed_seconds,
@@ -2050,7 +2124,7 @@ export async function handleMaintProRoutes(
       if (!valid.ok) return errorResponse(valid.reason || 'Format photo non autorisé.', 400, origin);
       const quotaErr = await enforceQuota(decoded.bytes.byteLength + metaBytes);
       if (quotaErr) return quotaErr;
-      if (!bucket) return errorResponse('Stockage R2 indisponible pour la photo du bon.', 503, origin);
+      if (!bucket) return errorResponse('Espace de stockage temporairement indisponible pour la photo du bon.', 503, origin);
       photoR2Key = `maintpro/${userId}/vouchers/${id}_paper.${valid.ext}`;
       await bucket.put(photoR2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
       photoSize = decoded.bytes.byteLength;
@@ -2167,7 +2241,7 @@ export async function handleMaintProRoutes(
         if (!valid.ok) return errorResponse(valid.reason || 'Format signature invalide.', 400, origin);
         const quotaErr = await enforceQuota(decoded.bytes.byteLength + 256);
         if (quotaErr) return quotaErr;
-        if (!bucket) return errorResponse('Stockage R2 indisponible pour la signature.', 503, origin);
+        if (!bucket) return errorResponse('Espace de stockage temporairement indisponible pour la signature.', 503, origin);
         sigR2Key = `maintpro/${userId}/vouchers/${voucherId}_sig_${Date.now()}.${valid.ext}`;
         await bucket.put(sigR2Key, decoded.bytes, { httpMetadata: { contentType: valid.mime } });
         wroteNewSigKey = sigR2Key;
@@ -2361,11 +2435,22 @@ export async function handleMaintProRoutes(
   // I. STOCK ATELIER TRANSACTIONNEL (/api/maintpro/stock-parts)
   // --------------------------------------------------------------------------
   if (path === '/api/maintpro/stock-parts' && method === 'POST') {
-    const body = (await request.json().catch(() => ({}))) as any;
+    const parsed = await readJsonBodyLimited(request, 32 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+    const body = parsed.data;
     const name = cleanStr(body.name, 160);
     if (!name) return errorResponse('Désignation requise.', 400, origin);
     const quotaErr = await enforceQuota(estimateJsonBytes(body));
     if (quotaErr) return quotaErr;
+
+    const siteId = body.siteId ? cleanStr(body.siteId, 100) : null;
+    const supplierId = body.supplierId ? cleanStr(body.supplierId, 100) : null;
+    if (siteId && !(await verifyOwnedRef(db, 'mp_sites', siteId, userId))) {
+      return errorResponse('Site associé introuvable.', 400, origin);
+    }
+    if (supplierId && !(await verifyOwnedRef(db, 'mp_suppliers', supplierId, userId))) {
+      return errorResponse('Fournisseur associé introuvable.', 400, origin);
+    }
 
     const id = generateId('stk');
     const now = Date.now();
@@ -2395,8 +2480,8 @@ export async function handleMaintProRoutes(
           clampNum(body.minQuantity, 0, 1_000_000, 1),
           unitCost,
           cleanStr(body.location, 120),
-          body.siteId ? cleanStr(body.siteId, 100) : null,
-          body.supplierId ? cleanStr(body.supplierId, 100) : null,
+          siteId,
+          supplierId,
           cleanStr(body.unit || 'unité', 30),
           now,
           now
@@ -2442,20 +2527,38 @@ export async function handleMaintProRoutes(
         .first();
       if (!existing) return errorResponse('Article introuvable.', 404, origin);
 
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 32 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const quotaErr = await enforceQuota(estimateJsonBytes(body));
       if (quotaErr) return quotaErr;
       const now = Date.now();
 
-      // 1) Ajustement atomique SQL de quantité (anti-race condition C-6) + journal mp_stock_movements
+      // 1) Ajustement atomique SQL de quantité (anti-race condition + pas de sortie fictive) + journal mp_stock_movements
       if (typeof body.delta === 'number' && Number.isFinite(body.delta) && body.delta !== 0) {
-        const delta = clampNum(body.delta, -100_000, 100_000, 0);
-        await db
-          .prepare(
-            'UPDATE mp_stock_parts SET quantity = MAX(0, quantity + ?), updated_at = ? WHERE id = ? AND user_id = ?'
-          )
-          .bind(delta, now, stockId, userId)
-          .run();
+        const delta = Math.round(clampNum(body.delta, -100_000, 100_000, 0) * 100) / 100;
+        if (delta < 0) {
+          const absOut = Math.abs(delta);
+          const upd = await db
+            .prepare(
+              'UPDATE mp_stock_parts SET quantity = quantity - ?, updated_at = ? WHERE id = ? AND user_id = ? AND quantity >= ?'
+            )
+            .bind(absOut, now, stockId, userId, absOut)
+            .run();
+          if (!upd?.meta?.changes) {
+            return errorResponse(`Stock insuffisant pour retirer ${absOut} unité(s).`, 409, origin);
+          }
+        } else {
+          const upd = await db
+            .prepare(
+              'UPDATE mp_stock_parts SET quantity = quantity + ?, updated_at = ? WHERE id = ? AND user_id = ? AND quantity + ? <= 1000000'
+            )
+            .bind(delta, now, stockId, userId, delta)
+            .run();
+          if (!upd?.meta?.changes) {
+            return errorResponse('Quantité maximale en stock dépassée (1 000 000).', 400, origin);
+          }
+        }
         const afterRow: any = await db
           .prepare('SELECT quantity FROM mp_stock_parts WHERE id = ? AND user_id = ?')
           .bind(stockId, userId)
@@ -2490,7 +2593,16 @@ export async function handleMaintProRoutes(
         return jsonResponse({ success: true, quantity: nextQty }, 200, origin);
       }
 
-      // 2) Édition complète des métadonnées et/ou inventaire direct
+      // 2) Édition complète des métadonnées et/ou inventaire direct (avec vérification références multi-tenant)
+      const nextSiteId = body.siteId !== undefined ? (body.siteId ? cleanStr(body.siteId, 100) : null) : existing.site_id;
+      const nextSupplierId = body.supplierId !== undefined ? (body.supplierId ? cleanStr(body.supplierId, 100) : null) : existing.supplier_id;
+      if (nextSiteId && !(await verifyOwnedRef(db, 'mp_sites', nextSiteId, userId))) {
+        return errorResponse('Site associé introuvable.', 400, origin);
+      }
+      if (nextSupplierId && !(await verifyOwnedRef(db, 'mp_suppliers', nextSupplierId, userId))) {
+        return errorResponse('Fournisseur associé introuvable.', 400, origin);
+      }
+
       const nextQty =
         body.quantity !== undefined
           ? clampNum(body.quantity, 0, 1_000_000, Number(existing.quantity || 0))
@@ -2512,8 +2624,8 @@ export async function handleMaintProRoutes(
           clampNum(body.minQuantity ?? existing.min_quantity, 0, 1_000_000, 1),
           clampNum(body.unitCostFcfa ?? existing.unit_cost_fcfa, 0, 10_000_000_000, 0),
           cleanStr(body.location ?? existing.location, 120),
-          body.siteId !== undefined ? (body.siteId ? cleanStr(body.siteId, 100) : null) : existing.site_id,
-          body.supplierId !== undefined ? (body.supplierId ? cleanStr(body.supplierId, 100) : null) : existing.supplier_id,
+          nextSiteId,
+          nextSupplierId,
           cleanStr(body.unit ?? existing.unit ?? 'unité', 30),
           now,
           stockId,
@@ -2672,7 +2784,9 @@ export async function handleMaintProRoutes(
         .first();
       if (!existing) return errorResponse('Document introuvable.', 404, origin);
 
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 128 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const lockCheck = checkBillingDocMutationAllowed(existing.status, 'UPDATE', body);
       if (!lockCheck.ok) {
         return errorResponse(lockCheck.reason || 'Document verrouillé.', 409, origin);
@@ -2682,13 +2796,27 @@ export async function handleMaintProRoutes(
       if (quotaErr) return quotaErr;
 
       const nextStatus = validateEnum(body.status ?? existing.status, BILLING_STATUSES, existing.status);
-      const batchStmts = [
-        db
+
+      // Si déjà VALIDE : requête SQL restreinte atomique (seule transition VALIDE -> PAYE ou notes)
+      if (String(existing.status).toUpperCase() === 'VALIDE') {
+        const upd = await db
+          .prepare(
+            `UPDATE mp_billing_docs SET status = ?, notes = ?, updated_at = ?
+             WHERE id = ? AND user_id = ? AND status = 'VALIDE'`
+          )
+          .bind(nextStatus, cleanStr(body.notes ?? existing.notes, 1500), Date.now(), docId, userId)
+          .run();
+        if (!upd?.meta?.changes) {
+          return errorResponse('Conflit de verrouillage comptable : rechargez le document.', 409, origin);
+        }
+      } else {
+        // Optimistic lock sur le statut SQL (anti-TOCTOU contre transition concurrente vers PAYE/VALIDE)
+        const docUpd = await db
           .prepare(
             `UPDATE mp_billing_docs SET
               type = ?, status = ?, date = ?, valid_until = ?, client_or_service = ?,
               contact_phone = ?, asset_name = ?, subject = ?, apply_vat = ?, vat_rate = ?, notes = ?, updated_at = ?
-             WHERE id = ? AND user_id = ?`
+             WHERE id = ? AND user_id = ? AND status = ?`
           )
           .bind(
             validateEnum(body.type ?? existing.type, BILLING_TYPES, existing.type),
@@ -2704,40 +2832,48 @@ export async function handleMaintProRoutes(
             cleanStr(body.notes ?? existing.notes, 1500),
             Date.now(),
             docId,
-            userId
-          ),
-      ];
+            userId,
+            existing.status
+          )
+          .run();
+        if (!docUpd?.meta?.changes) {
+          return errorResponse('Document verrouillé ou modifié simultanément.', 409, origin);
+        }
 
-      if (Array.isArray(body.lines)) {
-        batchStmts.push(
-          db.prepare('DELETE FROM mp_billing_lines WHERE billing_doc_id = ? AND user_id = ?').bind(docId, userId)
-        );
-        const lines = body.lines.slice(0, 80);
-        for (let i = 0; i < lines.length; i++) {
-          const ln = lines[i];
-          const desc = cleanStr(ln?.description, 220);
-          if (!desc) continue;
-          batchStmts.push(
-            db
-              .prepare(
-                `INSERT INTO mp_billing_lines (id, user_id, billing_doc_id, description, kind, quantity, unit_price_fcfa, sort_order)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-              )
-              .bind(
-                generateId('bl'),
-                userId,
-                docId,
-                desc,
-                validateEnum(ln?.kind, BILLING_LINE_KINDS, 'PIECE'),
-                clampNum(ln?.quantity, 0.01, 100_000, 1),
-                clampNum(ln?.unitPriceFcfa, 0, 10_000_000_000, 0),
-                i
-              )
-          );
+        if (Array.isArray(body.lines)) {
+          const lineStmts: any[] = [
+            db.prepare('DELETE FROM mp_billing_lines WHERE billing_doc_id = ? AND user_id = ?').bind(docId, userId),
+          ];
+          const lines = body.lines.slice(0, 80);
+          for (let i = 0; i < lines.length; i++) {
+            const ln = lines[i];
+            const desc = cleanStr(ln?.description, 220);
+            if (!desc) continue;
+            const rawQty = Number(ln?.quantity);
+            const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.min(100_000, rawQty) : 1;
+            const unitPrice = clampNum(ln?.unitPriceFcfa, 0, 100_000_000, 0);
+            lineStmts.push(
+              db
+                .prepare(
+                  `INSERT INTO mp_billing_lines (id, user_id, billing_doc_id, description, kind, quantity, unit_price_fcfa, sort_order)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                )
+                .bind(
+                  generateId('bl'),
+                  userId,
+                  docId,
+                  desc,
+                  validateEnum(ln?.kind, BILLING_LINE_KINDS, 'PIECE'),
+                  qty,
+                  unitPrice,
+                  i
+                )
+            );
+          }
+          await db.batch(lineStmts);
         }
       }
 
-      await db.batch(batchStmts);
       if (nextStatus !== existing.status) {
         await logMaintProAudit(db, {
           userId,
@@ -2765,7 +2901,13 @@ export async function handleMaintProRoutes(
         return errorResponse(lockCheck.reason || 'Document verrouillé.', 409, origin);
       }
 
-      await db.prepare('DELETE FROM mp_billing_docs WHERE id = ? AND user_id = ?').bind(docId, userId).run();
+      const del = await db
+        .prepare("DELETE FROM mp_billing_docs WHERE id = ? AND user_id = ? AND status NOT IN ('VALIDE', 'PAYE')")
+        .bind(docId, userId)
+        .run();
+      if (!del?.meta?.changes) {
+        return errorResponse('Suppression refusée : document verrouillé entre-temps.', 409, origin);
+      }
       await logMaintProAudit(db, {
         userId,
         workshopId,
@@ -2784,15 +2926,22 @@ export async function handleMaintProRoutes(
   // K. ÉQUIPE MAINTENANCE, COMPÉTENCES & HABILITATIONS (/api/maintpro/team)
   // --------------------------------------------------------------------------
   if (path === '/api/maintpro/team' && method === 'POST') {
-    const body = (await request.json().catch(() => ({}))) as any;
+    const parsed = await readJsonBodyLimited(request, 32 * 1024);
+    if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+    const body = parsed.data;
     const name = cleanStr(body.name, 120);
     if (!name) return errorResponse('Nom du technicien requis.', 400, origin);
     const quotaErr = await enforceQuota(estimateJsonBytes(body));
     if (quotaErr) return quotaErr;
 
+    const siteId = body.siteId ? cleanStr(body.siteId, 100) : null;
+    if (siteId && !(await verifyOwnedRef(db, 'mp_sites', siteId, userId))) {
+      return errorResponse('Site associé introuvable.', 400, origin);
+    }
+
     const id = generateId('tech');
     const now = Date.now();
-    const skills = Array.isArray(body.skills) ? body.skills.map((s: any) => cleanStr(s, 60)).filter(Boolean).slice(0, 20) : [];
+    const skills = Array.isArray(body.skills) ? body.skills.slice(0, 20).map((s: any) => cleanStr(s, 60)).filter(Boolean) : [];
     const certifications = Array.isArray(body.certifications)
       ? body.certifications
           .slice(0, 20)
@@ -2815,7 +2964,7 @@ export async function handleMaintProRoutes(
         cleanStr(body.specialty || 'Maintenance générale', 100),
         cleanStr(body.phone, 60),
         cleanStr(body.email, 140),
-        body.siteId ? cleanStr(body.siteId, 100) : null,
+        siteId,
         validateEnum(body.role, TEAM_ROLES, 'TECHNICIEN'),
         validateEnum(body.presence, TEAM_PRESENCES, 'PRESENT'),
         clampNum(body.hourlyRateFcfa, 0, 10_000_000, 0),
@@ -2851,12 +3000,19 @@ export async function handleMaintProRoutes(
         .first();
       if (!existing) return errorResponse('Membre introuvable.', 404, origin);
 
-      const body = (await request.json().catch(() => ({}))) as any;
+      const parsed = await readJsonBodyLimited(request, 32 * 1024);
+      if (!parsed.ok) return errorResponse(parsed.error, parsed.status, origin);
+      const body = parsed.data;
       const quotaErr = await enforceQuota(estimateJsonBytes(body));
       if (quotaErr) return quotaErr;
 
+      const nextSiteId = body.siteId !== undefined ? (body.siteId ? cleanStr(body.siteId, 100) : null) : existing.site_id;
+      if (nextSiteId && !(await verifyOwnedRef(db, 'mp_sites', nextSiteId, userId))) {
+        return errorResponse('Site associé introuvable.', 400, origin);
+      }
+
       const skillsJson = Array.isArray(body.skills)
-        ? JSON.stringify(body.skills.map((s: any) => cleanStr(s, 60)).filter(Boolean).slice(0, 20))
+        ? JSON.stringify(body.skills.slice(0, 20).map((s: any) => cleanStr(s, 60)).filter(Boolean))
         : existing.skills_json || '[]';
       const certsJson = Array.isArray(body.certifications)
         ? JSON.stringify(
@@ -2879,7 +3035,7 @@ export async function handleMaintProRoutes(
           cleanStr(body.specialty ?? existing.specialty, 100),
           cleanStr(body.phone ?? existing.phone, 60),
           cleanStr(body.email ?? existing.email, 140),
-          body.siteId !== undefined ? (body.siteId ? cleanStr(body.siteId, 100) : null) : existing.site_id,
+          nextSiteId,
           validateEnum(body.role ?? existing.role, TEAM_ROLES, existing.role),
           validateEnum(body.presence ?? existing.presence, TEAM_PRESENCES, existing.presence),
           clampNum(body.hourlyRateFcfa ?? existing.hourly_rate_fcfa, 0, 10_000_000, 0),
@@ -2932,5 +3088,6 @@ export async function handleMaintProRoutes(
     generateId,
     estimateJsonBytes,
     safeJsonParse,
+    verifyOwnedRef: (table, id) => verifyOwnedRef(db, table, id, userId),
   });
 }

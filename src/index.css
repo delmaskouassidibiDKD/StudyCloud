@@ -537,8 +537,8 @@ span.brand-study,
   border-color: #CBD5E1 !important;
 }
 
-.dark .maintpro-shell input:not(.mp-preserve-white):not([type="checkbox"]):not([type="radio"]),
-.dark .maintpro-shell textarea:not(.mp-preserve-white),
+.dark .maintpro-shell input:not(.mp-preserve-white):not(.mp-wb-cell):not([type="checkbox"]):not([type="radio"]),
+.dark .maintpro-shell textarea:not(.mp-preserve-white):not(.mp-wb-cell),
 .dark .maintpro-shell select:not(.mp-status-select) {
   background-color: #141E27 !important;
   color: #E7EDF2 !important;

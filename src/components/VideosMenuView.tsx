@@ -1667,7 +1667,7 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
               Enregistrement Cloud...
             </span>
             <span className="text-[7px] sm:text-[8px] text-emerald-400/80 mt-0.5 font-mono">
-              Worker R2 en direct
+              Synchronisation Cloud en direct
             </span>
           </div>
         )}

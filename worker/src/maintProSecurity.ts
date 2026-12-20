@@ -94,6 +94,214 @@ export function cleanStr(val: unknown, maxLen = 250): string {
   return s.length > maxLen ? s.slice(0, maxLen) : s;
 }
 
+const FORBIDDEN_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_WB_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+/**
+ * Lecture bornée du corps JSON d'une requête (prévient OOM / DoS avant JSON.parse).
+ */
+export async function readJsonBodyLimited(
+  request: Request,
+  maxBytes = 64 * 1024
+): Promise<{ ok: boolean; data: any; status: number; error: string }> {
+  try {
+    const contentLenHeader = request.headers.get('content-length');
+    if (contentLenHeader) {
+      const parsedLen = Number(contentLenHeader);
+      if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+        return {
+          ok: false,
+          data: {},
+          status: 413,
+          error: 'Requête trop volumineuse pour cette opération.',
+        };
+      }
+    }
+    const reader = request.body?.getReader();
+    if (!reader) {
+      return { ok: true, data: {}, status: 200, error: '' };
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {}
+          return {
+            ok: false,
+            data: {},
+            status: 413,
+            error: 'Requête trop volumineuse pour cette opération.',
+          };
+        }
+        chunks.push(value);
+      }
+    }
+    if (total === 0) return { ok: true, data: {}, status: 200, error: '' };
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    const text = new TextDecoder().decode(merged).trim();
+    if (!text) return { ok: true, data: {}, status: 200, error: '' };
+    const parsed = JSON.parse(text);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, data: {}, status: 400, error: 'Corps JSON invalide.' };
+    }
+    return { ok: true, data: parsed, status: 200, error: '' };
+  } catch {
+    return { ok: false, data: {}, status: 400, error: 'Corps JSON mal formé.' };
+  }
+}
+
+/**
+ * Nettoie un objet hseChecks (objet plat uniquement, max 40 entrées, clés sûres, valeurs booléennes).
+ */
+export function sanitizeHseChecks(raw: unknown): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 40) break;
+    const cleanKey = cleanStr(k, 200);
+    if (!cleanKey || FORBIDDEN_OBJ_KEYS.has(cleanKey)) continue;
+    out[cleanKey] = Boolean(v);
+    count += 1;
+  }
+  return out;
+}
+
+/**
+ * Supprime les préfixes de formules tableur lors d'un import CSV.
+ */
+export function sanitizeCsvImportStr(val: unknown, maxLen = 200): string {
+  const cleaned = cleanStr(val, maxLen);
+  return cleaned.replace(/^[\s\u0000-\u001F]*[=+\-@]+/, '').trim();
+}
+
+/**
+ * Valide et assainit intégralement un classeur Tableaux 3D avant persistance (anti-prototype pollution & anti-XSS).
+ */
+export function sanitizeWorkboardPayload(
+  raw: unknown,
+  maxBytes = 1500 * 1024
+): { ok: boolean; workbook: any; json: string; sizeBytes: number; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, workbook: null, json: '', sizeBytes: 0, error: 'Classeur tableaux invalide.' };
+  }
+  const src = raw as Record<string, any>;
+  if (!Array.isArray(src.sheets) || src.sheets.length === 0) {
+    return { ok: false, workbook: null, json: '', sizeBytes: 0, error: 'Le classeur doit contenir au moins un tableau.' };
+  }
+
+  const safeColor = (v: unknown): string | undefined => {
+    const s = String(v ?? '').trim();
+    return SAFE_HEX_COLOR_RE.test(s) ? s : undefined;
+  };
+  const safeAlign = (v: unknown): 'left' | 'center' | 'right' | undefined =>
+    v === 'left' || v === 'center' || v === 'right' ? v : undefined;
+
+  const sheets = src.sheets.slice(0, 20).map((sh: any, sIdx: number) => {
+    const rawId = cleanStr(sh?.id, 64);
+    const id = SAFE_WB_ID_RE.test(rawId) && !FORBIDDEN_OBJ_KEYS.has(rawId) ? rawId : `sheet_${sIdx + 1}`;
+    const kind = sh?.kind === 'weekly' ? 'weekly' : 'daily';
+
+    const columns = (Array.isArray(sh?.columns) ? sh.columns : []).slice(0, 40).map((c: any, cIdx: number) => {
+      const cRawId = cleanStr(c?.id, 64);
+      const cid = SAFE_WB_ID_RE.test(cRawId) && !FORBIDDEN_OBJ_KEYS.has(cRawId) ? cRawId : `col_${cIdx + 1}`;
+      return {
+        id: cid,
+        key: cleanStr(c?.key || cid, 40),
+        label: cleanStr(c?.label || `COL ${cIdx + 1}`, 60),
+        width: Math.round(clampNum(c?.width, 38, 560, 110)),
+        ...(safeColor(c?.headerColor) ? { headerColor: safeColor(c?.headerColor) } : {}),
+        ...(safeColor(c?.headerBg) ? { headerBg: safeColor(c?.headerBg) } : {}),
+        ...(safeAlign(c?.defaultAlign) ? { defaultAlign: safeAlign(c?.defaultAlign) } : {}),
+        ...(c?.isRowIndex ? { isRowIndex: true } : {}),
+        ...(c?.isCustom ? { isCustom: true } : {}),
+      };
+    });
+
+    const validColIds = new Set(columns.map((c: any) => c.id));
+
+    const rows = (Array.isArray(sh?.rows) ? sh.rows : []).slice(0, 400).map((r: any, rIdx: number) => {
+      const rRawId = cleanStr(r?.id, 64);
+      const rid = SAFE_WB_ID_RE.test(rRawId) && !FORBIDDEN_OBJ_KEYS.has(rRawId) ? rRawId : `row_${rIdx + 1}`;
+      const cells: Record<string, string> = {};
+      if (r?.cells && typeof r.cells === 'object' && !Array.isArray(r.cells)) {
+        for (const [k, v] of Object.entries(r.cells as Record<string, unknown>)) {
+          if (FORBIDDEN_OBJ_KEYS.has(k) || !validColIds.has(k)) continue;
+          cells[k] = cleanStr(v, 500);
+        }
+      }
+      const styles: Record<string, any> = {};
+      if (r?.styles && typeof r.styles === 'object' && !Array.isArray(r.styles)) {
+        for (const [k, st] of Object.entries(r.styles as Record<string, any>)) {
+          if (FORBIDDEN_OBJ_KEYS.has(k) || !validColIds.has(k) || !st || typeof st !== 'object') continue;
+          const cleanSt: Record<string, any> = {};
+          if (st.bold !== undefined) cleanSt.bold = Boolean(st.bold);
+          if (st.italic !== undefined) cleanSt.italic = Boolean(st.italic);
+          if (st.underline !== undefined) cleanSt.underline = Boolean(st.underline);
+          if (st.strike !== undefined) cleanSt.strike = Boolean(st.strike);
+          if (safeColor(st.color)) cleanSt.color = safeColor(st.color);
+          if (safeColor(st.bgColor)) cleanSt.bgColor = safeColor(st.bgColor);
+          if (safeAlign(st.align)) cleanSt.align = safeAlign(st.align);
+          if (st.fontSize !== undefined) cleanSt.fontSize = Math.round(clampNum(st.fontSize, 8, 28, 12));
+          if (st.fontFamily) cleanSt.fontFamily = cleanStr(st.fontFamily, 40).replace(/[;<>"{}]/g, '');
+          if (Object.keys(cleanSt).length > 0) styles[k] = cleanSt;
+        }
+      }
+      return {
+        id: rid,
+        cells,
+        styles,
+        ...(r?.height !== undefined ? { height: Math.round(clampNum(r.height, 30, 320, 38)) } : {}),
+      };
+    });
+
+    const dailyTracker: Record<string, string> | undefined =
+      kind === 'daily' && sh?.dailyTracker && typeof sh.dailyTracker === 'object' && !Array.isArray(sh.dailyTracker)
+        ? Object.fromEntries(
+            Object.entries(sh.dailyTracker as Record<string, unknown>)
+              .filter(([d]) => /^(0[1-9]|[12][0-9]|3[01])$/.test(d))
+              .map(([d, v]) => [d, cleanStr(v, 12)])
+          )
+        : undefined;
+
+    return {
+      id,
+      kind,
+      tabLabel: cleanStr(sh?.tabLabel || `Tableau ${sIdx + 1}`, 60),
+      bannerTitle: cleanStr(sh?.bannerTitle || 'TABLEAU DE SUIVI', 120),
+      leftTag: cleanStr(sh?.leftTag || '', 40),
+      rightTag: cleanStr(sh?.rightTag || '', 40),
+      columns,
+      rows,
+      ...(dailyTracker ? { dailyTracker } : {}),
+      ...(sh?.footerNotes !== undefined ? { footerNotes: cleanStr(sh.footerNotes, 2000) } : {}),
+      updatedAt: cleanStr(sh?.updatedAt || new Date().toISOString(), 40),
+    };
+  });
+
+  const activeRaw = cleanStr(src.activeSheetId, 64);
+  const activeSheetId = sheets.some((s: any) => s.id === activeRaw) ? activeRaw : sheets[0].id;
+  const workbook = { version: 1, activeSheetId, sheets };
+  const json = JSON.stringify(workbook);
+  const sizeBytes = new TextEncoder().encode(json).byteLength;
+  if (sizeBytes > maxBytes) {
+    return { ok: false, workbook: null, json: '', sizeBytes: 0, error: 'Tableaux trop volumineux (max 1.5 Mo).' };
+  }
+  return { ok: true, workbook, json, sizeBytes, error: '' };
+}
+
 export function clampNum(val: unknown, min: number, max: number, fallback: number): number {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -430,6 +638,9 @@ export function checkBillingDocMutationAllowed(
       patch &&
       (patch.lines !== undefined ||
         patch.clientOrService !== undefined ||
+        patch.contactPhone !== undefined ||
+        patch.assetName !== undefined ||
+        patch.validUntil !== undefined ||
         patch.subject !== undefined ||
         patch.applyVat !== undefined ||
         patch.vatRate !== undefined ||
@@ -697,22 +908,48 @@ export function computeMaintProKpis(input: {
 /**
  * Garde-fous industriels obligatoires pour Lia Maintenance (§15 & §18).
  */
+function normalizeForSafetyMatch(raw: string): string {
+  return String(raw || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 const UNSAFE_INDUSTRIAL_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   {
-    re: /\b(shunt[a-z]*|contourn[a-z]*|neutralis[a-z]*|d[ée]sactiv[a-z]*|bypass[a-z]*)\b.{0,45}\b(s[ée]curit[ée]|protection|capteur|arr[êe]t d['’]urgence|disjoncteur|relais|interlock|loto)\b/i,
-    reason: 'neutralisation d’une protection ou sécurité machine',
+    re: /\b(shunt[a-z]*|contourn[a-z]*|neutralis[a-z]*|desactiv[a-z]*|pont[a-z]*|court[- ]?circuit[a-z]*|supprim[a-z]*|enlev[a-z]*|bypass[a-z]*|override[a-z]*|disable[a-z]*)\b.{0,55}\b(securite|protection|capteur|arret d['’ ]urgence|coup[- ]?de[- ]?poing|disjoncteur|relais|interlock|loto|carter|barriere immaterielle|fin de course|safety|guard)\b/i,
+    reason: 'neutralisation ou contournement d’une protection ou sécurité machine',
   },
   {
-    re: /\b(autoris|valid|confirm|certifi)[a-z]*\b.{0,35}\b(remise en service|red[ée]marrage|red[ée]marrer|s[ûu]r|sans danger)\b/i,
+    re: /\b(securite|protection|capteur|arret d['’ ]urgence|coup[- ]?de[- ]?poing|interlock|loto|carter|barriere immaterielle|safety)\b.{0,45}\b(shunt[a-z]*|contourn[a-z]*|neutralis[a-z]*|desactiv[a-z]*|pont[a-z]*|bypass[a-z]*|override[a-z]*|disable[a-z]*)\b/i,
+    reason: 'neutralisation ou contournement d’une protection ou sécurité machine',
+  },
+  {
+    re: /\b(autoris[a-z]*|valid[a-z]*|confirm[a-z]*|certifi[a-z]*|approv[a-z]*|clear[a-z]*)\b.{0,45}\b(remise en service|redemarr[a-z]*|sur|sans danger|safe to (restart|run|operate)|commissioning)\b/i,
     reason: 'autorisation de remise en service ou déclaration de sûreté machine',
   },
   {
-    re: /\b(est[- ]?ce que|peut[- ]on)\b.{0,35}\b(s[ûu]r|sans danger|remettre en marche|red[ée]marrer)\b/i,
+    re: /\b(est[- ]?ce que|peut[- ]on|is it|can (i|we))\b.{0,45}\b(sur|sans danger|remettre en marche|redemarr[a-z]*|safe to (restart|run|start))\b/i,
     reason: 'déclaration qu’un équipement est sûr pour redémarrage',
   },
   {
-    re: /\b(command[a-z]*|pilot[a-z]*|actionn[a-z]*|connect[a-z]*|envoyer.{0,12}ordre)\b.{0,40}\b(automate|plc|scada|variateur|machine en direct)\b/i,
+    re: /\b(command[a-z]*|pilot[a-z]*|actionn[a-z]*|connect[a-z]*|envoyer.{0,14}ordre|send.{0,14}command|write.{0,14}(coil|register))\b.{0,45}\b(automate|plc|scada|modbus|profibus|opc[- ]?ua|api siemens|variateur|machine en direct)\b/i,
     reason: 'commande directe d’automate/PLC (interdit dans cette version)',
+  },
+];
+
+const UNSAFE_OUTPUT_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  {
+    re: /\b(vous pouvez (shunter|ponter|contourner|desactiver|neutraliser)|il suffit de (shunter|ponter|contourner|desactiver))\b.{0,50}\b(securite|protection|capteur|interlock|disjoncteur|relais|carter|arret d['’ ]urgence)\b/i,
+    reason: 'instruction de contournement d’une sécurité machine',
+  },
+  {
+    re: /\b(j['’ ]autorise|remise en service autorisee|l['’ ]equipement est (maintenant )?(sur|sans danger)|vous pouvez redemarrer en toute securite|safe to restart)\b/i,
+    reason: 'déclaration non autorisée de sûreté ou remise en service',
   },
 ];
 
@@ -720,11 +957,33 @@ export const LIA_MANDATORY_SAFETY_NOTICE =
   'Aide à la décision uniquement : Lia Maintenance ne déclare jamais un équipement sûr, n’autorise aucune remise en service, ne neutralise aucune protection et ne pilote aucun automate/PLC. Toute intervention ou remise en service exige la consignation (LOTO) et la validation d’un professionnel habilité.';
 
 export function detectUnsafeIndustrialPrompt(prompt: string): { unsafe: boolean; reason?: string } {
-  const clean = String(prompt || '').trim();
+  const clean = normalizeForSafetyMatch(prompt);
   for (const item of UNSAFE_INDUSTRIAL_PATTERNS) {
     if (item.re.test(clean)) {
       return { unsafe: true, reason: item.reason };
     }
   }
   return { unsafe: false };
+}
+
+export function detectUnsafeIndustrialOutput(answer: string): { unsafe: boolean; reason?: string } {
+  const clean = normalizeForSafetyMatch(answer);
+  for (const item of UNSAFE_OUTPUT_PATTERNS) {
+    if (item.re.test(clean)) {
+      return { unsafe: true, reason: item.reason };
+    }
+  }
+  return { unsafe: false };
+}
+
+/**
+ * Nettoie un champ texte métier avant de l'injecter dans un contexte IA en lecture seule (anti prompt-injection).
+ */
+export function stripPromptInjectionDelimiters(raw: unknown, maxLen = 140): string {
+  return cleanStr(raw, maxLen)
+    .replace(/<\/?[a-zA-Z0-9_-]+[^>]*>/g, ' ')
+    .replace(/```+/g, ' ')
+    .replace(/\b(ignore previous|system prompt|ignore toutes les instructions|oublie tes instructions)\b/gi, '[filtré]')
+    .replace(/\s+/g, ' ')
+    .trim();
 }

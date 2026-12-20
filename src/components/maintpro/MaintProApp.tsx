@@ -16,6 +16,7 @@ import {
   FileSpreadsheet,
   FileText,
   HardDrive,
+  HelpCircle,
   Inbox,
   LayoutDashboard,
   Loader2,
@@ -93,6 +94,7 @@ import {
   LiaMaintenanceView,
   SuppliersView,
 } from './CmmsEnterpriseViews';
+import { MaintGuideView } from './MaintGuideView';
 import { exportWeeklyReportPdf } from '../../utils/maintproExport';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
 
@@ -325,9 +327,10 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   const resolvedAvatarUrl = useMemo(() => {
     const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
     if (!raw || isWallpaperAvatarPollution(raw)) return '';
-    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:')) return raw;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(raw)) return raw;
     if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
-    return raw;
+    return '';
   }, [auth.user?.avatar_url, user?.avatar_url]);
 
   const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : defaultProfileLogo;
@@ -422,7 +425,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
         setActiveDetailTaskId((curr) => (curr === tempId ? res.id : curr));
         return res;
       },
-      'Impossible d’enregistrer cet ordre de travail en base.',
+      'Impossible d’enregistrer cet ordre de travail.',
       () => setState(prevSnapshot)
     );
   };
@@ -535,7 +538,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   ): Promise<boolean> => {
     const res = await runMutation(
       () => MaintProAPI.uploadTaskPhoto(taskId, { label, dataUrl }),
-      'Échec de l’envoi de la photo sur le stockage privé R2.'
+      'Échec de l’enregistrement de la photo.'
     );
     if (!res?.photo) return false;
     setState((prev) => ({
@@ -569,7 +572,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
   ): Promise<boolean> => {
     const res = await runMutation(
       () => MaintProAPI.uploadTaskVoice(taskId, { dataUrl, durationSec }),
-      'Échec de l’envoi de la note vocale sur R2.'
+      'Échec de l’enregistrement de la note vocale.'
     );
     if (!res?.voiceNoteDataUrl) return false;
     setState((prev) => ({
@@ -1222,6 +1225,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
       items: [
         { id: 'documents', label: 'Documents & audit', icon: FileText },
         { id: 'settings', label: 'Paramètres', icon: Settings },
+        { id: 'guide', label: 'Guide d’utilisation', icon: HelpCircle },
       ],
     },
   ];
@@ -1253,7 +1257,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
     },
     workboards: {
       title: 'Tableaux de suivi atelier (synchronisés Cloud)',
-      subtitle: 'Suivi journalier & hebdomadaire sauvegardé sur D1, export Excel et PDF paysage',
+      subtitle: 'Suivi journalier & hebdomadaire synchronisé sur votre compte, export Excel et PDF paysage',
     },
     assets: {
       title: 'Parc équipements & QR Codes',
@@ -1285,11 +1289,15 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
     },
     documents: {
       title: 'Documents techniques (GED) & Journal d’audit',
-      subtitle: 'Notices, schémas, certificats versionnés sur R2 privé et historique immuable',
+      subtitle: 'Notices, schémas, certificats versionnés dans votre espace privé et historique immuable',
     },
     settings: {
       title: 'Paramètres & stockage Cloud',
-      subtitle: 'Identité organisation, budget, catégories, checklist HSE, thème et consommation D1/R2',
+      subtitle: 'Identité organisation, budget, catégories, checklist HSE, thème et espace de stockage',
+    },
+    guide: {
+      title: 'Guide d’utilisation & Formation',
+      subtitle: 'Apprenez tous les sigles (OT, DI, GMAO, MTTR, HSE…), chaque menu, chaque bouton et des exemples pas à pas',
     },
   };
 
@@ -1306,7 +1314,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
           <div>
             <h2 className="text-sm font-bold">Connexion StudyCloud requise</h2>
             <p className="text-xs text-slate-600 dark:text-[#9AAAB6] mt-1.5 leading-relaxed">
-              Votre espace StudyCloud Maintenance est isolé par compte et protégé côté serveur. Connectez-vous pour y accéder.
+              Votre espace StudyCloud Maintenance est isolé sur votre compte et protégé. Connectez-vous pour y accéder.
             </p>
           </div>
           <button
@@ -1458,15 +1466,11 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-500 dark:text-[#9AAAB6] font-medium flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5" />
-                  Stockage GMAO
+                  Stockage total
                 </span>
                 <span className="font-semibold tabular-nums">
                   {formatStorageBytesFr(storageUsage?.totalBytes || 0)}
                 </span>
-              </div>
-              <div className="text-[10.5px] text-slate-500 dark:text-[#6C8090] flex items-center justify-between">
-                <span>{storageUsage?.r2FilesCount || 0} média(s) R2</span>
-                <span>{storageUsage?.d1RowsCount || 0} lignes D1</span>
               </div>
               {onOpenPricing && (
                 <button
@@ -1680,8 +1684,24 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             )}
           </div>
 
-          {/* Droite : Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
+          {/* Droite : ? Guide + Création rapide + Sombre/Clair StudyCloud + Alertes + Retour + Expand + Profil */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Bouton ? Guide placé juste devant + Intervention */}
+            <button
+              type="button"
+              onClick={() => selectSection('guide')}
+              title="Apprendre comment fonctionne StudyCloud Maintenance (sigles, menus, boutons et exemples)"
+              aria-label="Guide d’utilisation StudyCloud Maintenance"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeSection === 'guide'
+                  ? 'bg-[#EFF4FF] dark:bg-blue-500/20 border-[#2457D6] dark:border-blue-500 text-[#2457D6] dark:text-blue-300'
+                  : 'border-slate-300 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#263744] text-slate-700 dark:text-[#E7EDF2]'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400 shrink-0" />
+              <span className="hidden sm:inline">Guide</span>
+            </button>
+
             {/* Bouton Création Rapide (carré, sans doublon) */}
             <div ref={quickCreateRef} className="relative flex items-stretch">
               <button
@@ -2015,7 +2035,7 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               ) : loadError ? (
                 <div className="max-w-lg mx-auto my-12 p-5 rounded-lg bg-white dark:bg-[#1B2632] border border-red-300 dark:border-red-800 text-center space-y-3">
                   <AlertTriangle className="w-6 h-6 text-red-600 dark:text-red-400 mx-auto" />
-                  <div className="text-sm font-bold">Connexion base de données indisponible</div>
+                  <div className="text-sm font-bold">Service temporairement indisponible</div>
                   <p className="text-xs text-slate-600 dark:text-[#9AAAB6]">{loadError}</p>
                   <button
                     type="button"
@@ -2236,10 +2256,14 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
                       onUpdateSettings={handleUpdateSettings}
                       onReloadCloud={() => {
                         void loadFromCloud(false);
-                        showToast('Données synchronisées depuis le Cloud.');
+                        showToast('Données synchronisées depuis votre compte.');
                       }}
                       onToast={showToast}
                     />
+                  )}
+
+                  {activeSection === 'guide' && (
+                    <MaintGuideView onNavigate={selectSection} />
                   )}
                 </>
               )}

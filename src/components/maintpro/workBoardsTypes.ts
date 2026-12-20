@@ -46,6 +46,8 @@ export interface WorkBoardRow {
   cells: Record<string, string>;
   styles?: Record<string, WorkBoardCellStyle>;
   rowBg?: string;
+  /** Hauteur personnalisée de la ligne en pixels (30..320), comme dans le menu Moyennes */
+  height?: number;
 }
 
 export interface WorkBoardSheet {
@@ -559,6 +561,70 @@ export function resizeColumnInSheet(
   };
 }
 
+export function resizeRowInSheet(
+  sheet: WorkBoardSheet,
+  rowId: string,
+  height: number
+): WorkBoardSheet {
+  const clamped = Math.max(30, Math.min(320, Math.round(height)));
+  return {
+    ...sheet,
+    rows: sheet.rows.map((r) => (r.id === rowId ? { ...r, height: clamped } : r)),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function resizeAllRowsInSheet(
+  sheet: WorkBoardSheet,
+  height: number
+): WorkBoardSheet {
+  const clamped = Math.max(30, Math.min(320, Math.round(height)));
+  return {
+    ...sheet,
+    rows: sheet.rows.map((r) => ({ ...r, height: clamped })),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function autoFitColumnWidthInSheet(
+  sheet: WorkBoardSheet,
+  colId: string
+): WorkBoardSheet {
+  const col = sheet.columns.find((c) => c.id === colId);
+  if (!col) return sheet;
+  let longest = col.label.length;
+  for (const r of sheet.rows) {
+    const val = String(r.cells[colId] || '');
+    for (const line of val.split('\n')) {
+      if (line.length > longest) longest = line.length;
+    }
+  }
+  const idealWidth = Math.max(col.isRowIndex ? 44 : 64, Math.min(480, Math.round(longest * 8.4 + 28)));
+  return resizeColumnInSheet(sheet, colId, idealWidth);
+}
+
+/**
+ * Neutralise les formules Excel/CSV malveillantes (=, +, -, @, tab, CR) lors d'un export tableur.
+ */
+export function sanitizeSpreadsheetFormulaCell(raw: unknown): string {
+  const s = String(raw ?? '');
+  if (!s) return '';
+  if (/^[\t\r\n]*[=+\-@]/.test(s)) {
+    // Préserver les dates courtes type "15-12" ou nombres négatifs simples (-12.5)
+    if (/^-\d+(?:[.,]\d+)?$/.test(s.trim())) return s;
+    return `'${s}`;
+  }
+  return s;
+}
+
+/**
+ * Valide une couleur hexadécimale avant injection dans du CSS/HTML imprimé (anti-XSS).
+ */
+export function sanitizeCssHexColor(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+}
+
 export function updateCellValueInSheet(
   sheet: WorkBoardSheet,
   rowId: string,
@@ -711,17 +777,66 @@ export function countSheetMetrics(sheet: WorkBoardSheet): {
   return { filledRows, doneRows, priorityOneRows };
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_WB_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+export function stripDangerousKeysDeep<T>(input: T, depth = 0): T {
+  if (depth > 8 || input === null || typeof input !== 'object') return input;
+  if (Array.isArray(input)) {
+    return input.map((item) => stripDangerousKeysDeep(item, depth + 1)) as unknown as T;
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(input as Record<string, any>)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    out[k] = stripDangerousKeysDeep(v, depth + 1);
+  }
+  return out as T;
+}
+
+export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const clean = stripDangerousKeysDeep(parsed as WorkBoardsWorkbook);
+  if (!Array.isArray(clean.sheets) || clean.sheets.length === 0) return null;
+  const safeSheets: WorkBoardSheet[] = clean.sheets
+    .filter((s) => s && typeof s === 'object' && Array.isArray(s.columns) && Array.isArray(s.rows))
+    .slice(0, 20)
+    .map((s) => ({
+      ...s,
+      id: SAFE_WB_ID_RE.test(String(s.id || '')) ? String(s.id) : makeWorkBoardId('sheet'),
+      columns: s.columns
+        .filter((c) => c && typeof c === 'object' && !FORBIDDEN_KEYS.has(String(c.id || '')))
+        .slice(0, 40)
+        .map((c) => ({
+          ...c,
+          id: SAFE_WB_ID_RE.test(String(c.id || '')) ? String(c.id) : makeWorkBoardId('col'),
+          width: Math.max(38, Math.min(560, Math.round(Number(c.width) || 100))),
+          headerColor: c.headerColor ? sanitizeCssHexColor(c.headerColor, '') || undefined : undefined,
+          headerBg: c.headerBg ? sanitizeCssHexColor(c.headerBg, '') || undefined : undefined,
+        })),
+      rows: s.rows
+        .filter((r) => r && typeof r === 'object' && !FORBIDDEN_KEYS.has(String(r.id || '')))
+        .slice(0, 400)
+        .map((r) => ({
+          ...r,
+          id: SAFE_WB_ID_RE.test(String(r.id || '')) ? String(r.id) : makeWorkBoardId('row'),
+          height: r.height ? Math.max(30, Math.min(320, Math.round(Number(r.height) || 38))) : undefined,
+          cells: r.cells && typeof r.cells === 'object' ? r.cells : {},
+          styles: r.styles && typeof r.styles === 'object' ? r.styles : {},
+        })),
+    }));
+  if (safeSheets.length === 0) return null;
+  const activeId = safeSheets.some((s) => s.id === clean.activeSheetId) ? clean.activeSheetId : safeSheets[0].id;
+  return { version: 1, activeSheetId: activeId, sheets: safeSheets };
+}
+
 export function loadWorkBoardsFromStorage(userId?: string): WorkBoardsWorkbook {
   const key = `${WORKBOARD_STORAGE_PREFIX}${userId || 'default'}`;
   try {
     if (typeof window === 'undefined') return createDefaultWorkbook(false);
     const raw = window.localStorage.getItem(key);
     if (!raw) return createDefaultWorkbook(false);
-    const parsed = JSON.parse(raw) as WorkBoardsWorkbook;
-    if (!parsed || !Array.isArray(parsed.sheets) || parsed.sheets.length === 0) {
-      return createDefaultWorkbook(false);
-    }
-    return parsed;
+    const sanitized = sanitizeLoadedWorkbook(JSON.parse(raw));
+    return sanitized || createDefaultWorkbook(false);
   } catch {
     return createDefaultWorkbook(false);
   }

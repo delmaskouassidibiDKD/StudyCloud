@@ -418,28 +418,32 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                 <p className="text-white/50 text-[10px] mt-1">Extensions actives</p>
               </div>
 
-              {/* Fichiers R2 */}
+              {/* Stockage total utilisé */}
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 border border-white/20">
                 <div className="flex items-center gap-2 mb-2">
-                  <Server className="w-4 h-4 text-sky-300" />
-                  <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Fichiers</span>
+                  <HardDrive className="w-4 h-4 text-sky-300" />
+                  <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Utilisé</span>
                 </div>
                 <p className="text-xl md:text-2xl font-black text-white leading-none">
-                  {filesStorage?.usedFormatted || '0 o'}
+                  {isStorageSaturated
+                    ? (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`)
+                    : (storageData?.totalUsedFormatted || `${totalUsedMb} Mo`)}
                 </p>
-                <p className="text-white/50 text-[10px] mt-1">{filesStorage?.count ?? 0} fichier(s)</p>
+                <p className="text-white/50 text-[10px] mt-1">{totalPercentage}% du quota total</p>
               </div>
 
-              {/* Données D1 */}
+              {/* Espace disponible */}
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 border border-white/20">
                 <div className="flex items-center gap-2 mb-2">
-                  <Database className="w-4 h-4 text-violet-300" />
-                  <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Données</span>
+                  <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                  <span className="text-white/70 text-[11px] font-semibold uppercase tracking-wider">Disponible</span>
                 </div>
                 <p className="text-xl md:text-2xl font-black text-white leading-none">
-                  {dataStorage?.usedFormatted || '0 o'}
+                  {`${Math.max(0, Math.round((totalAllowedMb - totalUsedMb) * 10) / 10)} Mo`}
                 </p>
-                <p className="text-white/50 text-[10px] mt-1">{dataStorage?.count ?? 0} élément(s)</p>
+                <p className="text-white/50 text-[10px] mt-1">
+                  sur {storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}
+                </p>
               </div>
             </div>
           </div>
@@ -519,295 +523,134 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
             </div>
           )}
 
-          {/* ── CARTE RÉPARTITION DÉTAILLÉE ── */}
+          {/* ── CARTE STOCKAGE TOTAL UNIFIÉ ── */}
           <div className="bg-white dark:bg-[#131b2e] rounded-3xl border-2 border-stone-200 dark:border-slate-800 shadow-sm overflow-hidden">
             {/* En-tête de la carte */}
-            <div className="px-5 py-4 border-b border-stone-100 dark:border-slate-800 flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <h2 className="text-sm font-black uppercase tracking-wider text-stone-800 dark:text-slate-200">
-                Répartition détaillée de vos stockages
-              </h2>
+            <div className="px-5 py-4 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-black uppercase tracking-wider text-stone-800 dark:text-slate-200">
+                  Stockage total de votre compte
+                </h2>
+              </div>
+              <span className="text-xs font-extrabold text-stone-700 dark:text-slate-300 tabular-nums">
+                {isStorageSaturated
+                  ? (storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`)
+                  : (storageData?.totalUsedFormatted || `${totalUsedMb} Mo`)} / {storageData?.totalAllowedFormatted || `${totalAllowedMb} Mo`}
+              </span>
             </div>
 
-            {/* Grille 2 colonnes */}
-            <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-stone-100 dark:divide-slate-800">
-
-              {/* Stockage Documents & Fichiers */}
-              <div className="p-5 space-y-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <span className="p-2.5 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900">
-                      <FileText className="w-5 h-5" />
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-extrabold text-stone-900 dark:text-white leading-tight">
-                        {filesStorage?.name || 'Stockage Documents & Fichiers'}
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5 leading-tight">
-                        {filesStorage?.subtitle || 'Cours, devoirs, polycopiés, PDF'}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="px-2 py-1 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold text-[10px] rounded-lg border border-blue-200 dark:border-blue-900 shrink-0">
-                    {filesStorage?.count ?? 0} fichier(s)
+            {/* Bloc unique Stockage Total */}
+            <div className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="p-2.5 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900">
+                    <HardDrive className="w-5 h-5" />
                   </span>
-                </div>
-
-                {/* Barre de progression fichiers */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-black text-blue-600 dark:text-blue-400 text-lg">
-                      {filesStorage?.usedFormatted || '0 o'}
-                    </span>
-                    <span className="text-stone-500 dark:text-slate-400 text-[11px]">
-                      {filesStorage?.percentage ?? 0}% du quota global
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 bg-stone-100 dark:bg-slate-900 rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-500 to-sky-400 transition-all duration-700"
-                      style={{ width: `${Math.min(100, filesStorage?.percentage ?? 0)}%` }}
-                    />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-stone-900 dark:text-white leading-tight">
+                      Espace Cloud StudyCloud unifié
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5 leading-tight">
+                      Regroupe l’ensemble de vos fichiers, médias, documents, fiches et applications StudyCloud
+                    </p>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-slate-400 bg-stone-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-stone-100 dark:border-slate-800">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Les ressources partagées dans Explorer (Ressources) ne sont pas décomptées de votre espace personnel.</span>
-                </div>
+                <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold text-xs rounded-lg border border-blue-200 dark:border-blue-900 shrink-0 tabular-nums">
+                  {totalPercentage}% utilisé
+                </span>
               </div>
 
-              {/* Espace Données & Fiches d'Étude */}
-              <div className="p-5 space-y-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <span className="p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900">
-                      <Layers className="w-5 h-5" />
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-extrabold text-stone-900 dark:text-white leading-tight">
-                        {dataStorage?.name || "Espace Données & Fiches d'Étude"}
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5 leading-tight">
-                        {dataStorage?.subtitle || 'Fiches, notes, emploi du temps, relevés'}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="px-2 py-1 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold text-[10px] rounded-lg border border-amber-200 dark:border-amber-900 shrink-0">
-                    {dataStorage?.count ?? 0} élément(s)
-                  </span>
-                </div>
+              <div className="w-full h-2.5 bg-stone-100 dark:bg-slate-900 rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-400 transition-all duration-700"
+                  style={{ width: `${Math.min(100, totalPercentage)}%` }}
+                />
+              </div>
 
-                {/* Barre de progression données */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-black text-amber-600 dark:text-amber-400 text-lg">
-                      {dataStorage?.usedFormatted || '0 o'}
-                    </span>
-                    <span className="text-stone-500 dark:text-slate-400 text-[11px]">
-                      {dataStorage?.percentage ?? 0}% du quota global
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 bg-stone-100 dark:bg-slate-900 rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-700"
-                      style={{ width: `${Math.min(100, dataStorage?.percentage ?? 0)}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-slate-400 bg-stone-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-stone-100 dark:border-slate-800">
-                  <Info className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                  <span>Fiches mémos, notes de cours, planning, classes, tableaux de moyennes et contenus enregistrés.</span>
-                </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-slate-400 bg-stone-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-stone-100 dark:border-slate-800">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Les ressources partagées dans Explorer ne sont pas décomptées de votre espace personnel.</span>
               </div>
             </div>
 
-            {/* Détail spécifique : Application Calcul de Moyenne (StudyCloud R2 + D1) */}
+            {/* Détail spécifique : Application Calcul de Moyenne */}
             {teacherStorage && (
-              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-stone-50/70 dark:bg-slate-900/40 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900">
-                      <GraduationCap className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        Application Calcul de Moyenne (StudyCloud R2 & D1)
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
-                        Inclus dans votre consommation globale ci-dessus
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-emerald-700 dark:text-emerald-400">
-                      {teacherStorage.totalFormatted}
-                    </span>
-                    <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] rounded-lg border border-emerald-200 dark:border-emerald-900">
-                      {teacherStorage.percentage}% du quota
-                    </span>
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-stone-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 shrink-0">
+                    <GraduationCap className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                      Application Calcul de Moyenne
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
+                      {teacherStorage.entities.schools} école(s) · {teacherStorage.entities.classes} classe(s) · {teacherStorage.entities.subjects} matière(s) · {teacherStorage.entities.students} élève(s) · Inclus dans votre quota
+                    </p>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Part R2 Moyenne */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                        <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Images & Photos (R2)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {teacherStorage.schoolLogosCount} logo(s) · {teacherStorage.studentPhotosCount} photo(s) élève(s)
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {teacherStorage.r2Formatted}
-                    </span>
-                  </div>
-
-                  {/* Part D1 Moyenne */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-violet-700 dark:text-violet-400">
-                        <Database className="w-3.5 h-3.5 shrink-0" />
-                        <span>Classes, Notes & Moyennes (D1)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {teacherStorage.entities.schools} école(s) · {teacherStorage.entities.classes} classe(s) · {teacherStorage.entities.subjects} matière(s) · {teacherStorage.entities.students} ligne(s)
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {teacherStorage.d1Formatted}
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-black text-emerald-700 dark:text-emerald-400">
+                    {teacherStorage.totalFormatted}
+                  </span>
+                  <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] rounded-lg border border-emerald-200 dark:border-emerald-900">
+                    {teacherStorage.percentage}% du quota
+                  </span>
                 </div>
               </div>
             )}
 
-            {/* Détail spécifique : Application MaintPro — Maintenance & Atelier (StudyCloud R2 + D1) */}
+            {/* Détail spécifique : StudyCloud Maintenance (MaintPro) */}
             {maintProStorage && (
-              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-blue-50/40 dark:bg-slate-900/45 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-400 border border-blue-200 dark:border-blue-900">
-                      <Wrench className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        StudyCloud Maintenance (MaintPro) — R2 &amp; D1
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
-                        Inclus dans votre consommation globale · Isolé sur votre compte
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-[#0051c3] dark:text-blue-400">
-                      {maintProStorage.totalFormatted}
-                    </span>
-                    <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-300 font-bold text-[10px] rounded-lg border border-blue-200 dark:border-blue-900">
-                      {maintProStorage.percentage}% du quota
-                    </span>
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-blue-50/40 dark:bg-slate-900/45 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-400 border border-blue-200 dark:border-blue-900 shrink-0">
+                    <Wrench className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                      StudyCloud Maintenance (MaintPro)
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
+                      {maintProStorage.entities.assets} équipement(s) · {maintProStorage.entities.tasks} intervention(s) · {maintProStorage.entities.vouchers} bon(s) · {maintProStorage.entities.billingDocs} devis/fact. · Inclus dans votre quota
+                    </p>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Part R2 MaintPro */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                        <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Photos, Scans, Vocaux &amp; GED (R2)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {maintProStorage.taskPhotosCount} photo(s) · {maintProStorage.voucherMediaCount} bon(s)/sig. · {maintProStorage.voiceNotesCount} vocal(aux){maintProStorage.documentsCount ? ` · ${maintProStorage.documentsCount} doc(s)` : ''}
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {maintProStorage.r2Formatted}
-                    </span>
-                  </div>
-
-                  {/* Part D1 MaintPro */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-violet-700 dark:text-violet-400">
-                        <Database className="w-3.5 h-3.5 shrink-0" />
-                        <span>Base GMAO &amp; Audit (D1)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {maintProStorage.entities.assets} équipement(s) · {maintProStorage.entities.tasks} OT · {maintProStorage.entities.vouchers} bon(s) · {maintProStorage.entities.billingDocs} devis/fact.
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {maintProStorage.d1Formatted}
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-black text-[#0051c3] dark:text-blue-400">
+                    {maintProStorage.totalFormatted}
+                  </span>
+                  <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/60 text-[#0051c3] dark:text-blue-300 font-bold text-[10px] rounded-lg border border-blue-200 dark:border-blue-900">
+                    {maintProStorage.percentage}% du quota
+                  </span>
                 </div>
               </div>
             )}
 
-            {/* Détail spécifique : Menu de Création & Assistant Delmas (R2 + D1 — 100 % facturé) */}
+            {/* Détail spécifique : Menu de Création & Assistant Delmas */}
             {creationStudioStorage && (
-              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-amber-50/40 dark:bg-slate-900/45 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900">
-                      <Sparkles className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        Menu de Création &amp; Assistant Delmas (R2 &amp; D1)
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
-                        Inclus dans votre consommation globale · 100 % lié à votre compte
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-amber-700 dark:text-amber-400">
-                      {creationStudioStorage.totalFormatted}
-                    </span>
-                    <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold text-[10px] rounded-lg border border-amber-200 dark:border-amber-900">
-                      {creationStudioStorage.percentage}% du quota
-                    </span>
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-amber-50/40 dark:bg-slate-900/45 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900 shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                      Menu de Création &amp; Assistant Delmas
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
+                      {creationStudioStorage.summary.importedFilesCount} fichier(s) · {creationStudioStorage.summary.creationsCount} création(s) · {creationStudioStorage.summary.conversationsCount} discussion(s) · Inclus dans votre quota
+                    </p>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Part R2 Menu de Création */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                        <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Fichiers d&apos;étude importés (R2)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {creationStudioStorage.summary.importedFilesCount} fichier(s) importé(s) dans le Menu de Création
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {creationStudioStorage.r2Formatted}
-                    </span>
-                  </div>
-
-                  {/* Part D1 Menu de Création & Delmas */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-400">
-                        <Database className="w-3.5 h-3.5 shrink-0" />
-                        <span>Créations IA &amp; Discussions (D1)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {creationStudioStorage.summary.creationsCount} création(s) · {creationStudioStorage.summary.conversationsCount} discussion(s) · {creationStudioStorage.summary.messagesCount} msg
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {creationStudioStorage.d1Formatted}
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-black text-amber-700 dark:text-amber-400">
+                    {creationStudioStorage.totalFormatted}
+                  </span>
+                  <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold text-[10px] rounded-lg border border-amber-200 dark:border-amber-900">
+                    {creationStudioStorage.percentage}% du quota
+                  </span>
                 </div>
               </div>
             )}
@@ -821,7 +664,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                   </span>
                   <div className="min-w-0">
                     <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                      DKD Studio — Espaces de travail &amp; Apps IA (Cloud &amp; D1)
+                      DKD Studio — Espaces de travail &amp; Apps IA
                     </h3>
                     <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
                       {dkdStudioStorage.workspacesCount} espace(s) · {dkdStudioStorage.blueprintsCount} modèle(s) · {dkdStudioStorage.outputsCount} production(s) · Inclus dans votre quota
@@ -839,65 +682,29 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
               </div>
             )}
 
-            {/* Détail spécifique : Boutique StudyMarket, Seller Center & ClipTok (R2 + D1 — 100 % facturé) */}
+            {/* Détail spécifique : Boutique StudyMarket, Seller Center & ClipChat */}
             {studyMarketStorage && (studyMarketStorage.totalBytes > 0 || studyMarketStorage.hasShop) && (
-              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-orange-50/40 dark:bg-slate-900/50 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="p-2 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-900">
-                      <Store className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        Boutique StudyMarket, Seller Center &amp; ClipChat (R2 &amp; D1)
-                      </h3>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
-                        Inclus dans votre consommation globale · {studyMarketStorage.tablesCount || 41} tables D1 &amp; médias R2 suivis
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-orange-700 dark:text-orange-400">
-                      {studyMarketStorage.totalFormatted}
-                    </span>
-                    <span className="px-2 py-0.5 bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 font-bold text-[10px] rounded-lg border border-orange-200 dark:border-orange-900">
-                      {studyMarketStorage.percentage}% du quota
-                    </span>
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-orange-50/40 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-900 shrink-0">
+                    <Store className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                      Boutique StudyMarket, Seller Center &amp; ClipChat
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
+                      {studyMarketStorage.summary.productsCount} produit(s) · {studyMarketStorage.summary.ordersCount} commande(s) · {studyMarketStorage.summary.adsCount} pub(s) · Inclus dans votre quota
+                    </p>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Part R2 StudyMarket */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
-                        <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Médias Boutique &amp; ClipChat (R2)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {studyMarketStorage.r2FilesCount} fichier(s) · photos, vidéos, logos, bannières, pubs &amp; IA
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {studyMarketStorage.r2Formatted}
-                    </span>
-                  </div>
-
-                  {/* Part D1 StudyMarket */}
-                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-orange-700 dark:text-orange-400">
-                        <Database className="w-3.5 h-3.5 shrink-0" />
-                        <span>Données Boutique &amp; Ventes (D1)</span>
-                      </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                        {studyMarketStorage.summary.productsCount} produit(s) · {studyMarketStorage.summary.ordersCount} cmd · {studyMarketStorage.summary.adsCount} pub(s) · {studyMarketStorage.d1RowsCount} ligne(s) SQL
-                      </p>
-                    </div>
-                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
-                      {studyMarketStorage.d1Formatted}
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-black text-orange-700 dark:text-orange-400">
+                    {studyMarketStorage.totalFormatted}
+                  </span>
+                  <span className="px-2 py-0.5 bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 font-bold text-[10px] rounded-lg border border-orange-200 dark:border-orange-900">
+                    {studyMarketStorage.percentage}% du quota
+                  </span>
                 </div>
               </div>
             )}

@@ -751,9 +751,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <div>
-              <div className="text-xs font-bold">Base Cloud isolée & quota StudyCloud</div>
+              <div className="text-xs font-bold">Espace privé &amp; stockage StudyCloud</div>
               <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6]">
-                Espace isolé par compte{accountEmail ? ` (${accountEmail})` : ''} — URLs médias signées 30 min & journal d’audit immuable.
+                Données strictement isolées sur votre compte{accountEmail ? ` (${accountEmail})` : ''} avec historique d’actions protégé.
               </p>
             </div>
           </div>
@@ -767,30 +767,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="p-3 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
-                Données métier (D1)
-              </span>
-              <span className="font-bold tabular-nums">{formatStorageBytesFr(storageUsage?.d1EstimatedBytes || 0)}</span>
+        <div className="p-3.5 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-1 min-w-0">
+            <div className="font-semibold flex items-center gap-1.5">
+              <HardDrive className="w-4 h-4 text-[#2457D6] dark:text-blue-400 shrink-0" />
+              <span>Stockage total utilisé par StudyCloud Maintenance</span>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] tabular-nums">
-              {storageUsage?.d1RowsCount || 0} enregistrement(s) (équipements, DI, OT, préventif, stock, facturation, audit)
+            <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6]">
+              Inclut l’ensemble de votre atelier (équipements, interventions, bons, photos, notes vocales, documents et factures) dans votre quota global StudyCloud.
             </p>
           </div>
-          <div className="p-3 rounded-md border border-slate-200 dark:border-[#293746] bg-slate-50 dark:bg-[#141E27] space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                Médias & GED privés (R2)
-              </span>
-              <span className="font-bold tabular-nums">{formatStorageBytesFr(storageUsage?.r2Bytes || 0)}</span>
+          <div className="text-right shrink-0">
+            <div className="text-base font-bold tabular-nums text-[#2457D6] dark:text-blue-400">
+              {formatStorageBytesFr(storageUsage?.totalBytes || 0)}
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] tabular-nums">
-              {storageUsage?.taskPhotosCount || 0} photo(s) · {storageUsage?.voucherMediaCount || 0} bon(s)/sig. · {storageUsage?.voiceNotesCount || 0} vocal(aux) · {storageUsage?.documentsCount || 0} doc(s)
-            </p>
+            <div className="text-[10.5px] text-slate-500 dark:text-[#9AAAB6]">Espace total</div>
           </div>
         </div>
       </section>

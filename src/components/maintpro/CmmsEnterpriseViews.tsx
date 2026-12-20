@@ -300,7 +300,7 @@ export const DocumentsAuditView: React.FC<DocumentsAuditViewProps> = ({
       {subTab === 'DOCS' ? (
         <div className="space-y-4">
           <div className="rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-4 space-y-3">
-            <div className="text-xs font-bold uppercase tracking-wide">Importer un document technique (stockage privé R2 + versionning)</div>
+            <div className="text-xs font-bold uppercase tracking-wide">Importer un document technique (espace privé sécurisé &amp; versionné)</div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
                 type="text"
@@ -355,7 +355,7 @@ export const DocumentsAuditView: React.FC<DocumentsAuditViewProps> = ({
               </div>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-[#9AAAB6]">
-              Formats validés côté serveur : PDF, PNG, JPEG, WebP, DOCX, XLSX, PPTX, CSV, TXT, MD (max 10 Mo). Liens de téléchargement signés valables 30 minutes.
+              Formats acceptés : PDF, PNG, JPEG, WebP, DOCX, XLSX, PPTX, CSV, TXT, MD (max 10 Mo). Liens temporaires protégés valables 30 minutes.
             </div>
           </div>
 
@@ -398,9 +398,9 @@ export const DocumentsAuditView: React.FC<DocumentsAuditViewProps> = ({
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            {doc.downloadUrl && (
+                            {doc.downloadUrl && /^https?:\/\//i.test(doc.downloadUrl) && (
                               <a
-                                href={`${doc.downloadUrl}&download=1`}
+                                href={`${doc.downloadUrl}${doc.downloadUrl.includes('?') ? '&' : '?'}download=1`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-300 dark:border-[#354857] hover:bg-slate-100 dark:hover:bg-[#263744] text-[11px] font-semibold"
@@ -431,7 +431,7 @@ export const DocumentsAuditView: React.FC<DocumentsAuditViewProps> = ({
           <div className="rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#293746] p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-[#2457D6] dark:text-blue-400" />
-              <span className="text-xs font-semibold">Traçabilité append-only (non modifiable)</span>
+              <span className="text-xs font-semibold">Journal de traçabilité immuable (non modifiable)</span>
               <select
                 value={auditFilter}
                 onChange={(e) => setAuditFilter(e.target.value)}

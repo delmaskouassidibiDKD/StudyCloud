@@ -455,7 +455,8 @@ export type MaintSection =
   | 'reports'
   | 'documents'
   | 'lia'
-  | 'settings';
+  | 'settings'
+  | 'guide';
 
 export function formatIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -507,7 +508,8 @@ export function computeBillingTotals(doc: BillingDocument): {
     (sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.unitPriceFcfa) || 0),
     0
   );
-  const vatAmount = doc.applyVat ? Math.round((subtotalHt * (doc.vatRate || 18)) / 100) : 0;
+  const rate = Number.isFinite(Number(doc.vatRate)) ? Number(doc.vatRate) : 18;
+  const vatAmount = doc.applyVat ? Math.round((subtotalHt * Math.max(0, Math.min(100, rate))) / 100) : 0;
   return {
     subtotalHt,
     vatAmount,

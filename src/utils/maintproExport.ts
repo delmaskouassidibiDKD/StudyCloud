@@ -24,11 +24,29 @@ function cleanPdfText(raw: string | number | undefined | null): string {
     .trim();
 }
 
+function sanitizeDownloadFileName(raw: string): string {
+  return String(raw || 'document')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .slice(0, 120);
+}
+
+function sanitizeExcelFormulaCell(raw: unknown): string | number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw ?? '');
+  if (!s) return '';
+  if (/^[\s\u0000-\u001F]*[=+\-@]/.test(s)) {
+    if (/^-\d+(?:[.,]\d+)?$/.test(s.trim())) return s;
+    return `'${s}`;
+  }
+  return s;
+}
+
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = sanitizeDownloadFileName(filename);
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -585,28 +603,28 @@ export async function exportWorkshopExcel(state: MaintProState): Promise<void> {
 
   const tasksSheet = XLSX.utils.json_to_sheet(
     state.tasks.map((t) => ({
-      Date_Prevue: formatFrDate(t.scheduledDate),
-      Date_Fin_Prevue: formatFrDate(t.dueDate),
-      Machine: t.assetName,
-      Panne_Activite: t.title,
-      Priorite: t.priority,
-      Statut: STATUS_LABELS[t.status] || t.status,
-      Techniciens: t.technicianIds.map((id) => teamMap[id] || '').filter(Boolean).join(', '),
-      Arret_Minutes: t.downtimeMinutes,
-      Cout_Estime: t.estimatedCostFcfa,
+      Date_Prevue: sanitizeExcelFormulaCell(formatFrDate(t.scheduledDate)),
+      Date_Fin_Prevue: sanitizeExcelFormulaCell(formatFrDate(t.dueDate)),
+      Machine: sanitizeExcelFormulaCell(t.assetName),
+      Panne_Activite: sanitizeExcelFormulaCell(t.title),
+      Priorite: sanitizeExcelFormulaCell(t.priority),
+      Statut: sanitizeExcelFormulaCell(STATUS_LABELS[t.status] || t.status),
+      Techniciens: sanitizeExcelFormulaCell(t.technicianIds.map((id) => teamMap[id] || '').filter(Boolean).join(', ')),
+      Arret_Minutes: Number(t.downtimeMinutes) || 0,
+      Cout_Estime: Number(t.estimatedCostFcfa) || 0,
     }))
   );
   XLSX.utils.book_append_sheet(wb, tasksSheet, 'Programme_Pannes');
 
   const assetsSheet = XLSX.utils.json_to_sheet(
     state.assets.map((a) => ({
-      Code: a.code,
-      Machine: a.name,
-      Categorie: a.category,
-      Marque_Modele: a.brandModel,
-      Zone: a.location,
-      Statut: a.status,
-      Preventif_Jours: a.preventiveEveryDays,
+      Code: sanitizeExcelFormulaCell(a.code),
+      Machine: sanitizeExcelFormulaCell(a.name),
+      Categorie: sanitizeExcelFormulaCell(a.category),
+      Marque_Modele: sanitizeExcelFormulaCell(a.brandModel),
+      Zone: sanitizeExcelFormulaCell(a.location),
+      Statut: sanitizeExcelFormulaCell(a.status),
+      Preventif_Jours: Number(a.preventiveEveryDays) || 0,
     }))
   );
   XLSX.utils.book_append_sheet(wb, assetsSheet, 'Equipements');
@@ -615,16 +633,16 @@ export async function exportWorkshopExcel(state: MaintProState): Promise<void> {
     state.billingDocs.map((d) => {
       const totals = computeBillingTotals(d);
       return {
-        Numero: d.number,
-        Type: d.type,
-        Date: formatFrDate(d.date),
-        Destinataire: d.clientOrService,
-        Machine: d.assetName || '',
-        Objet: d.subject,
-        Total_HT: totals.subtotalHt,
-        TVA: totals.vatAmount,
-        Total_TTC: totals.totalTtc,
-        Statut: d.status,
+        Numero: sanitizeExcelFormulaCell(d.number),
+        Type: sanitizeExcelFormulaCell(d.type),
+        Date: sanitizeExcelFormulaCell(formatFrDate(d.date)),
+        Destinataire: sanitizeExcelFormulaCell(d.clientOrService),
+        Machine: sanitizeExcelFormulaCell(d.assetName || ''),
+        Objet: sanitizeExcelFormulaCell(d.subject),
+        Total_HT: Number(totals.subtotalHt) || 0,
+        TVA: Number(totals.vatAmount) || 0,
+        Total_TTC: Number(totals.totalTtc) || 0,
+        Statut: sanitizeExcelFormulaCell(d.status),
       };
     })
   );

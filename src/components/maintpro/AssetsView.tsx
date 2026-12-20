@@ -218,6 +218,10 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 512 * 1024) {
+      onToast('Fichier CSV trop volumineux (max 512 Ko).');
+      return;
+    }
     try {
       const text = await file.text();
       const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -225,9 +229,11 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
         onToast('Fichier CSV vide (en-tête + au moins 1 ligne attendus : code;nom;categorie;zone;criticite).');
         return;
       }
+      const cleanCsvCell = (raw: string) =>
+        raw.trim().replace(/^"|"$/g, '').replace(/^[\s\u0000-\u001F]*[=+\-@]+/, '').trim();
       const sep = lines[0].includes(';') ? ';' : ',';
-      const rows = lines.slice(1).map((line) => {
-        const cols = line.split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
+      const rows = lines.slice(1, 251).map((line) => {
+        const cols = line.split(sep).map(cleanCsvCell);
         return {
           code: cols[0] || '',
           name: cols[1] || '',
