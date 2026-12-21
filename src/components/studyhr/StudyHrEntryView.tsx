@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,8 +6,10 @@ import {
   CheckCircle2,
   KeyRound,
   MapPin,
+  Moon,
   Search,
   ShieldCheck,
+  Sun,
   UserCheck,
   WifiOff,
   X,
@@ -16,8 +18,14 @@ import { ROLE_LABELS_FR, type StudyHrOrganization } from './types';
 import { StudyHr3DIcon } from './StudyHr3DIcon';
 import { Field, hrBtnPrimary, hrBtnSecondary, hrInputClass } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
+import { useAuth } from '../../context/AuthContext';
+import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { getWorkerApiUrl } from '../../services/api';
+import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
+import proLogo from '../../assets/pro-logo.jpg';
 
 interface StudyHrEntryViewProps {
+  user?: { id?: string; email?: string; name?: string; avatar_url?: string } | null;
   existingOrgs: StudyHrOrganization[];
   initialMode?: 'choose' | 'create' | 'join';
   errorMsg?: string;
@@ -29,6 +37,7 @@ interface StudyHrEntryViewProps {
 }
 
 export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
+  user,
   existingOrgs,
   initialMode = 'choose',
   errorMsg,
@@ -38,9 +47,23 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
   onCreatedOrg,
   onJoinedCompany,
 }) => {
+  const auth = useAuth();
+  const { isDark, toggleDark } = useStudyCloudTheme();
   const [mode, setMode] = useState<'choose' | 'create' | 'join'>(initialMode);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  const displayName = user?.name || auth.user?.name || 'Utilisateur';
+  const resolvedAvatarUrl = useMemo(() => {
+    const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
+    if (!raw || isWallpaperAvatarPollution(raw)) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(raw)) return raw;
+    if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
+    return '';
+  }, [auth.user?.avatar_url, user?.avatar_url]);
+  const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : proLogo;
 
   // Formulaire Recherche d'entreprise + Code Employé / Stagiaire
   const [companyQuery, setCompanyQuery] = useState('');
@@ -162,13 +185,36 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <StudyHr3DIcon size={28} />
             <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
-              Entreprise<span className="text-[#435BFF]">Pro</span>
+              Ax<span className="text-[#435BFF]">io</span>
             </span>
           </div>
         </div>
-        <span className="hidden sm:inline text-xs text-[#A3AEC7] whitespace-nowrap">
-          Gestion du Personnel & Portail Employé
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="hidden md:inline text-xs text-[#A3AEC7] whitespace-nowrap mr-1">
+            Gestion d’entreprise & Portail Employé
+          </span>
+          <button
+            type="button"
+            onClick={toggleDark}
+            title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+            aria-label={isDark ? 'Mode clair' : 'Mode sombre'}
+            className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
+          </button>
+          <img
+            src={effectiveAvatarSrc}
+            alt={displayName}
+            onError={(e) => {
+              if (resolvedAvatarUrl && !avatarLoadError) {
+                setAvatarLoadError(true);
+              } else if (e.currentTarget.src !== proLogo) {
+                e.currentTarget.src = proLogo;
+              }
+            }}
+            className="w-7 h-7 rounded-md object-cover border border-[#293451] bg-white shrink-0"
+          />
+        </div>
       </header>
 
       {/* Contenu scrollable */}
@@ -196,7 +242,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                   <StudyHr3DIcon size={42} />
                 </div>
                 <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF] tracking-tight">
-                  Bienvenue dans EntreprisePro
+                  Bienvenue dans Axio
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A3AEC7] leading-relaxed">
                   Choisissez l'espace qui correspond à votre rôle : créez le poste de gestion privé de votre entreprise ou connectez-vous en tant qu'employé / stagiaire grâce au code remis par votre employeur.

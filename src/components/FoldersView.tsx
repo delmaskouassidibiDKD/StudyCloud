@@ -2649,6 +2649,12 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
               setActivePageIndex(espaceLibreIndex);
               setViewMode('home');
             }}
+            onOpenPricing={(tab = 'storage') => {
+              resetViewerExpand();
+              setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
+              setPreviousViewMode('studyhr-menu');
+              setViewMode('abondamment');
+            }}
           />
         </React.Suspense>
       )}
@@ -3153,7 +3159,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Application EntreprisePro (Gestion du personnel, sections, présences, annonces et fichiers — placée juste derrière MaintPro) */}
+                  {/* Application Axio (Gestion d'entreprise : personnel, sections, présences, annonces, paie, fichiers et assistant IA) */}
                   <div
                     onClick={(e) => {
                       if (hasMovedRef.current) {
@@ -3165,7 +3171,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                       setViewMode('studyhr-menu');
                     }}
                     className="group flex flex-col items-center cursor-pointer select-none transition-transform duration-200 hover:scale-105 active:scale-[0.98] w-full max-w-[76px] sm:max-w-[84px] md:max-w-none md:w-full"
-                    title="Ouvrir EntreprisePro — Gestion du personnel, sections, présences, paie et fichiers"
+                    title="Ouvrir Axio — Gestion d'entreprise, personnel, sections, présences, paie et fichiers"
                   >
                     <div className="w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_16px_rgba(67,91,255,0.40)] dark:drop-shadow-[0_10px_24px_rgba(117,91,255,0.48)] group-hover:drop-shadow-[0_14px_28px_rgba(67,91,255,0.60)] group-hover:scale-110 active:scale-95 transition-all duration-300">
                       <StudyHr3DIcon className="w-full h-full" />
@@ -3175,7 +3181,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                         ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] bg-black/50 px-1 md:px-1.5 py-0.5 rounded-full border border-white/10'
                         : 'text-stone-900 dark:text-stone-100'
                       }`}>
-                      EntreprisePro
+                      Axio
                     </span>
                   </div>
                 </div>

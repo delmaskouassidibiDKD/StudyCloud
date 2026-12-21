@@ -157,8 +157,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         const safeRows = sanitizeSpreadsheetRows(rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période' }]);
         const ws = XLSX.utils.json_to_sheet(safeRows);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'EntreprisePro');
-        XLSX.writeFile(wb, `EntreprisePro_${kind}_${stamped}.${format.toLowerCase()}`);
+        XLSX.utils.book_append_sheet(wb, ws, 'Axio');
+        XLSX.writeFile(wb, `Axio_${kind}_${stamped}.${format.toLowerCase()}`);
       } else {
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([595, 842]);
@@ -176,7 +176,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
-        link.download = `EntreprisePro_${kind}_${stamped}.pdf`;
+        link.download = `Axio_${kind}_${stamped}.pdf`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 2000);
       }
@@ -258,7 +258,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
       <div className="space-y-5">
         <SectionHeader
           breadcrumb="Outils / Assistant"
-          title="Assistant EntreprisePro"
+          title="Assistant Axio"
           subtitle="Rédigez vos notes internes, convocations, annonces, bilans d'équipe ou fiches de poste en respectant vos droits d'accès."
         />
 

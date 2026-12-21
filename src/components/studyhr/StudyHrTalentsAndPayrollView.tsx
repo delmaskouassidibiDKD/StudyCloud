@@ -632,7 +632,7 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
     const ws = XLSX.utils.json_to_sheet(sanitizeSpreadsheetRows(data));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `Paie_${payPeriod}`);
-    XLSX.writeFile(wb, `EntreprisePro_Paie_${payPeriod}.${format.toLowerCase()}`);
+    XLSX.writeFile(wb, `Axio_Paie_${payPeriod}.${format.toLowerCase()}`);
     await studyHrApi.logExportAudit(tenantId, { reportType: `payroll_${payPeriod}`, format, classification: 'payroll', rowCount: data.length }).catch(() => {});
     onToast(`Export paie (${format}) téléchargé.`, 'success');
   };

@@ -1155,7 +1155,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             const formatTsFr = (ts: number) =>
               new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
             const inviteMessage = generatedAccessCode
-              ? `Bonjour ${liveEmp.firstName},\nVoici votre code personnel unique pour rejoindre l'espace ${organization.name} sur EntreprisePro :\n\nEntreprise à rechercher : ${organization.name}\nCode personnel : ${generatedAccessCode.code}\n\nComment vous connecter :\n1. Ouvrez EntreprisePro puis choisissez « Rejoindre mon entreprise »\n2. Recherchez « ${organization.name} » et sélectionnez-la\n3. Saisissez votre code ci-dessus (valide jusqu'au ${formatTsFr(generatedAccessCode.expiresAt)}).\n\nVotre compte sera lié une seule fois pour pointer vos présences, voir les annonces et suivre vos congés.`
+              ? `Bonjour ${liveEmp.firstName},\nVoici votre code personnel unique pour rejoindre l'espace ${organization.name} sur Axio :\n\nEntreprise à rechercher : ${organization.name}\nCode personnel : ${generatedAccessCode.code}\n\nComment vous connecter :\n1. Ouvrez Axio puis choisissez « Rejoindre mon entreprise »\n2. Recherchez « ${organization.name} » et sélectionnez-la\n3. Saisissez votre code ci-dessus (valide jusqu'au ${formatTsFr(generatedAccessCode.expiresAt)}).\n\nVotre compte sera lié une seule fois pour pointer vos présences, voir les annonces et suivre vos congés.`
               : '';
             return (
               <div className="space-y-4 text-xs">

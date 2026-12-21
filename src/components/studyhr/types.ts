@@ -45,6 +45,7 @@ export type StudyHrSection =
   | 'payroll'
   | 'reports'
   | 'ai_assistant'
+  | 'guide'
   | 'workflows'
   | 'users_roles'
   | 'settings_audit';
@@ -681,3 +682,89 @@ export const EMPLOYEE_STATUS_LABELS: Record<EmployeeStatus, { label: string; ton
   exited: { label: 'Sorti', tone: 'neutral' },
   archived: { label: 'Archivé', tone: 'neutral' },
 };
+
+export type AxioAiActionType =
+  | 'CREATE_SECTION'
+  | 'UPDATE_SECTION'
+  | 'DELETE_SECTION'
+  | 'CREATE_EMPLOYEE'
+  | 'UPDATE_EMPLOYEE'
+  | 'DELETE_EMPLOYEE'
+  | 'RECORD_ATTENDANCE'
+  | 'UPDATE_ATTENDANCE_POLICY'
+  | 'CREATE_LEAVE_TYPE'
+  | 'CREATE_LEAVE_REQUEST'
+  | 'DECIDE_LEAVE_REQUEST'
+  | 'CREATE_HOLIDAY'
+  | 'CREATE_CONTRACT'
+  | 'SAVE_PAYROLL_VARIABLE'
+  | 'CREATE_ANNOUNCEMENT'
+  | 'DELETE_ANNOUNCEMENT'
+  | 'CREATE_CALENDAR_EVENT';
+
+export interface AxioAiModelOption {
+  id: string;
+  model_id: string;
+  source: string;
+  provider: string;
+  name: string;
+  nickname: string;
+  technical_name: string;
+  is_default: number;
+  billing_mode?: string;
+  tokens_per_credit?: number;
+  min_credits_per_call?: number;
+  fixed_credits_per_call?: number;
+}
+
+export interface AxioAiConversation {
+  id: string;
+  title: string;
+  model_id: string;
+  language: string;
+  message_count: number;
+  last_message_preview: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AxioAiAttachmentMeta {
+  name: string;
+  kind: 'image' | 'file';
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface AxioAiAttachmentInput extends AxioAiAttachmentMeta {
+  dataUrl?: string;
+  textContent?: string;
+}
+
+export interface AxioAiWebSource {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface AxioAiProposedAction {
+  type: AxioAiActionType;
+  label: string;
+  summary: string;
+  destructive?: boolean;
+  payload: Record<string, any>;
+}
+
+export interface AxioAiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: AxioAiAttachmentMeta[];
+  sources?: AxioAiWebSource[];
+  proposedActions?: AxioAiProposedAction[];
+  followUpQuestions?: string[];
+  modelUsed?: string;
+  intent?: string;
+  creditsUsed?: number;
+  createdAt: number;
+}
+

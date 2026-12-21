@@ -15,9 +15,11 @@ import {
   LogIn,
   LogOut,
   Megaphone,
+  Moon,
   RefreshCw,
   Save,
   Send,
+  Sun,
   User,
   Wallet,
   X,
@@ -47,6 +49,11 @@ import {
   StatusBadge,
 } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
+import { useAuth } from '../../context/AuthContext';
+import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { getWorkerApiUrl } from '../../services/api';
+import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
+import proLogo from '../../assets/pro-logo.jpg';
 
 type PortalTab = 'clock' | 'news' | 'requests' | 'schedule' | 'dossier';
 
@@ -145,6 +152,7 @@ function getLivePartsInTz(nowMs: number, tz: string): {
 }
 
 interface StudyHrEmployeePortalProps {
+  user?: { id?: string; email?: string; name?: string; avatar_url?: string } | null;
   workspace: StudyHrWorkspacePayload;
   orgs: StudyHrOrganization[];
   canSwitchToCompanyFace: boolean;
@@ -159,6 +167,7 @@ interface StudyHrEmployeePortalProps {
 }
 
 export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
+  user,
   workspace,
   orgs,
   canSwitchToCompanyFace,
@@ -171,6 +180,8 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
   onSwitchToCompanyFace,
   onOpenSpaceSwitcher,
 }) => {
+  const auth = useAuth();
+  const { isDark, toggleDark } = useStudyCloudTheme();
   const { organization, myEmployeeId, attendancePolicy } = workspace;
   const tenantId = organization.id;
   const tz = organization.timezone || 'Africa/Abidjan';
@@ -179,6 +190,18 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
   const [clockBusy, setClockBusy] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  const displayName = user?.name || auth.user?.name || 'Employé';
+  const resolvedAvatarUrl = useMemo(() => {
+    const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
+    if (!raw || isWallpaperAvatarPollution(raw)) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(raw)) return raw;
+    if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
+    return '';
+  }, [auth.user?.avatar_url, user?.avatar_url]);
+  const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : proLogo;
 
   // Synchronisation horloge serveur -> décalage stable
   const [serverOffsetMs] = useState<number>(() =>
@@ -488,6 +511,17 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
             <span className="hidden md:inline">{orgs.length > 1 ? 'Changer d\'espace' : 'Espaces'}</span>
           </button>
 
+          {/* Bouton Sombre / Clair synchronisé avec StudyCloud */}
+          <button
+            type="button"
+            onClick={toggleDark}
+            title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+            aria-label={isDark ? 'Mode clair' : 'Mode sombre'}
+            className="w-9 h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
+          </button>
+
           <button
             type="button"
             onClick={onRefresh}
@@ -549,6 +583,27 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Photo de profil utilisateur (fallback logo par défaut) */}
+          <button
+            type="button"
+            onClick={() => setTab('dossier')}
+            title={displayName}
+            className="pl-1.5 border-l border-[#293451] flex items-center cursor-pointer"
+          >
+            <img
+              src={effectiveAvatarSrc}
+              alt={displayName}
+              onError={(e) => {
+                if (resolvedAvatarUrl && !avatarLoadError) {
+                  setAvatarLoadError(true);
+                } else if (e.currentTarget.src !== proLogo) {
+                  e.currentTarget.src = proLogo;
+                }
+              }}
+              className="w-7 h-7 rounded-md object-cover border border-[#293451] bg-white shrink-0"
+            />
+          </button>
         </div>
       </header>
 

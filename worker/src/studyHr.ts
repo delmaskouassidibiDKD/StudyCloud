@@ -14,6 +14,12 @@
  * ============================================================================
  */
 
+import {
+  checkStudyHrRateLimit,
+  ensureStudyHrAiSchema,
+  handleStudyHrAiRoutes,
+} from './studyHrAi';
+
 export interface StudyHrDeps {
   db: any;
   bucket?: any;
@@ -1243,6 +1249,7 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
   for (const sql of statements) {
     await db.prepare(sql).run();
   }
+  await ensureStudyHrAiSchema(db);
   initializedStudyHrDbs.add(db);
 }
 
@@ -1311,12 +1318,32 @@ export async function computeStudyHrStorageForOwner(
   userId: string
 ): Promise<{ r2Bytes: number; filesCount: number; d1Bytes: number; d1RowsCount: number }> {
   try {
-    const orgs = await db
-      .prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`)
-      .bind(userId)
-      .all();
+    const [orgs, aiConvStats, aiMsgStats] = await Promise.all([
+      db.prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`).bind(userId).all().catch(() => ({ results: [] })),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(title) + LENGTH(COALESCE(last_message_preview, ''))), 0) AS textBytes FROM shr_ai_conversations WHERE user_id = ?`)
+        .bind(userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(content) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE user_id = ?`)
+        .bind(userId)
+        .first()
+        .catch(() => null),
+    ]);
+
+    const aiRows = Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0);
+    const aiTextBytes = Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0);
+
     const orgIds: string[] = (orgs?.results || []).map((r: any) => r.id);
-    if (orgIds.length === 0) return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
+    if (orgIds.length === 0) {
+      return {
+        r2Bytes: 0,
+        filesCount: 0,
+        d1Bytes: aiTextBytes + aiRows * 160,
+        d1RowsCount: aiRows,
+      };
+    }
 
     const placeholders = orgIds.map(() => '?').join(',');
     const docStats = await db
@@ -1333,12 +1360,12 @@ export async function computeStudyHrStorageForOwner(
       .bind(...orgIds)
       .first();
 
-    const rows = Number(empStats?.cnt || 0) * 6 + orgIds.length * 10;
+    const orgRows = Number(empStats?.cnt || 0) * 6 + orgIds.length * 10;
     return {
       r2Bytes: Number(docStats?.bytes || 0),
       filesCount: Number(docStats?.cnt || 0),
-      d1Bytes: rows * 512,
-      d1RowsCount: rows,
+      d1Bytes: orgRows * 512 + aiTextBytes + aiRows * 160,
+      d1RowsCount: orgRows + aiRows,
     };
   } catch {
     return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
@@ -1670,7 +1697,12 @@ export async function handleStudyHrRoutes(
 
   const readBody = async (): Promise<any> => {
     try {
-      return await request.json();
+      const maxBytes = path === '/api/studyhr/documents' ? 16_000_000 : path.startsWith('/api/studyhr/ai/') ? 1_400_000 : 512_000;
+      const cl = Number(request.headers.get('Content-Length') || 0);
+      if (cl > maxBytes) return {};
+      const text = await request.text();
+      if (!text || text.length > maxBytes) return {};
+      return JSON.parse(text);
     } catch {
       return {};
     }
@@ -1713,6 +1745,10 @@ export async function handleStudyHrRoutes(
 
   // Annuaire minimal de recherche d'entreprise pour rejoindre via code (GET /api/studyhr/directory?q=...)
   if (path === '/api/studyhr/directory' && method === 'GET') {
+    const dirRl = await checkStudyHrRateLimit(db, 'directory_search', authUser.userId, 30, 5 * 60 * 1000);
+    if (!dirRl.allowed) {
+      return errorResponse('Trop de recherches d\'entreprises. Veuillez patienter quelques instants.', 429, origin);
+    }
     const rawQ = cleanStr(url.searchParams.get('q') || '', 80);
     if (rawQ.length < 2) {
       return jsonResponse({ companies: [] }, 200, origin);
@@ -1979,6 +2015,31 @@ export async function handleStudyHrRoutes(
   const ctx = await resolveTenantContext(db, effectiveTenantId, authUser);
   if (!ctx) {
     return errorResponse('Organisation introuvable ou accès non autorisé.', 403, origin);
+  }
+
+  // Routes Assistant IA Axio (/api/studyhr/ai/*) — gérées avant le reste avec contexte RBAC + stockage + crédits
+  if (path.startsWith('/api/studyhr/ai/')) {
+    const aiResp = await handleStudyHrAiRoutes(request, url, path, method, {
+      db,
+      rawEnv,
+      origin,
+      tenantId: ctx.tenantId,
+      org: ctx.org,
+      role: ctx.role,
+      perms: ctx.perms,
+      myEmployeeId: ctx.myEmployeeId,
+      actorUserId: ctx.actorUserId,
+      actorName: ctx.actorName,
+      filterEmployeesByScope: (rows) => filterEmployeesByScope(rows, ctx),
+      getLocalDateAndMinutes,
+      logAudit: (action, entityType, entityId, details) =>
+        logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, action, entityType, entityId, details),
+      jsonResponse: (data, status = 200) => jsonResponse(data, status, origin),
+      errorResponse: (msg, status = 400) => errorResponse(msg, status, origin),
+      checkStorageQuota,
+      recalculateUserStorage,
+    });
+    if (aiResp) return aiResp;
   }
 
   // Helper URL signée pour documents
@@ -2525,6 +2586,9 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const name = cleanStr(b.name, 140);
     if (!name) return errorResponse('Nom de site requis.', 400, origin);
+    if (b.companyId && !(await entityExistsInTenant(db, 'shr_companies', b.companyId, ctx.tenantId))) {
+      return errorResponse('Société rattachée introuvable dans cette entreprise.', 400, origin);
+    }
     const id = randomId('sit');
     await db
       .prepare(`INSERT INTO shr_sites (id, tenant_id, company_id, name, code, city, country, address, timezone, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
@@ -2547,9 +2611,14 @@ export async function handleStudyHrRoutes(
     const name = cleanStr(b.name, 120);
     if (!name) return errorResponse('Nom de la section requis.', 400, origin);
     const parentId = b.parentDepartmentId ? cleanStr(b.parentDepartmentId, 80) : null;
-    if (parentId) {
-      const okParent = await entityExistsInTenant(db, 'shr_departments', parentId, ctx.tenantId);
-      if (!okParent) return errorResponse('Section parente introuvable dans cette entreprise.', 400, origin);
+    const [okParent, okCmpD, okSiteD, okHeadD] = await Promise.all([
+      entityExistsInTenant(db, 'shr_departments', parentId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_companies', b.companyId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_sites', b.siteId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', b.headEmployeeId, ctx.tenantId),
+    ]);
+    if (!okParent || !okCmpD || !okSiteD || !okHeadD) {
+      return errorResponse('Référence rattachée introuvable dans cette entreprise.', 400, origin);
     }
     const id = randomId('dep');
     await db
@@ -2574,6 +2643,18 @@ export async function handleStudyHrRoutes(
     if (parentId) {
       const okParent = await entityExistsInTenant(db, 'shr_departments', parentId, ctx.tenantId);
       if (!okParent) return errorResponse('Section parente introuvable.', 400, origin);
+      // Prévenir les cycles hiérarchiques (A -> B -> A)
+      const allSecs = await db.prepare(`SELECT id, parent_department_id FROM shr_departments WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+      const parentById = new Map<string, string | null>((allSecs?.results || []).map((r: any) => [r.id, r.parent_department_id || null]));
+      let cur: string | null = parentId;
+      for (let depth = 0; depth < 16 && cur; depth++) {
+        if (cur === secId) return errorResponse('Hiérarchie circulaire détectée entre ces sections.', 400, origin);
+        cur = parentById.get(cur) || null;
+      }
+    }
+    const nextHeadId = b.headEmployeeId !== undefined ? (b.headEmployeeId || null) : existing.head_employee_id;
+    if (nextHeadId && !(await entityExistsInTenant(db, 'shr_employees', nextHeadId, ctx.tenantId))) {
+      return errorResponse('Responsable de section introuvable dans cette entreprise.', 400, origin);
     }
     await db
       .prepare(`UPDATE shr_departments SET name = ?, code = ?, color = ?, parent_department_id = ?, head_employee_id = ? WHERE id = ? AND tenant_id = ?`)
@@ -2582,7 +2663,7 @@ export async function handleStudyHrRoutes(
         cleanStr(b.code ?? existing.code, 20),
         cleanStr(b.color ?? existing.color ?? '#435BFF', 16),
         parentId,
-        b.headEmployeeId !== undefined ? (b.headEmployeeId || null) : existing.head_employee_id,
+        nextHeadId,
         secId,
         ctx.tenantId
       )
@@ -2648,6 +2729,13 @@ export async function handleStudyHrRoutes(
     const delegateUserId = cleanStr(b.delegateUserId, 80);
     if (!delegateUserId || delegateUserId === ctx.actorUserId) {
       return errorResponse('Le délégataire doit être un autre collaborateur.', 400, origin);
+    }
+    const delegateMem = await db
+      .prepare(`SELECT id FROM shr_memberships WHERE tenant_id = ? AND user_id = ? AND status = 'active' LIMIT 1`)
+      .bind(ctx.tenantId, delegateUserId)
+      .first();
+    if (!delegateMem) {
+      return errorResponse('Le délégataire doit être un membre actif de cette entreprise.', 400, origin);
     }
     const id = randomId('del');
     await db
@@ -2809,7 +2897,13 @@ export async function handleStudyHrRoutes(
     const rows = Array.isArray(b.rows) ? b.rows.slice(0, 300) : [];
     if (rows.length === 0) return errorResponse('Aucune ligne à importer.', 400, origin);
 
-    const existing = await db.prepare(`SELECT matricule, email FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+    const [existing, validDeptsRes, validSitesRes] = await Promise.all([
+      db.prepare(`SELECT matricule, email FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT id FROM shr_departments WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT id FROM shr_sites WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+    ]);
+    const validDeptIds = new Set<string>((validDeptsRes?.results || []).map((d: any) => String(d.id)));
+    const validSiteIds = new Set<string>((validSitesRes?.results || []).map((s: any) => String(s.id)));
     const seenMat = new Set<string>((existing?.results || []).map((r: any) => String(r.matricule || '').toLowerCase()));
     const seenEmail = new Set<string>((existing?.results || []).map((r: any) => String(r.email || '').toLowerCase()).filter(Boolean));
 
@@ -2840,13 +2934,15 @@ export async function handleStudyHrRoutes(
         continue;
       }
 
+      const safeDeptId = r.departmentId && validDeptIds.has(String(r.departmentId)) ? String(r.departmentId) : null;
+      const safeSiteId = r.siteId && validSiteIds.has(String(r.siteId)) ? String(r.siteId) : null;
       const id = randomId('emp');
       await db
         .prepare(
           `INSERT INTO shr_employees (id, tenant_id, matricule, first_name, last_name, email, phone, hire_date, status, department_id, site_id, job_title, work_mode, salary_currency, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'onsite', ?, ?, ?)`
         )
-        .bind(id, ctx.tenantId, mat, firstName, lastName, email, cleanStr(r.phone, 40), cleanStr(r.hireDate || new Date().toISOString().slice(0, 10), 20), r.departmentId || null, r.siteId || null, cleanStr(r.jobTitle || r.poste, 120), ctx.org.currency || 'XOF', now, now)
+        .bind(id, ctx.tenantId, mat, firstName, lastName, email, cleanStr(r.phone, 40), cleanStr(r.hireDate || new Date().toISOString().slice(0, 10), 20), safeDeptId, safeSiteId, cleanStr(r.jobTitle || r.poste, 120), ctx.org.currency || 'XOF', now, now)
         .run();
 
       seenMat.add(mat.toLowerCase());
@@ -2864,6 +2960,11 @@ export async function handleStudyHrRoutes(
     const empId = empHistMatch[1];
     if (!ctx.perms.canManageEmployees && !ctx.perms.canViewAudit && empId !== ctx.myEmployeeId) {
       return errorResponse('Accès refusé à l\'historique de cet employé.', 403, origin);
+    }
+    const targetEmpRow = await db.prepare(`SELECT * FROM shr_employees WHERE id = ? AND tenant_id = ?`).bind(empId, ctx.tenantId).first();
+    if (!targetEmpRow) return errorResponse('Employé introuvable.', 404, origin);
+    if (filterEmployeesByScope([targetEmpRow], ctx).length === 0) {
+      return errorResponse('Accès refusé hors de votre périmètre.', 403, origin);
     }
     const rows = await db
       .prepare(`SELECT * FROM shr_employee_history WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at DESC`)
@@ -3153,6 +3254,9 @@ export async function handleStudyHrRoutes(
       .bind(empId, ctx.tenantId)
       .first();
     if (!emp) return errorResponse('Dossier collaborateur introuvable.', 404, origin);
+    if (emp.user_id && emp.user_id === ctx.org.owner_user_id) {
+      return errorResponse('Impossible de révoquer l\'accès du propriétaire principal de l\'entreprise.', 403, origin);
+    }
 
     const now = Date.now();
     await db.batch([
@@ -3168,7 +3272,7 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ ok: true }, 200, origin);
   }
 
-  // Suppression d'un dossier employé / stagiaire (direction / RH autorisé)
+  // Suppression d'un dossier employé / stagiaire (direction autorisée)
   const empDelMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)$/);
   if (empDelMatch && method === 'DELETE') {
     if (!ctx.perms.canManageEmployees) {
@@ -3176,10 +3280,13 @@ export async function handleStudyHrRoutes(
     }
     const empId = empDelMatch[1];
     const existing = await db
-      .prepare(`SELECT id, first_name, last_name, matricule FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .prepare(`SELECT id, first_name, last_name, matricule, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
       .bind(empId, ctx.tenantId)
       .first();
     if (!existing) return errorResponse('Dossier introuvable.', 404, origin);
+    if (existing.user_id && existing.user_id === ctx.org.owner_user_id) {
+      return errorResponse('Impossible de supprimer le dossier lié au propriétaire principal.', 403, origin);
+    }
 
     // Note : on révoque les codes actifs sans jamais effacer shr_code_registry pour garantir l'unicité à vie
     await db.batch([
@@ -3276,6 +3383,9 @@ export async function handleStudyHrRoutes(
 
     if (!ctx.perms.canManageEmployees && !isSelf) {
       return errorResponse('Permission refusée pour téléverser dans ce dossier.', 403, origin);
+    }
+    if (!ctx.perms.canManageEmployees && isSelf && classification !== 'standard' && classification !== 'medical') {
+      return errorResponse('Classification non autorisée pour un dépôt collaborateur.', 403, origin);
     }
     if (employeeId && !(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
       return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
@@ -3469,8 +3579,15 @@ export async function handleStudyHrRoutes(
     if (targetEmpId !== ctx.myEmployeeId && !canActAsHrBackup) {
       return errorResponse('Vous ne pouvez pointer que pour votre propre dossier.', 403, origin);
     }
-    if (!(await entityExistsInTenant(db, 'shr_employees', targetEmpId, ctx.tenantId))) {
+    const targetEmpRow = await db
+      .prepare(`SELECT * FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(targetEmpId, ctx.tenantId)
+      .first();
+    if (!targetEmpRow) {
       return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
+    if (targetEmpId !== ctx.myEmployeeId && filterEmployeesByScope([targetEmpRow], ctx).length === 0) {
+      return errorResponse('Ce collaborateur n\'appartient pas à votre périmètre.', 403, origin);
     }
 
     const now = Date.now();
@@ -4317,10 +4434,10 @@ export async function handleStudyHrRoutes(
       }
     }
 
-    const severity: 'info' | 'warning' | 'critical' =
-      kind === 'urgent' || kind === 'convocation' ? 'critical' : kind === 'salary' ? 'warning' : 'info';
+    const severity: 'info' | 'warning' | 'error' =
+      kind === 'urgent' || kind === 'convocation' ? 'error' : kind === 'salary' ? 'warning' : 'info';
     for (const uid of recipientUserIds) {
-      await notifyUser(db, ctx.tenantId, uid, title, message.slice(0, 240), severity, 'announcements');
+      await createNotification(db, ctx.tenantId, uid, title, message.slice(0, 240), severity, 'announcements');
     }
 
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'announcement.create', 'announcement', id, {
@@ -4360,7 +4477,7 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const prompt = cleanStr(b.prompt, 1500);
     const taskType = cleanStr(b.taskType || 'general', 40);
-    if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant EntreprisePro.', 400, origin);
+    if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant Axio.', 400, origin);
 
     const [empRes, deptRes, leaveRes, ctrRes, jobRes] = await Promise.all([
       db.prepare(`SELECT id, status, department_id, base_salary FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
@@ -4400,12 +4517,12 @@ export async function handleStudyHrRoutes(
     });
 
     const systemInstruction = [
-      'Tu es l\'Assistant EntreprisePro. Tu rédiges uniquement des brouillons, synthèses et analyses de gestion d\'entreprise en français professionnel.',
+      'Tu es l\'Assistant Axio. Tu rédiges uniquement des brouillons, synthèses et analyses de gestion d\'entreprise en français professionnel.',
       'RÈGLES STRICTES :',
       '1. Ne prends JAMAIS de décision automatique d\'embauche, rejet, promotion, sanction, licenciement ou rémunération.',
       '2. Rappelle toujours que toute action administrative exige une validation humaine.',
       '3. N\'invente aucune donnée salariale, médicale ou personnelle non fournie dans le contexte autorisé.',
-      '4. Cite les sources internes (données agrégées EntreprisePro) et signale toute incertitude.',
+      '4. Cite les sources internes (données agrégées Axio) et signale toute incertitude.',
       '',
       'CONTEXTE AUTORISÉ POUR CET UTILISATEUR :',
       contextBlock,
@@ -4450,7 +4567,7 @@ export async function handleStudyHrRoutes(
     if (!reply) {
       // Brouillon structuré déterministe basé uniquement sur le contexte autorisé
       reply = [
-        `### Brouillon EntreprisePro (${taskType})`,
+        `### Brouillon Axio (${taskType})`,
         '',
         `**Périmètre analysé :** ${ctx.org.name} (rôle : ${ctx.role})`,
         `- Effectif actif visible : **${activeEmps.length}** personne(s)`,

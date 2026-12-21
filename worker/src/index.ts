@@ -7097,7 +7097,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0) +
                         Number(maintProStorage?.d1RowsCount || 0) +
-                        Number(driveProStorage?.d1RowsCount || 0);
+                        Number(driveProStorage?.d1RowsCount || 0) +
+                        Number(studyHrStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -9368,6 +9369,8 @@ a:hover{transform:translateY(-2px)}
           'mp_sites',
           'mp_team_members',
           'mp_workshops',
+          'shr_ai_messages',
+          'shr_ai_conversations',
         ];
 
         for (const table of tablesWithUserId) {

@@ -270,7 +270,7 @@ export function downloadPrintableEmployeeSheet(
     </div>
 
     <div class="footer">
-      <span>Document généré par EntreprisePro — ${escapeHtml(organization.name)}</span>
+      <span>Document généré par Axio — ${escapeHtml(organization.name)}</span>
       <span>Édité le ${escapeHtml(new Date().toLocaleDateString('fr-FR'))}</span>
     </div>
   </div>

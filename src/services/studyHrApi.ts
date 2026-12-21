@@ -5,6 +5,12 @@
 import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
+  AxioAiAttachmentInput,
+  AxioAiChatMessage,
+  AxioAiConversation,
+  AxioAiModelOption,
+  AxioAiProposedAction,
+  AxioAiWebSource,
   StudyHrAttendancePolicy,
   StudyHrEmployeeHistoryItem,
   StudyHrOrganization,
@@ -59,20 +65,27 @@ async function studyHrFetch<T = any>(
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const rawMsg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : '';
-    const isTechnical = /\b(R2|D1|SQL|MIME|HMAC|StudyCloud|stack|trace|500|502|503|504)\b/i.test(rawMsg);
+    const isTechnical = /\b(R2|D1|SQL|MIME|HMAC|stack|trace|500|502|503|504)\b/i.test(rawMsg);
+    let finalMsg = 'Impossible d\'effectuer cette action pour le moment. Veuillez réessayer.';
     if (rawMsg && !isTechnical) {
-      throw new Error(rawMsg);
+      finalMsg = rawMsg;
+    } else if (res.status === 401) {
+      finalMsg = 'Votre session a expiré. Veuillez vous reconnecter.';
+    } else if (res.status === 402) {
+      finalMsg = rawMsg || 'Crédits IA insuffisants. Rechargez votre solde pour continuer.';
+    } else if (res.status === 403) {
+      finalMsg = 'Vous n\'avez pas l\'autorisation d\'effectuer cette action.';
+    } else if (res.status === 413) {
+      finalMsg = rawMsg || 'Espace de stockage insuffisant.';
+    } else if (res.status >= 500) {
+      finalMsg = 'Service momentanément indisponible. Vérifiez votre connexion et réessayez dans un instant.';
     }
-    if (res.status === 401) {
-      throw new Error('Votre session a expiré. Veuillez vous reconnecter.');
-    }
-    if (res.status === 403) {
-      throw new Error('Vous n\'avez pas l\'autorisation d\'effectuer cette action.');
-    }
-    if (res.status >= 500) {
-      throw new Error('Service momentanément indisponible. Vérifiez votre connexion et réessayez dans un instant.');
-    }
-    throw new Error('Impossible d\'effectuer cette action pour le moment. Veuillez réessayer.');
+    const err: any = new Error(finalMsg);
+    err.status = res.status;
+    err.code = data?.code || null;
+    err.creditsRemaining = data?.creditsRemaining;
+    err.billingStatus = data?.billingStatus;
+    throw err;
   }
   return data as T;
 }
@@ -340,5 +353,76 @@ export const studyHrApi = {
       method: 'POST',
       tenantId,
       body: { prompt, taskType },
+    }),
+
+  // --- Assistant IA Axio (parité MaintPro : modèles, conversations persistées, stockage & crédits) ---
+  getAiModels: (tenantId: string) =>
+    studyHrFetch<{ models: AxioAiModelOption[]; hasExplicitAssignments: boolean; creditsBalance: number }>(
+      '/api/studyhr/ai/models',
+      { tenantId }
+    ),
+
+  listAiConversations: (tenantId: string) =>
+    studyHrFetch<{ conversations: AxioAiConversation[] }>('/api/studyhr/ai/conversations', { tenantId }),
+
+  createAiConversation: (tenantId: string, payload: { title?: string; modelId?: string; language?: string } = {}) =>
+    studyHrFetch<{ conversation: AxioAiConversation }>('/api/studyhr/ai/conversations', {
+      method: 'POST',
+      tenantId,
+      body: payload,
+    }),
+
+  renameAiConversation: (tenantId: string, id: string, title: string) =>
+    studyHrFetch<{ ok: boolean; title: string }>(`/api/studyhr/ai/conversations/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      tenantId,
+      body: { title },
+    }),
+
+  deleteAiConversation: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/ai/conversations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      tenantId,
+    }),
+
+  clearAllAiConversations: (tenantId: string) =>
+    studyHrFetch<{ ok: boolean }>('/api/studyhr/ai/conversations', {
+      method: 'DELETE',
+      tenantId,
+    }),
+
+  getAiConversationMessages: (tenantId: string, id: string) =>
+    studyHrFetch<{ conversation: AxioAiConversation; messages: AxioAiChatMessage[] }>(
+      `/api/studyhr/ai/conversations/${encodeURIComponent(id)}/messages`,
+      { tenantId }
+    ),
+
+  askAi: (
+    tenantId: string,
+    payload: {
+      prompt: string;
+      conversationId?: string | null;
+      modelId?: string;
+      language?: string;
+      webSearch?: boolean;
+      attachments?: AxioAiAttachmentInput[];
+    }
+  ) =>
+    studyHrFetch<{
+      conversationId: string;
+      userMessageId: string;
+      assistantMessageId: string;
+      answer: string;
+      proposedActions: AxioAiProposedAction[];
+      followUpQuestions: string[];
+      sources: AxioAiWebSource[];
+      intent: string;
+      modelUsed: string;
+      creditsUsed: number;
+      creditsRemaining: number | null;
+    }>('/api/studyhr/ai/assist', {
+      method: 'POST',
+      tenantId,
+      body: payload,
     }),
 };

@@ -1,0 +1,1352 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Copy,
+  Edit3,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Globe,
+  History,
+  Image as ImageIcon,
+  Languages,
+  Loader2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Paperclip,
+  Plus,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { DelmasRobot } from '../DelmasRobot';
+import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
+import { setNativeResizesContentMode } from '../../utils/mobileKeyboardManager';
+import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
+import { studyHrApi } from '../../services/studyHrApi';
+import type {
+  AxioAiAttachmentInput,
+  AxioAiChatMessage,
+  AxioAiConversation,
+  AxioAiModelOption,
+  AxioAiProposedAction,
+  StudyHrSection,
+  StudyHrWorkspacePayload,
+} from './types';
+
+interface ActionExecutionResult {
+  action: AxioAiProposedAction;
+  ok: boolean;
+  message: string;
+  targetSection?: StudyHrSection;
+}
+
+interface StudyHrAiChatViewProps {
+  tenantId: string;
+  workspace: StudyHrWorkspacePayload;
+  onExecuteProposedActions: (actions: AxioAiProposedAction[]) => Promise<ActionExecutionResult[]>;
+  onNavigate?: (section: StudyHrSection) => void;
+  onOpenPricing?: (tab?: 'storage' | 'ai') => void;
+  onToast?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+const MAX_PROMPT_WORDS = 2000;
+const MAX_ATTACHMENTS = 3;
+const MAX_FILE_CHARS = 12000;
+
+const LANGUAGES: Array<{ code: string; short: string; label: string; speechLang: string }> = [
+  { code: 'fr', short: 'FR', label: 'Français', speechLang: 'fr-FR' },
+  { code: 'en', short: 'EN', label: 'English', speechLang: 'en-US' },
+  { code: 'es', short: 'ES', label: 'Español', speechLang: 'es-ES' },
+  { code: 'pt', short: 'PT', label: 'Português', speechLang: 'pt-PT' },
+  { code: 'ar', short: 'AR', label: 'العربية', speechLang: 'ar-SA' },
+  { code: 'de', short: 'DE', label: 'Deutsch', speechLang: 'de-DE' },
+  { code: 'it', short: 'IT', label: 'Italiano', speechLang: 'it-IT' },
+  { code: 'zh', short: 'ZH', label: '中文', speechLang: 'zh-CN' },
+];
+
+const QUICK_PROMPTS = [
+  'Combien de personnes ont pointé aujourd’hui et qui est en retard ?',
+  'Trace un graphique des effectifs par section et un résumé complet de l’entreprise.',
+  'Crée les sections Maintenance (sous-sections Mécaniciens, Électriciens) et Stagiaires.',
+  'Rédige une annonce officielle pour prévenir tout le personnel que les salaires sont prêts.',
+];
+
+function countWords(text: string): number {
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+function formatShortTime(ts?: number): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function formatConvDate(ts?: number): string {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    }
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+  } catch {
+    return '';
+  }
+}
+
+async function compressImageForAi(file: File): Promise<AxioAiAttachmentInput> {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Image trop volumineuse (max 10 Mo avant compression).');
+  }
+  const buf = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp = buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46;
+  if (!isPng && !isJpg && !isWebp) {
+    throw new Error('Format d’image non pris en charge (PNG, JPG ou WebP uniquement).');
+  }
+
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Impossible de lire cette image.'));
+      el.src = bitmapUrl;
+    });
+
+    const maxSide = 1100;
+    const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Compression image indisponible.');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    let quality = 0.8;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > 680_000 && quality > 0.38) {
+      quality -= 0.12;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+    const approxBytes = Math.round((dataUrl.length * 3) / 4);
+    if (approxBytes > 560 * 1024) {
+      throw new Error('Image encore trop lourde après compression. Essayez une photo plus légère.');
+    }
+
+    return {
+      name: file.name,
+      kind: 'image',
+      mimeType: 'image/jpeg',
+      sizeBytes: approxBytes,
+      dataUrl,
+    };
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
+async function extractDocumentTextForAi(file: File): Promise<AxioAiAttachmentInput> {
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Fichier trop volumineux (max 15 Mo).');
+  }
+  const lower = file.name.toLowerCase();
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.') + 1) : '';
+  let extracted = '';
+
+  if (ext === 'txt' || ext === 'csv' || ext === 'md') {
+    extracted = await file.text();
+  } else if (ext === 'pdf') {
+    const pdfjs: any = await import('pdfjs-dist');
+    if (pdfjs?.GlobalWorkerOptions && !pdfjs.GlobalWorkerOptions.workerSrc) {
+      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version || '3.11.174'}/pdf.worker.min.js`;
+    }
+    const ab = await file.arrayBuffer();
+    const doc = await pdfjs.getDocument({ data: ab }).promise;
+    const pages = Math.min(doc.numPages || 1, 20);
+    const chunks: string[] = [];
+    for (let i = 1; i <= pages; i++) {
+      const p = await doc.getPage(i);
+      const tc = await p.getTextContent();
+      chunks.push(`--- Page ${i} ---\n` + tc.items.map((it: any) => it.str || '').join(' '));
+      if (chunks.join('\n').length >= MAX_FILE_CHARS) break;
+    }
+    extracted = chunks.join('\n\n');
+  } else if (ext === 'docx') {
+    const mammoth: any = await import('mammoth');
+    const ab = await file.arrayBuffer();
+    const res = await mammoth.extractRawText({ arrayBuffer: ab });
+    extracted = String(res?.value || '');
+  } else if (ext === 'xlsx' || ext === 'xls') {
+    const XLSX: any = await import('xlsx');
+    const ab = await file.arrayBuffer();
+    const wb = XLSX.read(ab, { type: 'array' });
+    const parts: string[] = [];
+    for (const sName of wb.SheetNames.slice(0, 5)) {
+      const sheet = wb.Sheets[sName];
+      const csv = XLSX.utils.sheet_to_csv(sheet);
+      parts.push(`--- Feuille : ${sName} ---\n${csv}`);
+      if (parts.join('\n').length >= MAX_FILE_CHARS) break;
+    }
+    extracted = parts.join('\n\n');
+  } else {
+    throw new Error('Format de fichier non pris en charge (PDF, Word .docx, Excel, CSV, TXT, PNG/JPG/WebP).');
+  }
+
+  const trimmed = extracted.replace(/\u0000/g, '').trim().slice(0, MAX_FILE_CHARS);
+  if (!trimmed) {
+    throw new Error('Impossible d’extraire du texte lisible de ce fichier.');
+  }
+  return {
+    name: file.name,
+    kind: 'file',
+    mimeType: file.type || 'text/plain',
+    sizeBytes: trimmed.length,
+    textContent: trimmed,
+  };
+}
+
+export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
+  tenantId,
+  workspace,
+  onExecuteProposedActions,
+  onNavigate,
+  onOpenPricing,
+  onToast,
+}) => {
+  const [models, setModels] = useState<AxioAiModelOption[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [creditsBalance, setCreditsBalance] = useState<number | null>(null);
+  const [creditAlert, setCreditAlert] = useState<{ message: string; isBillingBlocked?: boolean } | null>(null);
+
+  const [language, setLanguage] = useState<string>(() => {
+    try {
+      return localStorage.getItem('axio_ai_lang') || 'fr';
+    } catch {
+      return 'fr';
+    }
+  });
+  const [webSearch, setWebSearch] = useState<boolean>(false);
+
+  const [conversations, setConversations] = useState<AxioAiConversation[]>([]);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AxioAiChatMessage[]>([]);
+  const [loadingConvs, setLoadingConvs] = useState<boolean>(true);
+  const [loadingMsgs, setLoadingMsgs] = useState<boolean>(false);
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
+
+  const [prompt, setPrompt] = useState<string>('');
+  const [attachments, setAttachments] = useState<AxioAiAttachmentInput[]>([]);
+  const [attaching, setAttaching] = useState<boolean>(false);
+  const [sending, setSending] = useState<boolean>(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedUserMsgs, setExpandedUserMsgs] = useState<Record<string, boolean>>({});
+
+  // État d'acceptation / refus des actions proposées
+  const [actionStates, setActionStates] = useState<
+    Record<string, { status: 'idle' | 'running' | 'done' | 'rejected'; results?: ActionExecutionResult[] }>
+  >({});
+
+  // Dictée vocale (Web Speech API + secours Cloudflare Whisper)
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
+  const speechRecRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  // Gestion clavier mobile (parité exacte MaintAiChatView)
+  const [keyboardLift, setKeyboardLift] = useState<number>(0);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const currentLangObj = useMemo(() => LANGUAGES.find((l) => l.code === language) || LANGUAGES[0], [language]);
+  const promptWords = useMemo(() => countWords(prompt), [prompt]);
+
+  const scrollToBottom = useCallback(() => {
+    setTimeout(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 60);
+  }, []);
+
+  // Clavier mobile natif + visualViewport lift
+  useEffect(() => {
+    setNativeResizesContentMode(true);
+    let maxHeight = window.innerHeight;
+    const handleViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        setKeyboardLift(0);
+        return;
+      }
+      if (window.innerHeight > maxHeight) maxHeight = window.innerHeight;
+      const diff = Math.round(maxHeight - vv.height - vv.offsetTop);
+      setKeyboardLift(diff > 95 ? Math.max(0, diff - 64) : 0);
+    };
+    window.visualViewport?.addEventListener('resize', handleViewport);
+    window.visualViewport?.addEventListener('scroll', handleViewport);
+    window.addEventListener('resize', handleViewport);
+    return () => {
+      setNativeResizesContentMode(false);
+      window.visualViewport?.removeEventListener('resize', handleViewport);
+      window.visualViewport?.removeEventListener('scroll', handleViewport);
+      window.removeEventListener('resize', handleViewport);
+    };
+  }, []);
+
+  const loadModelsAndConversations = useCallback(async () => {
+    if (!tenantId) return;
+    setLoadingConvs(true);
+    try {
+      const [mRes, cRes] = await Promise.all([
+        studyHrApi.getAiModels(tenantId).catch(() => ({ models: [], hasExplicitAssignments: false, creditsBalance: 0 })),
+        studyHrApi.listAiConversations(tenantId).catch(() => ({ conversations: [] })),
+      ]);
+      setModels(mRes.models || []);
+      setCreditsBalance(typeof mRes.creditsBalance === 'number' ? mRes.creditsBalance : null);
+      if (mRes.models?.length > 0) {
+        const def = mRes.models.find((m) => m.is_default === 1) || mRes.models[0];
+        setSelectedModelId((prev) => prev || def.id || def.model_id);
+      }
+      const list = cRes.conversations || [];
+      setConversations(list);
+      if (list.length > 0 && !activeConvId) {
+        setActiveConvId(list[0].id);
+        setLoadingMsgs(true);
+        try {
+          const msgRes = await studyHrApi.getAiConversationMessages(tenantId, list[0].id);
+          setMessages(msgRes.messages || []);
+        } catch {
+          setMessages([]);
+        } finally {
+          setLoadingMsgs(false);
+        }
+      } else if (list.length === 0) {
+        setActiveConvId(null);
+        setMessages([]);
+      }
+    } finally {
+      setLoadingConvs(false);
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    setActiveConvId(null);
+    setMessages([]);
+    loadModelsAndConversations();
+  }, [tenantId]);
+
+  const selectConversation = async (convId: string) => {
+    setActiveConvId(convId);
+    setHistoryOpen(false);
+    setLoadingMsgs(true);
+    try {
+      const res = await studyHrApi.getAiConversationMessages(tenantId, convId);
+      setMessages(res.messages || []);
+      scrollToBottom();
+    } catch (e: any) {
+      onToast?.(e?.message || 'Impossible de charger cette conversation.', 'error');
+    } finally {
+      setLoadingMsgs(false);
+    }
+  };
+
+  const handleNewConversation = () => {
+    setActiveConvId(null);
+    setMessages([]);
+    setAttachments([]);
+    setCreditAlert(null);
+    setHistoryOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleDeleteConversation = async (convId: string) => {
+    try {
+      await studyHrApi.deleteAiConversation(tenantId, convId);
+      setConversations((prev) => prev.filter((c) => c.id !== convId));
+      if (activeConvId === convId) {
+        setActiveConvId(null);
+        setMessages([]);
+      }
+      onToast?.('Conversation supprimée et stockage libéré.', 'success');
+    } catch (e: any) {
+      onToast?.(e?.message || 'Suppression impossible.', 'error');
+    }
+  };
+
+  const handleClearAllConversations = async () => {
+    try {
+      await studyHrApi.clearAllAiConversations(tenantId);
+      setConversations([]);
+      setActiveConvId(null);
+      setMessages([]);
+      setConfirmClearAll(false);
+      onToast?.('Historique IA entièrement vidé et stockage libéré.', 'success');
+    } catch (e: any) {
+      onToast?.(e?.message || 'Impossible de vider l’historique.', 'error');
+    }
+  };
+
+  const handleRenameSubmit = async (convId: string) => {
+    const clean = renameDraft.trim();
+    if (!clean) {
+      setRenamingId(null);
+      return;
+    }
+    try {
+      await studyHrApi.renameAiConversation(tenantId, convId, clean);
+      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)));
+      setRenamingId(null);
+    } catch (e: any) {
+      onToast?.(e?.message || 'Renommage impossible.', 'error');
+    }
+  };
+
+  const handlePickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    if (attachments.length + files.length > MAX_ATTACHMENTS) {
+      onToast?.(`Maximum ${MAX_ATTACHMENTS} pièces jointes par message.`, 'error');
+      return;
+    }
+    setAttaching(true);
+    try {
+      const added: AxioAiAttachmentInput[] = [];
+      for (const file of files) {
+        if (file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name)) {
+          added.push(await compressImageForAi(file));
+        } else {
+          added.push(await extractDocumentTextForAi(file));
+        }
+      }
+      setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
+    } catch (err: any) {
+      onToast?.(err?.message || 'Fichier non pris en charge.', 'error');
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    if (isRecording) {
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {}
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {}
+      setIsRecording(false);
+      return;
+    }
+
+    if (isNativeSpeechRecognitionSupported()) {
+      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SR) {
+        try {
+          const rec = new SR();
+          rec.lang = currentLangObj.speechLang;
+          rec.interimResults = false;
+          rec.maxAlternatives = 1;
+          rec.onresult = (ev: any) => {
+            const transcript = String(ev?.results?.[0]?.[0]?.transcript || '').trim();
+            if (transcript) {
+              setPrompt((prev) => (prev ? `${prev} ${transcript}` : transcript));
+            }
+          };
+          rec.onerror = () => setIsRecording(false);
+          rec.onend = () => setIsRecording(false);
+          speechRecRef.current = rec;
+          rec.start();
+          setIsRecording(true);
+          return;
+        } catch {}
+      }
+    }
+
+    // Secours : enregistrement audio -> transcription Cloudflare Whisper
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        if (blob.size < 200) return;
+        setIsTranscribing(true);
+        try {
+          const res = await transcribeAudioBlobWithCloudflare(blob, currentLangObj.code);
+          const text = String(res?.text || '').trim();
+          if (text) setPrompt((prev) => (prev ? `${prev} ${text}` : text));
+        } catch {
+          onToast?.('Impossible de transcrire votre voix. Réessayez.', 'error');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+      mediaRecorderRef.current = mr;
+      mr.start();
+      setIsRecording(true);
+    } catch {
+      onToast?.('Accès au microphone refusé ou indisponible.', 'error');
+    }
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    } catch {
+      onToast?.('Copie impossible sur cet appareil.', 'error');
+    }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const textToSend = (overrideText !== undefined ? overrideText : prompt).trim();
+    const attsToSend = overrideText !== undefined ? [] : attachments;
+    if ((!textToSend && attsToSend.length === 0) || sending) return;
+    if (countWords(textToSend) > MAX_PROMPT_WORDS) {
+      onToast?.(`Votre message dépasse la limite de ${MAX_PROMPT_WORDS} mots.`, 'error');
+      return;
+    }
+
+    setCreditAlert(null);
+    setSending(true);
+    if (overrideText === undefined) {
+      setPrompt('');
+      setAttachments([]);
+    }
+
+    const tempUserId = `tmp_u_${Date.now()}`;
+    const optimisticUser: AxioAiChatMessage = {
+      id: tempUserId,
+      role: 'user',
+      content: textToSend || '[Pièce jointe]',
+      attachments: attsToSend.map((a) => ({
+        name: a.name,
+        kind: a.kind,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+      })),
+      createdAt: Date.now(),
+    };
+    setMessages((prev) => [...prev, optimisticUser]);
+    scrollToBottom();
+
+    try {
+      const res = await studyHrApi.askAi(tenantId, {
+        prompt: textToSend,
+        conversationId: activeConvId,
+        modelId: selectedModelId || undefined,
+        language,
+        webSearch,
+        attachments: attsToSend,
+      });
+
+      const assistantMsg: AxioAiChatMessage = {
+        id: res.assistantMessageId || `asst_${Date.now()}`,
+        role: 'assistant',
+        content: res.answer,
+        sources: res.sources || [],
+        proposedActions: res.proposedActions || [],
+        followUpQuestions: res.followUpQuestions || [],
+        modelUsed: res.modelUsed,
+        intent: res.intent,
+        creditsUsed: res.creditsUsed,
+        createdAt: Date.now(),
+      };
+
+      setMessages((prev) => [
+        ...prev.map((m) => (m.id === tempUserId ? { ...m, id: res.userMessageId || tempUserId } : m)),
+        assistantMsg,
+      ]);
+      if (res.conversationId) {
+        setActiveConvId(res.conversationId);
+      }
+      if (typeof res.creditsRemaining === 'number') {
+        setCreditsBalance(res.creditsRemaining);
+        window.dispatchEvent(new CustomEvent('studycloud_user_credits_updated', { detail: { balance: res.creditsRemaining } }));
+      }
+      // Rafraîchir la liste des conversations en arrière-plan
+      studyHrApi
+        .listAiConversations(tenantId)
+        .then((r) => setConversations(r.conversations || []))
+        .catch(() => {});
+      scrollToBottom();
+    } catch (err: any) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+      if (overrideText === undefined) setPrompt(textToSend);
+      if (err?.status === 402 || err?.code === 'INSUFFICIENT_AI_CREDITS' || err?.code === 'BILLING_AI_BLOCKED') {
+        setCreditAlert({
+          message: err?.message || 'Crédits IA insuffisants pour continuer.',
+          isBillingBlocked: err?.code === 'BILLING_AI_BLOCKED',
+        });
+        if (typeof err?.creditsRemaining === 'number') setCreditsBalance(err.creditsRemaining);
+        window.dispatchEvent(new CustomEvent('studycloud_insufficient_credits', { detail: { message: err?.message } }));
+      } else {
+        onToast?.(err?.message || 'Impossible de contacter l’Assistant Axio.', 'error');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleAcceptActions = async (msgId: string, actions: AxioAiProposedAction[]) => {
+    setActionStates((prev) => ({ ...prev, [msgId]: { status: 'running' } }));
+    try {
+      const results = await onExecuteProposedActions(actions);
+      setActionStates((prev) => ({ ...prev, [msgId]: { status: 'done', results } }));
+      const okCount = results.filter((r) => r.ok).length;
+      if (okCount === results.length) {
+        onToast?.(`${okCount} action(s) appliquée(s) dans Axio.`, 'success');
+      } else {
+        onToast?.(`${okCount}/${results.length} action(s) appliquée(s). Vérifiez le détail ci-dessous.`, 'info');
+      }
+    } catch (e: any) {
+      setActionStates((prev) => ({ ...prev, [msgId]: { status: 'idle' } }));
+      onToast?.(e?.message || 'Erreur lors de l’exécution des actions.', 'error');
+    }
+  };
+
+  const handleRejectActions = (msgId: string) => {
+    setActionStates((prev) => ({ ...prev, [msgId]: { status: 'rejected' } }));
+  };
+
+  const filteredConversations = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter(
+      (c) => c.title.toLowerCase().includes(q) || (c.last_message_preview || '').toLowerCase().includes(q)
+    );
+  }, [conversations, historySearch]);
+
+  const selectedModel = useMemo(
+    () => models.find((m) => m.id === selectedModelId || m.model_id === selectedModelId) || models[0] || null,
+    [models, selectedModelId]
+  );
+
+  return (
+    <div
+      className="relative flex h-full min-h-0 w-full overflow-hidden bg-slate-50 dark:bg-[#050814]"
+      data-kb-self-managed="true"
+    >
+      {/* Sidebar historique (desktop fixe + drawer mobile) */}
+      <aside
+        className={`${
+          historyOpen ? 'fixed inset-y-0 left-0 z-40 flex' : 'hidden lg:flex'
+        } w-[280px] shrink-0 flex-col border-r border-slate-200 bg-white dark:border-white/10 dark:bg-[#090E22]`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-3 dark:border-white/10">
+          <div className="flex items-center gap-2">
+            <History className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+              Conversations ({conversations.length})
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleNewConversation}
+              title="Nouvelle conversation"
+              className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-white/10"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="border-b border-slate-200 p-2.5 dark:border-white/10">
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-white/10 dark:bg-white/[0.04]">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              placeholder="Rechercher..."
+              className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-white"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {loadingConvs ? (
+            <div className="flex items-center justify-center py-8 text-xs text-slate-400">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Chargement...
+            </div>
+          ) : filteredConversations.length === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-slate-400">
+              Aucune conversation enregistrée pour le moment.
+            </div>
+          ) : (
+            filteredConversations.map((conv) => {
+              const isActive = conv.id === activeConvId;
+              const isRenaming = renamingId === conv.id;
+              return (
+                <div
+                  key={conv.id}
+                  onClick={() => !isRenaming && selectConversation(conv.id)}
+                  className={`group flex cursor-pointer items-start justify-between gap-2 rounded-xl px-2.5 py-2 transition ${
+                    isActive
+                      ? 'bg-indigo-50 text-indigo-900 border border-indigo-200 dark:bg-indigo-500/15 dark:text-white dark:border-indigo-400/30'
+                      : 'text-slate-700 hover:bg-slate-100 border border-transparent dark:text-slate-300 dark:hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    {isRenaming ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleRenameSubmit(conv.id);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1"
+                      >
+                        <input
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          autoFocus
+                          className="w-full rounded border border-indigo-400 bg-white px-1.5 py-0.5 text-xs text-slate-900 dark:bg-[#0D142E] dark:text-white"
+                        />
+                        <button type="submit" className="text-emerald-600">
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="truncate text-xs font-semibold">{conv.title}</div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                          <span className="truncate">{conv.last_message_preview || `${conv.message_count} msg`}</span>
+                          <span className="shrink-0">{formatConvDate(conv.updated_at)}</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  {!isRenaming && (
+                    <div
+                      className="flex shrink-0 items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingId(conv.id);
+                          setRenameDraft(conv.title);
+                        }}
+                        title="Renommer"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteConversation(conv.id)}
+                        title="Supprimer"
+                        className="rounded p-1 text-slate-400 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="border-t border-slate-200 p-2.5 dark:border-white/10">
+          {confirmClearAll ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-50 px-2.5 py-2 text-[11px] dark:bg-rose-500/15">
+              <span className="font-semibold text-rose-700 dark:text-rose-300">Tout effacer ?</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleClearAllConversations}
+                  className="rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white"
+                >
+                  Oui
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="rounded-lg bg-slate-200 px-2 py-1 text-[10px] font-bold text-slate-700 dark:bg-white/10 dark:text-white"
+                >
+                  Non
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={conversations.length === 0}
+              onClick={() => setConfirmClearAll(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-[11px] font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 dark:border-white/10 dark:text-slate-300 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Vider l’historique (libérer stockage)
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          onClick={() => setHistoryOpen(false)}
+        />
+      )}
+
+      {/* Colonne principale du Chat */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Barre d'en-tête IA compacte */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 dark:border-white/10 dark:bg-[#090E22]">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 lg:hidden dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
+              title="Historique des conversations"
+            >
+              <History className="h-4 w-4" />
+            </button>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/15 to-violet-500/20">
+              <DelmasRobot size={26} variant="blue" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                  Assistant IA Axio
+                </h2>
+                <span className="hidden rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 sm:inline dark:bg-emerald-500/20 dark:text-emerald-300">
+                  Temps réel
+                </span>
+              </div>
+              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                {workspace.organization.name} · Contrôle complet de tous les menus
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Sélecteur de modèle */}
+            {models.length > 1 && (
+              <select
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                className="h-8 max-w-[140px] rounded-xl border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                title="Modèle IA"
+              >
+                {models.map((m) => (
+                  <option key={`${m.source}:${m.id}`} value={m.id}>
+                    {m.nickname || m.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Sélecteur de langue */}
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 dark:border-white/10 dark:bg-white/[0.06]">
+              <Languages className="h-3.5 w-3.5 text-indigo-500" />
+              <select
+                value={language}
+                onChange={(e) => {
+                  setLanguage(e.target.value);
+                  try {
+                    localStorage.setItem('axio_ai_lang', e.target.value);
+                  } catch {}
+                }}
+                className="bg-transparent text-[11px] font-bold text-slate-700 focus:outline-none dark:text-slate-200"
+                title="Langue de réponse"
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.short} · {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Crédits IA StudyCloud */}
+            {creditsBalance !== null && (
+              <button
+                type="button"
+                onClick={() => onOpenPricing?.('ai')}
+                className="flex h-8 items-center gap-1.5 rounded-xl border border-amber-300/60 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
+                title="Solde crédits IA"
+              >
+                <Coins className="h-3.5 w-3.5" />
+                <span>{creditsBalance.toFixed(1)} cr.</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleNewConversation}
+              className="flex h-8 items-center gap-1 rounded-xl bg-indigo-600 px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+              title="Nouveau chat"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Nouveau</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Alerte crédits / facturation */}
+        {creditAlert && (
+          <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-100">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+              <span>{creditAlert.message}</span>
+            </div>
+            {onOpenPricing && (
+              <button
+                type="button"
+                onClick={() => onOpenPricing('ai')}
+                className="rounded-xl bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+              >
+                Recharger mes crédits
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Zone des messages scrollable */}
+        <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-4">
+          {loadingMsgs ? (
+            <div className="flex h-full items-center justify-center text-sm text-slate-400">
+              <Loader2 className="mr-2 h-5 w-5 animate-spin text-indigo-500" />
+              Chargement de la conversation...
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-6 text-center">
+              <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-indigo-500/15 via-violet-500/15 to-cyan-500/15 shadow-sm">
+                <DelmasRobot size={48} variant="blue" floating />
+              </div>
+              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                Que souhaitez-vous accomplir dans {workspace.organization.name} ?
+              </h3>
+              <p className="mt-1.5 max-w-lg text-xs text-slate-500 dark:text-slate-400">
+                Posez une question en direct sur les présences ou les effectifs, envoyez une photo ou un tableau Excel/PDF pour enregistrer des employés automatiquement, demandez une courbe ou pilotez tous vos menus.
+              </p>
+              <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                {QUICK_PROMPTS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => handleSend(q)}
+                    className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-white p-3 text-left text-xs font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50/50 dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-200 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/10"
+                  >
+                    <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
+                    <span>{q}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              const isLongUser = isUser && msg.content.length > 260;
+              const isExpanded = Boolean(expandedUserMsgs[msg.id]);
+              const actState = actionStates[msg.id] || { status: 'idle' };
+
+              return (
+                <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[92%] sm:max-w-[82%] ${
+                      isUser
+                        ? 'rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2.5 text-white shadow-sm'
+                        : 'w-full rounded-2xl rounded-bl-md border border-slate-200 bg-white px-4 py-3.5 text-slate-800 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-100'
+                    }`}
+                  >
+                    {/* En-tête message assistant */}
+                    {!isUser && (
+                      <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-white/10">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
+                          <Bot className="h-3.5 w-3.5" />
+                          <span>{msg.modelUsed || selectedModel?.nickname || 'Assistant Axio'}</span>
+                          <span className="font-normal text-slate-400">· {formatShortTime(msg.createdAt)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(msg.id, msg.content)}
+                          className="flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+                          title="Copier la réponse"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              <span className="text-emerald-600 dark:text-emerald-400">Copié</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copier</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Pièces jointes sur message utilisateur */}
+                    {isUser && msg.attachments && msg.attachments.length > 0 && (
+                      <div className="mb-2 flex flex-wrap gap-1.5">
+                        {msg.attachments.map((att, idx) => (
+                          <span
+                            key={`${att.name}-${idx}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2 py-0.5 text-[11px] font-medium"
+                          >
+                            {att.kind === 'image' ? <ImageIcon className="h-3 w-3" /> : <FileText className="h-3 w-3" />}
+                            <span className="max-w-[160px] truncate">{att.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Corps du message */}
+                    {isUser ? (
+                      <div>
+                        <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                          {isLongUser && !isExpanded ? `${msg.content.slice(0, 260)}…` : msg.content}
+                        </p>
+                        {isLongUser && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedUserMsgs((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                            }
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-100 underline"
+                          >
+                            {isExpanded ? (
+                              <>
+                                Réduire <ChevronUp className="h-3 w-3" />
+                              </>
+                            ) : (
+                              <>
+                                Afficher tout <ChevronDown className="h-3 w-3" />
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <MaintAiRichContent content={msg.content} />
+                    )}
+
+                    {/* Sources Internet */}
+                    {!isUser && msg.sources && msg.sources.length > 0 && (
+                      <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
+                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          <Globe className="h-3.5 w-3.5 text-cyan-500" />
+                          Sources consultées
+                        </div>
+                        <div className="space-y-1">
+                          {msg.sources.map((src, i) => (
+                            <a
+                              key={i}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center gap-1.5 text-[11px] text-indigo-600 hover:underline dark:text-indigo-300"
+                            >
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{src.title}</span>
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Carte de confirmation des actions Axio proposées */}
+                    {!isUser && msg.proposedActions && msg.proposedActions.length > 0 && (
+                      <div className="mt-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3.5 dark:border-indigo-400/30 dark:bg-indigo-500/10">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-900 dark:text-indigo-200">
+                            <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                            <span>
+                              {msg.proposedActions.length} action(s) prête(s) à enregistrer dans Axio
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-2.5 space-y-2">
+                          {msg.proposedActions.map((act, idx) => (
+                            <div
+                              key={idx}
+                              className={`rounded-xl border px-3 py-2 text-xs ${
+                                act.destructive
+                                  ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-100'
+                                  : 'border-slate-200 bg-white text-slate-800 dark:border-white/10 dark:bg-[#090E22] dark:text-slate-100'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 font-bold">
+                                {act.destructive && <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />}
+                                <span>{act.label}</span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] opacity-85">{act.summary}</p>
+                            </div>
+                          ))}
+                        </div>
+
+                        {actState.status === 'idle' && (
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleAcceptActions(msg.id, msg.proposedActions!)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                              Accepter et enregistrer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRejectActions(msg.id)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
+                            >
+                              <XCircle className="h-4 w-4" />
+                              Refuser
+                            </button>
+                          </div>
+                        )}
+
+                        {actState.status === 'running' && (
+                          <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Enregistrement en cours dans votre espace Axio...
+                          </div>
+                        )}
+
+                        {actState.status === 'rejected' && (
+                          <div className="mt-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Proposition ignorée — aucune modification appliquée.
+                          </div>
+                        )}
+
+                        {actState.status === 'done' && actState.results && (
+                          <div className="mt-3 space-y-1.5">
+                            {actState.results.map((r, i) => (
+                              <div
+                                key={i}
+                                className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold ${
+                                  r.ok
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                    : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
+                                }`}
+                              >
+                                <span className="truncate">
+                                  {r.ok ? '✓ ' : '✕ '}
+                                  {r.message}
+                                </span>
+                                {r.ok && r.targetSection && onNavigate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigate(r.targetSection!)}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/80 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-white dark:bg-white/15 dark:text-white"
+                                  >
+                                    Voir <ArrowRight className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Questions de suivi cliquables */}
+                    {!isUser && msg.followUpQuestions && msg.followUpQuestions.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-white/10">
+                        {msg.followUpQuestions.map((fq, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={sending}
+                            onClick={() => handleSend(fq)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/15 dark:hover:text-white"
+                          >
+                            <MessageSquare className="h-3 w-3 shrink-0 text-indigo-500" />
+                            <span>{fq}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {sending && (
+            <div className="flex justify-start">
+              <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-600 shadow-sm dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-300">
+                <DelmasRobot size={24} variant="blue" />
+                <span>L’Assistant Axio analyse vos données en direct...</span>
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Barre de saisie (remonte proprement avec le clavier mobile grâce à keyboardLift) */}
+        <div
+          className="shrink-0 border-t border-slate-200 bg-white px-3 py-2.5 sm:px-4 dark:border-white/10 dark:bg-[#090E22]"
+          style={keyboardLift > 0 ? { paddingBottom: `${keyboardLift + 10}px` } : undefined}
+        >
+          {/* Aperçu des pièces jointes */}
+          {attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {attachments.map((att, idx) => (
+                <div
+                  key={`${att.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+                >
+                  {att.kind === 'image' ? (
+                    <ImageIcon className="h-3.5 w-3.5" />
+                  ) : att.name.match(/\.xlsx?$/i) ? (
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5" />
+                  )}
+                  <span className="max-w-[150px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="rounded-full p-0.5 hover:bg-indigo-200/70 dark:hover:bg-white/15"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/15 dark:bg-[#0E1630]">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
+              onChange={handlePickFiles}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={attaching || sending || attachments.length >= MAX_ATTACHMENTS}
+              onClick={() => fileInputRef.current?.click()}
+              title="Joindre une photo, PDF, Word ou Excel"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-indigo-600 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-indigo-300"
+            >
+              {attaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWebSearch((w) => !w)}
+              title="Activer la recherche Internet sécurisée"
+              className={`flex h-9 shrink-0 items-center gap-1 rounded-xl px-2 text-[11px] font-bold transition ${
+                webSearch
+                  ? 'bg-cyan-500/15 text-cyan-700 border border-cyan-400/40 dark:text-cyan-300'
+                  : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-white/10'
+              }`}
+            >
+              <Globe className="h-4 w-4" />
+              <span className="hidden sm:inline">Internet</span>
+            </button>
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder="Demandez une analyse, une courbe, ou dites quoi enregistrer dans Axio..."
+              className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-500"
+            />
+
+            <button
+              type="button"
+              onClick={toggleVoiceRecording}
+              disabled={isTranscribing}
+              title={isRecording ? 'Arrêter la dictée' : 'Dicter à la voix'}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                isRecording
+                  ? 'animate-pulse bg-rose-600 text-white'
+                  : 'text-slate-500 hover:bg-slate-200/70 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-white/10'
+              }`}
+            >
+              {isTranscribing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isRecording ? (
+                <MicOff className="h-4 w-4" />
+              ) : (
+                <Mic className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={sending || (!prompt.trim() && attachments.length === 0)}
+              onClick={() => handleSend()}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-40"
+              title="Envoyer"
+            >
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            </button>
+          </div>
+
+          <div className="mx-auto mt-1 flex max-w-4xl items-center justify-between px-1 text-[10px] text-slate-400">
+            <span>
+              Validation manuelle requise avant toute écriture · Stockage & crédits liés à votre compte
+            </span>
+            <span className={promptWords > MAX_PROMPT_WORDS ? 'font-bold text-rose-500' : ''}>
+              {promptWords}/{MAX_PROMPT_WORDS} mots
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

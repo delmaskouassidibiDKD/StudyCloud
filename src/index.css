@@ -1821,11 +1821,15 @@ body.dark {
 }
 
 /* ==========================================================================
-   STUDYHR — SYSTÈME PROFESSIONNEL DE GESTION DES RESSOURCES HUMAINES
-   Isolation complète de la palette officielle (#050817 / #090E22 / #10172D /
-   #151E38 / #293451 / #435BFF / #755BFF) contre tout override global StudyCloud.
+   AXIO (ex-STUDYHR) — SYSTÈME PROFESSIONNEL DE GESTION D'ENTREPRISE
+   Support complet Mode Clair & Mode Sombre synchronisé avec StudyCloud.
    ========================================================================== */
 .studyhr-shell {
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+/* ---------- MODE SOMBRE ---------- */
+.dark .studyhr-shell {
   --shr-bg: #050817;
   --shr-surface-1: #090E22;
   --shr-surface-2: #10172D;
@@ -1838,72 +1842,158 @@ body.dark {
   --shr-success: #27C58A;
   --shr-warning: #F3B64B;
   --shr-error: #F16B78;
-  background-color: var(--shr-bg) !important;
-  color: var(--shr-text) !important;
-  color-scheme: dark;
-  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-}
-
-.dark .studyhr-shell,
-.studyhr-shell {
   background-color: #050817 !important;
   color: #F4F6FF !important;
+  color-scheme: dark;
 }
 
-.dark .studyhr-shell header,
-.studyhr-shell header {
+.dark .studyhr-shell > header,
+.dark .studyhr-shell > div > header {
   background-color: #090E22 !important;
   border-color: #293451 !important;
   color: #F4F6FF !important;
 }
 
-.dark .studyhr-shell header h1,
-.dark .studyhr-shell header h2,
-.dark .studyhr-shell header h3,
-.dark .studyhr-shell header p,
-.dark .studyhr-shell header span {
-  color: inherit !important;
-}
-
-.dark .studyhr-shell aside,
-.studyhr-shell aside {
+.dark .studyhr-shell > aside {
   background-color: #090E22 !important;
   border-color: #293451 !important;
   color: #F4F6FF !important;
 }
 
-.dark .studyhr-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
-.dark .studyhr-shell select,
-.dark .studyhr-shell textarea,
-.studyhr-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
-.studyhr-shell select,
-.studyhr-shell textarea {
-  background-color: #090E22 !important;
-  border-color: #293451 !important;
-  color: #F4F6FF !important;
+.dark .studyhr-shell :not(.axio-native-theme) input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+.dark .studyhr-shell :not(.axio-native-theme) select,
+.dark .studyhr-shell :not(.axio-native-theme) textarea {
+  background-color: #090E22;
+  border-color: #293451;
+  color: #F4F6FF;
 }
 
 .dark .studyhr-shell input::placeholder,
-.dark .studyhr-shell textarea::placeholder,
-.studyhr-shell input::placeholder,
-.studyhr-shell textarea::placeholder {
-  color: #7582A3 !important;
+.dark .studyhr-shell textarea::placeholder {
+  color: #7582A3;
 }
 
-.studyhr-shell .shr-scroll::-webkit-scrollbar {
+.dark .studyhr-shell .shr-scroll::-webkit-scrollbar-track,
+.dark .studyhr-shell .studyhr-scroll::-webkit-scrollbar-track {
+  background: #090E22 !important;
+}
+.dark .studyhr-shell .shr-scroll::-webkit-scrollbar-thumb,
+.dark .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
+  background: #293451 !important;
+  border-radius: 9999px !important;
+}
+
+/* ---------- MODE CLAIR (SYNCHRONISÉ STUDYCLOUD) ---------- */
+html:not(.dark) .studyhr-shell {
+  --shr-bg: #F8FAFC;
+  --shr-surface-1: #FFFFFF;
+  --shr-surface-2: #F1F5F9;
+  --shr-surface-elevated: #E2E8F0;
+  --shr-border: #E2E8F0;
+  --shr-text: #0F172A;
+  --shr-text-secondary: #475569;
+  --shr-blue: #435BFF;
+  --shr-violet: #755BFF;
+  --shr-success: #059669;
+  --shr-warning: #D97706;
+  --shr-error: #DC2626;
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+  color-scheme: light;
+}
+
+html:not(.dark) .studyhr-shell > header,
+html:not(.dark) .studyhr-shell > div > header {
+  background-color: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  color: #0F172A !important;
+}
+
+html:not(.dark) .studyhr-shell > aside {
+  background-color: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  color: #0F172A !important;
+}
+
+html:not(.dark) .studyhr-shell .bg-\[\#050817\] {
+  background-color: #F8FAFC !important;
+}
+html:not(.dark) .studyhr-shell .bg-\[\#090E22\],
+html:not(.dark) .studyhr-shell .bg-\[\#090E22\]\/90 {
+  background-color: #FFFFFF !important;
+}
+html:not(.dark) .studyhr-shell .bg-\[\#10172D\],
+html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/70,
+html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/60 {
+  background-color: #F1F5F9 !important;
+}
+html:not(.dark) .studyhr-shell .bg-\[\#151E38\] {
+  background-color: #E2E8F0 !important;
+}
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]:hover {
+  background-color: #EEF2FF !important;
+}
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#151E38\]:hover {
+  background-color: #E2E8F0 !important;
+}
+html:not(.dark) .studyhr-shell .border-\[\#293451\],
+html:not(.dark) .studyhr-shell .border-\[\#293451\]\/60,
+html:not(.dark) .studyhr-shell .border-\[\#293451\]\/70,
+html:not(.dark) .studyhr-shell .border-\[\#293451\]\/80,
+html:not(.dark) .studyhr-shell .divide-\[\#293451\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #E2E8F0 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#F4F6FF\] {
+  color: #0F172A !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#A3AEC7\] {
+  color: #475569 !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#6E7CA0\] {
+  color: #64748B !important;
+}
+html:not(.dark) .studyhr-shell .text-\[\#8DA0FF\] {
+  color: #3448E6 !important;
+}
+html:not(.dark) .studyhr-shell .hover\:text-white:hover:not(.bg-\[\#435BFF\]):not(.bg-\[\#5268FF\]):not(.bg-indigo-600) {
+  color: #0F172A !important;
+}
+html:not(.dark) .studyhr-shell .hover\:text-\[\#F4F6FF\]:hover {
+  color: #0F172A !important;
+}
+
+html:not(.dark) .studyhr-shell input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+html:not(.dark) .studyhr-shell select,
+html:not(.dark) .studyhr-shell textarea {
+  background-color: #FFFFFF;
+  border-color: #CBD5E1;
+  color: #0F172A;
+}
+
+html:not(.dark) .studyhr-shell input::placeholder,
+html:not(.dark) .studyhr-shell textarea::placeholder {
+  color: #94A3B8;
+}
+
+.studyhr-shell .shr-scroll::-webkit-scrollbar,
+.studyhr-shell .studyhr-scroll::-webkit-scrollbar {
   display: block !important;
   width: 6px !important;
   height: 6px !important;
 }
-.studyhr-shell .shr-scroll::-webkit-scrollbar-track {
-  background: #090E22 !important;
+html:not(.dark) .studyhr-shell .shr-scroll::-webkit-scrollbar-track,
+html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-track {
+  background: #F1F5F9 !important;
 }
-.studyhr-shell .shr-scroll::-webkit-scrollbar-thumb {
-  background: #293451 !important;
+html:not(.dark) .studyhr-shell .shr-scroll::-webkit-scrollbar-thumb,
+html:not(.dark) .studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb {
+  background: #CBD5E1 !important;
   border-radius: 9999px !important;
 }
-.studyhr-shell .shr-scroll::-webkit-scrollbar-thumb:hover {
+.studyhr-shell .shr-scroll::-webkit-scrollbar-thumb:hover,
+.studyhr-shell .studyhr-scroll::-webkit-scrollbar-thumb:hover {
   background: #435BFF !important;
 }
+
 
 

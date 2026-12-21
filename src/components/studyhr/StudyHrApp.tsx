@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -9,16 +9,20 @@ import {
   ChevronRight,
   Clock,
   FolderOpen,
+  HelpCircle,
   Layers,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  Sun,
   UserCheck,
   UserCog,
   Users,
@@ -28,13 +32,13 @@ import {
 } from 'lucide-react';
 import {
   ROLE_LABELS_FR,
+  type AxioAiProposedAction,
   type StudyHrOrganization,
   type StudyHrSection,
   type StudyHrWorkspacePayload,
 } from './types';
 import { StudyHr3DIcon } from './StudyHr3DIcon';
 import {
-  EmployeeAvatar,
   Field,
   hrBtnPrimary,
   hrBtnSecondary,
@@ -49,11 +53,19 @@ import { StudyHrAnalyticsAdminView } from './StudyHrAnalyticsAdminView';
 import { StudyHrSectionsAndFilesView } from './StudyHrSectionsAndFilesView';
 import { StudyHrEntryView } from './StudyHrEntryView';
 import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
+import { StudyHrAiChatView } from './StudyHrAiChatView';
+import { StudyHrGuideView } from './StudyHrGuideView';
 import { studyHrApi } from '../../services/studyHrApi';
+import { useAuth } from '../../context/AuthContext';
+import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { getWorkerApiUrl } from '../../services/api';
+import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
+import proLogo from '../../assets/pro-logo.jpg';
 
 interface StudyHrAppProps {
-  user?: { id?: string; email?: string; name?: string } | null;
+  user?: { id?: string; email?: string; name?: string; avatar_url?: string } | null;
   onBack: () => void;
+  onOpenPricing?: (tab?: 'storage' | 'ai') => void;
 }
 
 interface NavGroup {
@@ -68,7 +80,18 @@ interface NavGroup {
   }>;
 }
 
-export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
+function normalizeLookup(val: string | undefined | null): string {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPricing }) => {
+  const auth = useAuth();
+  const { isDark, toggleDark } = useStudyCloudTheme();
+
   const [orgs, setOrgs] = useState<StudyHrOrganization[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [workspace, setWorkspace] = useState<StudyHrWorkspacePayload | null>(null);
@@ -88,9 +111,11 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   const [searchResults, setSearchResults] = useState<Array<{ type: string; id: string; title: string; subtitle: string; section: string }>>([]);
   const [searchOpen, setSearchOpen] = useState(false);
 
-  // Notifications & Quick Add & Nouvelle Organisation
+  // Notifications, Quick Add, Profil & Nouvelle Organisation
   const [notifOpen, setNotifOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
   const [newOrgOpen, setNewOrgOpen] = useState(false);
   const [newOrgBusy, setNewOrgBusy] = useState(false);
   const [newOrgForm, setNewOrgForm] = useState({
@@ -102,6 +127,47 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     timezone: 'Africa/Abidjan',
     matriculePrefix: 'EMP',
   });
+
+  const profileRef = useRef<HTMLDivElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+  const quickAddRef = useRef<HTMLDivElement>(null);
+
+  // Avatar StudyCloud cohérent avec MaintPro / Espace Cloud Pro
+  const displayName = user?.name || auth.user?.name || 'Utilisateur';
+  const accountEmail = user?.email || auth.user?.email || '';
+  const defaultProfileLogo = proLogo;
+
+  const resolvedAvatarUrl = useMemo(() => {
+    const raw = (auth.user?.avatar_url || user?.avatar_url || '').trim();
+    if (!raw || isWallpaperAvatarPollution(raw)) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(raw)) return raw;
+    if (raw.startsWith('/')) return `${getWorkerApiUrl().replace(/\/+$/, '')}${raw}`;
+    return '';
+  }, [auth.user?.avatar_url, user?.avatar_url]);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [resolvedAvatarUrl]);
+
+  const effectiveAvatarSrc = !avatarLoadError && resolvedAvatarUrl ? resolvedAvatarUrl : defaultProfileLogo;
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (profileOpen && profileRef.current && !profileRef.current.contains(target)) {
+        setProfileOpen(false);
+      }
+      if (notifOpen && notifRef.current && !notifRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (quickAddOpen && quickAddRef.current && !quickAddRef.current.contains(target)) {
+        setQuickAddOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [profileOpen, notifOpen, quickAddOpen]);
 
   // Toast
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' | 'info' } | null>(null);
@@ -197,6 +263,423 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     }
   };
 
+  // ==================== EXÉCUTION CONFIRMÉE DES ACTIONS PROPOSÉES PAR L'ASSISTANT IA ====================
+  const handleExecuteAiActions = useCallback(
+    async (
+      actions: AxioAiProposedAction[]
+    ): Promise<Array<{ action: AxioAiProposedAction; ok: boolean; message: string; targetSection?: StudyHrSection }>> => {
+      if (!workspace) {
+        return actions.map((action) => ({
+          action,
+          ok: false,
+          message: 'Aucun espace entreprise actif.',
+        }));
+      }
+      const tenantId = workspace.organization.id;
+      const results: Array<{ action: AxioAiProposedAction; ok: boolean; message: string; targetSection?: StudyHrSection }> = [];
+
+      // Maps de résolution (workspace existant + éléments créés dans le même lot)
+      const sectionByName = new Map<string, string>();
+      const sectionById = new Set<string>();
+      for (const d of workspace.departments) {
+        sectionByName.set(normalizeLookup(d.name), d.id);
+        if (d.code) sectionByName.set(normalizeLookup(d.code), d.id);
+        sectionById.add(d.id);
+      }
+
+      const employeeByLookup = new Map<string, string>();
+      const employeeById = new Set<string>();
+      for (const e of workspace.employees) {
+        employeeById.add(e.id);
+        employeeByLookup.set(normalizeLookup(`${e.firstName} ${e.lastName}`), e.id);
+        employeeByLookup.set(normalizeLookup(`${e.lastName} ${e.firstName}`), e.id);
+        if (e.matricule) employeeByLookup.set(normalizeLookup(e.matricule), e.id);
+        if (e.email) employeeByLookup.set(normalizeLookup(e.email), e.id);
+      }
+
+      const leaveTypeByName = new Map<string, string>();
+      for (const lt of workspace.leaveTypes) {
+        leaveTypeByName.set(normalizeLookup(lt.name), lt.id);
+        if (lt.code) leaveTypeByName.set(normalizeLookup(lt.code), lt.id);
+      }
+
+      const resolveSectionId = (id?: string, name?: string): string | null => {
+        if (id && sectionById.has(id)) return id;
+        const key = normalizeLookup(name);
+        if (!key) return null;
+        if (sectionByName.has(key)) return sectionByName.get(key) || null;
+        for (const [k, v] of sectionByName.entries()) {
+          if (k.includes(key) || key.includes(k)) return v;
+        }
+        return null;
+      };
+
+      const resolveEmployeeId = (id?: string, name?: string, matricule?: string): string | null => {
+        if (id && employeeById.has(id)) return id;
+        const mKey = normalizeLookup(matricule);
+        if (mKey && employeeByLookup.has(mKey)) return employeeByLookup.get(mKey) || null;
+        const nKey = normalizeLookup(name);
+        if (!nKey) return null;
+        if (employeeByLookup.has(nKey)) return employeeByLookup.get(nKey) || null;
+        for (const [k, v] of employeeByLookup.entries()) {
+          if (k.includes(nKey) || nKey.includes(k)) return v;
+        }
+        return null;
+      };
+
+      const resolveLeaveTypeId = (id?: string, name?: string): string | null => {
+        if (id && workspace.leaveTypes.some((lt) => lt.id === id)) return id;
+        const key = normalizeLookup(name);
+        if (!key) return workspace.leaveTypes[0]?.id || null;
+        if (leaveTypeByName.has(key)) return leaveTypeByName.get(key) || null;
+        for (const [k, v] of leaveTypeByName.entries()) {
+          if (k.includes(key) || key.includes(k)) return v;
+        }
+        return workspace.leaveTypes[0]?.id || null;
+      };
+
+      let anySucceeded = false;
+
+      for (const action of actions) {
+        const p = action.payload || {};
+        try {
+          switch (action.type) {
+            case 'CREATE_SECTION': {
+              const parentDepartmentId =
+                resolveSectionId(p.parentDepartmentId, p.parentSectionName) || null;
+              const created = await studyHrApi.createDepartment(tenantId, {
+                name: p.name,
+                code: p.code,
+                color: p.color,
+                parentDepartmentId,
+              });
+              sectionById.add(created.id);
+              sectionByName.set(normalizeLookup(p.name), created.id);
+              if (p.code) sectionByName.set(normalizeLookup(p.code), created.id);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Section « ${p.name} » créée.`,
+                targetSection: 'sections',
+              });
+              break;
+            }
+            case 'UPDATE_SECTION': {
+              const targetId = resolveSectionId(p.id, p.targetName || p.name);
+              if (!targetId) throw new Error(`Section « ${p.targetName || p.id || ''} » introuvable.`);
+              const parentDepartmentId =
+                p.parentDepartmentId !== undefined || p.parentSectionName !== undefined
+                  ? resolveSectionId(p.parentDepartmentId, p.parentSectionName)
+                  : undefined;
+              await studyHrApi.updateDepartment(tenantId, targetId, {
+                ...(p.name ? { name: p.name } : {}),
+                ...(p.code !== undefined ? { code: p.code } : {}),
+                ...(p.color !== undefined ? { color: p.color } : {}),
+                ...(parentDepartmentId !== undefined ? { parentDepartmentId } : {}),
+              });
+              if (p.name) sectionByName.set(normalizeLookup(p.name), targetId);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Section « ${p.name || p.targetName} » mise à jour.`,
+                targetSection: 'sections',
+              });
+              break;
+            }
+            case 'DELETE_SECTION': {
+              const targetId = resolveSectionId(p.id, p.name);
+              if (!targetId) throw new Error(`Section « ${p.name || p.id || ''} » introuvable.`);
+              await studyHrApi.deleteDepartment(tenantId, targetId);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Section « ${p.name || targetId} » supprimée.`,
+                targetSection: 'sections',
+              });
+              break;
+            }
+            case 'CREATE_EMPLOYEE': {
+              const departmentId = resolveSectionId(p.departmentId, p.sectionName);
+              const created = await studyHrApi.createEmployee(tenantId, {
+                firstName: p.firstName,
+                lastName: p.lastName,
+                jobTitle: p.jobTitle,
+                email: p.email,
+                phone: p.phone,
+                status: p.status || 'active',
+                hireDate: p.hireDate,
+                departmentId,
+                workMode: p.workMode || 'onsite',
+                baseSalary: p.baseSalary,
+                generateAccessCode: Boolean(p.generateAccessCode),
+              });
+              employeeById.add(created.id);
+              employeeByLookup.set(normalizeLookup(`${p.firstName} ${p.lastName}`), created.id);
+              if (created.matricule) employeeByLookup.set(normalizeLookup(created.matricule), created.id);
+              const codeInfo = created.initialAccessCode?.code
+                ? ` · Code d'accès : ${created.initialAccessCode.code}`
+                : '';
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `${p.firstName} ${p.lastName} enregistré (${created.matricule})${codeInfo}.`,
+                targetSection: 'employees',
+              });
+              break;
+            }
+            case 'UPDATE_EMPLOYEE': {
+              const empId = resolveEmployeeId(p.id, p.employeeName, p.matricule);
+              if (!empId) throw new Error(`Employé « ${p.employeeName || p.matricule || p.id || ''} » introuvable.`);
+              const departmentId =
+                p.departmentId || p.sectionName ? resolveSectionId(p.departmentId, p.sectionName) : undefined;
+              await studyHrApi.updateEmployee(tenantId, empId, {
+                ...(p.firstName ? { firstName: p.firstName } : {}),
+                ...(p.lastName ? { lastName: p.lastName } : {}),
+                ...(p.jobTitle ? { jobTitle: p.jobTitle } : {}),
+                ...(p.email ? { email: p.email } : {}),
+                ...(p.phone ? { phone: p.phone } : {}),
+                ...(p.status ? { status: p.status } : {}),
+                ...(departmentId !== undefined ? { departmentId } : {}),
+                ...(p.baseSalary !== undefined ? { baseSalary: p.baseSalary } : {}),
+                changeReason: p.changeReason || 'Mise à jour validée via Assistant Axio',
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Fiche de ${p.employeeName || empId} mise à jour.`,
+                targetSection: 'employees',
+              });
+              break;
+            }
+            case 'DELETE_EMPLOYEE': {
+              const empId = resolveEmployeeId(p.id, p.employeeName, p.matricule);
+              if (!empId) throw new Error(`Employé « ${p.employeeName || p.matricule || p.id || ''} » introuvable.`);
+              await studyHrApi.deleteEmployee(tenantId, empId);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Fiche de ${p.employeeName || empId} supprimée.`,
+                targetSection: 'employees',
+              });
+              break;
+            }
+            case 'RECORD_ATTENDANCE': {
+              const empId =
+                resolveEmployeeId(p.employeeId, p.employeeName) || workspace.myEmployeeId || null;
+              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable pour le pointage.`);
+              const rec = await studyHrApi.recordAttendance(tenantId, {
+                employeeId: empId,
+                eventType: p.eventType,
+                workDate: p.workDate,
+                note: p.note,
+                isHrBackup: p.isHrBackup !== false,
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Pointage enregistré (${rec.localTime || rec.workDate}).`,
+                targetSection: 'attendance',
+              });
+              break;
+            }
+            case 'UPDATE_ATTENDANCE_POLICY': {
+              await studyHrApi.updateAttendancePolicy(tenantId, p);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: 'Horaires et plages de pointage mis à jour.',
+                targetSection: 'attendance',
+              });
+              break;
+            }
+            case 'CREATE_LEAVE_TYPE': {
+              const created = await studyHrApi.createLeaveType(tenantId, p);
+              leaveTypeByName.set(normalizeLookup(p.name), created.id);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Type de congé « ${p.name} » créé.`,
+                targetSection: 'leaves',
+              });
+              break;
+            }
+            case 'CREATE_LEAVE_REQUEST': {
+              const empId =
+                resolveEmployeeId(p.employeeId, p.employeeName) || workspace.myEmployeeId || null;
+              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
+              const leaveTypeId = resolveLeaveTypeId(p.leaveTypeId, p.leaveTypeName);
+              if (!leaveTypeId) throw new Error('Aucun type de congé configuré dans l’entreprise.');
+              const created = await studyHrApi.submitLeaveRequest(tenantId, {
+                employeeId: empId,
+                leaveTypeId,
+                startDate: p.startDate,
+                endDate: p.endDate,
+                reason: p.reason || 'Demande enregistrée via Assistant Axio',
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Demande de congé créée (${created.daysCount} jour(s)).`,
+                targetSection: 'leaves',
+              });
+              break;
+            }
+            case 'DECIDE_LEAVE_REQUEST': {
+              await studyHrApi.decideLeaveRequest(tenantId, p.id, p.decision, p.comment);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Décision enregistrée (${p.decision === 'approved' ? 'Approuvée' : p.decision === 'rejected' ? 'Refusée' : 'Complément demandé'}).`,
+                targetSection: 'leaves',
+              });
+              break;
+            }
+            case 'CREATE_HOLIDAY': {
+              await studyHrApi.createHoliday(tenantId, p);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Jour férié « ${p.name} » ajouté.`,
+                targetSection: 'leaves',
+              });
+              break;
+            }
+            case 'CREATE_CONTRACT': {
+              const empId = resolveEmployeeId(p.employeeId, p.employeeName);
+              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
+              await studyHrApi.createContract(tenantId, {
+                employeeId: empId,
+                contractType: p.contractType || 'CDI',
+                title: p.title,
+                startDate: p.startDate,
+                endDate: p.endDate,
+                workHoursPerWeek: p.workHoursPerWeek || 40,
+                workLocation: p.workLocation,
+                salaryGross: p.salaryGross,
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Contrat « ${p.title} » enregistré.`,
+                targetSection: 'documents',
+              });
+              break;
+            }
+            case 'SAVE_PAYROLL_VARIABLE': {
+              const empId = resolveEmployeeId(p.employeeId, p.employeeName);
+              if (!empId) throw new Error(`Employé « ${p.employeeName || ''} » introuvable.`);
+              await studyHrApi.upsertPayroll(tenantId, {
+                employeeId: empId,
+                periodMonth: p.periodMonth,
+                baseSalary: p.baseSalary,
+                bonusAmount: p.bonusAmount,
+                allowanceAmount: p.allowanceAmount,
+                overtimeAmount: p.overtimeAmount,
+                deductionAmount: p.deductionAmount,
+                notes: p.notes,
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Paie ${p.periodMonth} enregistrée pour ${p.employeeName || empId}.`,
+                targetSection: 'payroll',
+              });
+              break;
+            }
+            case 'CREATE_ANNOUNCEMENT': {
+              const targetDepartmentId =
+                p.targetScope === 'section'
+                  ? resolveSectionId(p.targetDepartmentId, p.sectionName)
+                  : null;
+              const targetEmployeeId =
+                p.targetScope === 'employee'
+                  ? resolveEmployeeId(p.targetEmployeeId, p.employeeName)
+                  : null;
+              const created = await studyHrApi.createAnnouncement(tenantId, {
+                title: p.title,
+                message: p.message,
+                kind: p.kind || 'info',
+                targetScope: p.targetScope || 'all',
+                targetDepartmentId,
+                targetEmployeeId,
+                eventDate: p.eventDate,
+                eventTime: p.eventTime,
+                location: p.location,
+              });
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Annonce « ${p.title} » publiée (${created.notifiedCount} notification(s)).`,
+                targetSection: 'announcements',
+              });
+              break;
+            }
+            case 'DELETE_ANNOUNCEMENT': {
+              const ann =
+                workspace.announcements.find((a) => a.id === p.id) ||
+                workspace.announcements.find((a) => normalizeLookup(a.title) === normalizeLookup(p.title));
+              if (!ann) throw new Error(`Annonce « ${p.title || p.id || ''} » introuvable.`);
+              await studyHrApi.deleteAnnouncement(tenantId, ann.id);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Annonce « ${ann.title} » supprimée.`,
+                targetSection: 'announcements',
+              });
+              break;
+            }
+            case 'CREATE_CALENDAR_EVENT': {
+              await studyHrApi.createCalendarEvent(tenantId, p);
+              anySucceeded = true;
+              results.push({
+                action,
+                ok: true,
+                message: `Événement « ${p.title} » ajouté au calendrier.`,
+                targetSection: 'dashboard',
+              });
+              break;
+            }
+            default:
+              results.push({
+                action,
+                ok: false,
+                message: 'Type d’action non reconnu.',
+              });
+          }
+        } catch (err: any) {
+          results.push({
+            action,
+            ok: false,
+            message: err?.message || 'Exécution impossible pour cette action.',
+          });
+        }
+      }
+
+      if (anySucceeded) {
+        await loadWorkspace(tenantId);
+      }
+
+      return results;
+    },
+    [workspace, loadWorkspace]
+  );
+
   const pendingLeavesCount = useMemo(
     () => (workspace?.leaveRequests || []).filter((l) => l.status === 'pending').length,
     [workspace]
@@ -238,7 +721,8 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         label: 'FICHIERS & OUTILS',
         items: [
           { id: 'documents', label: 'Fichiers & Contrats', icon: <FolderOpen className="w-4 h-4" /> },
-          { id: 'ai_assistant', label: 'Assistant', icon: <Bot className="w-4 h-4" /> },
+          { id: 'ai_assistant', label: 'Assistant IA', icon: <Bot className="w-4 h-4" /> },
+          { id: 'guide', label: 'Guide d’utilisation', icon: <HelpCircle className="w-4 h-4" /> },
         ],
       },
       {
@@ -291,9 +775,31 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
             <div className="flex items-center gap-2 min-w-0">
               <StudyHr3DIcon size={28} />
               <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
-                Entreprise<span className="text-[#435BFF]">Pro</span>
+                Ax<span className="text-[#435BFF]">io</span>
               </span>
             </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleDark}
+              title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
+              className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <img
+              src={effectiveAvatarSrc}
+              alt={displayName}
+              onError={(e) => {
+                if (resolvedAvatarUrl && !avatarLoadError) {
+                  setAvatarLoadError(true);
+                } else if (e.currentTarget.src !== defaultProfileLogo) {
+                  e.currentTarget.src = defaultProfileLogo;
+                }
+              }}
+              className="w-7 h-7 rounded-md object-cover border border-[#293451] bg-white shrink-0"
+            />
           </div>
         </header>
         <div className="flex-1 flex items-center justify-center p-6">
@@ -302,7 +808,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               <div className="w-12 h-12 mx-auto rounded-2xl bg-[#090E22] border border-[#293451] flex items-center justify-center">
                 <RefreshCw className="w-5 h-5 text-[#435BFF] animate-spin" />
               </div>
-              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace EntreprisePro...</div>
+              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace Axio...</div>
               <p className="text-xs text-[#6E7CA0]">Vérification de votre entreprise et de vos accès.</p>
             </div>
           ) : (
@@ -335,6 +841,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   if (face === 'entry') {
     return (
       <StudyHrEntryView
+        user={user}
         existingOrgs={orgs}
         initialMode={entryMode}
         errorMsg={errorMsg}
@@ -370,6 +877,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   if (workspace && (face === 'employee' || workspace.myRole === 'employee')) {
     return (
       <StudyHrEmployeePortal
+        user={user}
         workspace={workspace}
         orgs={orgs}
         canSwitchToCompanyFace={workspace.myRole !== 'employee'}
@@ -397,10 +905,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           {(!sidebarCollapsed || isDrawer) && (
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight text-[#F4F6FF] leading-none">
-                Entreprise<span className="text-[#435BFF]">Pro</span>
+                Ax<span className="text-[#435BFF]">io</span>
               </div>
               <div className="text-[10px] text-[#6E7CA0] truncate mt-0.5">
-                {workspace?.organization.name || 'Chargement...'}
+                {workspace?.organization.name || 'Gestion d’entreprise'}
               </div>
             </div>
           )}
@@ -421,7 +929,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         )}
       </div>
 
-      <nav className="flex-1 overflow-y-auto studyhr-scroll px-2.5 py-3 space-y-3" aria-label="Navigation EntreprisePro">
+      <nav className="flex-1 overflow-y-auto studyhr-scroll px-2.5 py-3 space-y-3" aria-label="Navigation Axio">
         {navGroups.map((group) => {
           const visibleItems = group.items.filter((i) => !i.hidden);
           if (visibleItems.length === 0) return null;
@@ -514,6 +1022,8 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     </div>
   );
 
+  const isAiSection = section === 'ai_assistant';
+
   // ==================== SHELL PRINCIPAL DESKTOP + TABLETTE + MOBILE ====================
   return (
     <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex overflow-hidden">
@@ -538,13 +1048,13 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
 
       {/* Colonne principale : Topbar + Contenu */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#050817]">
-        {/* Topbar compacte fidèle à la capture */}
-        <header className="h-14 px-3 sm:px-5 bg-[#090E22] border-b border-[#293451] flex items-center justify-between gap-3 shrink-0">
+        {/* Topbar compacte harmonisée MaintPro */}
+        <header className="h-14 px-2.5 sm:px-5 bg-[#090E22] border-b border-[#293451] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden w-9 h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#F4F6FF] flex items-center justify-center shrink-0"
+              className="lg:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#F4F6FF] flex items-center justify-center shrink-0 cursor-pointer"
               aria-label="Ouvrir la navigation"
             >
               <Menu className="w-4 h-4" />
@@ -572,7 +1082,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                   await loadWorkspace(val, targetOrg?.myRole === 'employee' ? 'employee' : 'company');
                 }}
                 aria-label="Organisation active"
-                className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs font-medium text-[#F4F6FF] max-w-[185px]"
+                className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs font-medium text-[#F4F6FF] max-w-[180px]"
               >
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
@@ -588,7 +1098,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                   value={selectedSiteId}
                   onChange={(e) => setSelectedSiteId(e.target.value)}
                   aria-label="Filtrer par site"
-                  className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs text-[#A3AEC7] max-w-[140px]"
+                  className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs text-[#A3AEC7] max-w-[135px]"
                 >
                   <option value="all">Tous les sites</option>
                   {workspace.sites.map((s) => (
@@ -603,13 +1113,13 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
 
           {/* Barre de recherche globale */}
           <div className="relative flex-1 max-w-md">
-            <Search className="w-3.5 h-3.5 text-[#6E7CA0] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-[#6E7CA0] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => searchResults.length > 0 && setSearchOpen(true)}
-              placeholder="Rechercher employé, matricule, service..."
+              placeholder="Rechercher employé, matricule, section..."
               className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#050817] border border-[#293451] text-xs text-[#F4F6FF] placeholder-[#6E7CA0] focus:outline-none focus:border-[#435BFF]"
             />
             {searchOpen && searchResults.length > 0 && (
@@ -633,16 +1143,17 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           </div>
 
           {/* Actions droites Topbar */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* Bouton Ajouter rapide */}
-            <div className="relative">
+            <div ref={quickAddRef} className="relative">
               <button
                 type="button"
                 onClick={() => setQuickAddOpen((v) => !v)}
-                className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#435BFF] hover:bg-[#5268FF] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-8 px-2 sm:px-2.5 rounded-lg bg-[#435BFF] hover:bg-[#5268FF] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                title="Création rapide"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Ajouter</span>
+                <span className="hidden xl:inline">Ajouter</span>
               </button>
               {quickAddOpen && (
                 <div className="absolute right-0 top-10 z-50 w-56 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 space-y-0.5 text-xs">
@@ -655,18 +1166,50 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               )}
             </div>
 
+            {/* Guide d'utilisation */}
+            <button
+              type="button"
+              onClick={() => handleSelectSection('guide')}
+              title="Guide d'utilisation Axio"
+              aria-label="Guide d'utilisation"
+              className={`inline-flex items-center gap-1 h-8 px-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                section === 'guide'
+                  ? 'bg-[#435BFF] border-[#435BFF] text-white'
+                  : 'bg-[#10172D] border-[#293451] text-[#A3AEC7] hover:text-white'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Guide</span>
+            </button>
+
+            {/* Bouton Sombre / Clair synchronisé avec StudyCloud */}
+            <button
+              type="button"
+              onClick={toggleDark}
+              title={isDark ? 'Passer en mode clair (synchronisé avec StudyCloud)' : 'Passer en mode sombre (synchronisé avec StudyCloud)'}
+              aria-label={isDark ? 'Mode clair' : 'Mode sombre'}
+              className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white text-xs font-medium transition-colors cursor-pointer"
+            >
+              {isDark ? (
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              )}
+              <span className="hidden xl:inline">{isDark ? 'Clair' : 'Sombre'}</span>
+            </button>
+
             {/* Rafraîchir */}
             <button
               type="button"
               onClick={() => activeOrgId && loadWorkspace(activeOrgId)}
-              className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
+              className="hidden sm:flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
               title="Actualiser"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
 
             {/* Notifications */}
-            <div className="relative">
+            <div ref={notifRef} className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
@@ -681,7 +1224,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 )}
               </button>
               {notifOpen && workspace && (
-                <div className="absolute right-0 top-10 z-50 w-80 max-w-[90vw] rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
+                <div className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-[60px] sm:top-10 z-50 sm:w-80 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#F4F6FF]">Notifications</span>
                     {unreadNotifsCount > 0 && (
@@ -723,15 +1266,126 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               )}
             </div>
 
-            {/* Profil utilisateur */}
-            <div className="hidden md:flex items-center gap-2 pl-2 border-l border-[#293451]">
-              <EmployeeAvatar name={user?.name || user?.email || 'EP'} size="sm" />
-              <div className="leading-tight max-w-[130px]">
-                <div className="text-xs font-semibold text-[#F4F6FF] truncate">{user?.name || 'Utilisateur'}</div>
-                <div className="text-[10px] text-[#8DA0FF] truncate">
-                  {workspace ? ROLE_LABELS_FR[workspace.myRole] : 'EntreprisePro'}
+            {/* Profil utilisateur StudyCloud (visible sur mobile & desktop avec photo de profil ou logo par défaut) */}
+            <div ref={profileRef} className="relative pl-1.5 border-l border-[#293451]">
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                className="flex items-center gap-1.5 py-0.5 px-1 rounded-lg hover:bg-[#10172D] transition-colors cursor-pointer"
+                aria-label="Menu du profil"
+              >
+                <img
+                  src={effectiveAvatarSrc}
+                  alt={displayName}
+                  onError={(e) => {
+                    if (resolvedAvatarUrl && !avatarLoadError) {
+                      setAvatarLoadError(true);
+                    } else if (e.currentTarget.src !== defaultProfileLogo) {
+                      e.currentTarget.src = defaultProfileLogo;
+                    }
+                  }}
+                  className="w-7 h-7 rounded-md object-cover border border-[#293451] dark:border-[#435BFF]/60 bg-white shrink-0"
+                />
+                <div className="hidden lg:block text-left leading-tight max-w-[110px]">
+                  <div className="text-[11.5px] font-semibold text-[#F4F6FF] truncate">{displayName}</div>
+                  <div className="text-[10px] text-[#8DA0FF] truncate">
+                    {workspace ? ROLE_LABELS_FR[workspace.myRole] : 'Axio'}
+                  </div>
                 </div>
-              </div>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6E7CA0] hidden sm:block shrink-0" />
+              </button>
+
+              {profileOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-50 w-60 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl py-1.5 text-xs">
+                  <div className="px-3 py-2 border-b border-[#293451] flex items-center gap-2.5">
+                    <img
+                      src={effectiveAvatarSrc}
+                      alt={displayName}
+                      onError={(e) => {
+                        if (e.currentTarget.src !== defaultProfileLogo) {
+                          e.currentTarget.src = defaultProfileLogo;
+                        }
+                      }}
+                      className="w-8 h-8 rounded-md object-cover border border-[#293451] bg-white shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#F4F6FF] truncate">{displayName}</div>
+                      {accountEmail && (
+                        <div className="text-[11px] text-[#A3AEC7] truncate">{accountEmail}</div>
+                      )}
+                      {workspace && (
+                        <div className="text-[10px] text-[#8DA0FF] truncate">{ROLE_LABELS_FR[workspace.myRole]}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      handleSelectSection('settings_audit');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#A3AEC7]" />
+                    <span>Paramètres entreprise</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      handleSelectSection('guide');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-[#A3AEC7]" />
+                    <span>Guide d’utilisation</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      toggleDark();
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
+                  >
+                    {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-500" />}
+                    <span>{isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setEntryMode('choose');
+                      setFace('entry');
+                    }}
+                    className="w-full px-3 py-2 flex items-center gap-2 text-[#F4F6FF] hover:bg-[#10172D] cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-[#A3AEC7]" />
+                    <span>Changer / Rejoindre entreprise</span>
+                  </button>
+
+                  {auth.logout && (
+                    <>
+                      <div className="my-1 border-t border-[#293451]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          auth.logout();
+                        }}
+                        className="w-full px-3 py-2 flex items-center gap-2 text-[#F16B78] hover:bg-[#F16B78]/15 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Déconnexion</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </header>
@@ -739,7 +1393,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         {/* Bandeau Toast */}
         {toast && (
           <div
-            className={`mx-4 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+            className={`mx-4 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 shrink-0 ${
               toast.tone === 'error'
                 ? 'bg-[#F16B78]/15 border-[#F16B78]/40 text-[#F16B78]'
                 : toast.tone === 'success'
@@ -752,8 +1406,14 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           </div>
         )}
 
-        {/* Zone principale scrollable */}
-        <main className="flex-1 overflow-y-auto studyhr-scroll px-3.5 py-4 pb-8 sm:p-6">
+        {/* Zone principale : plein cadre pour l'Assistant IA (lift clavier mobile), scrollable pour les autres vues */}
+        <main
+          className={
+            isAiSection
+              ? 'flex-1 min-h-0 overflow-hidden axio-native-theme'
+              : 'flex-1 overflow-y-auto studyhr-scroll px-3.5 py-4 pb-8 sm:p-6'
+          }
+        >
           {loading && !workspace ? (
             <div className="h-64 flex items-center justify-center text-xs text-[#A3AEC7]">
               Ouverture de votre espace entreprise...
@@ -774,7 +1434,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               {section === 'dashboard' && (
                 <StudyHrDashboardView
                   workspace={workspace}
-                  userName={user?.name || 'Direction'}
+                  userName={displayName}
                   selectedSiteId={selectedSiteId}
                   onNavigate={handleSelectSection}
                   onRefresh={() => loadWorkspace(workspace.organization.id)}
@@ -820,11 +1480,31 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 />
               )}
 
-              {(section === 'ai_assistant' || section === 'users_roles' || section === 'settings_audit') && (
+              {section === 'ai_assistant' && (
+                <StudyHrAiChatView
+                  tenantId={workspace.organization.id}
+                  workspace={workspace}
+                  onExecuteProposedActions={handleExecuteAiActions}
+                  onNavigate={handleSelectSection}
+                  onOpenPricing={onOpenPricing}
+                  onToast={showToast}
+                />
+              )}
+
+              {section === 'guide' && (
+                <div className="axio-native-theme">
+                  <StudyHrGuideView
+                    organizationName={workspace.organization.name}
+                    onNavigate={handleSelectSection}
+                  />
+                </div>
+              )}
+
+              {(section === 'users_roles' || section === 'settings_audit') && (
                 <StudyHrAnalyticsAdminView
                   section={section}
                   workspace={workspace}
-                  userName={user?.name || user?.email || 'Utilisateur'}
+                  userName={displayName}
                   onRefresh={() => loadWorkspace(workspace.organization.id)}
                   onToast={showToast}
                 />

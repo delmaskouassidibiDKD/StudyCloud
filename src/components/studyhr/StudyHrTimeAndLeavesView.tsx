@@ -121,7 +121,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
     const ws = XLSX.utils.json_to_sheet(safeRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Presences');
-    XLSX.writeFile(wb, `EntreprisePro_Presences_${todayIso}.${format.toLowerCase()}`);
+    XLSX.writeFile(wb, `Axio_Presences_${todayIso}.${format.toLowerCase()}`);
     await studyHrApi.logExportAudit(tenantId, { reportType: 'attendance', format, classification: 'standard', rowCount: rows.length }).catch(() => {});
     onToast(`Export des présences (${format}) téléchargé.`, 'success');
   };

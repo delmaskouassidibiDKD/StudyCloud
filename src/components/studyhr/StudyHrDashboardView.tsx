@@ -303,7 +303,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wider text-[#6E7CA0]">
-            EntreprisePro · {organization.name}
+            Axio · {organization.name}
           </div>
           <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF] tracking-tight">Tableau de bord</h1>
         </div>
