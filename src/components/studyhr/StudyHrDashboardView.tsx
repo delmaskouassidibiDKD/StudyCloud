@@ -102,7 +102,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
   }, [workspace.employees, selectedSiteId, deptFilter]);
 
   const activeEmployees = useMemo(
-    () => filteredEmployees.filter((e) => e.status === 'active' || e.status === 'probation' || e.status === 'onboarding'),
+    () => filteredEmployees.filter((e) => e.status === 'active' || e.status === 'probation' || e.status === 'onboarding' || e.status === 'intern'),
     [filteredEmployees]
   );
 
@@ -316,7 +316,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
           {permissions.canManageEmployees && (
             <button type="button" onClick={() => onNavigate('employees')} className={hrBtnPrimary}>
               <Plus className="w-4 h-4" />
-              <span>Nouvel employé</span>
+              <span>Ajouter un employé</span>
             </button>
           )}
         </div>
@@ -334,35 +334,41 @@ export const StudyHrDashboardView: React.FC<Props> = ({
               </div>
               <div className="min-w-0">
                 <h2 className="text-base sm:text-lg font-semibold text-[#F4F6FF] truncate">
-                  Bonjour, {userName || 'Responsable RH'}
+                  Bonjour, {userName || 'Direction'}
                 </h2>
-                <p className="text-xs sm:text-sm text-[#A3AEC7] mt-0.5">
-                  Vous avez{' '}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('alerts')}
-                    className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
-                  >
-                    {totalPendingApprovals} validation(s) en attente
-                  </button>{' '}
-                  et{' '}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('leaves')}
-                    className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
-                  >
-                    {pendingLeaves.length} demande(s) de congés
-                  </button>
-                  .
-                </p>
+                {filteredEmployees.length === 0 ? (
+                  <p className="text-xs sm:text-sm text-[#A3AEC7] mt-0.5">
+                    L'espace privé de votre entreprise est prêt. Enregistrez vos premiers employés et stagiaires pour démarrer la gestion.
+                  </p>
+                ) : (
+                  <p className="text-xs sm:text-sm text-[#A3AEC7] mt-0.5">
+                    Vous avez{' '}
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('alerts')}
+                      className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
+                    >
+                      {totalPendingApprovals} validation(s) en attente
+                    </button>{' '}
+                    et{' '}
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('leaves')}
+                      className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
+                    >
+                      {pendingLeaves.length} demande(s) de congés
+                    </button>
+                    .
+                  </p>
+                )}
               </div>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate(pendingLeaves.length > 0 ? 'leaves' : 'alerts')}
+              onClick={() => onNavigate(filteredEmployees.length === 0 ? 'employees' : pendingLeaves.length > 0 ? 'leaves' : 'alerts')}
               className={`${hrBtnPrimary} shrink-0`}
             >
-              Examiner maintenant
+              {filteredEmployees.length === 0 ? 'Ajouter mon équipe' : 'Examiner maintenant'}
             </button>
           </div>
 

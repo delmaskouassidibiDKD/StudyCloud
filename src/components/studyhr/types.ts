@@ -50,6 +50,7 @@ export type StudyHrSection =
 export type EmployeeStatus =
   | 'onboarding'
   | 'active'
+  | 'intern'
   | 'probation'
   | 'suspended'
   | 'long_leave'
@@ -606,7 +607,7 @@ export interface StudyHrWorkspacePayload {
 }
 
 export const ROLE_LABELS_FR: Record<StudyHrRole, string> = {
-  owner: 'Propriétaire Organisation',
+  owner: 'Direction / Propriétaire',
   hr_admin: 'Administrateur RH',
   hr_director: 'Directeur RH',
   hr_manager: 'Gestionnaire RH',
@@ -621,9 +622,10 @@ export const ROLE_LABELS_FR: Record<StudyHrRole, string> = {
   employee: 'Salarié',
 };
 
-export const EMPLOYEE_STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'info' | 'warning' | 'error' | 'neutral' }> = {
+export const EMPLOYEE_STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'info' | 'warning' | 'error' | 'neutral' | 'violet' }> = {
   onboarding: { label: 'À intégrer', tone: 'info' },
   active: { label: 'Actif', tone: 'success' },
+  intern: { label: 'Stagiaire', tone: 'violet' },
   probation: { label: "Période d'essai", tone: 'warning' },
   suspended: { label: 'Suspendu', tone: 'error' },
   long_leave: { label: 'Congé long', tone: 'warning' },

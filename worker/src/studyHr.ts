@@ -225,6 +225,23 @@ export function assertNotSelfApproval(requesterUserId: string | null | undefined
   return String(requesterUserId).trim() !== String(actorUserId).trim();
 }
 
+export function canApproveRequestForEmployee(params: {
+  requesterUserId: string | null | undefined;
+  actorUserId: string;
+  targetEmployeeId: string;
+  actorEmployeeId: string | null;
+  targetEmployeeUserId?: string | null;
+  canManageEmployees: boolean;
+}): boolean {
+  const { requesterUserId, actorUserId, targetEmployeeId, actorEmployeeId, targetEmployeeUserId, canManageEmployees } = params;
+  // Un utilisateur ne peut jamais approuver une demande concernant son propre dossier salarié
+  if (actorEmployeeId && targetEmployeeId === actorEmployeeId) return false;
+  if (targetEmployeeUserId && String(targetEmployeeUserId).trim() === String(actorUserId).trim()) return false;
+  // Hors direction/RH, un demandeur ne peut pas approuver sa propre soumission
+  if (!canManageEmployees && !assertNotSelfApproval(requesterUserId, actorUserId)) return false;
+  return true;
+}
+
 // ============================================================================
 // 2. UTILITAIRES CRYPTO & SIGNATURES URL
 // ============================================================================
@@ -1202,13 +1219,13 @@ export async function handleStudyHrRoutes(
     if (!doc) return errorResponse('Document introuvable.', 404, origin);
 
     const valid = await verifyMediaToken(jwtSecret, tenantId, docId, doc.r2_key, exp, sig);
-    if (!valid) return errorResponse('Lien signé expiré ou invalide.', 403, origin);
+    if (!valid) return errorResponse('Ce lien de téléchargement a expiré. Actualisez la page et réessayez.', 403, origin);
 
     const r2 = bucket || rawEnv?.BUCKET;
-    if (!r2) return errorResponse('Stockage R2 indisponible.', 500, origin);
+    if (!r2) return errorResponse('Le coffre documentaire est momentanément indisponible.', 500, origin);
 
     const obj = await r2.get(doc.r2_key);
-    if (!obj) return errorResponse('Fichier introuvable sur le stockage sécurisé.', 404, origin);
+    if (!obj) return errorResponse('Ce document est introuvable.', 404, origin);
 
     const safeFileName = cleanStr(doc.file_name || 'document', 120).replace(/["\r\n]/g, '_');
     const headers: Record<string, string> = {
@@ -1222,11 +1239,11 @@ export async function handleStudyHrRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // AUTHENTIFICATION STUDYCLOUD OBLIGATOIRE POUR TOUTES LES AUTRES ROUTES
+  // AUTHENTIFICATION OBLIGATOIRE POUR TOUTES LES AUTRES ROUTES
   // --------------------------------------------------------------------------
   const authUser = await getAuthUser(request);
   if (!authUser || !authUser.userId) {
-    return errorResponse('Authentification StudyCloud requise.', 401, origin);
+    return errorResponse('Veuillez vous connecter pour accéder à votre espace entreprise.', 401, origin);
   }
 
   const readBody = async (): Promise<any> => {
@@ -1318,28 +1335,15 @@ export async function handleStudyHrRoutes(
       .bind(deptId, tenantId, compId, siteId, now)
       .run();
 
-    // Créer fiche employé du fondateur + membership owner
-    const fullName = cleanStr(authUser.name || body.ownerName || 'Administrateur RH', 120);
-    const parts = fullName.split(/\s+/);
-    const firstName = parts[0] || 'Admin';
-    const lastName = parts.slice(1).join(' ') || 'RH';
-    const empId = randomId('emp');
-    const today = new Date().toISOString().slice(0, 10);
-
-    await db
-      .prepare(
-        `INSERT INTO shr_employees (id, tenant_id, user_id, matricule, first_name, last_name, email, hire_date, status, company_id, site_id, department_id, job_title, work_mode, salary_currency, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'Directeur Général / RH', 'onsite', ?, ?, ?)`
-      )
-      .bind(empId, tenantId, authUser.userId, `${matriculePrefix}-0001`, firstName, lastName, authUser.email || '', today, compId, siteId, deptId, currency, now, now)
-      .run();
+    // Enregistrer le créateur comme propriétaire / administrateur de l'espace entreprise (0 employé créé par défaut)
+    const fullName = cleanStr(authUser.name || body.ownerName || 'Direction', 120);
 
     await db
       .prepare(
         `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, employee_id, status, created_at)
-         VALUES (?, ?, ?, ?, ?, 'owner', ?, 'active', ?)`
+         VALUES (?, ?, ?, ?, ?, 'owner', NULL, 'active', ?)`
       )
-      .bind(randomId('mem'), tenantId, authUser.userId, authUser.email || '', fullName, empId, now)
+      .bind(randomId('mem'), tenantId, authUser.userId, authUser.email || '', fullName, now)
       .run();
 
     await seedDefaultOrganizationData(db, tenantId, country);
@@ -2252,6 +2256,45 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ ok: true }, 200, origin);
   }
 
+  // Suppression d'un dossier employé / stagiaire (direction / RH autorisé)
+  const empDelMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)$/);
+  if (empDelMatch && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees) {
+      return errorResponse('Vous n\'avez pas l\'autorisation de supprimer ce dossier.', 403, origin);
+    }
+    const empId = empDelMatch[1];
+    const existing = await db
+      .prepare(`SELECT id, first_name, last_name, matricule FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(empId, ctx.tenantId)
+      .first();
+    if (!existing) return errorResponse('Dossier introuvable.', 404, origin);
+
+    await db.batch([
+      db.prepare(`UPDATE shr_memberships SET employee_id = NULL WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_employees SET manager_employee_id = NULL WHERE tenant_id = ? AND manager_employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_departments SET head_employee_id = NULL WHERE tenant_id = ? AND head_employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_teams SET lead_employee_id = NULL WHERE tenant_id = ? AND lead_employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_documents SET employee_id = NULL WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_contracts WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_employee_history WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_attendance_events WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_attendance_corrections WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_leave_balances WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_leave_requests WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_lifecycle_tasks WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_goals WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_evaluations WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_payroll_variables WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_employees WHERE tenant_id = ? AND id = ?`).bind(ctx.tenantId, empId),
+    ]);
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.delete', 'employee', empId, {
+      matricule: existing.matricule,
+      name: `${existing.first_name} ${existing.last_name}`.trim(),
+    });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
   // --------------------------------------------------------------------------
   // F. CONTRATS & AVENANTS VERSIONNÉS
   // --------------------------------------------------------------------------
@@ -2326,11 +2369,11 @@ export async function handleStudyHrRoutes(
 
     if (checkStorageQuota) {
       const q = await checkStorageQuota(ctx.org.owner_user_id, bytes.length);
-      if (!q.allowed) return errorResponse(q.error || 'Espace de stockage StudyCloud insuffisant.', 413, origin);
+      if (!q.allowed) return errorResponse('Espace disponible insuffisant pour enregistrer ce document.', 413, origin);
     }
 
     const r2 = bucket || rawEnv?.BUCKET;
-    if (!r2) return errorResponse('Stockage sécurisé R2 indisponible.', 500, origin);
+    if (!r2) return errorResponse('Le coffre documentaire est momentanément indisponible. Réessayez dans un instant.', 500, origin);
 
     const id = randomId('doc');
     const r2Key = `studyhr/${ctx.tenantId}/${id}.${check.ext}`;
@@ -2464,8 +2507,21 @@ export async function handleStudyHrRoutes(
     if (!ctx.perms.canApproveLeaves) return errorResponse('Permission refusée pour valider une correction.', 403, origin);
     const corr = await db.prepare(`SELECT * FROM shr_attendance_corrections WHERE id = ? AND tenant_id = ?`).bind(attCorrDec[1], ctx.tenantId).first();
     if (!corr) return errorResponse('Demande introuvable.', 404, origin);
-    if (!assertNotSelfApproval(corr.requester_user_id, ctx.actorUserId)) {
-      return errorResponse('Séparation des tâches : vous ne pouvez pas approuver votre propre demande.', 403, origin);
+    const targetEmp = await db
+      .prepare(`SELECT id, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(corr.employee_id, ctx.tenantId)
+      .first();
+    if (
+      !canApproveRequestForEmployee({
+        requesterUserId: corr.requester_user_id,
+        actorUserId: ctx.actorUserId,
+        targetEmployeeId: corr.employee_id,
+        actorEmployeeId: ctx.myEmployeeId,
+        targetEmployeeUserId: targetEmp?.user_id || null,
+        canManageEmployees: ctx.perms.canManageEmployees,
+      })
+    ) {
+      return errorResponse('Vous ne pouvez pas approuver votre propre demande.', 403, origin);
     }
     const b = await getBody();
     const status = b.decision === 'approved' ? 'approved' : b.decision === 'needs_info' ? 'needs_info' : 'rejected';
@@ -2598,8 +2654,21 @@ export async function handleStudyHrRoutes(
     if (!ctx.perms.canApproveLeaves) {
       return errorResponse('Vous n\'avez pas l\'autorisation d\'approuver des congés.', 403, origin);
     }
-    if (!assertNotSelfApproval(lr.requester_user_id, ctx.actorUserId)) {
-      return errorResponse('Séparation des tâches : impossible d\'approuver sa propre demande de congé.', 403, origin);
+    const targetEmp = await db
+      .prepare(`SELECT id, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(lr.employee_id, ctx.tenantId)
+      .first();
+    if (
+      !canApproveRequestForEmployee({
+        requesterUserId: lr.requester_user_id,
+        actorUserId: ctx.actorUserId,
+        targetEmployeeId: lr.employee_id,
+        actorEmployeeId: ctx.myEmployeeId,
+        targetEmployeeUserId: targetEmp?.user_id || null,
+        canManageEmployees: ctx.perms.canManageEmployees,
+      })
+    ) {
+      return errorResponse('Vous ne pouvez pas approuver votre propre demande de congé.', 403, origin);
     }
     if (lr.status !== 'pending' && lr.status !== 'manager_approved' && lr.status !== 'needs_info') {
       return errorResponse('Cette demande a déjà été traitée.', 409, origin);
@@ -3095,5 +3164,5 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ reply, disclaimer: 'Brouillon généré selon vos droits d\'accès. Validation humaine obligatoire.' }, 200, origin);
   }
 
-  return errorResponse('Route StudyHR introuvable.', 404, origin);
+  return errorResponse('Action introuvable.', 404, origin);
 }

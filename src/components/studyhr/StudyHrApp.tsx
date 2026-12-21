@@ -32,6 +32,7 @@ import {
   UserCog,
   Users,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -123,7 +124,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
       const ws = await studyHrApi.getWorkspace(tenantId);
       setWorkspace(ws);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Impossible de charger l\'espace StudyHR.');
+      setErrorMsg(err?.message || 'Pas de connexion internet ou service momentanément indisponible.');
     } finally {
       setLoading(false);
     }
@@ -146,7 +147,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         setLoading(false);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Connexion à StudyHR impossible.');
+      setErrorMsg(err?.message || 'Pas de connexion internet ou service momentanément indisponible.');
       setLoading(false);
     }
   }, [loadWorkspace]);
@@ -208,7 +209,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         label: 'PILOTAGE',
         items: [
           { id: 'dashboard', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4" /> },
-          { id: 'my_space', label: 'Mon espace RH', icon: <UserCheck className="w-4 h-4" /> },
+          { id: 'my_space', label: 'Mon espace RH', icon: <UserCheck className="w-4 h-4" />, hidden: !workspace?.myEmployeeId },
           { id: 'alerts', label: 'Alertes & Échéances', icon: <AlertTriangle className="w-4 h-4" />, badge: pendingLeavesCount || undefined },
         ],
       },
@@ -227,7 +228,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         id: 'personnel',
         label: 'PERSONNEL',
         items: [
-          { id: 'employees', label: 'Employés & Dossiers', icon: <Users className="w-4 h-4" /> },
+          { id: 'employees', label: 'Employés & Stagiaires', icon: <Users className="w-4 h-4" /> },
           { id: 'contracts', label: 'Contrats & Avenants', icon: <FileText className="w-4 h-4" /> },
           { id: 'documents', label: 'Documents RH', icon: <FolderLock className="w-4 h-4" /> },
           { id: 'lifecycle', label: 'Intégration & Départs', icon: <UserCheck className="w-4 h-4" /> },
@@ -289,7 +290,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           <div className="flex items-center gap-2.5 min-w-0">
             <button type="button" onClick={onBack} className={hrBtnSecondary}>
               <ArrowLeft className="w-4 h-4" />
-              <span>StudyCloud</span>
+              <span>Retour</span>
             </button>
             <div className="flex items-center gap-2 min-w-0">
               <StudyHr3DIcon size={28} />
@@ -297,7 +298,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
             </div>
           </div>
           <span className="hidden sm:inline-flex">
-            <StatusBadge label="Module Entreprise RH" tone="info" />
+            <StatusBadge label="Espace Privé Entreprise" tone="info" />
           </span>
         </header>
 
@@ -309,17 +310,23 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF]">
-                  Créer votre espace entreprise StudyHR
+                  Créer l'espace de votre entreprise
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A3AEC7] mt-1">
-                  Système professionnel de gestion des ressources humaines : organisation multi-sites, dossiers, contrats, pointages, congés, recrutement, paie et audit sécurisé.
+                  Votre tableau de bord privé pour gérer vos employés, stagiaires, contrats, présences, congés, recrutements et préparation de paie en toute confidentialité.
                 </p>
               </div>
             </div>
 
             {errorMsg && (
-              <div className="p-3 rounded-lg bg-[#F16B78]/12 border border-[#F16B78]/35 text-xs text-[#F16B78]">
-                {errorMsg}
+              <div className="p-3.5 rounded-xl bg-[#10172D] border border-[#F3B64B]/40 flex items-center justify-between gap-3 text-xs text-[#F3B64B]">
+                <div className="flex items-center gap-2">
+                  <WifiOff className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+                <button type="button" onClick={bootstrap} className="px-2.5 py-1 rounded-md bg-[#435BFF] text-white font-medium shrink-0 cursor-pointer">
+                  Réessayer
+                </button>
               </div>
             )}
 
@@ -464,7 +471,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         })}
       </nav>
 
-      {/* Pied sidebar : Retour StudyCloud */}
+      {/* Pied sidebar : Retour */}
       <div className="p-2.5 border-t border-[#293451] shrink-0">
         <button
           type="button"
@@ -472,7 +479,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           className="w-full flex items-center justify-center gap-2 h-9 px-2.5 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-xs font-medium text-[#A3AEC7] hover:text-white transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-          {(!sidebarCollapsed || isDrawer) && <span>Retour StudyCloud</span>}
+          {(!sidebarCollapsed || isDrawer) && <span>Retour au menu</span>}
         </button>
       </div>
     </div>
@@ -602,9 +609,9 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 <span className="hidden md:inline">Ajouter</span>
               </button>
               {quickAddOpen && (
-                <div className="absolute right-0 top-10 z-50 w-52 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 space-y-0.5 text-xs">
-                  <button type="button" onClick={() => handleSelectSection('employees')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvel employé</button>
-                  <button type="button" onClick={() => handleSelectSection('leaves')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Demande de congé</button>
+                <div className="absolute right-0 top-10 z-50 w-56 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 space-y-0.5 text-xs">
+                  <button type="button" onClick={() => handleSelectSection('employees')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvel employé / stagiaire</button>
+                  <button type="button" onClick={() => handleSelectSection('leaves')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Enregistrer un congé</button>
                   <button type="button" onClick={() => handleSelectSection('contracts')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Contrat / Avenant</button>
                   <button type="button" onClick={() => handleSelectSection('documents')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Déposer document RH</button>
                   <button type="button" onClick={() => handleSelectSection('recruitment')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Ouvrir un recrutement</button>
@@ -713,11 +720,17 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         <main className="flex-1 overflow-y-auto studyhr-scroll px-3.5 py-4 pb-8 sm:p-6">
           {loading && !workspace ? (
             <div className="h-64 flex items-center justify-center text-xs text-[#A3AEC7]">
-              Chargement sécurisé de l'espace StudyHR...
+              Ouverture de votre espace entreprise...
             </div>
           ) : errorMsg && !workspace ? (
-            <div className="rounded-xl bg-[#090E22] border border-[#F16B78]/40 p-6 text-center space-y-3">
-              <p className="text-sm text-[#F16B78]">{errorMsg}</p>
+            <div className="max-w-md mx-auto mt-8 rounded-2xl bg-[#090E22] border border-[#293451] p-6 text-center space-y-3.5">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-center text-[#8DA0FF]">
+                <WifiOff className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[#F4F6FF]">Pas de connexion pour le moment</h2>
+                <p className="text-xs text-[#A3AEC7] leading-relaxed">{errorMsg}</p>
+              </div>
               <button type="button" onClick={bootstrap} className={hrBtnPrimary}>Réessayer</button>
             </div>
           ) : workspace ? (

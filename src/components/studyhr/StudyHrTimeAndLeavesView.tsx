@@ -84,12 +84,12 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
       onToast(
         res.lateMinutes > 0
           ? `Pointage enregistré (retard indicatif ${res.lateMinutes} min — aucune retenue automatique).`
-          : 'Pointage horodaté (heure serveur).',
+          : 'Pointage enregistré avec horodatage officiel.',
         'success'
       );
       await onRefresh();
     } catch (err: any) {
-      onToast(err?.message || 'Erreur de pointage.', 'error');
+      onToast(err?.message || 'Impossible d\'enregistrer le pointage.', 'error');
     } finally {
       setBusy(false);
     }
@@ -102,7 +102,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
         <SectionHeader
           breadcrumb="Temps / Présences & Pointages"
           title="Présences & Pointages horodatés"
-          subtitle="Enregistrement heure serveur, fuseau horaire, source et auteur. Aucune anomalie ne déclenche de retenue salariale automatique."
+          subtitle="Suivi horodaté des arrivées, départs, télétravail et missions. Aucune anomalie ne déclenche de retenue salariale automatique."
         />
 
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -148,7 +148,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
               <tr>
                 <th className="px-4 py-3">Salarié</th>
                 <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">Heure serveur</th>
+                <th className="px-4 py-3">Heure officielle</th>
                 <th className="px-4 py-3">Événement</th>
                 <th className="px-4 py-3">Source</th>
                 <th className="px-4 py-3">Écarts / Anomalies</th>
@@ -271,7 +271,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
         <SectionHeader
           breadcrumb="Temps / Anomalies & Corrections"
           title="Retards, Heures supplémentaires & Corrections de pointage"
-          subtitle="Demandes de régularisation motivées avec validation managériale (auto-approbation bloquée côté serveur)."
+          subtitle="Régularisations horaires motivées avec validation hiérarchique et suivi complet."
           actions={
             <button type="button" onClick={() => setModalKind('correction')} className={hrBtnPrimary}>
               <Plus className="w-4 h-4" />
@@ -375,7 +375,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
         <SectionHeader
           breadcrumb="Absences / Congés & Permissions"
           title="Demandes de congés, permissions & absences"
-          subtitle="Contrôle anti-chevauchement, confidentialité médicale stricte et séparation des tâches (demandeur ≠ approbateur)."
+          subtitle="Contrôle automatique des chevauchements, confidentialité médicale stricte et validation hiérarchique."
           actions={
             <button type="button" onClick={() => setModalKind('leave')} className={hrBtnPrimary}>
               <Send className="w-4 h-4" />

@@ -36,19 +36,42 @@ async function studyHrFetch<T = any>(
   };
 
   let token = getUnifiedAuthToken();
-  let res = await run(token);
+  let res: Response;
+  try {
+    res = await run(token);
+  } catch {
+    throw new Error('Connexion impossible pour le moment. Vérifiez votre connexion internet et réessayez.');
+  }
 
   if (res.status === 401) {
     const refreshed = await refreshStudyCloudSession().catch(() => null);
     if (refreshed) {
       token = getUnifiedAuthToken();
-      res = await run(token);
+      try {
+        res = await run(token);
+      } catch {
+        throw new Error('Connexion impossible pour le moment. Vérifiez votre connexion internet et réessayez.');
+      }
     }
   }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || data?.message || `Erreur StudyHR (${res.status})`);
+    const rawMsg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : '';
+    const isTechnical = /\b(R2|D1|SQL|MIME|HMAC|StudyCloud|stack|trace|500|502|503|504)\b/i.test(rawMsg);
+    if (rawMsg && !isTechnical) {
+      throw new Error(rawMsg);
+    }
+    if (res.status === 401) {
+      throw new Error('Votre session a expiré. Veuillez vous reconnecter.');
+    }
+    if (res.status === 403) {
+      throw new Error('Vous n\'avez pas l\'autorisation d\'effectuer cette action.');
+    }
+    if (res.status >= 500) {
+      throw new Error('Service momentanément indisponible. Vérifiez votre connexion et réessayez dans un instant.');
+    }
+    throw new Error('Impossible d\'effectuer cette action pour le moment. Veuillez réessayer.');
   }
   return data as T;
 }
@@ -117,6 +140,8 @@ export const studyHrApi = {
     studyHrFetch<{ id: string; matricule: string }>('/api/studyhr/employees', { method: 'POST', tenantId, body: payload }),
   updateEmployee: (tenantId: string, id: string, payload: any) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/employees/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  deleteEmployee: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/employees/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
   importEmployees: (tenantId: string, rows: any[]) =>
     studyHrFetch<{ imported: number; skipped: Array<{ row: number; reason: string }> }>('/api/studyhr/employees/import', {
       method: 'POST',

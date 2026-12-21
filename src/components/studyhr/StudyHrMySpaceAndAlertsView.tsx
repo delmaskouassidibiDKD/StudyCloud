@@ -82,15 +82,15 @@ export const StudyHrMySpaceAndAlertsView: React.FC<Props> = ({
     try {
       await studyHrApi.recordAttendance(organization.id, { employeeId: myEmployeeId, eventType, source: 'web' });
       const labels: Record<string, string> = {
-        clock_in: 'Entrée enregistrée (heure serveur).',
-        clock_out: 'Sortie enregistrée (heure serveur).',
+        clock_in: 'Entrée enregistrée avec horodatage officiel.',
+        clock_out: 'Sortie enregistrée avec horodatage officiel.',
         remote: 'Présence télétravail enregistrée.',
         mission: 'Déplacement / mission enregistré.',
       };
       onToast(labels[eventType], 'success');
       await onRefresh();
     } catch (err: any) {
-      onToast(err?.message || 'Erreur de pointage.', 'error');
+      onToast(err?.message || 'Impossible d\'enregistrer le pointage.', 'error');
     } finally {
       setClockBusy(false);
     }
@@ -336,7 +336,7 @@ export const StudyHrMySpaceAndAlertsView: React.FC<Props> = ({
         <EmptyState
           icon={<User className="w-6 h-6" />}
           title="Compte non rattaché à une fiche employé"
-          description="Demandez à votre administrateur RH d'associer votre compte StudyCloud à votre dossier salarié pour utiliser le portail."
+          description="Demandez à votre responsable RH d'associer votre compte à votre dossier salarié pour utiliser le portail."
         />
       ) : (
         <>
@@ -372,7 +372,7 @@ export const StudyHrMySpaceAndAlertsView: React.FC<Props> = ({
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#435BFF]" />
-                  <span>Pointage rapide (heure serveur)</span>
+                  <span>Pointage rapide</span>
                 </h3>
                 <span className="text-[11px] text-[#6E7CA0]">{organization.timezone}</span>
               </div>

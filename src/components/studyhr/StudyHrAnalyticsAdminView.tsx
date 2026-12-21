@@ -192,8 +192,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
       <div className="space-y-5">
         <SectionHeader
           breadcrumb="Analyse / Rapports & Exports"
-          title="Rapports RH, Indicateurs & Exports sécurisés"
-          subtitle="Chaque export inclut auteur, date, périmètre, classification et est enregistré dans le journal d'audit append-only."
+          title="Rapports RH, Indicateurs & Exports"
+          subtitle="Chaque export indique l'auteur, la date et le niveau de confidentialité, et est conservé dans l'historique."
         />
         {activeCount > 0 && activeCount < 5 && (
           <div className="rounded-xl bg-[#F3B64B]/10 border border-[#F3B64B]/35 px-4 py-3 text-xs text-[#F3B64B]">
@@ -255,7 +255,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         <SectionHeader
           breadcrumb="Analyse / Assistant IA StudyHR"
           title="Assistant IA StudyHR (Brouillons contrôlés)"
-          subtitle="Droits d'accès appliqués côté serveur avant chaque génération. Aucune décision automatique d'embauche, sanction ou salaire."
+          subtitle="Vos autorisations d'accès sont respectées automatiquement avant chaque génération. Aucune décision automatique d'embauche, de sanction ou de salaire."
         />
 
         <div className="rounded-xl bg-[#10172D] border border-[#293451] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -399,8 +399,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
       <div className="space-y-5">
         <SectionHeader
           breadcrumb="Administration / Utilisateurs, Rôles & Délégations"
-          title="Gestion des accès RBAC & Délégations temporaires"
-          subtitle="Permissions vérifiées côté serveur sur chaque route, recherche, document et requête IA."
+          title="Utilisateurs, Rôles & Délégations"
+          subtitle="Contrôlez qui accède à l'espace privé de votre entreprise et attribuez des droits précis par site ou département."
           actions={
             <>
               {(permissions.canApproveLeaves || permissions.canManageOrg) && (
@@ -505,7 +505,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
             }}
             className="space-y-3"
           >
-            <Field label="Email du compte StudyCloud" required><input type="email" required value={memForm.email} onChange={(e) => setMemForm({ ...memForm, email: e.target.value })} className={hrInputClass} /></Field>
+            <Field label="Email du collaborateur" required><input type="email" required value={memForm.email} onChange={(e) => setMemForm({ ...memForm, email: e.target.value })} className={hrInputClass} /></Field>
             <Field label="Nom complet"><input value={memForm.fullName} onChange={(e) => setMemForm({ ...memForm, fullName: e.target.value })} className={hrInputClass} /></Field>
             <Field label="Rôle">
               <select value={memForm.role} onChange={(e) => setMemForm({ ...memForm, role: e.target.value as StudyHrRole })} className={hrInputClass}>
@@ -580,9 +580,9 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       <SectionHeader
-        breadcrumb="Administration / Paramètres & Audit"
-        title="Paramètres organisation & Journal d'audit immuable"
-        subtitle="Conformité protection des données (ARTCI / législation locale), politiques RH et traçabilité append-only."
+        breadcrumb="Administration / Paramètres & Historique"
+        title="Paramètres de l'entreprise & Historique d'activité"
+        subtitle="Conformité protection des données (ARTCI / législation locale), politiques RH et journal protégé."
       />
 
       {permissions.canManageOrg && (
@@ -629,7 +629,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         <div className="px-4 py-3 border-b border-[#293451] flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
             <Shield className="w-4 h-4 text-[#27C58A]" />
-            <span>Journal d'audit immuable (append-only)</span>
+            <span>Journal d'activité protégé</span>
           </h3>
           <StatusBadge label={`${workspace.auditEvents.length} événement(s)`} tone="info" />
         </div>

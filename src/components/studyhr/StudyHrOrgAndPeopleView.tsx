@@ -117,6 +117,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
     baseSalary: '', salaryCurrency: organization.currency, bankIban: '', hrConfidentialNotes: '', changeReason: '',
   });
   const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
+  const [deleteEmpTarget, setDeleteEmpTarget] = useState<StudyHrEmployee | null>(null);
 
   // Import CSV/XLSX
   const [importPreview, setImportPreview] = useState<any[]>([]);
@@ -273,10 +274,10 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
       await studyHrApi.uploadDocument(tenantId, docForm);
       setModalKind(null);
       setDocForm({ employeeId: '', title: '', category: 'Contrat', classification: 'hr_confidential', expiresAt: '', fileName: '', mimeType: '', contentBase64: '' });
-      onToast('Document stocké dans le coffre privé R2.', 'success');
+      onToast('Document enregistré dans le coffre privé.', 'success');
       await onRefresh();
     } catch (err: any) {
-      onToast(err?.message || 'Échec du téléversement.', 'error');
+      onToast(err?.message || 'Impossible d\'enregistrer le document.', 'error');
     } finally {
       setBusy(false);
     }
@@ -289,7 +290,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
         <SectionHeader
           breadcrumb="Organisation / Sociétés & Sites"
           title="Sociétés, Filiales & Établissements"
-          subtitle="Structure multi-sociétés et multi-sites au sein d'un même tenant sécurisé."
+          subtitle="Structurez votre entreprise, vos filiales et vos différents sites dans votre espace privé."
           actions={
             permissions.canManageOrg && (
               <>
@@ -823,9 +824,9 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Personnel / Employés & Dossiers"
-          title="Répertoire & Dossiers Employés"
-          subtitle={`${filtered.length} dossier(s) visible(s) dans votre périmètre · Historisation automatique des mobilités et salaires.`}
+          breadcrumb="Personnel / Employés & Stagiaires"
+          title="Employés & Stagiaires"
+          subtitle={`${filtered.length} dossier(s) enregistré(s) · Gestion complète de votre personnel, vos stagiaires et leur historique.`}
           actions={
             permissions.canManageEmployees && (
               <>
@@ -835,7 +836,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                 </button>
                 <button type="button" onClick={() => openEditEmployeeModal(null)} className={hrBtnPrimary}>
                   <UserPlus className="w-4 h-4" />
-                  <span>Nouvel employé</span>
+                  <span>Nouvel employé / stagiaire</span>
                 </button>
               </>
             )
@@ -880,7 +881,17 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#293451]/70">
-              {filtered.map((emp) => {
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={permissions.canViewPayroll ? 8 : 7} className="px-4 py-10 text-center">
+                    <div className="text-sm font-medium text-[#F4F6FF]">Aucun employé ni stagiaire enregistré</div>
+                    <p className="text-xs text-[#6E7CA0] mt-1">
+                      Ajoutez les membres de votre entreprise un par un ou importez votre liste Excel / CSV.
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+              filtered.map((emp) => {
                 const st = EMPLOYEE_STATUS_LABELS[emp.status] || EMPLOYEE_STATUS_LABELS.active;
                 return (
                   <tr key={emp.id} className="hover:bg-[#10172D]/60 transition-colors">
@@ -912,18 +923,65 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                           Ouvrir
                         </button>
                         {permissions.canManageEmployees && (
-                          <button type="button" onClick={() => openEditEmployeeModal(emp)} className="p-1.5 rounded-md bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white cursor-pointer" title="Modifier">
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            <button type="button" onClick={() => openEditEmployeeModal(emp)} className="p-1.5 rounded-md bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white cursor-pointer" title="Modifier">
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button type="button" onClick={() => setDeleteEmpTarget(emp)} className="p-1.5 rounded-md bg-[#10172D] border border-[#293451] text-[#6E7CA0] hover:text-[#F16B78] cursor-pointer" title="Supprimer">
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
+
+        {/* Modale Confirmation Suppression Employé */}
+        <HrModal
+          open={Boolean(deleteEmpTarget)}
+          onClose={() => setDeleteEmpTarget(null)}
+          title="Supprimer ce dossier ?"
+          subtitle={deleteEmpTarget ? `${deleteEmpTarget.firstName} ${deleteEmpTarget.lastName} (${deleteEmpTarget.matricule})` : ''}
+        >
+          {deleteEmpTarget && (
+            <div className="space-y-4 text-xs text-[#A3AEC7]">
+              <p>
+                Cette action retirera définitivement ce dossier de votre entreprise ainsi que ses contrats, congés et pointages associés.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setDeleteEmpTarget(null)} className={hrBtnSecondary}>
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await studyHrApi.deleteEmployee(tenantId, deleteEmpTarget.id);
+                      setDeleteEmpTarget(null);
+                      onToast('Dossier supprimé.', 'info');
+                      await onRefresh();
+                    } catch (err: any) {
+                      onToast(err?.message || 'Suppression impossible.', 'error');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className={hrBtnDanger}
+                >
+                  {busy ? 'Suppression...' : 'Supprimer définitivement'}
+                </button>
+              </div>
+            </div>
+          )}
+        </HrModal>
 
         {/* Modale Fiche Employé Complète (8 onglets conformes §7) */}
         <HrModal
@@ -1364,14 +1422,14 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
     );
   }
 
-  // ==================== 8. COFFRE DOCUMENTAIRE PRIVÉ R2 ====================
+  // ==================== 8. COFFRE DOCUMENTAIRE PRIVÉ ====================
   if (section === 'documents') {
     return (
       <div className="space-y-5">
         <SectionHeader
           breadcrumb="Personnel / Documents RH"
-          title="Coffre documentaire privé sécurisé"
-          subtitle="Stockage privé R2 avec contrôle MIME/magic bytes, classification par niveau de confidentialité et liens signés temporaires (15 min)."
+          title="Coffre documentaire privé"
+          subtitle="Classement confidentiel des contrats, attestations et documents internes de votre entreprise."
           actions={
             <button type="button" onClick={() => setModalKind('document')} className={hrBtnPrimary}>
               <Upload className="w-4 h-4" />
@@ -1381,7 +1439,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
         />
 
         {workspace.documents.length === 0 ? (
-          <EmptyState icon={<FolderLock className="w-6 h-6" />} title="Coffre documentaire vide" description="Déposez vos contrats signés, justificatifs, attestations ou politiques internes dans le stockage chiffré StudyCloud." />
+          <EmptyState icon={<FolderLock className="w-6 h-6" />} title="Coffre documentaire vide" description="Déposez vos contrats signés, justificatifs, attestations ou règlements internes dans l'espace privé de votre entreprise." />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {workspace.documents.map((doc) => {
@@ -1396,7 +1454,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                     </div>
                     <div className="text-xs text-[#A3AEC7] truncate">{doc.fileName}</div>
                     <div className="text-[11px] text-[#6E7CA0]">
-                      {emp ? `${emp.firstName} ${emp.lastName}` : 'Document organisation'} · {(doc.sizeBytes / 1024).toFixed(1)} Ko
+                      {emp ? `${emp.firstName} ${emp.lastName}` : 'Document entreprise'} · {(doc.sizeBytes / 1024).toFixed(1)} Ko
                       {doc.expiresAt ? ` · Expire le ${formatDateFr(doc.expiresAt)}` : ''}
                     </div>
                   </div>
@@ -1404,7 +1462,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                     {doc.downloadUrl ? (
                       <a href={doc.downloadUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8DA0FF] hover:text-white">
                         <Download className="w-3.5 h-3.5" />
-                        <span>Télécharger (lien signé)</span>
+                        <span>Télécharger</span>
                       </a>
                     ) : (
                       <span className="text-[11px] text-[#6E7CA0]">Accès restreint</span>
@@ -1429,14 +1487,14 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
           </div>
         )}
 
-        <HrModal open={modalKind === 'document'} onClose={() => setModalKind(null)} title="Déposer un document dans le coffre privé" subtitle="Formats autorisés : PDF, PNG, JPG, WEBP, DOCX, XLSX, CSV, TXT (max 8 Mo)">
+        <HrModal open={modalKind === 'document'} onClose={() => setModalKind(null)} title="Déposer un document dans le coffre privé" subtitle="Formats acceptés : PDF, PNG, JPG, WEBP, DOCX, XLSX, CSV, TXT (max 8 Mo)">
           <form onSubmit={handleUploadDocument} className="space-y-3">
             <Field label="Fichier" required>
               <input type="file" required onChange={handleDocFileChange} className="block w-full text-xs text-[#A3AEC7] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-[#435BFF] file:text-white file:cursor-pointer" />
             </Field>
             <Field label="Titre du document" required><input required value={docForm.title} onChange={(e) => setDocForm({ ...docForm, title: e.target.value })} className={hrInputClass} /></Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Classification confidentialité">
+              <Field label="Niveau de confidentialité">
                 <select value={docForm.classification} onChange={(e) => setDocForm({ ...docForm, classification: e.target.value as DocumentClassification })} className={hrInputClass}>
                   <option value="standard">Standard</option>
                   <option value="hr_confidential">Confidentiel RH</option>
@@ -1445,7 +1503,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                   <option value="medical">Justificatif médical</option>
                 </select>
               </Field>
-              <Field label="Salarié concerné">
+              <Field label="Collaborateur concerné">
                 <select value={docForm.employeeId} onChange={(e) => setDocForm({ ...docForm, employeeId: e.target.value })} className={hrInputClass}>
                   <option value="">Document général entreprise</option>
                   {workspace.employees.map((em) => <option key={em.id} value={em.id}>{em.firstName} {em.lastName}</option>)}
@@ -1455,7 +1513,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             <Field label="Date d'expiration (optionnel)"><input type="date" value={docForm.expiresAt} onChange={(e) => setDocForm({ ...docForm, expiresAt: e.target.value })} className={hrInputClass} /></Field>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Annuler</button>
-              <button type="submit" disabled={busy} className={hrBtnPrimary}>{busy ? 'Envoi sécurisé...' : 'Stocker'}</button>
+              <button type="submit" disabled={busy} className={hrBtnPrimary}>{busy ? 'Enregistrement...' : 'Enregistrer'}</button>
             </div>
           </form>
         </HrModal>

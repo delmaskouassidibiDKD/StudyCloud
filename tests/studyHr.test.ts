@@ -8,6 +8,7 @@ import {
   assertNotSelfApproval,
   buildPermissionFilteredAiContext,
   canAccessDocumentClassification,
+  canApproveRequestForEmployee,
   checkDateRangeOverlap,
   computeStudyHrPermissions,
   redactEmployeeRow,
@@ -104,6 +105,42 @@ test('Un manager ne peut pas accéder aux documents médicaux ou paie d\'un tier
 test('Séparation des tâches : refuse l\'auto-approbation', () => {
   assert.equal(assertNotSelfApproval('usr_123', 'usr_123'), false);
   assert.equal(assertNotSelfApproval('usr_123', 'usr_manager_456'), true);
+});
+
+test('La direction RH peut valider une demande saisie pour un salarié, mais jamais pour elle-même', () => {
+  assert.equal(
+    canApproveRequestForEmployee({
+      requesterUserId: 'usr_owner',
+      actorUserId: 'usr_owner',
+      targetEmployeeId: 'emp_sal_2',
+      actorEmployeeId: null,
+      targetEmployeeUserId: null,
+      canManageEmployees: true,
+    }),
+    true
+  );
+  assert.equal(
+    canApproveRequestForEmployee({
+      requesterUserId: 'usr_owner',
+      actorUserId: 'usr_owner',
+      targetEmployeeId: 'emp_owner',
+      actorEmployeeId: 'emp_owner',
+      targetEmployeeUserId: 'usr_owner',
+      canManageEmployees: true,
+    }),
+    false
+  );
+  assert.equal(
+    canApproveRequestForEmployee({
+      requesterUserId: 'usr_mgr',
+      actorUserId: 'usr_mgr',
+      targetEmployeeId: 'emp_sal_2',
+      actorEmployeeId: 'emp_mgr',
+      targetEmployeeUserId: null,
+      canManageEmployees: false,
+    }),
+    false
+  );
 });
 
 // 5. Contrôle chevauchement congés
