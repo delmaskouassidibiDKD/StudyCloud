@@ -284,23 +284,25 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   // ==================== ÉCRAN ONBOARDING PREMIÈRE ORGANISATION ====================
   if (!loading && !workspace && orgs.length === 0) {
     return (
-      <div className="studyhr-shell fixed inset-0 z-40 flex flex-col overflow-y-auto">
-        <header className="h-14 px-4 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between">
-          <div className="flex items-center gap-3">
+      <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden">
+        <header className="h-14 px-3 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button type="button" onClick={onBack} className={hrBtnSecondary}>
               <ArrowLeft className="w-4 h-4" />
               <span>StudyCloud</span>
             </button>
-            <div className="flex items-center gap-2">
-              <StudyHr3DIcon size={30} />
-              <span className="text-base font-bold tracking-tight text-[#F4F6FF]">StudyHR</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <StudyHr3DIcon size={28} />
+              <span className="text-base font-bold tracking-tight text-[#F4F6FF] truncate">StudyHR</span>
             </div>
           </div>
-          <StatusBadge label="Module Entreprise RH" tone="info" />
+          <span className="hidden sm:inline-flex">
+            <StatusBadge label="Module Entreprise RH" tone="info" />
+          </span>
         </header>
 
-        <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
-          <div className="w-full max-w-xl rounded-2xl bg-[#090E22] border border-[#293451] p-6 sm:p-8 space-y-6 shadow-2xl">
+        <div className="flex-1 overflow-y-auto studyhr-scroll px-3.5 py-5 sm:p-8 flex items-start sm:items-center justify-center">
+          <div className="w-full max-w-xl rounded-2xl bg-[#090E22] border border-[#293451] p-5 sm:p-8 space-y-5 shadow-2xl mb-6">
             <div className="flex items-center gap-4">
               <div className="w-14 h-14 rounded-2xl bg-[#10172D] border border-[#293451] flex items-center justify-center shrink-0">
                 <StudyHr3DIcon size={44} />
@@ -478,7 +480,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
 
   // ==================== SHELL PRINCIPAL DESKTOP + TABLETTE + MOBILE ====================
   return (
-    <div className="studyhr-shell fixed inset-0 z-40 flex overflow-hidden">
+    <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex overflow-hidden">
       {/* Sidebar Desktop */}
       <aside
         className={`hidden lg:flex flex-col bg-[#090E22] border-r border-[#293451] shrink-0 transition-all duration-200 ${
@@ -490,7 +492,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
 
       {/* Drawer Mobile / Tablette */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-50 lg:hidden flex">
           <div className="w-[265px] max-w-[85vw] bg-[#090E22] border-r border-[#293451] h-full shadow-2xl">
             {renderSidebarNav(true)}
           </div>
@@ -708,7 +710,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         )}
 
         {/* Zone principale scrollable */}
-        <main className="flex-1 overflow-y-auto studyhr-scroll p-4 sm:p-6">
+        <main className="flex-1 overflow-y-auto studyhr-scroll px-3.5 py-4 pb-8 sm:p-6">
           {loading && !workspace ? (
             <div className="h-64 flex items-center justify-center text-xs text-[#A3AEC7]">
               Chargement sécurisé de l'espace StudyHR...

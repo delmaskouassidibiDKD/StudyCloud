@@ -27,7 +27,6 @@ async function studyHrFetch<T = any>(
       'Content-Type': 'application/json',
     };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    if (options.tenantId) headers['X-StudyHR-Tenant'] = options.tenantId;
 
     return fetch(url, {
       method: options.method || 'GET',

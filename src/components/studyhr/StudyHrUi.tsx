@@ -177,12 +177,12 @@ export const HrModal: React.FC<{
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl overflow-hidden`}
+        className={`w-full ${maxWidth} max-h-full flex flex-col rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl overflow-hidden`}
       >
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#293451] bg-[#10172D]">
           <div className="min-w-0">

@@ -1427,6 +1427,49 @@ export async function handleStudyHrRoutes(
       .bind(ctx.tenantId, todayStr)
       .run();
 
+    const workspaceQueries = [
+      db.prepare(`SELECT * FROM shr_companies WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_sites WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_departments WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_teams WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_positions WHERE tenant_id = ? ORDER BY title ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_employees WHERE tenant_id = ? ORDER BY last_name ASC, first_name ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_contracts WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_documents WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_schedules WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_attendance_events WHERE tenant_id = ? ORDER BY recorded_at DESC LIMIT 400`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_attendance_corrections WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_leave_types WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_leave_balances WHERE tenant_id = ? ORDER BY year DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_leave_requests WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 300`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_holidays WHERE tenant_id = ? ORDER BY holiday_date ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_job_postings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      ctx.perms.canManageRecruitment
+        ? db.prepare(`SELECT * FROM shr_candidates WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId)
+        : db.prepare(`SELECT 1 WHERE 0`),
+      db.prepare(`SELECT * FROM shr_lifecycle_tasks WHERE tenant_id = ? ORDER BY due_date ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_goals WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_evaluations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_skills_trainings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      ctx.perms.canViewPayroll
+        ? db.prepare(`SELECT * FROM shr_payroll_variables WHERE tenant_id = ? ORDER BY period_month DESC, created_at DESC`).bind(ctx.tenantId)
+        : db.prepare(`SELECT 1 WHERE 0`),
+      db.prepare(`SELECT * FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC, start_time ASC`).bind(ctx.tenantId),
+      db.prepare(`SELECT * FROM shr_workflows WHERE tenant_id = ? ORDER BY domain ASC`).bind(ctx.tenantId),
+      ctx.perms.canManageRoles || ctx.perms.canManageOrg
+        ? db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId)
+        : db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ?`).bind(ctx.tenantId, ctx.actorUserId),
+      db.prepare(`SELECT * FROM shr_notifications WHERE tenant_id = ? AND recipient_user_id = ? ORDER BY created_at DESC LIMIT 50`).bind(ctx.tenantId, ctx.actorUserId),
+      ctx.perms.canViewAudit
+        ? db.prepare(`SELECT * FROM shr_audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId)
+        : db.prepare(`SELECT 1 WHERE 0`),
+    ];
+
+    const batchResults = typeof db.batch === 'function'
+      ? await db.batch(workspaceQueries)
+      : await Promise.all(workspaceQueries.map((q: any) => q.all()));
+
     const [
       companiesRes,
       sitesRes,
@@ -1456,44 +1499,7 @@ export async function handleStudyHrRoutes(
       membersRes,
       notifsRes,
       auditRes,
-    ] = await Promise.all([
-      db.prepare(`SELECT * FROM shr_companies WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_sites WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_departments WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_teams WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_positions WHERE tenant_id = ? ORDER BY title ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_employees WHERE tenant_id = ? ORDER BY last_name ASC, first_name ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_contracts WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_documents WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_schedules WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_attendance_events WHERE tenant_id = ? ORDER BY recorded_at DESC LIMIT 400`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_attendance_corrections WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_leave_types WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_leave_balances WHERE tenant_id = ? ORDER BY year DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_leave_requests WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 300`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_holidays WHERE tenant_id = ? ORDER BY holiday_date ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_job_postings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      ctx.perms.canManageRecruitment
-        ? db.prepare(`SELECT * FROM shr_candidates WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all()
-        : Promise.resolve({ results: [] }),
-      db.prepare(`SELECT * FROM shr_lifecycle_tasks WHERE tenant_id = ? ORDER BY due_date ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_goals WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_evaluations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_skills_trainings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
-      ctx.perms.canViewPayroll
-        ? db.prepare(`SELECT * FROM shr_payroll_variables WHERE tenant_id = ? ORDER BY period_month DESC, created_at DESC`).bind(ctx.tenantId).all()
-        : Promise.resolve({ results: [] }),
-      db.prepare(`SELECT * FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC, start_time ASC`).bind(ctx.tenantId).all(),
-      db.prepare(`SELECT * FROM shr_workflows WHERE tenant_id = ? ORDER BY domain ASC`).bind(ctx.tenantId).all(),
-      ctx.perms.canManageRoles || ctx.perms.canManageOrg
-        ? db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all()
-        : db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ?`).bind(ctx.tenantId, ctx.actorUserId).all(),
-      db.prepare(`SELECT * FROM shr_notifications WHERE tenant_id = ? AND recipient_user_id = ? ORDER BY created_at DESC LIMIT 50`).bind(ctx.tenantId, ctx.actorUserId).all(),
-      ctx.perms.canViewAudit
-        ? db.prepare(`SELECT * FROM shr_audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId).all()
-        : Promise.resolve({ results: [] }),
-    ]);
+    ] = batchResults;
 
     const scopedEmpRows = filterEmployeesByScope(employeesRes?.results || [], ctx);
     const visibleEmpIds = new Set(scopedEmpRows.map((e: any) => e.id));
