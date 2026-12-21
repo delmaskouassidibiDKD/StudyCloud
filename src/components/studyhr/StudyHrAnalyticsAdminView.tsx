@@ -30,6 +30,7 @@ import {
   hrInputClass,
   HrModal,
   hrTextareaClass,
+  sanitizeSpreadsheetRows,
   SectionHeader,
   StatusBadge,
 } from './StudyHrUi';
@@ -65,9 +66,11 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiMessages, setAiMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; disclaimer?: string }>>([]);
 
-  // Rôles & Délégations
+  // Rôles, Délégations & Workflows
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [delModalOpen, setDelModalOpen] = useState(false);
+  const [wfModalOpen, setWfModalOpen] = useState(false);
+  const [wfForm, setWfForm] = useState({ name: '', domain: 'leave', stepsText: 'Salarié (Soumission), Manager (Validation), Direction', slaHours: 48, requireDoubleApproval: false });
   const [memForm, setMemForm] = useState({ email: '', fullName: '', role: 'hr_manager' as StudyHrRole, siteId: '', departmentId: '', employeeId: '' });
   const [delForm, setDelForm] = useState({ delegateUserId: '', delegateName: '', scope: 'approvals', startDate: new Date().toISOString().slice(0, 10), endDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) });
 
@@ -151,7 +154,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
 
       const stamped = new Date().toISOString().slice(0, 10);
       if (format === 'XLSX' || format === 'CSV') {
-        const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période' }]);
+        const safeRows = sanitizeSpreadsheetRows(rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période' }]);
+        const ws = XLSX.utils.json_to_sheet(safeRows);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'StudyHR');
         XLSX.writeFile(wb, `StudyHR_${kind}_${stamped}.${format.toLowerCase()}`);
@@ -345,50 +349,128 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
           breadcrumb="Administration / Workflows"
           title="Moteur de workflows & Circuits d'approbation"
           subtitle="Circuits configurables par domaine (congés, pointage, recrutement, contrat, salaire) avec SLA et double validation."
+          actions={
+            permissions.canManageOrg && (
+              <button type="button" onClick={() => setWfModalOpen(true)} className={hrBtnPrimary}>
+                <Plus className="w-4 h-4" />
+                <span>Nouveau circuit</span>
+              </button>
+            )
+          }
         />
-        <div className="space-y-3">
-          {workspace.workflows.map((wf) => {
-            let steps: string[] = [];
-            try { steps = JSON.parse(wf.stepsJson || '[]'); } catch {}
-            return (
-              <div key={wf.id} className="rounded-xl bg-[#090E22] border border-[#293451] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <GitMerge className="w-4 h-4 text-[#435BFF]" />
-                    <span className="text-sm font-semibold text-[#F4F6FF]">{wf.name}</span>
-                    <StatusBadge label={`v${wf.version}`} tone="info" />
-                    <StatusBadge label={`SLA ${wf.slaHours}h`} tone="neutral" />
-                    {wf.requireDoubleApproval && <StatusBadge label="Double validation" tone="violet" />}
+        {workspace.workflows.length === 0 ? (
+          <EmptyState
+            icon={<GitMerge className="w-6 h-6" />}
+            title="Aucun circuit d'approbation configuré"
+            description="Créez vos propres circuits de validation (congés, contrats, modifications salariales, recrutements)."
+            action={
+              permissions.canManageOrg && (
+                <button type="button" onClick={() => setWfModalOpen(true)} className={hrBtnPrimary}>
+                  <Plus className="w-4 h-4" />
+                  <span>Créer un circuit</span>
+                </button>
+              )
+            }
+          />
+        ) : (
+          <div className="space-y-3">
+            {workspace.workflows.map((wf) => {
+              let steps: string[] = [];
+              try { steps = JSON.parse(wf.stepsJson || '[]'); } catch {}
+              return (
+                <div key={wf.id} className="rounded-xl bg-[#090E22] border border-[#293451] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GitMerge className="w-4 h-4 text-[#435BFF]" />
+                      <span className="text-sm font-semibold text-[#F4F6FF]">{wf.name}</span>
+                      <StatusBadge label={`v${wf.version}`} tone="info" />
+                      <StatusBadge label={`SLA ${wf.slaHours}h`} tone="neutral" />
+                      {wf.requireDoubleApproval && <StatusBadge label="Double validation" tone="violet" />}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#A3AEC7]">
+                      {steps.map((s, i) => (
+                        <React.Fragment key={i}>
+                          <span className="px-2 py-0.5 rounded bg-[#10172D] border border-[#293451]">{s}</span>
+                          {i < steps.length - 1 && <span className="text-[#6E7CA0]">→</span>}
+                        </React.Fragment>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#A3AEC7]">
-                    {steps.map((s, i) => (
-                      <React.Fragment key={i}>
-                        <span className="px-2 py-0.5 rounded bg-[#10172D] border border-[#293451]">{s}</span>
-                        {i < steps.length - 1 && <span className="text-[#6E7CA0]">→</span>}
-                      </React.Fragment>
-                    ))}
-                  </div>
+                  {permissions.canManageOrg && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await studyHrApi.updateWorkflow(tenantId, wf.id, {
+                          ...wf,
+                          requireDoubleApproval: !wf.requireDoubleApproval,
+                        });
+                        onToast('Workflow mis à jour (nouvelle version datée).', 'success');
+                        await onRefresh();
+                      }}
+                      className={hrBtnSecondary}
+                    >
+                      {wf.requireDoubleApproval ? 'Passer validation simple' : 'Activer double validation'}
+                    </button>
+                  )}
                 </div>
-                {permissions.canManageOrg && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await studyHrApi.updateWorkflow(tenantId, wf.id, {
-                        ...wf,
-                        requireDoubleApproval: !wf.requireDoubleApproval,
-                      });
-                      onToast('Workflow mis à jour (nouvelle version datée).', 'success');
-                      await onRefresh();
-                    }}
-                    className={hrBtnSecondary}
-                  >
-                    {wf.requireDoubleApproval ? 'Passer validation simple' : 'Activer double validation'}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
+
+        <HrModal open={wfModalOpen} onClose={() => setWfModalOpen(false)} title="Créer un circuit d'approbation">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              try {
+                const steps = wfForm.stepsText.split(',').map((s) => s.trim()).filter(Boolean);
+                await studyHrApi.createWorkflow(tenantId, {
+                  name: wfForm.name,
+                  domain: wfForm.domain,
+                  steps,
+                  slaHours: wfForm.slaHours,
+                  requireDoubleApproval: wfForm.requireDoubleApproval,
+                });
+                setWfModalOpen(false);
+                setWfForm({ name: '', domain: 'leave', stepsText: 'Salarié (Soumission), Manager (Validation), Direction', slaHours: 48, requireDoubleApproval: false });
+                onToast('Circuit d\'approbation créé.', 'success');
+                await onRefresh();
+              } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
+              finally { setBusy(false); }
+            }}
+            className="space-y-3"
+          >
+            <Field label="Nom du circuit" required>
+              <input required value={wfForm.name} onChange={(e) => setWfForm({ ...wfForm, name: e.target.value })} placeholder="Ex : Validation congés annuels" className={hrInputClass} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Domaine">
+                <select value={wfForm.domain} onChange={(e) => setWfForm({ ...wfForm, domain: e.target.value })} className={hrInputClass}>
+                  <option value="leave">Congés & Permissions</option>
+                  <option value="attendance_correction">Correction pointage</option>
+                  <option value="contract">Contrats & Avenants</option>
+                  <option value="recruitment">Recrutement</option>
+                  <option value="salary_change">Rémunération</option>
+                </select>
+              </Field>
+              <Field label="Délai cible (heures)">
+                <input type="number" min={1} value={wfForm.slaHours} onChange={(e) => setWfForm({ ...wfForm, slaHours: Number(e.target.value) })} className={hrInputClass} />
+              </Field>
+            </div>
+            <Field label="Étapes (séparées par des virgules)">
+              <input value={wfForm.stepsText} onChange={(e) => setWfForm({ ...wfForm, stepsText: e.target.value })} className={hrInputClass} />
+            </Field>
+            <label className="flex items-center gap-2 text-xs text-[#A3AEC7]">
+              <input type="checkbox" checked={wfForm.requireDoubleApproval} onChange={(e) => setWfForm({ ...wfForm, requireDoubleApproval: e.target.checked })} />
+              <span>Exiger une double validation</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setWfModalOpen(false)} className={hrBtnSecondary}>Annuler</button>
+              <button type="submit" disabled={busy} className={hrBtnPrimary}>Créer</button>
+            </div>
+          </form>
+        </HrModal>
       </div>
     );
   }

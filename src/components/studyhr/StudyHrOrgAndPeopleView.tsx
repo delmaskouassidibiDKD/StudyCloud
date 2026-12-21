@@ -43,6 +43,7 @@ import {
   hrInputClass,
   HrModal,
   hrTextareaClass,
+  isSafeDownloadUrl,
   SectionHeader,
   StatusBadge,
 } from './StudyHrUi';
@@ -1113,8 +1114,8 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                           <div className="font-medium text-[#F4F6FF]">{d.title}</div>
                           <div className="text-[11px] text-[#6E7CA0]">{d.fileName} · {(d.sizeBytes / 1024).toFixed(1)} Ko</div>
                         </div>
-                        {d.downloadUrl && (
-                          <a href={d.downloadUrl} target="_blank" rel="noreferrer" className={hrBtnSecondary}>
+                        {d.downloadUrl && isSafeDownloadUrl(d.downloadUrl) && (
+                          <a href={d.downloadUrl} target="_blank" rel="noopener noreferrer" className={hrBtnSecondary}>
                             <Download className="w-3.5 h-3.5" />
                             <span>Télécharger</span>
                           </a>
@@ -1459,8 +1460,8 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-[#293451]/70">
-                    {doc.downloadUrl ? (
-                      <a href={doc.downloadUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8DA0FF] hover:text-white">
+                    {doc.downloadUrl && isSafeDownloadUrl(doc.downloadUrl) ? (
+                      <a href={doc.downloadUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8DA0FF] hover:text-white">
                         <Download className="w-3.5 h-3.5" />
                         <span>Télécharger</span>
                       </a>

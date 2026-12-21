@@ -148,7 +148,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
 
   const totalPendingApprovals = pendingLeaves.length + pendingCorrections.length;
 
-  // Données courbe principale (Masse salariale si autorisé, sinon Évolution effectifs)
+  // Données courbe principale (Masse salariale réelle enregistrée si autorisé, sinon Évolution effectifs)
   const mainChartData = useMemo(() => {
     const year = new Date().getFullYear();
     if (permissions.canViewPayroll) {
@@ -158,22 +158,19 @@ export const StudyHrDashboardView: React.FC<Props> = ({
           byMonth.set(pv.periodMonth, (byMonth.get(pv.periodMonth) || 0) + pv.netEstimate);
         }
       }
-      const baseMonthly = activeEmployees.reduce((s, e) => s + Number(e.baseSalary || 0), 0);
       return MONTHS_FR.map((label, idx) => {
         const ym = `${year}-${String(idx + 1).padStart(2, '0')}`;
-        const realVal = byMonth.get(ym);
-        const curMonth = new Date().getMonth();
-        const val = realVal !== undefined ? realVal : idx <= curMonth ? baseMonthly : 0;
-        return { month: label, value: Math.round(val) };
+        const realVal = byMonth.get(ym) || 0;
+        return { month: label, value: Math.round(realVal) };
       });
     }
-    // Vue non-paie : courbe d'effectifs cumulés par mois d'embauche
+    // Vue non-paie : courbe d'effectifs cumulés réels par mois d'embauche
     return MONTHS_FR.map((label, idx) => {
       const endOfMonth = `${year}-${String(idx + 1).padStart(2, '0')}-31`;
-      const count = filteredEmployees.filter((e) => !e.hireDate || e.hireDate <= endOfMonth).length;
+      const count = filteredEmployees.filter((e) => e.hireDate && e.hireDate <= endOfMonth).length;
       return { month: label, value: count };
     });
-  }, [permissions.canViewPayroll, workspace.payrollVariables, activeEmployees, filteredEmployees]);
+  }, [permissions.canViewPayroll, workspace.payrollVariables, filteredEmployees]);
 
   // Données Donut : Employés par département
   const deptDonutData = useMemo(() => {

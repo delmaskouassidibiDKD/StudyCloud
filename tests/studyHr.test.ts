@@ -9,23 +9,28 @@ import {
   buildPermissionFilteredAiContext,
   canAccessDocumentClassification,
   canApproveRequestForEmployee,
+  canAssignRole,
+  canClaimPendingMembership,
   checkDateRangeOverlap,
   computeStudyHrPermissions,
   redactEmployeeRow,
+  signMediaToken,
   validateMagicBytesForHrDoc,
+  verifyMediaToken,
 } from '../worker/src/studyHr';
 
 let passed = 0;
-function test(name: string, fn: () => void) {
-  fn();
+async function test(name: string, fn: () => void | Promise<void>) {
+  await fn();
   passed++;
   console.log(`  ✓ ${name}`);
 }
 
+async function run() {
 console.log('Exécution des tests sécurité & métier StudyHR...');
 
 // 1. RBAC & Confidentialité salariale / médicale
-test('Un manager ne peut pas voir les salaires ni les justificatifs médicaux', () => {
+await test('Un manager ne peut pas voir les salaires ni les justificatifs médicaux', () => {
   const mgrPerms = computeStudyHrPermissions('manager');
   assert.equal(mgrPerms.canViewPayroll, false);
   assert.equal(mgrPerms.canManagePayroll, false);
@@ -33,7 +38,7 @@ test('Un manager ne peut pas voir les salaires ni les justificatifs médicaux', 
   assert.equal(mgrPerms.canApproveLeaves, true);
 });
 
-test('Un responsable paie voit et gère la paie mais pas les justificatifs médicaux', () => {
+await test('Un responsable paie voit et gère la paie mais pas les justificatifs médicaux', () => {
   const payPerms = computeStudyHrPermissions('payroll_manager');
   assert.equal(payPerms.canViewPayroll, true);
   assert.equal(payPerms.canManagePayroll, true);
@@ -41,7 +46,7 @@ test('Un responsable paie voit et gère la paie mais pas les justificatifs médi
   assert.equal(payPerms.canManageRoles, false);
 });
 
-test('Un salarié n\'a aucun privilège administratif, RH ou paie', () => {
+await test('Un salarié n\'a aucun privilège administratif, RH ou paie', () => {
   const empPerms = computeStudyHrPermissions('employee');
   assert.equal(empPerms.canManageOrg, false);
   assert.equal(empPerms.canManageEmployees, false);
@@ -51,7 +56,7 @@ test('Un salarié n\'a aucun privilège administratif, RH ou paie', () => {
 });
 
 // 2. Masquage côté serveur des champs sensibles (salaire, IBAN, notes RH)
-test('redactEmployeeRow masque salaire, IBAN et notes confidentielles pour un manager', () => {
+await test('redactEmployeeRow masque salaire, IBAN et notes confidentielles pour un manager', () => {
   const rawRow = {
     id: 'emp_1',
     tenant_id: 'org_a',
@@ -73,7 +78,7 @@ test('redactEmployeeRow masque salaire, IBAN et notes confidentielles pour un ma
   assert.equal(redacted.nationalId, '');
 });
 
-test('redactEmployeeRow expose le salaire au salarié lui-même (self) sans exposer les notes privées RH', () => {
+await test('redactEmployeeRow expose le salaire au salarié lui-même (self) sans exposer les notes privées RH', () => {
   const rawRow = {
     id: 'emp_1',
     tenant_id: 'org_a',
@@ -93,7 +98,7 @@ test('redactEmployeeRow expose le salaire au salarié lui-même (self) sans expo
 });
 
 // 3. Classification documentaire
-test('Un manager ne peut pas accéder aux documents médicaux ou paie d\'un tiers', () => {
+await test('Un manager ne peut pas accéder aux documents médicaux ou paie d\'un tiers', () => {
   const mgrPerms = computeStudyHrPermissions('manager');
   assert.equal(canAccessDocumentClassification('medical', mgrPerms, false), false);
   assert.equal(canAccessDocumentClassification('payroll', mgrPerms, false), false);
@@ -102,12 +107,12 @@ test('Un manager ne peut pas accéder aux documents médicaux ou paie d\'un tier
 });
 
 // 4. Séparation des tâches (Demandeur !== Approbateur)
-test('Séparation des tâches : refuse l\'auto-approbation', () => {
+await test('Séparation des tâches : refuse l\'auto-approbation', () => {
   assert.equal(assertNotSelfApproval('usr_123', 'usr_123'), false);
   assert.equal(assertNotSelfApproval('usr_123', 'usr_manager_456'), true);
 });
 
-test('La direction RH peut valider une demande saisie pour un salarié, mais jamais pour elle-même', () => {
+await test('La direction RH peut valider une demande saisie pour un salarié, mais jamais pour elle-même', () => {
   assert.equal(
     canApproveRequestForEmployee({
       requesterUserId: 'usr_owner',
@@ -144,14 +149,14 @@ test('La direction RH peut valider une demande saisie pour un salarié, mais jam
 });
 
 // 5. Contrôle chevauchement congés
-test('Détection des chevauchements de dates de congés', () => {
+await test('Détection des chevauchements de dates de congés', () => {
   assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-04', '2026-07-10'), true);
   assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-06', '2026-07-10'), false);
   assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-05', '2026-07-05'), true);
 });
 
 // 6. Validation upload magic bytes (anti-upload dangereux)
-test('Rejette les fichiers exécutables, HTML/SVG et faux PDF', () => {
+await test('Rejette les fichiers exécutables, HTML/SVG et faux PDF', () => {
   const fakePdf = new TextEncoder().encode('<script>alert(1)</script>');
   assert.equal(validateMagicBytesForHrDoc(fakePdf, 'application/pdf', 'contrat.pdf').ok, false);
   assert.equal(validateMagicBytesForHrDoc(fakePdf, 'text/plain', 'payload.html').ok, false);
@@ -164,7 +169,7 @@ test('Rejette les fichiers exécutables, HTML/SVG et faux PDF', () => {
 });
 
 // 7. Anti-fuite IA (salaires exclus pour les rôles non autorisés)
-test('Assistant IA : n\'inclut jamais la masse salariale dans le contexte d\'un manager', () => {
+await test('Assistant IA : n\'inclut jamais la masse salariale dans le contexte d\'un manager', () => {
   const mgrCtx: any = {
     org: { name: 'Entreprise Test', country: 'CI' },
     role: 'manager',
@@ -183,7 +188,7 @@ test('Assistant IA : n\'inclut jamais la masse salariale dans le contexte d\'un 
   assert.equal(promptCtx.includes('NON AUTORISÉES'), true);
 });
 
-test('Assistant IA : inclut la masse salariale agrégée pour un directeur RH autorisé', () => {
+await test('Assistant IA : inclut la masse salariale agrégée pour un directeur RH autorisé', () => {
   const hrCtx: any = {
     org: { name: 'Entreprise Test', country: 'CI' },
     role: 'hr_director',
@@ -201,4 +206,40 @@ test('Assistant IA : inclut la masse salariale agrégée pour un directeur RH au
   assert.equal(promptCtx.includes('85000000'), true);
 });
 
+// 8. Sécurité : anti-détournement d'invitation email
+await test('Empêche le détournement d\'un membre déjà rattaché par correspondance d\'email', () => {
+  assert.equal(canClaimPendingMembership('usr_real_owner', 'dir@soc.ci', 'dir@soc.ci'), false);
+  assert.equal(canClaimPendingMembership('pending_usr_abc', 'rh@soc.ci', 'rh@soc.ci'), true);
+  assert.equal(canClaimPendingMembership('pending_usr_abc', 'rh@soc.ci', 'autre@soc.ci'), false);
+});
+
+// 9. Sécurité : anti-élévation de privilèges dans la gestion des rôles
+await test('Empêche l\'élévation vers propriétaire et la modification du propriétaire principal', () => {
+  assert.equal(canAssignRole({ actorRole: 'hr_admin', actorIsOrgOwner: false, targetRole: 'owner', targetIsOrgOwner: false }).ok, false);
+  assert.equal(canAssignRole({ actorRole: 'hr_admin', actorIsOrgOwner: false, targetRole: 'hr_admin', targetIsOrgOwner: false }).ok, false);
+  assert.equal(canAssignRole({ actorRole: 'hr_admin', actorIsOrgOwner: false, targetRole: 'employee', targetIsOrgOwner: true }).ok, false);
+  assert.equal(canAssignRole({ actorRole: 'owner', actorIsOrgOwner: true, targetRole: 'hr_admin', targetIsOrgOwner: false }).ok, true);
+  assert.equal(canAssignRole({ actorRole: 'hr_admin', actorIsOrgOwner: false, targetRole: 'manager', targetIsOrgOwner: false }).ok, true);
+});
+
+// 10. Sécurité : signature des liens documentaires sans clé de secours codée en dur
+await test('Refuse de signer ou vérifier un lien documentaire si la clé secrète serveur est absente', async () => {
+  const futureExp = Math.floor(Date.now() / 1000) + 600;
+  assert.equal(await signMediaToken('', 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp), '');
+  assert.equal(await verifyMediaToken('', 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp, 'deadbeef'), false);
+
+  const secret = 'super-strong-server-secret-value-2026';
+  const sig = await signMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp);
+  assert.ok(sig.length === 64);
+  assert.equal(await verifyMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp, sig), true);
+  assert.equal(await verifyMediaToken(secret, 'org_2', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp, sig), false);
+  assert.equal(await verifyMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp - 3600, sig), false);
+});
+
 console.log(`\n✅ Tous les tests StudyHR ont réussi (${passed}/${passed}).`);
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

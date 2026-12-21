@@ -486,43 +486,60 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
         )}
 
         <HrModal open={modalKind === 'leave'} onClose={() => setModalKind(null)} title="Soumettre une demande de congé">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              try {
-                await studyHrApi.submitLeaveRequest(tenantId, leaveForm);
-                setModalKind(null);
-                setLeaveForm((f) => ({ ...f, reason: '' }));
-                onToast('Demande soumise avec contrôle de chevauchement validé.', 'success');
-                await onRefresh();
-              } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
-              finally { setBusy(false); }
-            }}
-            className="space-y-3"
-          >
-            {permissions.canManageEmployees && (
-              <Field label="Salarié">
-                <select value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className={hrInputClass}>
-                  {workspace.employees.map((em) => <option key={em.id} value={em.id}>{em.firstName} {em.lastName}</option>)}
+          {workspace.leaveTypes.length === 0 ? (
+            <div className="space-y-3 text-xs text-[#A3AEC7]">
+              <p>Aucun type de congé n'est encore configuré dans votre entreprise. Créez d'abord au moins un type de congé (ex : Congés annuels, Permission, Maladie).</p>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Fermer</button>
+                {(permissions.canManageEmployees || permissions.canManageOrg) && (
+                  <button type="button" onClick={() => setModalKind('leave_type')} className={hrBtnPrimary}>Créer un type de congé</button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                try {
+                  await studyHrApi.submitLeaveRequest(tenantId, {
+                    ...leaveForm,
+                    employeeId: leaveForm.employeeId || myEmployeeId || workspace.employees[0]?.id || '',
+                    leaveTypeId: leaveForm.leaveTypeId || workspace.leaveTypes[0]?.id || '',
+                  });
+                  setModalKind(null);
+                  setLeaveForm((f) => ({ ...f, reason: '' }));
+                  onToast('Demande soumise avec contrôle de chevauchement validé.', 'success');
+                  await onRefresh();
+                } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
+                finally { setBusy(false); }
+              }}
+              className="space-y-3"
+            >
+              {permissions.canManageEmployees && (
+                <Field label="Salarié" required>
+                  <select required value={leaveForm.employeeId || workspace.employees[0]?.id || ''} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className={hrInputClass}>
+                    {workspace.employees.length === 0 && <option value="">Aucun dossier enregistré</option>}
+                    {workspace.employees.map((em) => <option key={em.id} value={em.id}>{em.firstName} {em.lastName}</option>)}
+                  </select>
+                </Field>
+              )}
+              <Field label="Type d'absence" required>
+                <select required value={leaveForm.leaveTypeId || workspace.leaveTypes[0]?.id || ''} onChange={(e) => setLeaveForm({ ...leaveForm, leaveTypeId: e.target.value })} className={hrInputClass}>
+                  {workspace.leaveTypes.map((lt) => <option key={lt.id} value={lt.id}>{lt.name} ({lt.paid ? 'Rémunéré' : 'Sans solde'})</option>)}
                 </select>
               </Field>
-            )}
-            <Field label="Type d'absence" required>
-              <select value={leaveForm.leaveTypeId} onChange={(e) => setLeaveForm({ ...leaveForm, leaveTypeId: e.target.value })} className={hrInputClass}>
-                {workspace.leaveTypes.map((lt) => <option key={lt.id} value={lt.id}>{lt.name} ({lt.paid ? 'Rémunéré' : 'Sans solde'})</option>)}
-              </select>
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Du" required><input type="date" required value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} className={hrInputClass} /></Field>
-              <Field label="Au" required><input type="date" required value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} className={hrInputClass} /></Field>
-            </div>
-            <Field label="Motif"><textarea rows={2} value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className={hrTextareaClass} /></Field>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Annuler</button>
-              <button type="submit" disabled={busy} className={hrBtnPrimary}>Soumettre</button>
-            </div>
-          </form>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Du" required><input type="date" required value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} className={hrInputClass} /></Field>
+                <Field label="Au" required><input type="date" required value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} className={hrInputClass} /></Field>
+              </div>
+              <Field label="Motif"><textarea rows={2} value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className={hrTextareaClass} /></Field>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Annuler</button>
+                <button type="submit" disabled={busy || workspace.employees.length === 0} className={hrBtnPrimary}>Soumettre</button>
+              </div>
+            </form>
+          )}
         </HrModal>
       </div>
     );
@@ -554,39 +571,47 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 space-y-3">
           <h3 className="text-sm font-semibold text-[#F4F6FF]">Catégories configurées ({workspace.leaveTypes.length})</h3>
-          <div className="space-y-2">
-            {workspace.leaveTypes.map((lt) => (
-              <div key={lt.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between text-xs">
-                <div>
-                  <div className="font-semibold text-[#F4F6FF] flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: lt.color }} />
-                    <span>{lt.name}</span>
-                    <span className="text-[#6E7CA0]">({lt.code})</span>
+          {workspace.leaveTypes.length === 0 ? (
+            <p className="text-xs text-[#6E7CA0] py-3">Aucune catégorie de congé enregistrée. Cliquez sur « Type de congé » pour créer vos règles.</p>
+          ) : (
+            <div className="space-y-2">
+              {workspace.leaveTypes.map((lt) => (
+                <div key={lt.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-semibold text-[#F4F6FF] flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: lt.color }} />
+                      <span>{lt.name}</span>
+                      <span className="text-[#6E7CA0]">({lt.code})</span>
+                    </div>
+                    <div className="text-[11px] text-[#A3AEC7] mt-0.5">
+                      {lt.annualAllowanceDays} j/an · Report max {lt.carryOverMaxDays} j · {lt.paid ? 'Rémunéré' : 'Non rémunéré'}
+                      {lt.isMedical ? ' · Confidentialité médicale' : ''}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[#A3AEC7] mt-0.5">
-                    {lt.annualAllowanceDays} j/an · Report max {lt.carryOverMaxDays} j · {lt.paid ? 'Rémunéré' : 'Non rémunéré'}
-                    {lt.isMedical ? ' · Confidentialité médicale' : ''}
-                  </div>
+                  {lt.isMedical && <ShieldAlert className="w-4 h-4 text-[#F16B78]" />}
                 </div>
-                {lt.isMedical && <ShieldAlert className="w-4 h-4 text-[#F16B78]" />}
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 space-y-3">
           <h3 className="text-sm font-semibold text-[#F4F6FF]">Calendrier des jours fériés ({workspace.holidays.length})</h3>
-          <div className="space-y-2">
-            {workspace.holidays.map((h) => (
-              <div key={h.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between text-xs">
-                <div>
-                  <div className="font-semibold text-[#F4F6FF]">{h.name}</div>
-                  <div className="text-[11px] text-[#6E7CA0]">{h.country || organization.country}</div>
+          {workspace.holidays.length === 0 ? (
+            <p className="text-xs text-[#6E7CA0] py-3">Aucun jour férié enregistré. Cliquez sur « Jour férié » pour ajouter vos dates officielles.</p>
+          ) : (
+            <div className="space-y-2">
+              {workspace.holidays.map((h) => (
+                <div key={h.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-semibold text-[#F4F6FF]">{h.name}</div>
+                    <div className="text-[11px] text-[#6E7CA0]">{h.country || organization.country}</div>
+                  </div>
+                  <StatusBadge label={formatDateFr(h.holidayDate)} tone="success" />
                 </div>
-                <StatusBadge label={formatDateFr(h.holidayDate)} tone="success" />
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -604,21 +629,27 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#293451]/70">
-            {workspace.leaveBalances.slice(0, 50).map((b) => {
-              const emp = empMap.get(b.employeeId);
-              const lt = ltMap.get(b.leaveTypeId);
-              const rem = Math.max(0, b.allocatedDays + b.carriedOverDays - b.usedDays - b.pendingDays);
-              return (
-                <tr key={b.id} className="hover:bg-[#10172D]/60">
-                  <td className="px-4 py-2.5 font-medium text-[#F4F6FF]">{emp ? `${emp.firstName} ${emp.lastName}` : '—'}</td>
-                  <td className="px-4 py-2.5 text-[#A3AEC7]">{lt?.name || '—'} ({b.year})</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums text-[#A3AEC7]">{b.allocatedDays}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums text-[#A3AEC7]">{b.usedDays}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums text-[#F3B64B]">{b.pendingDays}</td>
-                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-[#27C58A]">{rem} j</td>
-                </tr>
-              );
-            })}
+            {workspace.leaveBalances.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-6 text-center text-[#6E7CA0]">Aucun solde de congé enregistré.</td>
+              </tr>
+            ) : (
+              workspace.leaveBalances.slice(0, 50).map((b) => {
+                const emp = empMap.get(b.employeeId);
+                const lt = ltMap.get(b.leaveTypeId);
+                const rem = Math.max(0, b.allocatedDays + b.carriedOverDays - b.usedDays - b.pendingDays);
+                return (
+                  <tr key={b.id} className="hover:bg-[#10172D]/60">
+                    <td className="px-4 py-2.5 font-medium text-[#F4F6FF]">{emp ? `${emp.firstName} ${emp.lastName}` : '—'}</td>
+                    <td className="px-4 py-2.5 text-[#A3AEC7]">{lt?.name || '—'} ({b.year})</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-[#A3AEC7]">{b.allocatedDays}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-[#A3AEC7]">{b.usedDays}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-[#F3B64B]">{b.pendingDays}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-[#27C58A]">{rem} j</td>
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>

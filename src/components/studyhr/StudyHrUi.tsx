@@ -263,3 +263,40 @@ export function approvalTone(status: string): { label: string; tone: BadgeTone }
       return { label: 'En attente', tone: 'warning' };
   }
 }
+
+/**
+ * Neutralise les formules tableur (CSV/XLSX) commençant par =, +, -, @, tabulation ou retour chariot.
+ */
+export function sanitizeSpreadsheetCell(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  if (/^[=+\-@\t\r]/.test(trimmed)) {
+    return `'${trimmed}`;
+  }
+  return trimmed;
+}
+
+export function sanitizeSpreadsheetRows<T extends Record<string, unknown>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      clean[k] = sanitizeSpreadsheetCell(v);
+    }
+    return clean as T;
+  });
+}
+
+/**
+ * Vérifie qu'une URL de téléchargement utilise uniquement un schéma sûr (https, http ou chemin relatif).
+ */
+export function isSafeDownloadUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const s = url.trim();
+  if (s.startsWith('/api/studyhr/')) return true;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}

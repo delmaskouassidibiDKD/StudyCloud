@@ -232,6 +232,8 @@ export const studyHrApi = {
   deleteCalendarEvent: (tenantId: string, id: string) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/calendar-events/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
+  createWorkflow: (tenantId: string, payload: { name: string; domain: string; steps: string[]; slaHours?: number; requireDoubleApproval?: boolean }) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/workflows', { method: 'POST', tenantId, body: payload }),
   updateWorkflow: (tenantId: string, id: string, payload: any) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/workflows/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
 

@@ -76,6 +76,35 @@ const VALID_ROLES = new Set<StudyHrRole>([
   'employee',
 ]);
 
+const VALID_EMPLOYEE_STATUSES = new Set([
+  'onboarding',
+  'active',
+  'probation',
+  'intern',
+  'suspended',
+  'long_leave',
+  'notice',
+  'exited',
+  'archived',
+]);
+
+const VALID_WORK_MODES = new Set(['onsite', 'hybrid', 'remote']);
+const VALID_DOC_CLASSIFICATIONS = new Set(['standard', 'hr_confidential', 'highly_confidential', 'payroll', 'medical']);
+const VALID_LIFECYCLE_STATUSES = new Set(['todo', 'in_progress', 'done']);
+const VALID_GOAL_STATUSES = new Set(['active', 'achieved', 'delayed', 'cancelled']);
+const VALID_CALENDAR_CATEGORIES = new Set(['meeting', 'interview', 'todo', 'training', 'hr_deadline']);
+const VALID_CANDIDATE_STAGES = new Set(['new', 'screening', 'hr_interview', 'tech_interview', 'test', 'offer', 'hired', 'rejected', 'withdrawn', 'talent_pool']);
+const SAFE_MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  webp: 'image/webp',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+};
+
 const initializedStudyHrDbs = new WeakSet<object>();
 const MAX_DOC_BYTES = 8 * 1024 * 1024; // 8 Mo
 const SIGNED_URL_TTL_SEC = 15 * 60; // 15 minutes
@@ -242,6 +271,88 @@ export function canApproveRequestForEmployee(params: {
   return true;
 }
 
+export function canClaimPendingMembership(
+  membershipUserId: string | null | undefined,
+  membershipEmail: string | null | undefined,
+  authEmail: string | null | undefined
+): boolean {
+  const uid = String(membershipUserId || '').trim();
+  const mEmail = String(membershipEmail || '').trim().toLowerCase();
+  const aEmail = String(authEmail || '').trim().toLowerCase();
+  if (!uid.startsWith('pending_')) return false;
+  if (!mEmail || !aEmail) return false;
+  return mEmail === aEmail;
+}
+
+export function canAssignRole(params: {
+  actorRole: StudyHrRole;
+  actorIsOrgOwner: boolean;
+  targetRole: StudyHrRole;
+  targetIsOrgOwner: boolean;
+}): { ok: boolean; reason?: string } {
+  const { actorRole, actorIsOrgOwner, targetRole, targetIsOrgOwner } = params;
+  if (!VALID_ROLES.has(targetRole)) {
+    return { ok: false, reason: 'Rôle non reconnu.' };
+  }
+  if (targetIsOrgOwner) {
+    return { ok: false, reason: 'Impossible de modifier le rôle du propriétaire principal.' };
+  }
+  if (targetRole === 'owner') {
+    return { ok: false, reason: 'Le rôle propriétaire principal ne peut pas être attribué manuellement.' };
+  }
+  if (targetRole === 'hr_admin' && !actorIsOrgOwner && actorRole !== 'owner') {
+    return { ok: false, reason: 'Seul le propriétaire de l\'entreprise peut attribuer le rôle Administrateur RH.' };
+  }
+  return { ok: true };
+}
+
+type TenantOwnedTable =
+  | 'shr_companies'
+  | 'shr_sites'
+  | 'shr_departments'
+  | 'shr_teams'
+  | 'shr_positions'
+  | 'shr_employees'
+  | 'shr_job_postings';
+
+async function entityExistsInTenant(
+  db: any,
+  table: TenantOwnedTable,
+  id: string | null | undefined,
+  tenantId: string
+): Promise<boolean> {
+  const cleanId = cleanStr(id, 80);
+  if (!cleanId) return true;
+  let sql = '';
+  switch (table) {
+    case 'shr_companies':
+      sql = `SELECT 1 FROM shr_companies WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_sites':
+      sql = `SELECT 1 FROM shr_sites WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_departments':
+      sql = `SELECT 1 FROM shr_departments WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_teams':
+      sql = `SELECT 1 FROM shr_teams WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_positions':
+      sql = `SELECT 1 FROM shr_positions WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_employees':
+      sql = `SELECT 1 FROM shr_employees WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    case 'shr_job_postings':
+      sql = `SELECT 1 FROM shr_job_postings WHERE id = ? AND tenant_id = ? LIMIT 1`;
+      break;
+    default:
+      return false;
+  }
+  const row = await db.prepare(sql).bind(cleanId, tenantId).first();
+  return Boolean(row);
+}
+
 // ============================================================================
 // 2. UTILITAIRES CRYPTO & SIGNATURES URL
 // ============================================================================
@@ -271,17 +382,20 @@ function base64ToBytes(b64: string): Uint8Array {
   return arr;
 }
 
-async function signMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number): Promise<string> {
+export async function signMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number): Promise<string> {
+  const cleanSecret = String(secret || '').trim();
+  if (cleanSecret.length < 16) return '';
   const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret || 'studyhr-fallback'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', enc.encode(cleanSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${tenantId}|${docId}|${r2Key}|${exp}`));
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function verifyMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number, token: string): Promise<boolean> {
-  if (!token || exp < Math.floor(Date.now() / 1000)) return false;
-  const expected = await signMediaToken(secret, tenantId, docId, r2Key, exp);
-  if (expected.length !== token.length) return false;
+export async function verifyMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number, token: string): Promise<boolean> {
+  const cleanSecret = String(secret || '').trim();
+  if (cleanSecret.length < 16 || !token || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = await signMediaToken(cleanSecret, tenantId, docId, r2Key, exp);
+  if (!expected || expected.length !== token.length) return false;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ token.charCodeAt(i);
   return diff === 0;
@@ -973,16 +1087,17 @@ async function resolveTenantContext(
       .first();
   }
 
-  // Permet l'accès si l'email utilisateur correspond à un membre invité
+  // Permet l'activation uniquement si l'invitation est encore en attente (user_id LIKE 'pending_%')
+  // Ne jamais écraser un user_id déjà rattaché à un autre compte existant.
   if (!membership && authUser.email) {
     const byEmail = await db
-      .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND LOWER(email) = LOWER(?) AND status = 'active'`)
+      .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id LIKE 'pending_%' AND LOWER(email) = LOWER(?) AND status = 'active' LIMIT 1`)
       .bind(tenantId, authUser.email)
       .first();
-    if (byEmail) {
+    if (byEmail && canClaimPendingMembership(byEmail.user_id, byEmail.email, authUser.email)) {
       await db
-        .prepare(`UPDATE shr_memberships SET user_id = ? WHERE id = ?`)
-        .bind(authUser.userId, byEmail.id)
+        .prepare(`UPDATE shr_memberships SET user_id = ? WHERE id = ? AND tenant_id = ? AND user_id LIKE 'pending_%'`)
+        .bind(authUser.userId, byEmail.id, tenantId)
         .run();
       membership = { ...byEmail, user_id: authUser.userId };
     }
@@ -996,7 +1111,7 @@ async function resolveTenantContext(
   if (!myEmployeeId) {
     const emp = await db
       .prepare(
-        `SELECT id FROM shr_employees WHERE tenant_id = ? AND (user_id = ? OR (email != '' AND LOWER(email) = LOWER(?))) LIMIT 1`
+        `SELECT id FROM shr_employees WHERE tenant_id = ? AND (user_id = ? OR ((user_id IS NULL OR user_id = '') AND email != '' AND LOWER(email) = LOWER(?))) LIMIT 1`
       )
       .bind(tenantId, authUser.userId, authUser.email || '')
       .first();
@@ -1052,96 +1167,9 @@ function filterEmployeesByScope(rows: any[], ctx: TenantContext): any[] {
   return rows;
 }
 
-async function seedDefaultOrganizationData(db: any, tenantId: string, orgCountry: string): Promise<void> {
-  const now = Date.now();
-  const defaultLeaveTypes = [
-    { name: 'Congés annuels', code: 'CP', days: 24, att: 0, med: 0, paid: 1, carry: 5, color: '#435BFF' },
-    { name: 'Arrêt maladie', code: 'MAL', days: 15, att: 1, med: 1, paid: 1, carry: 0, color: '#F16B78' },
-    { name: 'Maternité / Paternité', code: 'MAT', days: 14, att: 1, med: 0, paid: 1, carry: 0, color: '#755BFF' },
-    { name: 'Événements familiaux', code: 'FAM', days: 5, att: 1, med: 0, paid: 1, carry: 0, color: '#27C58A' },
-    { name: 'Permission exceptionnelle', code: 'PERM', days: 3, att: 0, med: 0, paid: 1, carry: 0, color: '#F3B64B' },
-    { name: 'Absence sans solde', code: 'ASS', days: 10, att: 0, med: 0, paid: 0, carry: 0, color: '#64748B' },
-  ];
-  for (const lt of defaultLeaveTypes) {
-    await db
-      .prepare(
-        `INSERT INTO shr_leave_types (id, tenant_id, name, code, annual_allowance_days, requires_attachment, is_medical, paid, carry_over_max_days, color)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(randomId('lt'), tenantId, lt.name, lt.code, lt.days, lt.att, lt.med, lt.paid, lt.carry, lt.color)
-      .run();
-  }
-
-  const defaultWorkflows = [
-    {
-      domain: 'leave',
-      name: 'Circuit Congés & Permissions',
-      steps: ['Salarié (Soumission)', 'Manager direct (Validation N1)', 'RH (Contrôle & Solde N2)'],
-      sla: 48,
-      dbl: 0,
-    },
-    {
-      domain: 'attendance_correction',
-      name: 'Correction de pointage',
-      steps: ['Salarié (Demande motivée)', 'Manager (Validation)', 'RH (Arbitrage si litige)'],
-      sla: 24,
-      dbl: 0,
-    },
-    {
-      domain: 'recruitment',
-      name: 'Ouverture de poste & Recrutement',
-      steps: ['Manager (Besoin)', 'Direction / Budget', 'RH (Publication & Offre)'],
-      sla: 72,
-      dbl: 1,
-    },
-    {
-      domain: 'contract',
-      name: 'Contrats & Avenants',
-      steps: ['Gestionnaire RH (Rédaction)', 'Directeur RH / Direction (Validation)'],
-      sla: 48,
-      dbl: 1,
-    },
-    {
-      domain: 'salary_change',
-      name: 'Modification salariale',
-      steps: ['Directeur RH', 'Direction Générale', 'Responsable Paie'],
-      sla: 72,
-      dbl: 1,
-    },
-  ];
-  for (const wf of defaultWorkflows) {
-    await db
-      .prepare(
-        `INSERT INTO shr_workflows (id, tenant_id, domain, name, steps_json, sla_hours, require_double_approval, active, version, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`
-      )
-      .bind(randomId('wf'), tenantId, wf.domain, wf.name, JSON.stringify(wf.steps), wf.sla, wf.dbl, now)
-      .run();
-  }
-
-  // Horaire standard par défaut
-  await db
-    .prepare(
-      `INSERT INTO shr_schedules (id, tenant_id, name, schedule_type, start_time, end_time, break_minutes, work_days, tolerance_late_minutes, created_at)
-       VALUES (?, ?, 'Horaire Standard Bureau', 'fixed', '08:00', '17:00', 60, 'Mon,Tue,Wed,Thu,Fri', 10, ?)`
-    )
-    .bind(randomId('sch'), tenantId, now)
-    .run();
-
-  // Jours fériés standards de base
-  const year = new Date().getUTCFullYear();
-  const baseHolidays = [
-    { date: `${year}-01-01`, name: 'Jour de l\'An' },
-    { date: `${year}-05-01`, name: 'Fête du Travail' },
-    { date: `${year}-12-25`, name: 'Noël' },
-  ];
-  for (const h of baseHolidays) {
-    await db
-      .prepare(`INSERT INTO shr_holidays (id, tenant_id, holiday_date, name, country, recurring) VALUES (?, ?, ?, ?, ?, 1)`)
-      .bind(randomId('hol'), tenantId, h.date, h.name, orgCountry || '')
-      .run();
-  }
-}
+// Aucune donnée pré-remplie automatiquement à la création d'une entreprise :
+// toutes les entités (sociétés, sites, départements, horaires, types de congés,
+// jours fériés, workflows et dossiers) proviennent exclusivement des saisies enregistrées en base.
 
 // ============================================================================
 // 6. ASSISTANT IA STUDYHR (FILTRÉ PAR PERMISSIONS AVANT CONTEXTE)
@@ -1227,12 +1255,15 @@ export async function handleStudyHrRoutes(
     const obj = await r2.get(doc.r2_key);
     if (!obj) return errorResponse('Ce document est introuvable.', 404, origin);
 
-    const safeFileName = cleanStr(doc.file_name || 'document', 120).replace(/["\r\n]/g, '_');
+    const safeFileName = cleanStr(doc.file_name || 'document', 120).replace(/["\r\n;/\\]/g, '_');
+    const ext = String(doc.r2_key || '').split('.').pop()?.toLowerCase() || '';
+    const safeMime = SAFE_MIME_BY_EXT[ext] || 'application/octet-stream';
     const headers: Record<string, string> = {
       ...corsHeaders(origin),
-      'Content-Type': doc.mime_type || 'application/octet-stream',
+      'Content-Type': safeMime,
       'Content-Disposition': `attachment; filename="${safeFileName}"`,
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
       'Cache-Control': 'private, no-store, max-age=0',
     };
     return new Response(obj.body, { status: 200, headers });
@@ -1263,7 +1294,7 @@ export async function handleStudyHrRoutes(
         `SELECT o.*, m.role AS my_role
          FROM shr_organizations o
          INNER JOIN shr_memberships m ON m.tenant_id = o.id
-         WHERE (m.user_id = ? OR (m.email != '' AND LOWER(m.email) = LOWER(?))) AND m.status = 'active'
+         WHERE (m.user_id = ? OR (m.user_id LIKE 'pending_%' AND m.email != '' AND LOWER(m.email) = LOWER(?))) AND m.status = 'active'
          ORDER BY o.updated_at DESC`
       )
       .bind(authUser.userId, authUser.email || '')
@@ -1309,33 +1340,8 @@ export async function handleStudyHrRoutes(
       .bind(tenantId, authUser.userId, name, legalName, country, currency, timezone, matriculePrefix, now, now)
       .run();
 
-    // Créer société principale + site siège automatiquement pour démarrer proprement
-    const compId = randomId('cmp');
-    const siteId = randomId('sit');
-    const deptId = randomId('dep');
-    await db
-      .prepare(
-        `INSERT INTO shr_companies (id, tenant_id, name, code, country, currency, status, created_at)
-         VALUES (?, ?, ?, 'HQ', ?, ?, 'active', ?)`
-      )
-      .bind(compId, tenantId, legalName, country, currency, now)
-      .run();
-    await db
-      .prepare(
-        `INSERT INTO shr_sites (id, tenant_id, company_id, name, code, city, country, timezone, status, created_at)
-         VALUES (?, ?, ?, 'Siège Principal', 'SIEGE', ?, ?, ?, 'active', ?)`
-      )
-      .bind(siteId, tenantId, compId, cleanStr(body.city || '', 80), country, timezone, now)
-      .run();
-    await db
-      .prepare(
-        `INSERT INTO shr_departments (id, tenant_id, company_id, site_id, name, code, color, status, created_at)
-         VALUES (?, ?, ?, ?, 'Direction & RH', 'DRH', '#435BFF', 'active', ?)`
-      )
-      .bind(deptId, tenantId, compId, siteId, now)
-      .run();
-
-    // Enregistrer le créateur comme propriétaire / administrateur de l'espace entreprise (0 employé créé par défaut)
+    // Enregistrer uniquement le créateur comme propriétaire / administrateur de l'espace entreprise.
+    // Aucune donnée pré-remplie (0 employé, 0 jour férié, 0 département, 0 horaire, 0 congé).
     const fullName = cleanStr(authUser.name || body.ownerName || 'Direction', 120);
 
     await db
@@ -1346,7 +1352,6 @@ export async function handleStudyHrRoutes(
       .bind(randomId('mem'), tenantId, authUser.userId, authUser.email || '', fullName, now)
       .run();
 
-    await seedDefaultOrganizationData(db, tenantId, country);
     await logAudit(db, tenantId, authUser.userId, fullName, 'owner', 'org.create', 'organization', tenantId, { name });
 
     return jsonResponse({ id: tenantId, name }, 201, origin);
@@ -1417,6 +1422,7 @@ export async function handleStudyHrRoutes(
     if (!canAccessDocumentClassification(docRow.classification, ctx.perms, isSelfDoc)) return null;
     const exp = Math.floor(Date.now() / 1000) + SIGNED_URL_TTL_SEC;
     const sig = await signMediaToken(jwtSecret, ctx.tenantId, docRow.id, docRow.r2_key, exp);
+    if (!sig) return null;
     return `${url.origin}/api/studyhr/media?t=${encodeURIComponent(ctx.tenantId)}&id=${encodeURIComponent(docRow.id)}&exp=${exp}&sig=${sig}`;
   };
 
@@ -1437,7 +1443,9 @@ export async function handleStudyHrRoutes(
       db.prepare(`SELECT * FROM shr_departments WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
       db.prepare(`SELECT * FROM shr_teams WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId),
       db.prepare(`SELECT * FROM shr_positions WHERE tenant_id = ? ORDER BY title ASC`).bind(ctx.tenantId),
-      db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
+      ctx.perms.canManageOrg || ctx.perms.canManageEmployees
+        ? db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId)
+        : db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? AND (delegator_user_id = ? OR delegate_user_id = ?) ORDER BY created_at DESC`).bind(ctx.tenantId, ctx.actorUserId, ctx.actorUserId),
       db.prepare(`SELECT * FROM shr_employees WHERE tenant_id = ? ORDER BY last_name ASC, first_name ASC`).bind(ctx.tenantId),
       db.prepare(`SELECT * FROM shr_contracts WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
       db.prepare(`SELECT * FROM shr_documents WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
@@ -1972,10 +1980,19 @@ export async function handleStudyHrRoutes(
 
   const delRevoke = path.match(/^\/api\/studyhr\/delegations\/([^/]+)$/);
   if (delRevoke && method === 'DELETE') {
+    const existingDel = await db
+      .prepare(`SELECT id, delegator_user_id FROM shr_delegations WHERE id = ? AND tenant_id = ?`)
+      .bind(delRevoke[1], ctx.tenantId)
+      .first();
+    if (!existingDel) return errorResponse('Délégation introuvable.', 404, origin);
+    if (existingDel.delegator_user_id !== ctx.actorUserId && !ctx.perms.canManageOrg) {
+      return errorResponse('Permission refusée pour révoquer cette délégation.', 403, origin);
+    }
     await db
-      .prepare(`UPDATE shr_delegations SET status = 'revoked' WHERE id = ? AND tenant_id = ? AND (delegator_user_id = ? OR ? = 1)`)
-      .bind(delRevoke[1], ctx.tenantId, ctx.actorUserId, ctx.perms.canManageOrg ? 1 : 0)
+      .prepare(`UPDATE shr_delegations SET status = 'revoked' WHERE id = ? AND tenant_id = ?`)
+      .bind(delRevoke[1], ctx.tenantId)
       .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'delegation.revoke', 'delegation', delRevoke[1]);
     return jsonResponse({ ok: true }, 200, origin);
   }
 
@@ -2004,6 +2021,28 @@ export async function handleStudyHrRoutes(
       matricule = `${ctx.org.matricule_prefix || 'EMP'}-${String(Number(cntRow?.cnt || 0) + 1).padStart(4, '0')}`;
     }
 
+    const empStatus = cleanStr(b.status || 'active', 24);
+    if (!VALID_EMPLOYEE_STATUSES.has(empStatus)) {
+      return errorResponse('Statut employé invalide.', 400, origin);
+    }
+    const workMode = cleanStr(b.workMode || 'onsite', 20);
+    if (!VALID_WORK_MODES.has(workMode)) {
+      return errorResponse('Mode de travail invalide.', 400, origin);
+    }
+
+    // Vérification stricte d'appartenance au tenant pour toutes les références liées
+    const [okCmp, okSite, okDept, okTeam, okPos, okMgr] = await Promise.all([
+      entityExistsInTenant(db, 'shr_companies', b.companyId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_sites', b.siteId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_departments', b.departmentId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_teams', b.teamId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_positions', b.positionId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', b.managerEmployeeId, ctx.tenantId),
+    ]);
+    if (!okCmp || !okSite || !okDept || !okTeam || !okPos || !okMgr) {
+      return errorResponse('Référence organisationnelle invalide pour cette entreprise.', 400, origin);
+    }
+
     const canSetSalary = ctx.perms.canViewPayroll || ctx.perms.canManagePayroll;
     const baseSalary = canSetSalary && b.baseSalary !== undefined && b.baseSalary !== '' && b.baseSalary !== null ? safeNum(b.baseSalary, 0) : null;
 
@@ -2015,15 +2054,15 @@ export async function handleStudyHrRoutes(
           team_id, position_id, job_title, manager_employee_id, work_mode, emergency_contact_name,
           emergency_contact_phone, address, national_id, base_salary, salary_currency, pay_periodicity,
           bank_iban, hr_confidential_notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
-        id, ctx.tenantId, b.userId || null, matricule, firstName, lastName, cleanStr(b.preferredName, 80),
+        id, ctx.tenantId, matricule, firstName, lastName, cleanStr(b.preferredName, 80),
         cleanStr(b.email, 140), cleanStr(b.phone, 40), cleanStr(b.birthDate, 20),
         cleanStr(b.hireDate || new Date().toISOString().slice(0, 10), 20), cleanStr(b.probationEndDate, 20),
-        cleanStr(b.status || 'active', 24), b.companyId || null, b.siteId || null, b.departmentId || null,
+        empStatus, b.companyId || null, b.siteId || null, b.departmentId || null,
         b.teamId || null, b.positionId || null, cleanStr(b.jobTitle, 120), b.managerEmployeeId || null,
-        cleanStr(b.workMode || 'onsite', 20), cleanStr(b.emergencyContactName, 120), cleanStr(b.emergencyContactPhone, 40),
+        workMode, cleanStr(b.emergencyContactName, 120), cleanStr(b.emergencyContactPhone, 40),
         cleanStr(b.address, 250), cleanStr(b.nationalId, 60), baseSalary, cleanStr(b.salaryCurrency || ctx.org.currency, 12),
         cleanStr(b.payPeriodicity || 'monthly', 24), ctx.perms.canManagePayroll ? cleanStr(b.bankIban, 64) : '',
         cleanStr(b.hrConfidentialNotes, 1000), now, now
@@ -2208,6 +2247,30 @@ export async function handleStudyHrRoutes(
       }
     }
 
+    const nextStatus = cleanStr(b.status ?? existing.status, 24);
+    if (!VALID_EMPLOYEE_STATUSES.has(nextStatus)) {
+      return errorResponse('Statut employé invalide.', 400, origin);
+    }
+    const nextWorkMode = cleanStr(b.workMode ?? existing.work_mode, 20);
+    if (!VALID_WORK_MODES.has(nextWorkMode)) {
+      return errorResponse('Mode de travail invalide.', 400, origin);
+    }
+    const nextManagerId = b.managerEmployeeId !== undefined ? b.managerEmployeeId || null : existing.manager_employee_id;
+    if (nextManagerId && nextManagerId === empId) {
+      return errorResponse('Un collaborateur ne peut pas être son propre manager.', 400, origin);
+    }
+    const [okCmpU, okSiteU, okDeptU, okTeamU, okPosU, okMgrU] = await Promise.all([
+      entityExistsInTenant(db, 'shr_companies', b.companyId !== undefined ? b.companyId : existing.company_id, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_sites', b.siteId !== undefined ? b.siteId : existing.site_id, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_departments', b.departmentId !== undefined ? b.departmentId : existing.department_id, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_teams', b.teamId !== undefined ? b.teamId : existing.team_id, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_positions', b.positionId !== undefined ? b.positionId : existing.position_id, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', nextManagerId, ctx.tenantId),
+    ]);
+    if (!okCmpU || !okSiteU || !okDeptU || !okTeamU || !okPosU || !okMgrU) {
+      return errorResponse('Référence organisationnelle invalide pour cette entreprise.', 400, origin);
+    }
+
     await db
       .prepare(
         `UPDATE shr_employees SET
@@ -2228,15 +2291,15 @@ export async function handleStudyHrRoutes(
         cleanStr(b.hireDate ?? existing.hire_date, 20),
         cleanStr(b.probationEndDate ?? existing.probation_end_date, 20),
         cleanStr(b.exitDate ?? existing.exit_date, 20),
-        cleanStr(b.status ?? existing.status, 24),
+        nextStatus,
         b.companyId !== undefined ? b.companyId || null : existing.company_id,
         b.siteId !== undefined ? b.siteId || null : existing.site_id,
         b.departmentId !== undefined ? b.departmentId || null : existing.department_id,
         b.teamId !== undefined ? b.teamId || null : existing.team_id,
         b.positionId !== undefined ? b.positionId || null : existing.position_id,
         cleanStr(b.jobTitle ?? existing.job_title, 120),
-        b.managerEmployeeId !== undefined ? b.managerEmployeeId || null : existing.manager_employee_id,
-        cleanStr(b.workMode ?? existing.work_mode, 20),
+        nextManagerId,
+        nextWorkMode,
         cleanStr(b.emergencyContactName ?? existing.emergency_contact_name, 120),
         cleanStr(b.emergencyContactPhone ?? existing.emergency_contact_phone, 40),
         cleanStr(b.address ?? existing.address, 250),
@@ -2353,11 +2416,17 @@ export async function handleStudyHrRoutes(
     const fileName = cleanStr(b.fileName, 140);
     const mimeType = cleanStr(b.mimeType || 'application/octet-stream', 100);
     const classification = cleanStr(b.classification || 'standard', 32);
-    const employeeId = b.employeeId || null;
+    if (!VALID_DOC_CLASSIFICATIONS.has(classification)) {
+      return errorResponse('Classification de document invalide.', 400, origin);
+    }
+    const employeeId = b.employeeId ? cleanStr(b.employeeId, 80) : null;
     const isSelf = Boolean(ctx.myEmployeeId && employeeId === ctx.myEmployeeId);
 
     if (!ctx.perms.canManageEmployees && !isSelf) {
       return errorResponse('Permission refusée pour téléverser dans ce dossier.', 403, origin);
+    }
+    if (employeeId && !(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
     }
     if (!title || !fileName || !b.contentBase64) {
       return errorResponse('Titre, nom de fichier et contenu requis.', 400, origin);
@@ -2429,11 +2498,15 @@ export async function handleStudyHrRoutes(
   }
 
   if (path === '/api/studyhr/attendance' && method === 'POST') {
+    if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
     const b = await getBody();
     const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
     if (!targetEmpId) return errorResponse('Aucun dossier salarié associé.', 400, origin);
     if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) {
       return errorResponse('Vous ne pouvez pointer que pour votre propre dossier.', 403, origin);
+    }
+    if (!(await entityExistsInTenant(db, 'shr_employees', targetEmpId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
     }
 
     const now = Date.now();
@@ -2486,10 +2559,17 @@ export async function handleStudyHrRoutes(
   }
 
   if (path === '/api/studyhr/attendance/corrections' && method === 'POST') {
+    if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
     const b = await getBody();
     const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
     const reason = cleanStr(b.reason, 400);
     if (!targetEmpId || !reason) return errorResponse('Employé et motif de correction requis.', 400, origin);
+    if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees) {
+      return errorResponse('Vous ne pouvez demander une correction que pour votre propre dossier.', 403, origin);
+    }
+    if (!(await entityExistsInTenant(db, 'shr_employees', targetEmpId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('acr');
     await db
       .prepare(
@@ -2565,6 +2645,7 @@ export async function handleStudyHrRoutes(
   }
 
   if (path === '/api/studyhr/leave-requests' && method === 'POST') {
+    if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
     const b = await getBody();
     const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
     const leaveTypeId = cleanStr(b.leaveTypeId, 80);
@@ -2579,6 +2660,9 @@ export async function handleStudyHrRoutes(
     }
     if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees) {
       return errorResponse('Vous ne pouvez soumettre un congé que pour votre propre dossier.', 403, origin);
+    }
+    if (!(await entityExistsInTenant(db, 'shr_employees', targetEmpId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
     }
 
     const lt = await db.prepare(`SELECT * FROM shr_leave_types WHERE id = ? AND tenant_id = ?`).bind(leaveTypeId, ctx.tenantId).first();
@@ -2723,14 +2807,19 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const fullName = cleanStr(b.fullName, 140);
     const jobPostingId = cleanStr(b.jobPostingId, 80);
+    const stage = cleanStr(b.stage || 'new', 24);
     if (!fullName || !jobPostingId) return errorResponse('Nom du candidat et offre liés requis.', 400, origin);
+    if (!VALID_CANDIDATE_STAGES.has(stage)) return errorResponse('Étape candidat invalide.', 400, origin);
+    if (!(await entityExistsInTenant(db, 'shr_job_postings', jobPostingId, ctx.tenantId))) {
+      return errorResponse('Offre d\'emploi introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('cnd');
     await db
       .prepare(
         `INSERT INTO shr_candidates (id, tenant_id, job_posting_id, full_name, email, phone, source, stage, score, interview_date, interviewer_name, notes, consent_given, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(id, ctx.tenantId, jobPostingId, fullName, cleanStr(b.email, 140), cleanStr(b.phone, 40), cleanStr(b.source || 'Candidature directe', 80), cleanStr(b.stage || 'new', 24), b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), b.consentGiven === false ? 0 : 1, Date.now())
+      .bind(id, ctx.tenantId, jobPostingId, fullName, cleanStr(b.email, 140), cleanStr(b.phone, 40), cleanStr(b.source || 'Candidature directe', 80), stage, b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), b.consentGiven === false ? 0 : 1, Date.now())
       .run();
     return jsonResponse({ id }, 201, origin);
   }
@@ -2739,9 +2828,11 @@ export async function handleStudyHrRoutes(
   if (candUpdate && method === 'PUT') {
     if (!ctx.perms.canManageRecruitment) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
+    const stage = cleanStr(b.stage || 'new', 24);
+    if (!VALID_CANDIDATE_STAGES.has(stage)) return errorResponse('Étape candidat invalide.', 400, origin);
     await db
       .prepare(`UPDATE shr_candidates SET stage = ?, score = ?, interview_date = ?, interviewer_name = ?, notes = ? WHERE id = ? AND tenant_id = ?`)
-      .bind(cleanStr(b.stage || 'new', 24), b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), candUpdate[1], ctx.tenantId)
+      .bind(stage, b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), candUpdate[1], ctx.tenantId)
       .run();
     return jsonResponse({ ok: true }, 200, origin);
   }
@@ -2798,20 +2889,38 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/lifecycle-tasks' && method === 'POST') {
     if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
+    const employeeId = cleanStr(b.employeeId, 80);
+    if (!employeeId || !(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('lct');
     await db
       .prepare(`INSERT INTO shr_lifecycle_tasks (id, tenant_id, employee_id, kind, title, assignee_role, due_date, status, proof_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', '', ?)`)
-      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.kind || 'onboarding', 24), cleanStr(b.title, 180), cleanStr(b.assigneeRole || 'RH', 60), cleanStr(b.dueDate, 20), Date.now())
+      .bind(id, ctx.tenantId, employeeId, cleanStr(b.kind || 'onboarding', 24), cleanStr(b.title, 180), cleanStr(b.assigneeRole || 'RH', 60), cleanStr(b.dueDate, 20), Date.now())
       .run();
     return jsonResponse({ id }, 201, origin);
   }
 
   const lifeUpdate = path.match(/^\/api\/studyhr\/lifecycle-tasks\/([^/]+)$/);
   if (lifeUpdate && method === 'PUT') {
+    if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
+    const existingTask = await db
+      .prepare(`SELECT id, employee_id FROM shr_lifecycle_tasks WHERE id = ? AND tenant_id = ?`)
+      .bind(lifeUpdate[1], ctx.tenantId)
+      .first();
+    if (!existingTask) return errorResponse('Tâche introuvable.', 404, origin);
+    const isSelfTask = Boolean(ctx.myEmployeeId && existingTask.employee_id === ctx.myEmployeeId);
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves && !isSelfTask) {
+      return errorResponse('Permission refusée pour modifier cette tâche.', 403, origin);
+    }
     const b = await getBody();
+    const nextStatus = cleanStr(b.status || 'done', 20);
+    if (!VALID_LIFECYCLE_STATUSES.has(nextStatus)) {
+      return errorResponse('Statut de tâche invalide.', 400, origin);
+    }
     await db
       .prepare(`UPDATE shr_lifecycle_tasks SET status = ?, proof_note = ? WHERE id = ? AND tenant_id = ?`)
-      .bind(cleanStr(b.status || 'done', 20), cleanStr(b.proofNote, 300), lifeUpdate[1], ctx.tenantId)
+      .bind(nextStatus, cleanStr(b.proofNote, 300), lifeUpdate[1], ctx.tenantId)
       .run();
     return jsonResponse({ ok: true }, 200, origin);
   }
@@ -2819,20 +2928,38 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/goals' && method === 'POST') {
     if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
+    const employeeId = cleanStr(b.employeeId, 80);
+    if (!employeeId || !(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('gol');
     await db
       .prepare(`INSERT INTO shr_goals (id, tenant_id, employee_id, cycle_name, title, indicator, target_value, weight_percent, progress_percent, due_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
-      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.cycleName || `Annuel ${new Date().getUTCFullYear()}`, 60), cleanStr(b.title, 180), cleanStr(b.indicator, 140), cleanStr(b.targetValue, 100), safeNum(b.weightPercent, 25), safeNum(b.progressPercent, 0), cleanStr(b.dueDate, 20), Date.now())
+      .bind(id, ctx.tenantId, employeeId, cleanStr(b.cycleName || `Annuel ${new Date().getUTCFullYear()}`, 60), cleanStr(b.title, 180), cleanStr(b.indicator, 140), cleanStr(b.targetValue, 100), safeNum(b.weightPercent, 25), safeNum(b.progressPercent, 0), cleanStr(b.dueDate, 20), Date.now())
       .run();
     return jsonResponse({ id }, 201, origin);
   }
 
   const goalUpdate = path.match(/^\/api\/studyhr\/goals\/([^/]+)$/);
   if (goalUpdate && method === 'PUT') {
+    if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
+    const existingGoal = await db
+      .prepare(`SELECT id, employee_id FROM shr_goals WHERE id = ? AND tenant_id = ?`)
+      .bind(goalUpdate[1], ctx.tenantId)
+      .first();
+    if (!existingGoal) return errorResponse('Objectif introuvable.', 404, origin);
+    const isSelfGoal = Boolean(ctx.myEmployeeId && existingGoal.employee_id === ctx.myEmployeeId);
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves && !isSelfGoal) {
+      return errorResponse('Permission refusée pour modifier cet objectif.', 403, origin);
+    }
     const b = await getBody();
+    const nextGoalStatus = cleanStr(b.status || 'active', 24);
+    if (!VALID_GOAL_STATUSES.has(nextGoalStatus)) {
+      return errorResponse('Statut d\'objectif invalide.', 400, origin);
+    }
     await db
       .prepare(`UPDATE shr_goals SET progress_percent = ?, status = ? WHERE id = ? AND tenant_id = ?`)
-      .bind(Math.max(0, Math.min(100, safeNum(b.progressPercent, 0))), cleanStr(b.status || 'active', 24), goalUpdate[1], ctx.tenantId)
+      .bind(Math.max(0, Math.min(100, safeNum(b.progressPercent, 0))), nextGoalStatus, goalUpdate[1], ctx.tenantId)
       .run();
     return jsonResponse({ ok: true }, 200, origin);
   }
@@ -2840,11 +2967,15 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/evaluations' && method === 'POST') {
     if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
+    const employeeId = cleanStr(b.employeeId, 80);
+    if (!employeeId || !(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('evl');
     const status = cleanStr(b.status || 'draft', 24);
     await db
       .prepare(`INSERT INTO shr_evaluations (id, tenant_id, employee_id, cycle_name, reviewer_name, self_summary, manager_summary, private_notes, rating, progress_plan, status, published_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.cycleName || `Évaluation ${new Date().getUTCFullYear()}`, 60), ctx.actorName, cleanStr(b.selfSummary, 1500), cleanStr(b.managerSummary, 1500), cleanStr(b.privateNotes, 1500), b.rating != null && b.rating !== '' ? safeNum(b.rating, 0) : null, cleanStr(b.progressPlan, 1000), status, status === 'published' ? Date.now() : null, Date.now())
+      .bind(id, ctx.tenantId, employeeId, cleanStr(b.cycleName || `Évaluation ${new Date().getUTCFullYear()}`, 60), ctx.actorName, cleanStr(b.selfSummary, 1500), cleanStr(b.managerSummary, 1500), cleanStr(b.privateNotes, 1500), b.rating != null && b.rating !== '' ? safeNum(b.rating, 0) : null, cleanStr(b.progressPlan, 1000), status, status === 'published' ? Date.now() : null, Date.now())
       .run();
     return jsonResponse({ id }, 201, origin);
   }
@@ -2871,6 +3002,9 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/skills-trainings' && method === 'POST') {
     if (!ctx.perms.canManageTraining) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
+    if (b.employeeId && !(await entityExistsInTenant(db, 'shr_employees', b.employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const id = randomId('skt');
     await db
       .prepare(`INSERT INTO shr_skills_trainings (id, tenant_id, kind, employee_id, title, category, provider, level_or_status, duration_hours, cost, currency, obtained_date, expires_date, mandatory, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -2926,6 +3060,9 @@ export async function handleStudyHrRoutes(
     // Création / édition d'une ligne variable
     const employeeId = cleanStr(b.employeeId, 80);
     if (!employeeId) return errorResponse('Salarié requis.', 400, origin);
+    if (!(await entityExistsInTenant(db, 'shr_employees', employeeId, ctx.tenantId))) {
+      return errorResponse('Salarié introuvable dans cette organisation.', 404, origin);
+    }
     const existing = await db.prepare(`SELECT status FROM shr_payroll_variables WHERE tenant_id = ? AND employee_id = ? AND period_month = ?`).bind(ctx.tenantId, employeeId, periodMonth).first();
     if (existing?.status === 'locked') {
       return errorResponse(`Période ${periodMonth} verrouillée : modification interdite.`, 409, origin);
@@ -2958,22 +3095,52 @@ export async function handleStudyHrRoutes(
   // M. CALENDRIER, WORKFLOWS, RÔLES/MEMBRES, NOTIFICATIONS
   // --------------------------------------------------------------------------
   if (path === '/api/studyhr/calendar-events' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg && !ctx.perms.canApproveLeaves) {
+      return errorResponse('Permission refusée pour ajouter un événement d\'entreprise.', 403, origin);
+    }
     const b = await getBody();
     const title = cleanStr(b.title, 140);
     const eventDate = cleanStr(b.eventDate, 20);
+    const category = cleanStr(b.category || 'meeting', 24);
     if (!title || !eventDate) return errorResponse('Titre et date requis.', 400, origin);
+    if (!VALID_CALENDAR_CATEGORIES.has(category)) return errorResponse('Catégorie d\'événement invalide.', 400, origin);
     const id = randomId('cal');
     await db
       .prepare(`INSERT INTO shr_calendar_events (id, tenant_id, title, category, event_date, start_time, end_time, participants, location, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, ctx.tenantId, title, cleanStr(b.category || 'meeting', 24), eventDate, cleanStr(b.startTime || '09:00', 10), cleanStr(b.endTime || '10:00', 10), cleanStr(b.participants, 300), cleanStr(b.location, 140), cleanStr(b.notes, 500), Date.now())
+      .bind(id, ctx.tenantId, title, category, eventDate, cleanStr(b.startTime || '09:00', 10), cleanStr(b.endTime || '10:00', 10), cleanStr(b.participants, 300), cleanStr(b.location, 140), cleanStr(b.notes, 500), Date.now())
       .run();
     return jsonResponse({ id }, 201, origin);
   }
 
   const calDel = path.match(/^\/api\/studyhr\/calendar-events\/([^/]+)$/);
   if (calDel && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg && !ctx.perms.canApproveLeaves) {
+      return errorResponse('Permission refusée pour supprimer cet événement.', 403, origin);
+    }
     await db.prepare(`DELETE FROM shr_calendar_events WHERE id = ? AND tenant_id = ?`).bind(calDel[1], ctx.tenantId).run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'calendar_event.delete', 'calendar_event', calDel[1]);
     return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/workflows' && method === 'POST') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 140);
+    const domain = cleanStr(b.domain || 'custom', 40);
+    if (!name) return errorResponse('Nom du circuit requis.', 400, origin);
+    const stepsArr = Array.isArray(b.steps)
+      ? b.steps.map((s: any) => cleanStr(s, 100)).filter(Boolean).slice(0, 10)
+      : [];
+    const id = randomId('wf');
+    await db
+      .prepare(
+        `INSERT INTO shr_workflows (id, tenant_id, domain, name, steps_json, sla_hours, require_double_approval, active, version, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`
+      )
+      .bind(id, ctx.tenantId, domain, name, JSON.stringify(stepsArr), Math.max(1, safeNum(b.slaHours, 48)), b.requireDoubleApproval ? 1 : 0, Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'workflow.create', 'workflow', id, { name, domain });
+    return jsonResponse({ id }, 201, origin);
   }
 
   const wfUpdate = path.match(/^\/api\/studyhr\/workflows\/([^/]+)$/);
@@ -2993,10 +3160,32 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const email = cleanStr(b.email, 140).toLowerCase();
     const role = cleanStr(b.role || 'employee', 32) as StudyHrRole;
-    if (!email || !VALID_ROLES.has(role)) return errorResponse('Email valide et rôle reconnu requis.', 400, origin);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !VALID_ROLES.has(role)) {
+      return errorResponse('Email valide et rôle reconnu requis.', 400, origin);
+    }
 
     const existingUser = await db.prepare(`SELECT id, name FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
     const targetUserId = existingUser?.id || `pending_${randomId('usr')}`;
+    const roleCheck = canAssignRole({
+      actorRole: ctx.role,
+      actorIsOrgOwner: ctx.actorUserId === ctx.org.owner_user_id,
+      targetRole: role,
+      targetIsOrgOwner: Boolean(existingUser?.id && existingUser.id === ctx.org.owner_user_id),
+    });
+    if (!roleCheck.ok) {
+      return errorResponse(roleCheck.reason || 'Attribution de rôle refusée.', 403, origin);
+    }
+
+    const [okCmpM, okSiteM, okDeptM, okEmpM] = await Promise.all([
+      entityExistsInTenant(db, 'shr_companies', b.companyId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_sites', b.siteId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_departments', b.departmentId, ctx.tenantId),
+      entityExistsInTenant(db, 'shr_employees', b.employeeId, ctx.tenantId),
+    ]);
+    if (!okCmpM || !okSiteM || !okDeptM || !okEmpM) {
+      return errorResponse('Périmètre organisationnel invalide pour cette entreprise.', 400, origin);
+    }
+
     const fullName = cleanStr(b.fullName || existingUser?.name || email.split('@')[0], 120);
 
     const id = randomId('mem');

@@ -26,6 +26,7 @@ import {
   hrInputClass,
   HrModal,
   hrTextareaClass,
+  sanitizeSpreadsheetRows,
   SectionHeader,
   StatusBadge,
 } from './StudyHrUi';
@@ -626,7 +627,7 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
         Statut: r.status,
       };
     });
-    const ws = XLSX.utils.json_to_sheet(data);
+    const ws = XLSX.utils.json_to_sheet(sanitizeSpreadsheetRows(data));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `Paie_${payPeriod}`);
     XLSX.writeFile(wb, `StudyHR_Variables_Paie_${payPeriod}.xlsx`);
