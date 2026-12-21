@@ -1,0 +1,3093 @@
+/**
+ * ============================================================================
+ * STUDYHR — BACKEND CLOUDFLARE WORKER (D1 + R2)
+ * ============================================================================
+ * Système professionnel de gestion des ressources humaines intégré à StudyCloud.
+ * Conforme au Cahier des Charges StudyHR v1.0 :
+ *  - Multi-tenant strict (tenant_id vérifié sur chaque requête, zéro fuite inter-tenant)
+ *  - RBAC granulaire côté serveur (13 rôles), contrôle périmètre société/site/département
+ *  - Confidentialité salariale & médicale filtrée côté serveur (jamais par simple masquage UI)
+ *  - Séparation des tâches : demandeur !== approbateur (403 sur auto-approbation)
+ *  - Coffre documentaire privé R2 : contrôle MIME + magic bytes, URL signée HMAC courte (15 min)
+ *  - Historique carrière immuable & Journal d'audit append-only
+ *  - Assistant IA StudyHR filtré par permissions avant construction du contexte (brouillons uniquement)
+ * ============================================================================
+ */
+
+export interface StudyHrDeps {
+  db: any;
+  bucket?: any;
+  rawEnv: any;
+  origin: string;
+  jwtSecret: string;
+  getAuthUser: (request: Request) => Promise<{ userId: string; email?: string; name?: string } | null>;
+  corsHeaders: (origin: string) => Record<string, string>;
+  jsonResponse: (data: any, status: number, origin: string) => Response;
+  errorResponse: (message: string, status: number, origin: string, extra?: Record<string, any>) => Response;
+  checkStorageQuota?: (
+    userId: string,
+    incomingBytes?: number
+  ) => Promise<{ allowed: boolean; error?: string; remainingBytes?: number }>;
+  recalculateUserStorage?: (userId: string) => Promise<any>;
+}
+
+export type StudyHrRole =
+  | 'owner'
+  | 'hr_admin'
+  | 'hr_director'
+  | 'hr_manager'
+  | 'payroll_manager'
+  | 'executive'
+  | 'site_director'
+  | 'dept_head'
+  | 'manager'
+  | 'recruiter'
+  | 'training_manager'
+  | 'auditor'
+  | 'employee';
+
+export interface StudyHrPermissionsMap {
+  canManageOrg: boolean;
+  canManageEmployees: boolean;
+  canViewPayroll: boolean;
+  canManagePayroll: boolean;
+  canViewMedical: boolean;
+  canApproveLeaves: boolean;
+  canManageRecruitment: boolean;
+  canManageTraining: boolean;
+  canViewAudit: boolean;
+  canManageRoles: boolean;
+  canExportReports: boolean;
+}
+
+const VALID_ROLES = new Set<StudyHrRole>([
+  'owner',
+  'hr_admin',
+  'hr_director',
+  'hr_manager',
+  'payroll_manager',
+  'executive',
+  'site_director',
+  'dept_head',
+  'manager',
+  'recruiter',
+  'training_manager',
+  'auditor',
+  'employee',
+]);
+
+const initializedStudyHrDbs = new WeakSet<object>();
+const MAX_DOC_BYTES = 8 * 1024 * 1024; // 8 Mo
+const SIGNED_URL_TTL_SEC = 15 * 60; // 15 minutes
+
+// ============================================================================
+// 1. RBAC & CONFIDENTIALITÉ (EXPORTS TESTABLES EN UNITAIRE)
+// ============================================================================
+
+export function computeStudyHrPermissions(role: StudyHrRole): StudyHrPermissionsMap {
+  const isTopHr = role === 'owner' || role === 'hr_admin' || role === 'hr_director';
+  const isHrStaff = isTopHr || role === 'hr_manager';
+  const isExec = role === 'executive' || role === 'site_director';
+  const isManagerial = isHrStaff || isExec || role === 'dept_head' || role === 'manager';
+
+  return {
+    canManageOrg: isTopHr,
+    canManageEmployees: isHrStaff,
+    canViewPayroll: isTopHr || role === 'payroll_manager' || role === 'executive',
+    canManagePayroll: role === 'owner' || role === 'hr_admin' || role === 'payroll_manager',
+    canViewMedical: role === 'owner' || role === 'hr_admin' || role === 'hr_director' || role === 'hr_manager',
+    canApproveLeaves: isManagerial,
+    canManageRecruitment: isHrStaff || role === 'recruiter',
+    canManageTraining: isHrStaff || role === 'training_manager',
+    canViewAudit: isTopHr || role === 'auditor',
+    canManageRoles: role === 'owner' || role === 'hr_admin',
+    canExportReports: isHrStaff || role === 'payroll_manager' || isExec || role === 'auditor',
+  };
+}
+
+export function canAccessDocumentClassification(
+  classification: string,
+  perms: StudyHrPermissionsMap,
+  isSelfDocument: boolean
+): boolean {
+  if (classification === 'medical') return perms.canViewMedical || isSelfDocument;
+  if (classification === 'payroll') return perms.canViewPayroll || isSelfDocument;
+  if (classification === 'highly_confidential') return perms.canManageOrg;
+  if (classification === 'hr_confidential') return perms.canManageEmployees || isSelfDocument;
+  return true;
+}
+
+export function redactEmployeeRow(
+  row: any,
+  perms: StudyHrPermissionsMap,
+  viewerUserId: string
+): any {
+  const isSelf = Boolean(row.user_id && row.user_id === viewerUserId);
+  const canSeeSalary = perms.canViewPayroll || isSelf;
+  const canSeeConfidentialNotes = perms.canManageEmployees;
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    userId: row.user_id || null,
+    matricule: row.matricule || '',
+    firstName: row.first_name || '',
+    lastName: row.last_name || '',
+    preferredName: row.preferred_name || '',
+    email: row.email || '',
+    phone: row.phone || '',
+    birthDate: row.birth_date || '',
+    hireDate: row.hire_date || '',
+    probationEndDate: row.probation_end_date || '',
+    exitDate: row.exit_date || '',
+    status: row.status || 'active',
+    companyId: row.company_id || null,
+    siteId: row.site_id || null,
+    departmentId: row.department_id || null,
+    teamId: row.team_id || null,
+    positionId: row.position_id || null,
+    jobTitle: row.job_title || '',
+    managerEmployeeId: row.manager_employee_id || null,
+    workMode: row.work_mode || 'onsite',
+    emergencyContactName: perms.canManageEmployees || isSelf ? row.emergency_contact_name || '' : '',
+    emergencyContactPhone: perms.canManageEmployees || isSelf ? row.emergency_contact_phone || '' : '',
+    address: perms.canManageEmployees || isSelf ? row.address || '' : '',
+    nationalId: perms.canManageEmployees || isSelf ? row.national_id || '' : '',
+    baseSalary: canSeeSalary && row.base_salary != null ? Number(row.base_salary) : null,
+    salaryCurrency: canSeeSalary ? row.salary_currency || 'XOF' : null,
+    payPeriodicity: canSeeSalary ? row.pay_periodicity || 'monthly' : null,
+    bankIban: perms.canManagePayroll || isSelf ? row.bank_iban || null : null,
+    hrConfidentialNotes: canSeeConfidentialNotes ? row.hr_confidential_notes || '' : null,
+    avatarUrl: row.avatar_url || null,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+export function validateMagicBytesForHrDoc(bytes: Uint8Array, mimeType: string, fileName: string): { ok: boolean; ext: string; reason?: string } {
+  if (!bytes || bytes.length === 0) return { ok: false, ext: '', reason: 'Fichier vide' };
+  if (bytes.length > MAX_DOC_BYTES) return { ok: false, ext: '', reason: 'Taille maximale 8 Mo dépassée' };
+
+  const lowerName = (fileName || '').toLowerCase();
+  const forbiddenExt = /\.(exe|bat|cmd|sh|js|mjs|cjs|php|py|rb|html|htm|svg|xhtml|jsp|asp|aspx|ps1|vbs|dll|so|msi)$/i;
+  if (forbiddenExt.test(lowerName)) {
+    return { ok: false, ext: '', reason: 'Extension de fichier interdite pour raisons de sécurité' };
+  }
+
+  // PDF: %PDF-
+  if (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) {
+    return { ok: true, ext: 'pdf' };
+  }
+  // PNG: 89 50 4E 47
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { ok: true, ext: 'png' };
+  }
+  // JPEG: FF D8 FF
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ok: true, ext: 'jpg' };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return { ok: true, ext: 'webp' };
+  }
+  // DOCX / XLSX (ZIP PK\x03\x04)
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    if (lowerName.endsWith('.xlsx')) return { ok: true, ext: 'xlsx' };
+    if (lowerName.endsWith('.docx')) return { ok: true, ext: 'docx' };
+    return { ok: false, ext: '', reason: 'Seuls les documents .docx et .xlsx sont acceptés pour les archives Office' };
+  }
+  // Plain text / CSV (no null bytes, no HTML/script tags)
+  if (mimeType === 'text/plain' || mimeType === 'text/csv' || lowerName.endsWith('.txt') || lowerName.endsWith('.csv')) {
+    const sampleLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < sampleLen; i++) {
+      if (bytes[i] === 0) return { ok: false, ext: '', reason: 'Fichier binaire déguisé en texte' };
+    }
+    const textSample = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, sampleLen));
+    if (/<\s*(script|iframe|object|embed|svg|html)/i.test(textSample)) {
+      return { ok: false, ext: '', reason: 'Balises HTML/Script interdites dans un document texte' };
+    }
+    return { ok: true, ext: lowerName.endsWith('.csv') ? 'csv' : 'txt' };
+  }
+
+  return { ok: false, ext: '', reason: 'Format de fichier non autorisé (PDF, PNG, JPG, WEBP, DOCX, XLSX, CSV, TXT uniquement)' };
+}
+
+export function checkDateRangeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
+  if (!startA || !endA || !startB || !endB) return false;
+  return startA <= endB && startB <= endA;
+}
+
+export function assertNotSelfApproval(requesterUserId: string | null | undefined, actorUserId: string): boolean {
+  if (!requesterUserId) return true;
+  return String(requesterUserId).trim() !== String(actorUserId).trim();
+}
+
+// ============================================================================
+// 2. UTILITAIRES CRYPTO & SIGNATURES URL
+// ============================================================================
+
+function randomId(prefix: string): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+function cleanStr(val: any, maxLen = 400): string {
+  if (val === null || val === undefined) return '';
+  return String(val).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, maxLen);
+}
+
+function safeNum(val: any, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.includes(',') ? b64.split(',').pop() || '' : b64;
+  const bin = atob(clean.trim());
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+async function signMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret || 'studyhr-fallback'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${tenantId}|${docId}|${r2Key}|${exp}`));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyMediaToken(secret: string, tenantId: string, docId: string, r2Key: string, exp: number, token: string): Promise<boolean> {
+  if (!token || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = await signMediaToken(secret, tenantId, docId, r2Key, exp);
+  if (expected.length !== token.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ token.charCodeAt(i);
+  return diff === 0;
+}
+
+function countBusinessDays(startDate: string, endDate: string): number {
+  const s = new Date(`${startDate}T00:00:00Z`);
+  const e = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return 1;
+  let days = 0;
+  const cur = new Date(s);
+  let guard = 0;
+  while (cur <= e && guard < 366) {
+    const dow = cur.getUTCDay();
+    if (dow !== 0 && dow !== 6) days++;
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    guard++;
+  }
+  return Math.max(1, days);
+}
+
+// ============================================================================
+// 3. INITIALISATION SCHÉMA D1 (26 TABLES NORMALISÉES MULTI-TENANT)
+// ============================================================================
+
+export async function ensureStudyHrSchema(db: any): Promise<void> {
+  if (!db || initializedStudyHrDbs.has(db)) return;
+
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS shr_organizations (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      legal_name TEXT DEFAULT '',
+      country TEXT DEFAULT 'Côte d''Ivoire',
+      currency TEXT DEFAULT 'XOF',
+      timezone TEXT DEFAULT 'Africa/Abidjan',
+      matricule_prefix TEXT DEFAULT 'EMP',
+      require_primary_manager INTEGER NOT NULL DEFAULT 0,
+      double_salary_approval INTEGER NOT NULL DEFAULT 1,
+      cv_retention_months INTEGER NOT NULL DEFAULT 24,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_orgs_owner ON shr_organizations(owner_user_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_memberships (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      email TEXT DEFAULT '',
+      full_name TEXT DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'employee',
+      company_id TEXT DEFAULT NULL,
+      site_id TEXT DEFAULT NULL,
+      department_id TEXT DEFAULT NULL,
+      employee_id TEXT DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      UNIQUE(tenant_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_mem_user ON shr_memberships(user_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_mem_tenant ON shr_memberships(tenant_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_companies (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      registration_number TEXT DEFAULT '',
+      country TEXT DEFAULT '',
+      currency TEXT DEFAULT 'XOF',
+      address TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_comp_tenant ON shr_companies(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_sites (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      company_id TEXT DEFAULT NULL,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      country TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      timezone TEXT DEFAULT 'Africa/Abidjan',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_sites_tenant ON shr_sites(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_departments (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      company_id TEXT DEFAULT NULL,
+      site_id TEXT DEFAULT NULL,
+      parent_department_id TEXT DEFAULT NULL,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      head_employee_id TEXT DEFAULT NULL,
+      color TEXT DEFAULT '#435BFF',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_dept_tenant ON shr_departments(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_teams (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      department_id TEXT DEFAULT NULL,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      lead_employee_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_teams_tenant ON shr_teams(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_positions (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      department_id TEXT DEFAULT NULL,
+      title TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      level TEXT DEFAULT '',
+      skills TEXT DEFAULT '',
+      responsibilities TEXT DEFAULT '',
+      manager_position_id TEXT DEFAULT NULL,
+      budgeted_count INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_pos_tenant ON shr_positions(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_delegations (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      delegator_user_id TEXT NOT NULL,
+      delegator_name TEXT DEFAULT '',
+      delegate_user_id TEXT NOT NULL,
+      delegate_name TEXT DEFAULT '',
+      scope TEXT DEFAULT 'approvals',
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_del_tenant ON shr_delegations(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_employees (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT DEFAULT NULL,
+      matricule TEXT NOT NULL,
+      first_name TEXT NOT NULL,
+      last_name TEXT NOT NULL,
+      preferred_name TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      birth_date TEXT DEFAULT '',
+      hire_date TEXT DEFAULT '',
+      probation_end_date TEXT DEFAULT '',
+      exit_date TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      company_id TEXT DEFAULT NULL,
+      site_id TEXT DEFAULT NULL,
+      department_id TEXT DEFAULT NULL,
+      team_id TEXT DEFAULT NULL,
+      position_id TEXT DEFAULT NULL,
+      job_title TEXT DEFAULT '',
+      manager_employee_id TEXT DEFAULT NULL,
+      work_mode TEXT NOT NULL DEFAULT 'onsite',
+      emergency_contact_name TEXT DEFAULT '',
+      emergency_contact_phone TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      national_id TEXT DEFAULT '',
+      base_salary REAL DEFAULT NULL,
+      salary_currency TEXT DEFAULT 'XOF',
+      pay_periodicity TEXT DEFAULT 'monthly',
+      bank_iban TEXT DEFAULT '',
+      hr_confidential_notes TEXT DEFAULT '',
+      avatar_url TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_emp_tenant ON shr_employees(tenant_id, status)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_shr_emp_matricule ON shr_employees(tenant_id, matricule)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_employee_history (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      change_type TEXT NOT NULL,
+      effective_date TEXT NOT NULL,
+      previous_value TEXT DEFAULT '',
+      new_value TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      actor_user_id TEXT DEFAULT '',
+      actor_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_hist_emp ON shr_employee_history(tenant_id, employee_id, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_contracts (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      parent_contract_id TEXT DEFAULT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      contract_type TEXT NOT NULL DEFAULT 'CDI',
+      title TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      end_date TEXT DEFAULT '',
+      probation_end_date TEXT DEFAULT '',
+      work_hours_per_week REAL NOT NULL DEFAULT 40,
+      work_location TEXT DEFAULT '',
+      salary_gross REAL DEFAULT NULL,
+      currency TEXT DEFAULT 'XOF',
+      benefits TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      signatories TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_contracts_tenant ON shr_contracts(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_documents (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT DEFAULT NULL,
+      title TEXT NOT NULL,
+      category TEXT DEFAULT 'general',
+      classification TEXT NOT NULL DEFAULT 'standard',
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      r2_key TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      expires_at TEXT DEFAULT '',
+      uploaded_by_user_id TEXT NOT NULL,
+      uploaded_by_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_docs_tenant ON shr_documents(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_schedules (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      schedule_type TEXT NOT NULL DEFAULT 'fixed',
+      start_time TEXT NOT NULL DEFAULT '08:00',
+      end_time TEXT NOT NULL DEFAULT '17:00',
+      break_minutes INTEGER NOT NULL DEFAULT 60,
+      work_days TEXT NOT NULL DEFAULT 'Mon,Tue,Wed,Thu,Fri',
+      tolerance_late_minutes INTEGER NOT NULL DEFAULT 10,
+      department_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_sched_tenant ON shr_schedules(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_attendance_events (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      work_date TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      recorded_at INTEGER NOT NULL,
+      timezone TEXT DEFAULT 'Africa/Abidjan',
+      source TEXT NOT NULL DEFAULT 'web',
+      planned_minutes INTEGER NOT NULL DEFAULT 480,
+      worked_minutes INTEGER NOT NULL DEFAULT 0,
+      late_minutes INTEGER NOT NULL DEFAULT 0,
+      overtime_minutes INTEGER NOT NULL DEFAULT 0,
+      anomaly_type TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      actor_user_id TEXT DEFAULT '',
+      actor_name TEXT DEFAULT ''
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_att_tenant ON shr_attendance_events(tenant_id, work_date)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_attendance_corrections (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      requester_user_id TEXT NOT NULL,
+      work_date TEXT NOT NULL,
+      requested_in TEXT DEFAULT '',
+      requested_out TEXT DEFAULT '',
+      previous_summary TEXT DEFAULT '',
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      approver_user_id TEXT DEFAULT NULL,
+      approver_name TEXT DEFAULT '',
+      approver_comment TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_attcorr_tenant ON shr_attendance_corrections(tenant_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_leave_types (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL,
+      annual_allowance_days REAL NOT NULL DEFAULT 24,
+      requires_attachment INTEGER NOT NULL DEFAULT 0,
+      is_medical INTEGER NOT NULL DEFAULT 0,
+      paid INTEGER NOT NULL DEFAULT 1,
+      carry_over_max_days REAL NOT NULL DEFAULT 5,
+      color TEXT DEFAULT '#435BFF'
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_lt_tenant ON shr_leave_types(tenant_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_leave_balances (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      leave_type_id TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      allocated_days REAL NOT NULL DEFAULT 0,
+      used_days REAL NOT NULL DEFAULT 0,
+      pending_days REAL NOT NULL DEFAULT 0,
+      carried_over_days REAL NOT NULL DEFAULT 0,
+      UNIQUE(tenant_id, employee_id, leave_type_id, year)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_lb_tenant ON shr_leave_balances(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_leave_requests (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      requester_user_id TEXT NOT NULL,
+      leave_type_id TEXT NOT NULL,
+      leave_type_name TEXT DEFAULT '',
+      is_medical INTEGER NOT NULL DEFAULT 0,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      days_count REAL NOT NULL DEFAULT 1,
+      is_hourly_permission INTEGER NOT NULL DEFAULT 0,
+      hours_count REAL NOT NULL DEFAULT 0,
+      reason TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      approver_user_id TEXT DEFAULT NULL,
+      approver_name TEXT DEFAULT '',
+      approver_comment TEXT DEFAULT '',
+      attachment_doc_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_lr_tenant ON shr_leave_requests(tenant_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_holidays (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      holiday_date TEXT NOT NULL,
+      name TEXT NOT NULL,
+      country TEXT DEFAULT '',
+      recurring INTEGER NOT NULL DEFAULT 1
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_hol_tenant ON shr_holidays(tenant_id, holiday_date)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_job_postings (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      department_id TEXT DEFAULT NULL,
+      site_id TEXT DEFAULT NULL,
+      contract_type TEXT NOT NULL DEFAULT 'CDI',
+      headcount INTEGER NOT NULL DEFAULT 1,
+      budget_min REAL DEFAULT NULL,
+      budget_max REAL DEFAULT NULL,
+      currency TEXT DEFAULT 'XOF',
+      skills TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      requested_by_name TEXT DEFAULT '',
+      approved_by_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_jobs_tenant ON shr_job_postings(tenant_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_candidates (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      job_posting_id TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      source TEXT DEFAULT 'Candidature directe',
+      stage TEXT NOT NULL DEFAULT 'new',
+      score REAL DEFAULT NULL,
+      interview_date TEXT DEFAULT '',
+      interviewer_name TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      consent_given INTEGER NOT NULL DEFAULT 1,
+      converted_employee_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_cand_tenant ON shr_candidates(tenant_id, job_posting_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_lifecycle_tasks (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'onboarding',
+      title TEXT NOT NULL,
+      assignee_role TEXT DEFAULT 'RH',
+      due_date TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'todo',
+      proof_note TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_life_tenant ON shr_lifecycle_tasks(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_goals (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      cycle_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      indicator TEXT DEFAULT '',
+      target_value TEXT DEFAULT '',
+      weight_percent REAL NOT NULL DEFAULT 25,
+      progress_percent REAL NOT NULL DEFAULT 0,
+      due_date TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_goals_tenant ON shr_goals(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_evaluations (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      cycle_name TEXT NOT NULL,
+      reviewer_name TEXT DEFAULT '',
+      self_summary TEXT DEFAULT '',
+      manager_summary TEXT DEFAULT '',
+      private_notes TEXT DEFAULT '',
+      rating REAL DEFAULT NULL,
+      progress_plan TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      published_at INTEGER DEFAULT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_eval_tenant ON shr_evaluations(tenant_id, employee_id)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_skills_trainings (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'training',
+      employee_id TEXT DEFAULT NULL,
+      title TEXT NOT NULL,
+      category TEXT DEFAULT '',
+      provider TEXT DEFAULT '',
+      level_or_status TEXT DEFAULT '',
+      duration_hours REAL NOT NULL DEFAULT 0,
+      cost REAL DEFAULT NULL,
+      currency TEXT DEFAULT 'XOF',
+      obtained_date TEXT DEFAULT '',
+      expires_date TEXT DEFAULT '',
+      mandatory INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_sk_tenant ON shr_skills_trainings(tenant_id, kind)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_payroll_variables (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      period_month TEXT NOT NULL,
+      base_salary REAL NOT NULL DEFAULT 0,
+      bonus_amount REAL NOT NULL DEFAULT 0,
+      allowance_amount REAL NOT NULL DEFAULT 0,
+      overtime_amount REAL NOT NULL DEFAULT 0,
+      deduction_amount REAL NOT NULL DEFAULT 0,
+      net_estimate REAL NOT NULL DEFAULT 0,
+      currency TEXT DEFAULT 'XOF',
+      notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      validated_by_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL,
+      UNIQUE(tenant_id, employee_id, period_month)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_pay_tenant ON shr_payroll_variables(tenant_id, period_month)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_calendar_events (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'meeting',
+      event_date TEXT NOT NULL,
+      start_time TEXT DEFAULT '09:00',
+      end_time TEXT DEFAULT '10:00',
+      participants TEXT DEFAULT '',
+      location TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_cal_tenant ON shr_calendar_events(tenant_id, event_date)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_workflows (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      name TEXT NOT NULL,
+      steps_json TEXT NOT NULL,
+      sla_hours INTEGER NOT NULL DEFAULT 48,
+      require_double_approval INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_wf_tenant ON shr_workflows(tenant_id, domain)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_notifications (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      recipient_user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT DEFAULT '',
+      severity TEXT NOT NULL DEFAULT 'info',
+      link_section TEXT NOT NULL DEFAULT 'dashboard',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_notif_user ON shr_notifications(tenant_id, recipient_user_id, is_read)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_audit_events (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      actor_name TEXT DEFAULT '',
+      actor_role TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT DEFAULT '',
+      details_json TEXT DEFAULT '{}',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_audit_tenant ON shr_audit_events(tenant_id, created_at)`,
+  ];
+
+  for (const sql of statements) {
+    await db.prepare(sql).run();
+  }
+  initializedStudyHrDbs.add(db);
+}
+
+// ============================================================================
+// 4. AUDIT APPEND-ONLY & NOTIFICATIONS & STORAGE ACCOUNTING
+// ============================================================================
+
+async function logAudit(
+  db: any,
+  tenantId: string,
+  actorUserId: string,
+  actorName: string,
+  actorRole: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  details: Record<string, any> = {}
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO shr_audit_events (id, tenant_id, actor_user_id, actor_name, actor_role, action, entity_type, entity_id, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        randomId('aud'),
+        tenantId,
+        actorUserId,
+        actorName || 'Utilisateur',
+        actorRole || 'employee',
+        action,
+        entityType,
+        entityId || '',
+        JSON.stringify(details).slice(0, 2000),
+        Date.now()
+      )
+      .run();
+  } catch {
+    // ne bloque pas la requête métier si l'audit échoue de manière transitoire
+  }
+}
+
+async function createNotification(
+  db: any,
+  tenantId: string,
+  recipientUserId: string,
+  title: string,
+  body: string,
+  severity: 'info' | 'warning' | 'success' | 'error',
+  linkSection: string
+): Promise<void> {
+  if (!recipientUserId) return;
+  try {
+    await db
+      .prepare(
+        `INSERT INTO shr_notifications (id, tenant_id, recipient_user_id, title, body, severity, link_section, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      )
+      .bind(randomId('ntf'), tenantId, recipientUserId, cleanStr(title, 180), cleanStr(body, 500), severity, linkSection, Date.now())
+      .run();
+  } catch {}
+}
+
+export async function computeStudyHrStorageForOwner(
+  db: any,
+  userId: string
+): Promise<{ r2Bytes: number; filesCount: number; d1Bytes: number; d1RowsCount: number }> {
+  try {
+    const orgs = await db
+      .prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`)
+      .bind(userId)
+      .all();
+    const orgIds: string[] = (orgs?.results || []).map((r: any) => r.id);
+    if (orgIds.length === 0) return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
+
+    const placeholders = orgIds.map(() => '?').join(',');
+    const docStats = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM shr_documents WHERE tenant_id IN (${placeholders})`
+      )
+      .bind(...orgIds)
+      .first();
+
+    const empStats = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM shr_employees WHERE tenant_id IN (${placeholders})`
+      )
+      .bind(...orgIds)
+      .first();
+
+    const rows = Number(empStats?.cnt || 0) * 6 + orgIds.length * 10;
+    return {
+      r2Bytes: Number(docStats?.bytes || 0),
+      filesCount: Number(docStats?.cnt || 0),
+      d1Bytes: rows * 512,
+      d1RowsCount: rows,
+    };
+  } catch {
+    return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
+  }
+}
+
+// ============================================================================
+// 5. ACCÈS TENANT & SCOPE SERVEUR
+// ============================================================================
+
+interface TenantContext {
+  tenantId: string;
+  org: any;
+  membership: any;
+  role: StudyHrRole;
+  perms: StudyHrPermissionsMap;
+  myEmployeeId: string | null;
+  actorName: string;
+  actorUserId: string;
+}
+
+async function resolveTenantContext(
+  db: any,
+  tenantId: string,
+  authUser: { userId: string; email?: string; name?: string }
+): Promise<TenantContext | null> {
+  if (!tenantId) return null;
+  const org = await db.prepare(`SELECT * FROM shr_organizations WHERE id = ?`).bind(tenantId).first();
+  if (!org) return null;
+
+  let membership = await db
+    .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ? AND status = 'active'`)
+    .bind(tenantId, authUser.userId)
+    .first();
+
+  if (!membership && org.owner_user_id === authUser.userId) {
+    const id = randomId('mem');
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'owner', 'active', ?)`
+      )
+      .bind(id, tenantId, authUser.userId, authUser.email || '', authUser.name || 'Propriétaire', Date.now())
+      .run();
+    membership = await db
+      .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ?`)
+      .bind(tenantId, authUser.userId)
+      .first();
+  }
+
+  // Permet l'accès si l'email utilisateur correspond à un membre invité
+  if (!membership && authUser.email) {
+    const byEmail = await db
+      .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND LOWER(email) = LOWER(?) AND status = 'active'`)
+      .bind(tenantId, authUser.email)
+      .first();
+    if (byEmail) {
+      await db
+        .prepare(`UPDATE shr_memberships SET user_id = ? WHERE id = ?`)
+        .bind(authUser.userId, byEmail.id)
+        .run();
+      membership = { ...byEmail, user_id: authUser.userId };
+    }
+  }
+
+  if (!membership) return null;
+  const role: StudyHrRole = VALID_ROLES.has(membership.role as StudyHrRole) ? (membership.role as StudyHrRole) : 'employee';
+  const perms = computeStudyHrPermissions(role);
+
+  let myEmployeeId: string | null = membership.employee_id || null;
+  if (!myEmployeeId) {
+    const emp = await db
+      .prepare(
+        `SELECT id FROM shr_employees WHERE tenant_id = ? AND (user_id = ? OR (email != '' AND LOWER(email) = LOWER(?))) LIMIT 1`
+      )
+      .bind(tenantId, authUser.userId, authUser.email || '')
+      .first();
+    if (emp) myEmployeeId = emp.id;
+  }
+
+  return {
+    tenantId,
+    org,
+    membership,
+    role,
+    perms,
+    myEmployeeId,
+    actorName: authUser.name || membership.full_name || authUser.email || 'Utilisateur',
+    actorUserId: authUser.userId,
+  };
+}
+
+function filterEmployeesByScope(rows: any[], ctx: TenantContext): any[] {
+  const { role, membership, myEmployeeId } = ctx;
+  if (
+    role === 'owner' ||
+    role === 'hr_admin' ||
+    role === 'hr_director' ||
+    role === 'hr_manager' ||
+    role === 'payroll_manager' ||
+    role === 'executive' ||
+    role === 'auditor' ||
+    role === 'recruiter' ||
+    role === 'training_manager'
+  ) {
+    return rows.filter((e) => {
+      if (membership.company_id && e.company_id && e.company_id !== membership.company_id) return false;
+      if (membership.site_id && e.site_id && e.site_id !== membership.site_id) return false;
+      return true;
+    });
+  }
+  if (role === 'site_director' && membership.site_id) {
+    return rows.filter((e) => e.site_id === membership.site_id || e.id === myEmployeeId);
+  }
+  if (role === 'dept_head' && membership.department_id) {
+    return rows.filter((e) => e.department_id === membership.department_id || e.id === myEmployeeId);
+  }
+  if (role === 'manager') {
+    return rows.filter(
+      (e) =>
+        e.id === myEmployeeId ||
+        (myEmployeeId && e.manager_employee_id === myEmployeeId) ||
+        (membership.department_id && e.department_id === membership.department_id)
+    );
+  }
+  // Rôle salarié : accès à sa fiche + annuaire basique (sans salaires/notes/infos perso grâce à redactEmployeeRow)
+  return rows;
+}
+
+async function seedDefaultOrganizationData(db: any, tenantId: string, orgCountry: string): Promise<void> {
+  const now = Date.now();
+  const defaultLeaveTypes = [
+    { name: 'Congés annuels', code: 'CP', days: 24, att: 0, med: 0, paid: 1, carry: 5, color: '#435BFF' },
+    { name: 'Arrêt maladie', code: 'MAL', days: 15, att: 1, med: 1, paid: 1, carry: 0, color: '#F16B78' },
+    { name: 'Maternité / Paternité', code: 'MAT', days: 14, att: 1, med: 0, paid: 1, carry: 0, color: '#755BFF' },
+    { name: 'Événements familiaux', code: 'FAM', days: 5, att: 1, med: 0, paid: 1, carry: 0, color: '#27C58A' },
+    { name: 'Permission exceptionnelle', code: 'PERM', days: 3, att: 0, med: 0, paid: 1, carry: 0, color: '#F3B64B' },
+    { name: 'Absence sans solde', code: 'ASS', days: 10, att: 0, med: 0, paid: 0, carry: 0, color: '#64748B' },
+  ];
+  for (const lt of defaultLeaveTypes) {
+    await db
+      .prepare(
+        `INSERT INTO shr_leave_types (id, tenant_id, name, code, annual_allowance_days, requires_attachment, is_medical, paid, carry_over_max_days, color)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(randomId('lt'), tenantId, lt.name, lt.code, lt.days, lt.att, lt.med, lt.paid, lt.carry, lt.color)
+      .run();
+  }
+
+  const defaultWorkflows = [
+    {
+      domain: 'leave',
+      name: 'Circuit Congés & Permissions',
+      steps: ['Salarié (Soumission)', 'Manager direct (Validation N1)', 'RH (Contrôle & Solde N2)'],
+      sla: 48,
+      dbl: 0,
+    },
+    {
+      domain: 'attendance_correction',
+      name: 'Correction de pointage',
+      steps: ['Salarié (Demande motivée)', 'Manager (Validation)', 'RH (Arbitrage si litige)'],
+      sla: 24,
+      dbl: 0,
+    },
+    {
+      domain: 'recruitment',
+      name: 'Ouverture de poste & Recrutement',
+      steps: ['Manager (Besoin)', 'Direction / Budget', 'RH (Publication & Offre)'],
+      sla: 72,
+      dbl: 1,
+    },
+    {
+      domain: 'contract',
+      name: 'Contrats & Avenants',
+      steps: ['Gestionnaire RH (Rédaction)', 'Directeur RH / Direction (Validation)'],
+      sla: 48,
+      dbl: 1,
+    },
+    {
+      domain: 'salary_change',
+      name: 'Modification salariale',
+      steps: ['Directeur RH', 'Direction Générale', 'Responsable Paie'],
+      sla: 72,
+      dbl: 1,
+    },
+  ];
+  for (const wf of defaultWorkflows) {
+    await db
+      .prepare(
+        `INSERT INTO shr_workflows (id, tenant_id, domain, name, steps_json, sla_hours, require_double_approval, active, version, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`
+      )
+      .bind(randomId('wf'), tenantId, wf.domain, wf.name, JSON.stringify(wf.steps), wf.sla, wf.dbl, now)
+      .run();
+  }
+
+  // Horaire standard par défaut
+  await db
+    .prepare(
+      `INSERT INTO shr_schedules (id, tenant_id, name, schedule_type, start_time, end_time, break_minutes, work_days, tolerance_late_minutes, created_at)
+       VALUES (?, ?, 'Horaire Standard Bureau', 'fixed', '08:00', '17:00', 60, 'Mon,Tue,Wed,Thu,Fri', 10, ?)`
+    )
+    .bind(randomId('sch'), tenantId, now)
+    .run();
+
+  // Jours fériés standards de base
+  const year = new Date().getUTCFullYear();
+  const baseHolidays = [
+    { date: `${year}-01-01`, name: 'Jour de l\'An' },
+    { date: `${year}-05-01`, name: 'Fête du Travail' },
+    { date: `${year}-12-25`, name: 'Noël' },
+  ];
+  for (const h of baseHolidays) {
+    await db
+      .prepare(`INSERT INTO shr_holidays (id, tenant_id, holiday_date, name, country, recurring) VALUES (?, ?, ?, ?, ?, 1)`)
+      .bind(randomId('hol'), tenantId, h.date, h.name, orgCountry || '')
+      .run();
+  }
+}
+
+// ============================================================================
+// 6. ASSISTANT IA STUDYHR (FILTRÉ PAR PERMISSIONS AVANT CONTEXTE)
+// ============================================================================
+
+export function buildPermissionFilteredAiContext(
+  ctx: TenantContext,
+  summary: {
+    activeEmployeesCount: number;
+    departments: Array<{ name: string; count: number }>;
+    pendingLeavesCount: number;
+    expiringContractsCount: number;
+    openJobsCount: number;
+    totalMonthlyPayroll: number | null;
+    currency: string;
+  }
+): string {
+  const lines = [
+    `Organisation : ${ctx.org.name} (${ctx.org.country || 'N/A'})`,
+    `Rôle de l'utilisateur demandeur : ${ctx.role}`,
+    `Effectif actif visible : ${summary.activeEmployeesCount}`,
+    `Départements : ${summary.departments.map((d) => `${d.name} (${d.count})`).join(', ') || 'Aucun'}`,
+    `Demandes de congés en attente : ${summary.pendingLeavesCount}`,
+    `Contrats arrivant à échéance (60 jours) : ${summary.expiringContractsCount}`,
+    `Postes ouverts au recrutement : ${summary.openJobsCount}`,
+  ];
+  // Confidentialité stricte : masse salariale UNIQUEMENT si canViewPayroll = true
+  if (ctx.perms.canViewPayroll && summary.totalMonthlyPayroll !== null) {
+    lines.push(`Masse salariale mensuelle agrégée (confidentiel autorisé) : ${summary.totalMonthlyPayroll} ${summary.currency}`);
+  } else {
+    lines.push(`Données salariales : NON AUTORISÉES pour ce rôle (ne jamais estimer ni divulguer de salaires).`);
+  }
+  lines.push(`Notes privées RH et justificatifs médicaux : EXCLUS du contexte IA.`);
+  return lines.join('\n');
+}
+
+// ============================================================================
+// 7. ROUTEUR PRINCIPAL /api/studyhr/*
+// ============================================================================
+
+export async function handleStudyHrRoutes(
+  request: Request,
+  url: URL,
+  path: string,
+  method: string,
+  deps: StudyHrDeps
+): Promise<Response | null> {
+  if (!path.startsWith('/api/studyhr/')) return null;
+
+  const { db, bucket, rawEnv, origin, jwtSecret, getAuthUser, corsHeaders, jsonResponse, errorResponse, checkStorageQuota, recalculateUserStorage } = deps;
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(origin) });
+  }
+
+  await ensureStudyHrSchema(db);
+
+  // --------------------------------------------------------------------------
+  // ROUTE PUBLIQUE SIGNÉE (HMAC 15 MIN) : TÉLÉCHARGEMENT DOCUMENT PRIVÉ R2
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/media' && method === 'GET') {
+    const tenantId = url.searchParams.get('t') || '';
+    const docId = url.searchParams.get('id') || '';
+    const exp = Number(url.searchParams.get('exp') || 0);
+    const sig = url.searchParams.get('sig') || '';
+
+    if (!tenantId || !docId || !exp || !sig) {
+      return errorResponse('Lien de document invalide.', 400, origin);
+    }
+
+    const doc = await db
+      .prepare(`SELECT * FROM shr_documents WHERE id = ? AND tenant_id = ?`)
+      .bind(docId, tenantId)
+      .first();
+    if (!doc) return errorResponse('Document introuvable.', 404, origin);
+
+    const valid = await verifyMediaToken(jwtSecret, tenantId, docId, doc.r2_key, exp, sig);
+    if (!valid) return errorResponse('Lien signé expiré ou invalide.', 403, origin);
+
+    const r2 = bucket || rawEnv?.BUCKET;
+    if (!r2) return errorResponse('Stockage R2 indisponible.', 500, origin);
+
+    const obj = await r2.get(doc.r2_key);
+    if (!obj) return errorResponse('Fichier introuvable sur le stockage sécurisé.', 404, origin);
+
+    const safeFileName = cleanStr(doc.file_name || 'document', 120).replace(/["\r\n]/g, '_');
+    const headers: Record<string, string> = {
+      ...corsHeaders(origin),
+      'Content-Type': doc.mime_type || 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${safeFileName}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store, max-age=0',
+    };
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  // --------------------------------------------------------------------------
+  // AUTHENTIFICATION STUDYCLOUD OBLIGATOIRE POUR TOUTES LES AUTRES ROUTES
+  // --------------------------------------------------------------------------
+  const authUser = await getAuthUser(request);
+  if (!authUser || !authUser.userId) {
+    return errorResponse('Authentification StudyCloud requise.', 401, origin);
+  }
+
+  const readBody = async (): Promise<any> => {
+    try {
+      return await request.json();
+    } catch {
+      return {};
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // A. ORGANISATIONS (LISTER / CRÉER / MODIFIER)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/organizations' && method === 'GET') {
+    const rows = await db
+      .prepare(
+        `SELECT o.*, m.role AS my_role
+         FROM shr_organizations o
+         INNER JOIN shr_memberships m ON m.tenant_id = o.id
+         WHERE (m.user_id = ? OR (m.email != '' AND LOWER(m.email) = LOWER(?))) AND m.status = 'active'
+         ORDER BY o.updated_at DESC`
+      )
+      .bind(authUser.userId, authUser.email || '')
+      .all();
+
+    const list = (rows?.results || []).map((o: any) => ({
+      id: o.id,
+      ownerUserId: o.owner_user_id,
+      name: o.name,
+      legalName: o.legal_name || '',
+      country: o.country || '',
+      currency: o.currency || 'XOF',
+      timezone: o.timezone || 'Africa/Abidjan',
+      matriculePrefix: o.matricule_prefix || 'EMP',
+      requirePrimaryManager: Boolean(o.require_primary_manager),
+      doubleSalaryApproval: Boolean(o.double_salary_approval),
+      cvRetentionMonths: Number(o.cv_retention_months || 24),
+      myRole: o.my_role || 'employee',
+      createdAt: Number(o.created_at || 0),
+      updatedAt: Number(o.updated_at || 0),
+    }));
+    return jsonResponse({ organizations: list }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/organizations' && method === 'POST') {
+    const body = await readBody();
+    const name = cleanStr(body.name, 140);
+    if (!name) return errorResponse('Le nom de l\'organisation est obligatoire.', 400, origin);
+
+    const now = Date.now();
+    const tenantId = randomId('org');
+    const legalName = cleanStr(body.legalName || name, 180);
+    const country = cleanStr(body.country || "Côte d'Ivoire", 80);
+    const currency = cleanStr(body.currency || 'XOF', 12).toUpperCase();
+    const timezone = cleanStr(body.timezone || 'Africa/Abidjan', 64);
+    const matriculePrefix = cleanStr(body.matriculePrefix || 'EMP', 12).toUpperCase().replace(/[^A-Z0-9-]/g, '') || 'EMP';
+
+    await db
+      .prepare(
+        `INSERT INTO shr_organizations (id, owner_user_id, name, legal_name, country, currency, timezone, matricule_prefix, require_primary_manager, double_salary_approval, cv_retention_months, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 24, ?, ?)`
+      )
+      .bind(tenantId, authUser.userId, name, legalName, country, currency, timezone, matriculePrefix, now, now)
+      .run();
+
+    // Créer société principale + site siège automatiquement pour démarrer proprement
+    const compId = randomId('cmp');
+    const siteId = randomId('sit');
+    const deptId = randomId('dep');
+    await db
+      .prepare(
+        `INSERT INTO shr_companies (id, tenant_id, name, code, country, currency, status, created_at)
+         VALUES (?, ?, ?, 'HQ', ?, ?, 'active', ?)`
+      )
+      .bind(compId, tenantId, legalName, country, currency, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO shr_sites (id, tenant_id, company_id, name, code, city, country, timezone, status, created_at)
+         VALUES (?, ?, ?, 'Siège Principal', 'SIEGE', ?, ?, ?, 'active', ?)`
+      )
+      .bind(siteId, tenantId, compId, cleanStr(body.city || '', 80), country, timezone, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO shr_departments (id, tenant_id, company_id, site_id, name, code, color, status, created_at)
+         VALUES (?, ?, ?, ?, 'Direction & RH', 'DRH', '#435BFF', 'active', ?)`
+      )
+      .bind(deptId, tenantId, compId, siteId, now)
+      .run();
+
+    // Créer fiche employé du fondateur + membership owner
+    const fullName = cleanStr(authUser.name || body.ownerName || 'Administrateur RH', 120);
+    const parts = fullName.split(/\s+/);
+    const firstName = parts[0] || 'Admin';
+    const lastName = parts.slice(1).join(' ') || 'RH';
+    const empId = randomId('emp');
+    const today = new Date().toISOString().slice(0, 10);
+
+    await db
+      .prepare(
+        `INSERT INTO shr_employees (id, tenant_id, user_id, matricule, first_name, last_name, email, hire_date, status, company_id, site_id, department_id, job_title, work_mode, salary_currency, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'Directeur Général / RH', 'onsite', ?, ?, ?)`
+      )
+      .bind(empId, tenantId, authUser.userId, `${matriculePrefix}-0001`, firstName, lastName, authUser.email || '', today, compId, siteId, deptId, currency, now, now)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, employee_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'owner', ?, 'active', ?)`
+      )
+      .bind(randomId('mem'), tenantId, authUser.userId, authUser.email || '', fullName, empId, now)
+      .run();
+
+    await seedDefaultOrganizationData(db, tenantId, country);
+    await logAudit(db, tenantId, authUser.userId, fullName, 'owner', 'org.create', 'organization', tenantId, { name });
+
+    return jsonResponse({ id: tenantId, name }, 201, origin);
+  }
+
+  // Résoudre le tenantId pour toutes les autres routes
+  const tenantId =
+    url.searchParams.get('tenantId') ||
+    request.headers.get('X-StudyHR-Tenant') ||
+    '';
+
+  let bodyCache: any = null;
+  const getBody = async () => {
+    if (bodyCache === null) bodyCache = await readBody();
+    return bodyCache;
+  };
+
+  let effectiveTenantId = tenantId;
+  if (!effectiveTenantId && method !== 'GET') {
+    const b = await getBody();
+    effectiveTenantId = cleanStr(b?.tenantId || '', 80);
+  }
+
+  // Modification d'organisation : PUT /api/studyhr/organizations/:id
+  const orgUpdateMatch = path.match(/^\/api\/studyhr\/organizations\/([^/]+)$/);
+  if (orgUpdateMatch && method === 'PUT') {
+    const targetOrgId = orgUpdateMatch[1];
+    const ctx = await resolveTenantContext(db, targetOrgId, authUser);
+    if (!ctx) return errorResponse('Accès refusé à cette organisation.', 403, origin);
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission insuffisante pour modifier les paramètres.', 403, origin);
+
+    const b = await getBody();
+    await db
+      .prepare(
+        `UPDATE shr_organizations
+         SET name = ?, legal_name = ?, country = ?, currency = ?, timezone = ?, matricule_prefix = ?,
+             require_primary_manager = ?, double_salary_approval = ?, cv_retention_months = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        cleanStr(b.name || ctx.org.name, 140),
+        cleanStr(b.legalName ?? ctx.org.legal_name, 180),
+        cleanStr(b.country ?? ctx.org.country, 80),
+        cleanStr(b.currency ?? ctx.org.currency, 12).toUpperCase(),
+        cleanStr(b.timezone ?? ctx.org.timezone, 64),
+        cleanStr(b.matriculePrefix ?? ctx.org.matricule_prefix, 12).toUpperCase(),
+        b.requirePrimaryManager ? 1 : 0,
+        b.doubleSalaryApproval ? 1 : 0,
+        Math.max(1, Math.min(120, safeNum(b.cvRetentionMonths, 24))),
+        Date.now(),
+        targetOrgId
+      )
+      .run();
+
+    await logAudit(db, targetOrgId, ctx.actorUserId, ctx.actorName, ctx.role, 'org.update', 'organization', targetOrgId, { name: b.name });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // Vérification obligatoire du contexte tenant + RBAC
+  const ctx = await resolveTenantContext(db, effectiveTenantId, authUser);
+  if (!ctx) {
+    return errorResponse('Organisation introuvable ou accès non autorisé.', 403, origin);
+  }
+
+  // Helper URL signée pour documents
+  const buildSignedDocUrl = async (docRow: any): Promise<string | null> => {
+    const isSelfDoc = Boolean(ctx.myEmployeeId && docRow.employee_id === ctx.myEmployeeId);
+    if (!canAccessDocumentClassification(docRow.classification, ctx.perms, isSelfDoc)) return null;
+    const exp = Math.floor(Date.now() / 1000) + SIGNED_URL_TTL_SEC;
+    const sig = await signMediaToken(jwtSecret, ctx.tenantId, docRow.id, docRow.r2_key, exp);
+    return `${url.origin}/api/studyhr/media?t=${encodeURIComponent(ctx.tenantId)}&id=${encodeURIComponent(docRow.id)}&exp=${exp}&sig=${sig}`;
+  };
+
+  // --------------------------------------------------------------------------
+  // B. WORKSPACE COMPLET FILTRÉ PAR PERMISSIONS (GET /api/studyhr/workspace)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/workspace' && method === 'GET') {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    // Expiration automatique des délégations dépassées
+    await db
+      .prepare(`UPDATE shr_delegations SET status = 'expired' WHERE tenant_id = ? AND status = 'active' AND end_date < ?`)
+      .bind(ctx.tenantId, todayStr)
+      .run();
+
+    const [
+      companiesRes,
+      sitesRes,
+      deptsRes,
+      teamsRes,
+      positionsRes,
+      delegationsRes,
+      employeesRes,
+      contractsRes,
+      documentsRes,
+      schedulesRes,
+      attendanceRes,
+      correctionsRes,
+      leaveTypesRes,
+      leaveBalancesRes,
+      leaveRequestsRes,
+      holidaysRes,
+      jobsRes,
+      candidatesRes,
+      lifecycleRes,
+      goalsRes,
+      evalsRes,
+      skillsRes,
+      payrollRes,
+      calRes,
+      wfRes,
+      membersRes,
+      notifsRes,
+      auditRes,
+    ] = await Promise.all([
+      db.prepare(`SELECT * FROM shr_companies WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_sites WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_departments WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_teams WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_positions WHERE tenant_id = ? ORDER BY title ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_delegations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_employees WHERE tenant_id = ? ORDER BY last_name ASC, first_name ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_contracts WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_documents WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_schedules WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_attendance_events WHERE tenant_id = ? ORDER BY recorded_at DESC LIMIT 400`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_attendance_corrections WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_leave_types WHERE tenant_id = ? ORDER BY name ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_leave_balances WHERE tenant_id = ? ORDER BY year DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_leave_requests WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 300`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_holidays WHERE tenant_id = ? ORDER BY holiday_date ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_job_postings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      ctx.perms.canManageRecruitment
+        ? db.prepare(`SELECT * FROM shr_candidates WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all()
+        : Promise.resolve({ results: [] }),
+      db.prepare(`SELECT * FROM shr_lifecycle_tasks WHERE tenant_id = ? ORDER BY due_date ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_goals WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_evaluations WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_skills_trainings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId).all(),
+      ctx.perms.canViewPayroll
+        ? db.prepare(`SELECT * FROM shr_payroll_variables WHERE tenant_id = ? ORDER BY period_month DESC, created_at DESC`).bind(ctx.tenantId).all()
+        : Promise.resolve({ results: [] }),
+      db.prepare(`SELECT * FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC, start_time ASC`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT * FROM shr_workflows WHERE tenant_id = ? ORDER BY domain ASC`).bind(ctx.tenantId).all(),
+      ctx.perms.canManageRoles || ctx.perms.canManageOrg
+        ? db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? ORDER BY created_at ASC`).bind(ctx.tenantId).all()
+        : db.prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ?`).bind(ctx.tenantId, ctx.actorUserId).all(),
+      db.prepare(`SELECT * FROM shr_notifications WHERE tenant_id = ? AND recipient_user_id = ? ORDER BY created_at DESC LIMIT 50`).bind(ctx.tenantId, ctx.actorUserId).all(),
+      ctx.perms.canViewAudit
+        ? db.prepare(`SELECT * FROM shr_audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId).all()
+        : Promise.resolve({ results: [] }),
+    ]);
+
+    const scopedEmpRows = filterEmployeesByScope(employeesRes?.results || [], ctx);
+    const visibleEmpIds = new Set(scopedEmpRows.map((e: any) => e.id));
+    const employees = scopedEmpRows.map((e: any) => redactEmployeeRow(e, ctx.perms, ctx.actorUserId));
+
+    // Contrats filtrés : salarié ne voit que son contrat ; salaires masqués si !canViewPayroll && !self
+    const contracts = (contractsRes?.results || [])
+      .filter((c: any) => {
+        if (ctx.perms.canManageEmployees || ctx.perms.canViewPayroll || ctx.role === 'auditor') return visibleEmpIds.has(c.employee_id);
+        return c.employee_id === ctx.myEmployeeId;
+      })
+      .map((c: any) => {
+        const isSelf = c.employee_id === ctx.myEmployeeId;
+        return {
+          id: c.id,
+          tenantId: c.tenant_id,
+          employeeId: c.employee_id,
+          parentContractId: c.parent_contract_id || null,
+          version: Number(c.version || 1),
+          contractType: c.contract_type,
+          title: c.title,
+          startDate: c.start_date,
+          endDate: c.end_date || '',
+          probationEndDate: c.probation_end_date || '',
+          workHoursPerWeek: Number(c.work_hours_per_week || 40),
+          workLocation: c.work_location || '',
+          salaryGross: ctx.perms.canViewPayroll || isSelf ? (c.salary_gross != null ? Number(c.salary_gross) : null) : null,
+          currency: c.currency || ctx.org.currency || 'XOF',
+          benefits: c.benefits || '',
+          status: c.status,
+          signatories: c.signatories || '',
+          notes: c.notes || '',
+          createdAt: Number(c.created_at || 0),
+        };
+      });
+
+    // Documents filtrés selon classification + URL signée courte
+    const docsFiltered = (documentsRes?.results || []).filter((d: any) => {
+      const isSelfDoc = Boolean(ctx.myEmployeeId && d.employee_id === ctx.myEmployeeId);
+      if (d.employee_id && !ctx.perms.canManageEmployees && !ctx.perms.canViewPayroll && !isSelfDoc) {
+        return false;
+      }
+      return canAccessDocumentClassification(d.classification, ctx.perms, isSelfDoc);
+    });
+    const documents = await Promise.all(
+      docsFiltered.map(async (d: any) => ({
+        id: d.id,
+        tenantId: d.tenant_id,
+        employeeId: d.employee_id || null,
+        title: d.title,
+        category: d.category || 'general',
+        classification: d.classification || 'standard',
+        fileName: d.file_name,
+        mimeType: d.mime_type,
+        sizeBytes: Number(d.size_bytes || 0),
+        version: Number(d.version || 1),
+        expiresAt: d.expires_at || '',
+        uploadedByName: d.uploaded_by_name || '',
+        downloadUrl: await buildSignedDocUrl(d),
+        createdAt: Number(d.created_at || 0),
+      }))
+    );
+
+    // Demandes de congés : filtrage strict des motifs médicaux
+    const leaveRequests = (leaveRequestsRes?.results || [])
+      .filter((lr: any) => {
+        if (ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves || ctx.role === 'auditor') {
+          return visibleEmpIds.has(lr.employee_id);
+        }
+        return lr.employee_id === ctx.myEmployeeId || lr.requester_user_id === ctx.actorUserId;
+      })
+      .map((lr: any) => {
+        const isSelf = lr.employee_id === ctx.myEmployeeId || lr.requester_user_id === ctx.actorUserId;
+        const hideMedical = Boolean(lr.is_medical) && !ctx.perms.canViewMedical && !isSelf;
+        return {
+          id: lr.id,
+          tenantId: lr.tenant_id,
+          employeeId: lr.employee_id,
+          requesterUserId: lr.requester_user_id,
+          leaveTypeId: lr.leave_type_id,
+          leaveTypeName: hideMedical ? 'Absence justifiée (confidentiel)' : lr.leave_type_name,
+          isMedical: Boolean(lr.is_medical),
+          startDate: lr.start_date,
+          endDate: lr.end_date,
+          daysCount: Number(lr.days_count || 1),
+          isHourlyPermission: Boolean(lr.is_hourly_permission),
+          hoursCount: Number(lr.hours_count || 0),
+          reason: hideMedical ? 'Détail médical masqué (accès restreint RH autorisé)' : lr.reason || '',
+          status: lr.status,
+          approverUserId: lr.approver_user_id || null,
+          approverName: lr.approver_name || '',
+          approverComment: lr.approver_comment || '',
+          attachmentUrl: null,
+          createdAt: Number(lr.created_at || 0),
+        };
+      });
+
+    // Évaluations : séparation stricte notes privées vs avis publié
+    const evaluations = (evalsRes?.results || [])
+      .filter((ev: any) => {
+        if (ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves || ctx.role === 'auditor') return visibleEmpIds.has(ev.employee_id);
+        return ev.employee_id === ctx.myEmployeeId && (ev.status === 'self_review' || ev.status === 'published');
+      })
+      .map((ev: any) => {
+        const canSeePrivate = ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves;
+        return {
+          id: ev.id,
+          tenantId: ev.tenant_id,
+          employeeId: ev.employee_id,
+          cycleName: ev.cycle_name,
+          reviewerName: ev.reviewer_name || '',
+          selfSummary: ev.self_summary || '',
+          managerSummary: ev.status === 'published' || canSeePrivate ? ev.manager_summary || '' : '',
+          privateNotes: canSeePrivate ? ev.private_notes || '' : null,
+          rating: ev.status === 'published' || canSeePrivate ? (ev.rating != null ? Number(ev.rating) : null) : null,
+          progressPlan: ev.status === 'published' || canSeePrivate ? ev.progress_plan || '' : '',
+          status: ev.status,
+          publishedAt: ev.published_at ? Number(ev.published_at) : null,
+          createdAt: Number(ev.created_at || 0),
+        };
+      });
+
+    return jsonResponse(
+      {
+        organization: {
+          id: ctx.org.id,
+          ownerUserId: ctx.org.owner_user_id,
+          name: ctx.org.name,
+          legalName: ctx.org.legal_name || '',
+          country: ctx.org.country || '',
+          currency: ctx.org.currency || 'XOF',
+          timezone: ctx.org.timezone || 'Africa/Abidjan',
+          matriculePrefix: ctx.org.matricule_prefix || 'EMP',
+          requirePrimaryManager: Boolean(ctx.org.require_primary_manager),
+          doubleSalaryApproval: Boolean(ctx.org.double_salary_approval),
+          cvRetentionMonths: Number(ctx.org.cv_retention_months || 24),
+          myRole: ctx.role,
+          createdAt: Number(ctx.org.created_at || 0),
+          updatedAt: Number(ctx.org.updated_at || 0),
+        },
+        myRole: ctx.role,
+        myEmployeeId: ctx.myEmployeeId,
+        permissions: ctx.perms,
+        companies: (companiesRes?.results || []).map((c: any) => ({
+          id: c.id, tenantId: c.tenant_id, name: c.name, code: c.code || '', registrationNumber: c.registration_number || '',
+          country: c.country || '', currency: c.currency || 'XOF', address: c.address || '', status: c.status, createdAt: Number(c.created_at || 0),
+        })),
+        sites: (sitesRes?.results || []).map((s: any) => ({
+          id: s.id, tenantId: s.tenant_id, companyId: s.company_id || null, name: s.name, code: s.code || '',
+          city: s.city || '', country: s.country || '', address: s.address || '', timezone: s.timezone || 'Africa/Abidjan',
+          status: s.status, createdAt: Number(s.created_at || 0),
+        })),
+        departments: (deptsRes?.results || []).map((d: any) => ({
+          id: d.id, tenantId: d.tenant_id, companyId: d.company_id || null, siteId: d.site_id || null,
+          parentDepartmentId: d.parent_department_id || null, name: d.name, code: d.code || '',
+          headEmployeeId: d.head_employee_id || null, color: d.color || '#435BFF', status: d.status, createdAt: Number(d.created_at || 0),
+        })),
+        teams: (teamsRes?.results || []).map((t: any) => ({
+          id: t.id, tenantId: t.tenant_id, departmentId: t.department_id || null, name: t.name, code: t.code || '',
+          leadEmployeeId: t.lead_employee_id || null, createdAt: Number(t.created_at || 0),
+        })),
+        positions: (positionsRes?.results || []).map((p: any) => ({
+          id: p.id, tenantId: p.tenant_id, departmentId: p.department_id || null, title: p.title, code: p.code || '',
+          level: p.level || '', skills: p.skills || '', responsibilities: p.responsibilities || '',
+          managerPositionId: p.manager_position_id || null, budgetedCount: Number(p.budgeted_count || 1),
+          status: p.status, createdAt: Number(p.created_at || 0),
+        })),
+        delegations: (delegationsRes?.results || []).map((dl: any) => ({
+          id: dl.id, tenantId: dl.tenant_id, delegatorUserId: dl.delegator_user_id, delegatorName: dl.delegator_name || '',
+          delegateUserId: dl.delegate_user_id, delegateName: dl.delegate_name || '', scope: dl.scope || 'approvals',
+          startDate: dl.start_date, endDate: dl.end_date, status: dl.status, createdAt: Number(dl.created_at || 0),
+        })),
+        employees,
+        contracts,
+        documents,
+        schedules: (schedulesRes?.results || []).map((sc: any) => ({
+          id: sc.id, tenantId: sc.tenant_id, name: sc.name, scheduleType: sc.schedule_type,
+          startTime: sc.start_time, endTime: sc.end_time, breakMinutes: Number(sc.break_minutes || 60),
+          workDays: sc.work_days || 'Mon,Tue,Wed,Thu,Fri', toleranceLateMinutes: Number(sc.tolerance_late_minutes || 10),
+          departmentId: sc.department_id || null, createdAt: Number(sc.created_at || 0),
+        })),
+        attendanceEvents: (attendanceRes?.results || [])
+          .filter((a: any) => ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves ? visibleEmpIds.has(a.employee_id) : a.employee_id === ctx.myEmployeeId)
+          .map((a: any) => ({
+            id: a.id, tenantId: a.tenant_id, employeeId: a.employee_id, workDate: a.work_date, eventType: a.event_type,
+            recordedAt: Number(a.recorded_at || 0), timezone: a.timezone || 'Africa/Abidjan', source: a.source || 'web',
+            plannedMinutes: Number(a.planned_minutes || 480), workedMinutes: Number(a.worked_minutes || 0),
+            lateMinutes: Number(a.late_minutes || 0), overtimeMinutes: Number(a.overtime_minutes || 0),
+            anomalyType: a.anomaly_type || '', note: a.note || '', actorName: a.actor_name || '',
+          })),
+        attendanceCorrections: (correctionsRes?.results || [])
+          .filter((c: any) => ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves ? visibleEmpIds.has(c.employee_id) : c.employee_id === ctx.myEmployeeId)
+          .map((c: any) => ({
+            id: c.id, tenantId: c.tenant_id, employeeId: c.employee_id, requesterUserId: c.requester_user_id,
+            workDate: c.work_date, requestedIn: c.requested_in || '', requestedOut: c.requested_out || '',
+            previousSummary: c.previous_summary || '', reason: c.reason, status: c.status,
+            approverName: c.approver_name || '', approverComment: c.approver_comment || '', createdAt: Number(c.created_at || 0),
+          })),
+        leaveTypes: (leaveTypesRes?.results || []).map((lt: any) => ({
+          id: lt.id, tenantId: lt.tenant_id, name: lt.name, code: lt.code,
+          annualAllowanceDays: Number(lt.annual_allowance_days || 0), requiresAttachment: Boolean(lt.requires_attachment),
+          isMedical: Boolean(lt.is_medical), paid: Boolean(lt.paid), carryOverMaxDays: Number(lt.carry_over_max_days || 0),
+          color: lt.color || '#435BFF',
+        })),
+        leaveBalances: (leaveBalancesRes?.results || [])
+          .filter((lb: any) => ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves ? visibleEmpIds.has(lb.employee_id) : lb.employee_id === ctx.myEmployeeId)
+          .map((lb: any) => ({
+            id: lb.id, tenantId: lb.tenant_id, employeeId: lb.employee_id, leaveTypeId: lb.leave_type_id,
+            year: Number(lb.year), allocatedDays: Number(lb.allocated_days || 0), usedDays: Number(lb.used_days || 0),
+            pendingDays: Number(lb.pending_days || 0), carriedOverDays: Number(lb.carried_over_days || 0),
+          })),
+        leaveRequests,
+        holidays: (holidaysRes?.results || []).map((h: any) => ({
+          id: h.id, tenantId: h.tenant_id, holidayDate: h.holiday_date, name: h.name,
+          country: h.country || '', recurring: Boolean(h.recurring),
+        })),
+        jobPostings: (jobsRes?.results || []).map((j: any) => ({
+          id: j.id, tenantId: j.tenant_id, title: j.title, departmentId: j.department_id || null, siteId: j.site_id || null,
+          contractType: j.contract_type, headcount: Number(j.headcount || 1),
+          budgetMin: ctx.perms.canManageRecruitment || ctx.perms.canViewPayroll ? (j.budget_min != null ? Number(j.budget_min) : null) : null,
+          budgetMax: ctx.perms.canManageRecruitment || ctx.perms.canViewPayroll ? (j.budget_max != null ? Number(j.budget_max) : null) : null,
+          currency: j.currency || ctx.org.currency || 'XOF', skills: j.skills || '', description: j.description || '',
+          status: j.status, requestedByName: j.requested_by_name || '', approvedByName: j.approved_by_name || '',
+          createdAt: Number(j.created_at || 0),
+        })),
+        candidates: (candidatesRes?.results || []).map((cd: any) => ({
+          id: cd.id, tenantId: cd.tenant_id, jobPostingId: cd.job_posting_id, fullName: cd.full_name,
+          email: cd.email || '', phone: cd.phone || '', source: cd.source || '', stage: cd.stage,
+          score: cd.score != null ? Number(cd.score) : null, interviewDate: cd.interview_date || '',
+          interviewerName: cd.interviewer_name || '', notes: cd.notes || '', consentGiven: Boolean(cd.consent_given),
+          convertedEmployeeId: cd.converted_employee_id || null, createdAt: Number(cd.created_at || 0),
+        })),
+        lifecycleTasks: (lifecycleRes?.results || [])
+          .filter((lt: any) => ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves ? visibleEmpIds.has(lt.employee_id) : lt.employee_id === ctx.myEmployeeId)
+          .map((lt: any) => ({
+            id: lt.id, tenantId: lt.tenant_id, employeeId: lt.employee_id, kind: lt.kind, title: lt.title,
+            assigneeRole: lt.assignee_role || 'RH', dueDate: lt.due_date || '', status: lt.status,
+            proofNote: lt.proof_note || '', createdAt: Number(lt.created_at || 0),
+          })),
+        goals: (goalsRes?.results || [])
+          .filter((g: any) => ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves ? visibleEmpIds.has(g.employee_id) : g.employee_id === ctx.myEmployeeId)
+          .map((g: any) => ({
+            id: g.id, tenantId: g.tenant_id, employeeId: g.employee_id, cycleName: g.cycle_name, title: g.title,
+            indicator: g.indicator || '', targetValue: g.target_value || '', weightPercent: Number(g.weight_percent || 0),
+            progressPercent: Number(g.progress_percent || 0), dueDate: g.due_date || '', status: g.status,
+            createdAt: Number(g.created_at || 0),
+          })),
+        evaluations,
+        skillsTrainings: (skillsRes?.results || []).map((st: any) => ({
+          id: st.id, tenantId: st.tenant_id, kind: st.kind, employeeId: st.employee_id || null, title: st.title,
+          category: st.category || '', provider: st.provider || '', levelOrStatus: st.level_or_status || '',
+          durationHours: Number(st.duration_hours || 0),
+          cost: ctx.perms.canManageTraining || ctx.perms.canViewPayroll ? (st.cost != null ? Number(st.cost) : null) : null,
+          currency: st.currency || ctx.org.currency || 'XOF', obtainedDate: st.obtained_date || '',
+          expiresDate: st.expires_date || '', mandatory: Boolean(st.mandatory), createdAt: Number(st.created_at || 0),
+        })),
+        payrollVariables: (payrollRes?.results || []).map((pv: any) => ({
+          id: pv.id, tenantId: pv.tenant_id, employeeId: pv.employee_id, periodMonth: pv.period_month,
+          baseSalary: Number(pv.base_salary || 0), bonusAmount: Number(pv.bonus_amount || 0),
+          allowanceAmount: Number(pv.allowance_amount || 0), overtimeAmount: Number(pv.overtime_amount || 0),
+          deductionAmount: Number(pv.deduction_amount || 0), netEstimate: Number(pv.net_estimate || 0),
+          currency: pv.currency || ctx.org.currency || 'XOF', notes: pv.notes || '', status: pv.status,
+          validatedByName: pv.validated_by_name || '', createdAt: Number(pv.created_at || 0),
+        })),
+        calendarEvents: (calRes?.results || []).map((ce: any) => ({
+          id: ce.id, tenantId: ce.tenant_id, title: ce.title, category: ce.category, eventDate: ce.event_date,
+          startTime: ce.start_time || '', endTime: ce.end_time || '', participants: ce.participants || '',
+          location: ce.location || '', notes: ce.notes || '', createdAt: Number(ce.created_at || 0),
+        })),
+        workflows: (wfRes?.results || []).map((w: any) => ({
+          id: w.id, tenantId: w.tenant_id, domain: w.domain, name: w.name, stepsJson: w.steps_json,
+          slaHours: Number(w.sla_hours || 48), requireDoubleApproval: Boolean(w.require_double_approval),
+          active: Boolean(w.active), version: Number(w.version || 1), updatedAt: Number(w.updated_at || 0),
+        })),
+        memberships: (membersRes?.results || []).map((m: any) => ({
+          id: m.id, tenantId: m.tenant_id, userId: m.user_id, email: m.email || '', fullName: m.full_name || '',
+          role: m.role, companyId: m.company_id || null, siteId: m.site_id || null, departmentId: m.department_id || null,
+          employeeId: m.employee_id || null, status: m.status, createdAt: Number(m.created_at || 0),
+        })),
+        notifications: (notifsRes?.results || []).map((n: any) => ({
+          id: n.id, tenantId: n.tenant_id, recipientUserId: n.recipient_user_id, title: n.title, body: n.body || '',
+          severity: n.severity || 'info', linkSection: n.link_section || 'dashboard', isRead: Boolean(n.is_read),
+          createdAt: Number(n.created_at || 0),
+        })),
+        auditEvents: (auditRes?.results || []).map((a: any) => {
+          let details = {};
+          try { details = JSON.parse(a.details_json || '{}'); } catch {}
+          return {
+            id: a.id, tenantId: a.tenant_id, actorUserId: a.actor_user_id, actorName: a.actor_name || '',
+            actorRole: a.actor_role || '', action: a.action, entityType: a.entity_type, entityId: a.entity_id || '',
+            details, createdAt: Number(a.created_at || 0),
+          };
+        }),
+      },
+      200,
+      origin
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // C. RECHERCHE GLOBALE FILTRÉE PAR PERMISSIONS (GET /api/studyhr/search)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/search' && method === 'GET') {
+    const q = cleanStr(url.searchParams.get('q') || '', 100).toLowerCase();
+    if (q.length < 2) return jsonResponse({ results: [] }, 200, origin);
+
+    const results: Array<{ type: string; id: string; title: string; subtitle: string; section: string }> = [];
+    const empRows = await db.prepare(`SELECT * FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+    const scopedEmps = filterEmployeesByScope(empRows?.results || [], ctx);
+    for (const e of scopedEmps) {
+      const hay = `${e.first_name} ${e.last_name} ${e.matricule} ${e.job_title} ${e.email}`.toLowerCase();
+      if (hay.includes(q)) {
+        results.push({
+          type: 'employee',
+          id: e.id,
+          title: `${e.first_name} ${e.last_name}`,
+          subtitle: `${e.matricule} · ${e.job_title || 'Salarié'}`,
+          section: 'employees',
+        });
+      }
+      if (results.length >= 12) break;
+    }
+
+    const deptRows = await db.prepare(`SELECT * FROM shr_departments WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+    for (const d of deptRows?.results || []) {
+      if (`${d.name} ${d.code}`.toLowerCase().includes(q)) {
+        results.push({ type: 'department', id: d.id, title: d.name, subtitle: `Département ${d.code || ''}`, section: 'departments' });
+      }
+    }
+
+    if (ctx.perms.canManageRecruitment) {
+      const jobs = await db.prepare(`SELECT * FROM shr_job_postings WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+      for (const j of jobs?.results || []) {
+        if (`${j.title} ${j.skills}`.toLowerCase().includes(q)) {
+          results.push({ type: 'job', id: j.id, title: j.title, subtitle: `Recrutement · ${j.contract_type}`, section: 'recruitment' });
+        }
+      }
+    }
+
+    return jsonResponse({ results: results.slice(0, 20) }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // D. ORGANISATION : SOCIÉTÉS, SITES, DÉPARTEMENTS, ÉQUIPES, POSTES, DÉLÉGATIONS
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/companies' && method === 'POST') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 140);
+    if (!name) return errorResponse('Nom de société requis.', 400, origin);
+    const id = randomId('cmp');
+    await db
+      .prepare(`INSERT INTO shr_companies (id, tenant_id, name, code, registration_number, country, currency, address, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, name, cleanStr(b.code, 24), cleanStr(b.registrationNumber, 64), cleanStr(b.country || ctx.org.country, 80), cleanStr(b.currency || ctx.org.currency, 12), cleanStr(b.address, 250), Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'company.create', 'company', id, { name });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const companyDel = path.match(/^\/api\/studyhr\/companies\/([^/]+)$/);
+  if (companyDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    await db.prepare(`DELETE FROM shr_companies WHERE id = ? AND tenant_id = ?`).bind(companyDel[1], ctx.tenantId).run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'company.delete', 'company', companyDel[1]);
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/sites' && method === 'POST') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 140);
+    if (!name) return errorResponse('Nom de site requis.', 400, origin);
+    const id = randomId('sit');
+    await db
+      .prepare(`INSERT INTO shr_sites (id, tenant_id, company_id, name, code, city, country, address, timezone, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, b.companyId || null, name, cleanStr(b.code, 24), cleanStr(b.city, 80), cleanStr(b.country || ctx.org.country, 80), cleanStr(b.address, 250), cleanStr(b.timezone || ctx.org.timezone, 64), Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'site.create', 'site', id, { name });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const siteDel = path.match(/^\/api\/studyhr\/sites\/([^/]+)$/);
+  if (siteDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    await db.prepare(`DELETE FROM shr_sites WHERE id = ? AND tenant_id = ?`).bind(siteDel[1], ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/departments' && method === 'POST') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 120);
+    if (!name) return errorResponse('Nom du département requis.', 400, origin);
+    const id = randomId('dep');
+    await db
+      .prepare(`INSERT INTO shr_departments (id, tenant_id, company_id, site_id, parent_department_id, name, code, head_employee_id, color, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, b.companyId || null, b.siteId || null, b.parentDepartmentId || null, name, cleanStr(b.code, 20), b.headEmployeeId || null, cleanStr(b.color || '#435BFF', 16), Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'department.create', 'department', id, { name });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const deptDel = path.match(/^\/api\/studyhr\/departments\/([^/]+)$/);
+  if (deptDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    await db.prepare(`DELETE FROM shr_departments WHERE id = ? AND tenant_id = ?`).bind(deptDel[1], ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/teams' && method === 'POST') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 120);
+    if (!name) return errorResponse('Nom de l\'équipe requis.', 400, origin);
+    const id = randomId('tm');
+    await db
+      .prepare(`INSERT INTO shr_teams (id, tenant_id, department_id, name, code, lead_employee_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, b.departmentId || null, name, cleanStr(b.code, 20), b.leadEmployeeId || null, Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const teamDel = path.match(/^\/api\/studyhr\/teams\/([^/]+)$/);
+  if (teamDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    await db.prepare(`DELETE FROM shr_teams WHERE id = ? AND tenant_id = ?`).bind(teamDel[1], ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/positions' && method === 'POST') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const title = cleanStr(b.title, 140);
+    if (!title) return errorResponse('Intitulé de poste requis.', 400, origin);
+    const id = randomId('pos');
+    await db
+      .prepare(`INSERT INTO shr_positions (id, tenant_id, department_id, title, code, level, skills, responsibilities, manager_position_id, budgeted_count, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, b.departmentId || null, title, cleanStr(b.code, 24), cleanStr(b.level, 40), cleanStr(b.skills, 500), cleanStr(b.responsibilities, 800), b.managerPositionId || null, Math.max(1, safeNum(b.budgetedCount, 1)), Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'position.create', 'position', id, { title });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const posDel = path.match(/^\/api\/studyhr\/positions\/([^/]+)$/);
+  if (posDel && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    await db.prepare(`DELETE FROM shr_positions WHERE id = ? AND tenant_id = ?`).bind(posDel[1], ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/delegations' && method === 'POST') {
+    if (!ctx.perms.canApproveLeaves && !ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const delegateUserId = cleanStr(b.delegateUserId, 80);
+    if (!delegateUserId || delegateUserId === ctx.actorUserId) {
+      return errorResponse('Le délégataire doit être un autre collaborateur.', 400, origin);
+    }
+    const id = randomId('del');
+    await db
+      .prepare(`INSERT INTO shr_delegations (id, tenant_id, delegator_user_id, delegator_name, delegate_user_id, delegate_name, scope, start_date, end_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, ctx.actorUserId, ctx.actorName, delegateUserId, cleanStr(b.delegateName, 120), cleanStr(b.scope || 'approvals', 60), cleanStr(b.startDate, 20), cleanStr(b.endDate, 20), Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'delegation.create', 'delegation', id, { delegateUserId });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const delRevoke = path.match(/^\/api\/studyhr\/delegations\/([^/]+)$/);
+  if (delRevoke && method === 'DELETE') {
+    await db
+      .prepare(`UPDATE shr_delegations SET status = 'revoked' WHERE id = ? AND tenant_id = ? AND (delegator_user_id = ? OR ? = 1)`)
+      .bind(delRevoke[1], ctx.tenantId, ctx.actorUserId, ctx.perms.canManageOrg ? 1 : 0)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // E. EMPLOYÉS : CRÉATION, MODIFICATION (AVEC HISTORIQUE IMMUABLE), IMPORT CSV/XLSX
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/employees' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Seuls les rôles RH peuvent créer un dossier employé.', 403, origin);
+    const b = await getBody();
+    const firstName = cleanStr(b.firstName, 80);
+    const lastName = cleanStr(b.lastName, 80);
+    if (!firstName || !lastName) return errorResponse('Prénom et nom obligatoires.', 400, origin);
+
+    if (ctx.org.require_primary_manager && !b.managerEmployeeId) {
+      const empCount = await db.prepare(`SELECT COUNT(*) AS cnt FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).first();
+      if (Number(empCount?.cnt || 0) > 0) {
+        return errorResponse('La politique organisationnelle exige un manager principal.', 400, origin);
+      }
+    }
+
+    const now = Date.now();
+    const id = randomId('emp');
+    let matricule = cleanStr(b.matricule, 32);
+    if (!matricule) {
+      const cntRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).first();
+      matricule = `${ctx.org.matricule_prefix || 'EMP'}-${String(Number(cntRow?.cnt || 0) + 1).padStart(4, '0')}`;
+    }
+
+    const canSetSalary = ctx.perms.canViewPayroll || ctx.perms.canManagePayroll;
+    const baseSalary = canSetSalary && b.baseSalary !== undefined && b.baseSalary !== '' && b.baseSalary !== null ? safeNum(b.baseSalary, 0) : null;
+
+    await db
+      .prepare(
+        `INSERT INTO shr_employees (
+          id, tenant_id, user_id, matricule, first_name, last_name, preferred_name, email, phone,
+          birth_date, hire_date, probation_end_date, exit_date, status, company_id, site_id, department_id,
+          team_id, position_id, job_title, manager_employee_id, work_mode, emergency_contact_name,
+          emergency_contact_phone, address, national_id, base_salary, salary_currency, pay_periodicity,
+          bank_iban, hr_confidential_notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id, ctx.tenantId, b.userId || null, matricule, firstName, lastName, cleanStr(b.preferredName, 80),
+        cleanStr(b.email, 140), cleanStr(b.phone, 40), cleanStr(b.birthDate, 20),
+        cleanStr(b.hireDate || new Date().toISOString().slice(0, 10), 20), cleanStr(b.probationEndDate, 20),
+        cleanStr(b.status || 'active', 24), b.companyId || null, b.siteId || null, b.departmentId || null,
+        b.teamId || null, b.positionId || null, cleanStr(b.jobTitle, 120), b.managerEmployeeId || null,
+        cleanStr(b.workMode || 'onsite', 20), cleanStr(b.emergencyContactName, 120), cleanStr(b.emergencyContactPhone, 40),
+        cleanStr(b.address, 250), cleanStr(b.nationalId, 60), baseSalary, cleanStr(b.salaryCurrency || ctx.org.currency, 12),
+        cleanStr(b.payPeriodicity || 'monthly', 24), ctx.perms.canManagePayroll ? cleanStr(b.bankIban, 64) : '',
+        cleanStr(b.hrConfidentialNotes, 1000), now, now
+      )
+      .run();
+
+    // Initialiser soldes de congés de l'année en cours
+    const year = new Date().getUTCFullYear();
+    const lts = await db.prepare(`SELECT * FROM shr_leave_types WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+    for (const lt of lts?.results || []) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO shr_leave_balances (id, tenant_id, employee_id, leave_type_id, year, allocated_days, used_days, pending_days, carried_over_days)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0)`
+        )
+        .bind(randomId('lb'), ctx.tenantId, id, lt.id, year, Number(lt.annual_allowance_days || 0))
+        .run();
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO shr_employee_history (id, tenant_id, employee_id, change_type, effective_date, previous_value, new_value, reason, actor_user_id, actor_name, created_at)
+         VALUES (?, ?, ?, 'hire', ?, '', ?, 'Création dossier employé', ?, ?, ?)`
+      )
+      .bind(randomId('hst'), ctx.tenantId, id, cleanStr(b.hireDate || new Date().toISOString().slice(0, 10), 20), cleanStr(b.jobTitle || 'Salarié', 120), ctx.actorUserId, ctx.actorName, now)
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.create', 'employee', id, { matricule, name: `${firstName} ${lastName}` });
+    return jsonResponse({ id, matricule }, 201, origin);
+  }
+
+  // Import CSV/XLSX en masse (POST /api/studyhr/employees/import)
+  if (path === '/api/studyhr/employees/import' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Permission refusée pour l\'import.', 403, origin);
+    const b = await getBody();
+    const rows = Array.isArray(b.rows) ? b.rows.slice(0, 300) : [];
+    if (rows.length === 0) return errorResponse('Aucune ligne à importer.', 400, origin);
+
+    const existing = await db.prepare(`SELECT matricule, email FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all();
+    const seenMat = new Set<string>((existing?.results || []).map((r: any) => String(r.matricule || '').toLowerCase()));
+    const seenEmail = new Set<string>((existing?.results || []).map((r: any) => String(r.email || '').toLowerCase()).filter(Boolean));
+
+    let imported = 0;
+    const skipped: Array<{ row: number; reason: string }> = [];
+    const now = Date.now();
+    let seq = (existing?.results || []).length + 1;
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || {};
+      const firstName = cleanStr(r.firstName || r.prenom, 80);
+      const lastName = cleanStr(r.lastName || r.nom, 80);
+      const email = cleanStr(r.email, 140);
+      if (!firstName || !lastName) {
+        skipped.push({ row: i + 1, reason: 'Prénom ou nom manquant' });
+        continue;
+      }
+      if (email && seenEmail.has(email.toLowerCase())) {
+        skipped.push({ row: i + 1, reason: `Doublon email (${email})` });
+        continue;
+      }
+      let mat = cleanStr(r.matricule, 32);
+      if (!mat) {
+        mat = `${ctx.org.matricule_prefix || 'EMP'}-${String(seq++).padStart(4, '0')}`;
+      }
+      if (seenMat.has(mat.toLowerCase())) {
+        skipped.push({ row: i + 1, reason: `Doublon matricule (${mat})` });
+        continue;
+      }
+
+      const id = randomId('emp');
+      await db
+        .prepare(
+          `INSERT INTO shr_employees (id, tenant_id, matricule, first_name, last_name, email, phone, hire_date, status, department_id, site_id, job_title, work_mode, salary_currency, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'onsite', ?, ?, ?)`
+        )
+        .bind(id, ctx.tenantId, mat, firstName, lastName, email, cleanStr(r.phone, 40), cleanStr(r.hireDate || new Date().toISOString().slice(0, 10), 20), r.departmentId || null, r.siteId || null, cleanStr(r.jobTitle || r.poste, 120), ctx.org.currency || 'XOF', now, now)
+        .run();
+
+      seenMat.add(mat.toLowerCase());
+      if (email) seenEmail.add(email.toLowerCase());
+      imported++;
+    }
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.import', 'employee', ctx.tenantId, { imported, skipped: skipped.length });
+    return jsonResponse({ imported, skipped }, 200, origin);
+  }
+
+  // Historique immuable d'un employé (GET /api/studyhr/employees/:id/history)
+  const empHistMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)\/history$/);
+  if (empHistMatch && method === 'GET') {
+    const empId = empHistMatch[1];
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canViewAudit && empId !== ctx.myEmployeeId) {
+      return errorResponse('Accès refusé à l\'historique de cet employé.', 403, origin);
+    }
+    const rows = await db
+      .prepare(`SELECT * FROM shr_employee_history WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at DESC`)
+      .bind(ctx.tenantId, empId)
+      .all();
+    return jsonResponse(
+      {
+        history: (rows?.results || []).map((h: any) => ({
+          id: h.id,
+          tenantId: h.tenant_id,
+          employeeId: h.employee_id,
+          changeType: h.change_type,
+          effectiveDate: h.effective_date,
+          previousValue: h.previous_value || '',
+          newValue: h.new_value || '',
+          reason: h.reason || '',
+          actorName: h.actor_name || '',
+          createdAt: Number(h.created_at || 0),
+        })),
+      },
+      200,
+      origin
+    );
+  }
+
+  // Modification d'un employé (PUT /api/studyhr/employees/:id) avec historisation automatique
+  const empItemMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)$/);
+  if (empItemMatch && method === 'PUT') {
+    const empId = empItemMatch[1];
+    const existing = await db.prepare(`SELECT * FROM shr_employees WHERE id = ? AND tenant_id = ?`).bind(empId, ctx.tenantId).first();
+    if (!existing) return errorResponse('Employé introuvable.', 404, origin);
+
+    const isSelf = empId === ctx.myEmployeeId;
+    if (!ctx.perms.canManageEmployees && !isSelf) {
+      return errorResponse('Permission refusée pour modifier ce dossier.', 403, origin);
+    }
+
+    const b = await getBody();
+    const now = Date.now();
+    const effectiveDate = cleanStr(b.effectiveDate || new Date().toISOString().slice(0, 10), 20);
+    const reason = cleanStr(b.changeReason || 'Mise à jour dossier', 200);
+
+    if (!ctx.perms.canManageEmployees && isSelf) {
+      // Un salarié ne peut modifier que ses coordonnées personnelles & contact d'urgence
+      await db
+        .prepare(
+          `UPDATE shr_employees SET phone = ?, preferred_name = ?, address = ?, emergency_contact_name = ?, emergency_contact_phone = ?, updated_at = ?
+           WHERE id = ? AND tenant_id = ?`
+        )
+        .bind(
+          cleanStr(b.phone ?? existing.phone, 40),
+          cleanStr(b.preferredName ?? existing.preferred_name, 80),
+          cleanStr(b.address ?? existing.address, 250),
+          cleanStr(b.emergencyContactName ?? existing.emergency_contact_name, 120),
+          cleanStr(b.emergencyContactPhone ?? existing.emergency_contact_phone, 40),
+          now,
+          empId,
+          ctx.tenantId
+        )
+        .run();
+      await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.self_update', 'employee', empId);
+      return jsonResponse({ ok: true }, 200, origin);
+    }
+
+    // Historisation automatique des changements majeurs (poste, manager, département, site, statut, salaire)
+    const tracked: Array<{ field: string; label: string; oldVal: any; newVal: any }> = [
+      { field: 'job_title', label: 'Changement de poste', oldVal: existing.job_title, newVal: b.jobTitle ?? existing.job_title },
+      { field: 'status', label: 'Changement de statut', oldVal: existing.status, newVal: b.status ?? existing.status },
+      { field: 'department_id', label: 'Mobilité département', oldVal: existing.department_id, newVal: b.departmentId !== undefined ? b.departmentId : existing.department_id },
+      { field: 'site_id', label: 'Changement de site', oldVal: existing.site_id, newVal: b.siteId !== undefined ? b.siteId : existing.site_id },
+      { field: 'manager_employee_id', label: 'Changement de manager', oldVal: existing.manager_employee_id, newVal: b.managerEmployeeId !== undefined ? b.managerEmployeeId : existing.manager_employee_id },
+    ];
+
+    const canModifySalary = ctx.perms.canManagePayroll || ctx.perms.canManageOrg;
+    const nextSalary = canModifySalary && b.baseSalary !== undefined ? (b.baseSalary === null || b.baseSalary === '' ? null : safeNum(b.baseSalary, 0)) : existing.base_salary;
+    if (canModifySalary && nextSalary !== existing.base_salary) {
+      tracked.push({ field: 'salary', label: 'Modification salariale', oldVal: String(existing.base_salary ?? 'N/A'), newVal: String(nextSalary ?? 'N/A') });
+    }
+
+    for (const tr of tracked) {
+      if (String(tr.oldVal || '') !== String(tr.newVal || '')) {
+        await db
+          .prepare(
+            `INSERT INTO shr_employee_history (id, tenant_id, employee_id, change_type, effective_date, previous_value, new_value, reason, actor_user_id, actor_name, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(randomId('hst'), ctx.tenantId, empId, tr.label, effectiveDate, String(tr.oldVal || ''), String(tr.newVal || ''), reason, ctx.actorUserId, ctx.actorName, now)
+          .run();
+      }
+    }
+
+    await db
+      .prepare(
+        `UPDATE shr_employees SET
+          first_name = ?, last_name = ?, preferred_name = ?, email = ?, phone = ?, birth_date = ?,
+          hire_date = ?, probation_end_date = ?, exit_date = ?, status = ?, company_id = ?, site_id = ?,
+          department_id = ?, team_id = ?, position_id = ?, job_title = ?, manager_employee_id = ?,
+          work_mode = ?, emergency_contact_name = ?, emergency_contact_phone = ?, address = ?, national_id = ?,
+          base_salary = ?, salary_currency = ?, pay_periodicity = ?, bank_iban = ?, hr_confidential_notes = ?, updated_at = ?
+         WHERE id = ? AND tenant_id = ?`
+      )
+      .bind(
+        cleanStr(b.firstName ?? existing.first_name, 80),
+        cleanStr(b.lastName ?? existing.last_name, 80),
+        cleanStr(b.preferredName ?? existing.preferred_name, 80),
+        cleanStr(b.email ?? existing.email, 140),
+        cleanStr(b.phone ?? existing.phone, 40),
+        cleanStr(b.birthDate ?? existing.birth_date, 20),
+        cleanStr(b.hireDate ?? existing.hire_date, 20),
+        cleanStr(b.probationEndDate ?? existing.probation_end_date, 20),
+        cleanStr(b.exitDate ?? existing.exit_date, 20),
+        cleanStr(b.status ?? existing.status, 24),
+        b.companyId !== undefined ? b.companyId || null : existing.company_id,
+        b.siteId !== undefined ? b.siteId || null : existing.site_id,
+        b.departmentId !== undefined ? b.departmentId || null : existing.department_id,
+        b.teamId !== undefined ? b.teamId || null : existing.team_id,
+        b.positionId !== undefined ? b.positionId || null : existing.position_id,
+        cleanStr(b.jobTitle ?? existing.job_title, 120),
+        b.managerEmployeeId !== undefined ? b.managerEmployeeId || null : existing.manager_employee_id,
+        cleanStr(b.workMode ?? existing.work_mode, 20),
+        cleanStr(b.emergencyContactName ?? existing.emergency_contact_name, 120),
+        cleanStr(b.emergencyContactPhone ?? existing.emergency_contact_phone, 40),
+        cleanStr(b.address ?? existing.address, 250),
+        cleanStr(b.nationalId ?? existing.national_id, 60),
+        nextSalary,
+        cleanStr(b.salaryCurrency ?? existing.salary_currency, 12),
+        cleanStr(b.payPeriodicity ?? existing.pay_periodicity, 24),
+        ctx.perms.canManagePayroll ? cleanStr(b.bankIban ?? existing.bank_iban, 64) : existing.bank_iban,
+        cleanStr(b.hrConfidentialNotes ?? existing.hr_confidential_notes, 1000),
+        now,
+        empId,
+        ctx.tenantId
+      )
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.update', 'employee', empId, { reason });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // F. CONTRATS & AVENANTS VERSIONNÉS
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/contracts' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const employeeId = cleanStr(b.employeeId, 80);
+    const title = cleanStr(b.title, 140);
+    if (!employeeId || !title) return errorResponse('Employé et intitulé du contrat requis.', 400, origin);
+
+    const emp = await db.prepare(`SELECT id FROM shr_employees WHERE id = ? AND tenant_id = ?`).bind(employeeId, ctx.tenantId).first();
+    if (!emp) return errorResponse('Employé introuvable dans cette organisation.', 404, origin);
+
+    let version = 1;
+    const parentContractId = b.parentContractId || null;
+    if (parentContractId) {
+      const parent = await db.prepare(`SELECT * FROM shr_contracts WHERE id = ? AND tenant_id = ?`).bind(parentContractId, ctx.tenantId).first();
+      if (!parent) return errorResponse('Contrat parent introuvable.', 404, origin);
+      const maxVer = await db
+        .prepare(`SELECT MAX(version) AS mv FROM shr_contracts WHERE tenant_id = ? AND (id = ? OR parent_contract_id = ?)`)
+        .bind(ctx.tenantId, parentContractId, parentContractId)
+        .first();
+      version = Number(maxVer?.mv || 1) + 1;
+      await db
+        .prepare(`UPDATE shr_contracts SET status = 'amended' WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+        .bind(parentContractId, ctx.tenantId)
+        .run();
+    }
+
+    const id = randomId('ctr');
+    const salaryGross = (ctx.perms.canViewPayroll || ctx.perms.canManagePayroll) && b.salaryGross !== undefined && b.salaryGross !== '' ? safeNum(b.salaryGross, 0) : null;
+    await db
+      .prepare(
+        `INSERT INTO shr_contracts (id, tenant_id, employee_id, parent_contract_id, version, contract_type, title, start_date, end_date, probation_end_date, work_hours_per_week, work_location, salary_gross, currency, benefits, status, signatories, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id, ctx.tenantId, employeeId, parentContractId, version, cleanStr(b.contractType || 'CDI', 24), title,
+        cleanStr(b.startDate || new Date().toISOString().slice(0, 10), 20), cleanStr(b.endDate, 20),
+        cleanStr(b.probationEndDate, 20), safeNum(b.workHoursPerWeek, 40), cleanStr(b.workLocation, 140),
+        salaryGross, cleanStr(b.currency || ctx.org.currency, 12), cleanStr(b.benefits, 400),
+        cleanStr(b.status || 'active', 24), cleanStr(b.signatories, 200), cleanStr(b.notes, 800), Date.now()
+      )
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, parentContractId ? 'contract.amend' : 'contract.create', 'contract', id, { employeeId, version });
+    return jsonResponse({ id, version }, 201, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // G. COFFRE DOCUMENTAIRE PRIVÉ R2 (MAGIC BYTES + QUOTA + URL SIGNÉE)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/documents' && method === 'POST') {
+    const b = await getBody();
+    const title = cleanStr(b.title, 140);
+    const fileName = cleanStr(b.fileName, 140);
+    const mimeType = cleanStr(b.mimeType || 'application/octet-stream', 100);
+    const classification = cleanStr(b.classification || 'standard', 32);
+    const employeeId = b.employeeId || null;
+    const isSelf = Boolean(ctx.myEmployeeId && employeeId === ctx.myEmployeeId);
+
+    if (!ctx.perms.canManageEmployees && !isSelf) {
+      return errorResponse('Permission refusée pour téléverser dans ce dossier.', 403, origin);
+    }
+    if (!title || !fileName || !b.contentBase64) {
+      return errorResponse('Titre, nom de fichier et contenu requis.', 400, origin);
+    }
+
+    const bytes = base64ToBytes(String(b.contentBase64));
+    const check = validateMagicBytesForHrDoc(bytes, mimeType, fileName);
+    if (!check.ok) return errorResponse(check.reason || 'Fichier rejeté.', 400, origin);
+
+    if (checkStorageQuota) {
+      const q = await checkStorageQuota(ctx.org.owner_user_id, bytes.length);
+      if (!q.allowed) return errorResponse(q.error || 'Espace de stockage StudyCloud insuffisant.', 413, origin);
+    }
+
+    const r2 = bucket || rawEnv?.BUCKET;
+    if (!r2) return errorResponse('Stockage sécurisé R2 indisponible.', 500, origin);
+
+    const id = randomId('doc');
+    const r2Key = `studyhr/${ctx.tenantId}/${id}.${check.ext}`;
+    await r2.put(r2Key, bytes, { httpMetadata: { contentType: mimeType } });
+
+    await db
+      .prepare(
+        `INSERT INTO shr_documents (id, tenant_id, employee_id, title, category, classification, file_name, mime_type, size_bytes, r2_key, version, expires_at, uploaded_by_user_id, uploaded_by_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+      )
+      .bind(id, ctx.tenantId, employeeId, title, cleanStr(b.category || 'general', 60), classification, fileName, mimeType, bytes.length, r2Key, cleanStr(b.expiresAt, 20), ctx.actorUserId, ctx.actorName, Date.now())
+      .run();
+
+    if (recalculateUserStorage) {
+      recalculateUserStorage(ctx.org.owner_user_id).catch(() => {});
+    }
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'document.upload', 'document', id, { classification, sizeBytes: bytes.length });
+    return jsonResponse({ id, sizeBytes: bytes.length }, 201, origin);
+  }
+
+  const docDel = path.match(/^\/api\/studyhr\/documents\/([^/]+)$/);
+  if (docDel && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const doc = await db.prepare(`SELECT * FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docDel[1], ctx.tenantId).first();
+    if (!doc) return errorResponse('Document introuvable.', 404, origin);
+    const r2 = bucket || rawEnv?.BUCKET;
+    if (r2 && doc.r2_key) {
+      await r2.delete(doc.r2_key).catch(() => {});
+    }
+    await db.prepare(`DELETE FROM shr_documents WHERE id = ? AND tenant_id = ?`).bind(docDel[1], ctx.tenantId).run();
+    if (recalculateUserStorage) recalculateUserStorage(ctx.org.owner_user_id).catch(() => {});
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'document.delete', 'document', docDel[1], { fileName: doc.file_name });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // H. TEMPS, HORAIRES, POINTAGES & CORRECTIONS (SÉPARATION DES TÂCHES)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/schedules' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 120);
+    if (!name) return errorResponse('Nom d\'horaire requis.', 400, origin);
+    const id = randomId('sch');
+    await db
+      .prepare(
+        `INSERT INTO shr_schedules (id, tenant_id, name, schedule_type, start_time, end_time, break_minutes, work_days, tolerance_late_minutes, department_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, ctx.tenantId, name, cleanStr(b.scheduleType || 'fixed', 24), cleanStr(b.startTime || '08:00', 10), cleanStr(b.endTime || '17:00', 10), safeNum(b.breakMinutes, 60), cleanStr(b.workDays || 'Mon,Tue,Wed,Thu,Fri', 60), safeNum(b.toleranceLateMinutes, 10), b.departmentId || null, Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  if (path === '/api/studyhr/attendance' && method === 'POST') {
+    const b = await getBody();
+    const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
+    if (!targetEmpId) return errorResponse('Aucun dossier salarié associé.', 400, origin);
+    if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) {
+      return errorResponse('Vous ne pouvez pointer que pour votre propre dossier.', 403, origin);
+    }
+
+    const now = Date.now();
+    const workDate = cleanStr(b.workDate || new Date(now).toISOString().slice(0, 10), 20);
+    const eventType = cleanStr(b.eventType || 'clock_in', 24);
+    const source = cleanStr(b.source || 'web', 20);
+
+    // Détection indicative de retard/heures sup (jamais de sanction automatique)
+    let lateMinutes = 0;
+    let workedMinutes = 0;
+    let overtimeMinutes = 0;
+    let anomalyType = '';
+
+    const sched = await db.prepare(`SELECT * FROM shr_schedules WHERE tenant_id = ? LIMIT 1`).bind(ctx.tenantId).first();
+    if (eventType === 'clock_in' && sched?.start_time) {
+      const [sh, sm] = String(sched.start_time).split(':').map(Number);
+      const d = new Date(now);
+      const nowMin = d.getUTCHours() * 60 + d.getUTCMinutes();
+      const schedMin = (sh || 8) * 60 + (sm || 0) + Number(sched.tolerance_late_minutes || 10);
+      if (nowMin > schedMin && nowMin - schedMin < 480) {
+        lateMinutes = nowMin - ((sh || 8) * 60 + (sm || 0));
+        anomalyType = 'retard';
+      }
+    }
+    if (eventType === 'clock_out') {
+      const firstIn = await db
+        .prepare(`SELECT recorded_at FROM shr_attendance_events WHERE tenant_id = ? AND employee_id = ? AND work_date = ? AND event_type IN ('clock_in','remote','mission') ORDER BY recorded_at ASC LIMIT 1`)
+        .bind(ctx.tenantId, targetEmpId, workDate)
+        .first();
+      if (firstIn?.recorded_at) {
+        workedMinutes = Math.max(0, Math.round((now - Number(firstIn.recorded_at)) / 60000) - Number(sched?.break_minutes || 0));
+        if (workedMinutes > 480) {
+          overtimeMinutes = workedMinutes - 480;
+        }
+      } else {
+        anomalyType = 'entree_manquante';
+      }
+    }
+
+    const id = randomId('att');
+    await db
+      .prepare(
+        `INSERT INTO shr_attendance_events (id, tenant_id, employee_id, work_date, event_type, recorded_at, timezone, source, planned_minutes, worked_minutes, late_minutes, overtime_minutes, anomaly_type, note, actor_user_id, actor_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 480, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, ctx.tenantId, targetEmpId, workDate, eventType, now, ctx.org.timezone || 'Africa/Abidjan', source, workedMinutes, lateMinutes, overtimeMinutes, anomalyType, cleanStr(b.note, 300), ctx.actorUserId, ctx.actorName)
+      .run();
+
+    return jsonResponse({ id, recordedAt: now, lateMinutes, workedMinutes, overtimeMinutes, anomalyType }, 201, origin);
+  }
+
+  if (path === '/api/studyhr/attendance/corrections' && method === 'POST') {
+    const b = await getBody();
+    const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
+    const reason = cleanStr(b.reason, 400);
+    if (!targetEmpId || !reason) return errorResponse('Employé et motif de correction requis.', 400, origin);
+    const id = randomId('acr');
+    await db
+      .prepare(
+        `INSERT INTO shr_attendance_corrections (id, tenant_id, employee_id, requester_user_id, work_date, requested_in, requested_out, previous_summary, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .bind(id, ctx.tenantId, targetEmpId, ctx.actorUserId, cleanStr(b.workDate, 20), cleanStr(b.requestedIn, 12), cleanStr(b.requestedOut, 12), cleanStr(b.previousSummary, 200), reason, Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'attendance_correction.submit', 'attendance_correction', id);
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const attCorrDec = path.match(/^\/api\/studyhr\/attendance\/corrections\/([^/]+)\/decision$/);
+  if (attCorrDec && method === 'POST') {
+    if (!ctx.perms.canApproveLeaves) return errorResponse('Permission refusée pour valider une correction.', 403, origin);
+    const corr = await db.prepare(`SELECT * FROM shr_attendance_corrections WHERE id = ? AND tenant_id = ?`).bind(attCorrDec[1], ctx.tenantId).first();
+    if (!corr) return errorResponse('Demande introuvable.', 404, origin);
+    if (!assertNotSelfApproval(corr.requester_user_id, ctx.actorUserId)) {
+      return errorResponse('Séparation des tâches : vous ne pouvez pas approuver votre propre demande.', 403, origin);
+    }
+    const b = await getBody();
+    const status = b.decision === 'approved' ? 'approved' : b.decision === 'needs_info' ? 'needs_info' : 'rejected';
+    await db
+      .prepare(`UPDATE shr_attendance_corrections SET status = ?, approver_user_id = ?, approver_name = ?, approver_comment = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(status, ctx.actorUserId, ctx.actorName, cleanStr(b.comment, 300), corr.id, ctx.tenantId)
+      .run();
+    await createNotification(db, ctx.tenantId, corr.requester_user_id, `Correction pointage ${status === 'approved' ? 'approuvée' : 'refusée'}`, `Date : ${corr.work_date}`, status === 'approved' ? 'success' : 'warning', 'attendance');
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, `attendance_correction.${status}`, 'attendance_correction', corr.id);
+    return jsonResponse({ ok: true, status }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // I. CONGÉS, PERMISSIONS, SOLDES & JOURS FÉRIÉS (ANTI-CHEVAUCHEMENT + SÉPARATION)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/leave-types' && method === 'POST') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 100);
+    if (!name) return errorResponse('Nom du type de congé requis.', 400, origin);
+    const id = randomId('lt');
+    await db
+      .prepare(`INSERT INTO shr_leave_types (id, tenant_id, name, code, annual_allowance_days, requires_attachment, is_medical, paid, carry_over_max_days, color) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, name, cleanStr(b.code || name.slice(0, 4).toUpperCase(), 12), safeNum(b.annualAllowanceDays, 10), b.requiresAttachment ? 1 : 0, b.isMedical ? 1 : 0, b.paid === false ? 0 : 1, safeNum(b.carryOverMaxDays, 0), cleanStr(b.color || '#435BFF', 16))
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  if (path === '/api/studyhr/holidays' && method === 'POST') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name, 120);
+    const holidayDate = cleanStr(b.holidayDate, 20);
+    if (!name || !holidayDate) return errorResponse('Nom et date requis.', 400, origin);
+    const id = randomId('hol');
+    await db
+      .prepare(`INSERT INTO shr_holidays (id, tenant_id, holiday_date, name, country, recurring) VALUES (?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, holidayDate, name, cleanStr(b.country || ctx.org.country, 80), b.recurring ? 1 : 0)
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  if (path === '/api/studyhr/leave-requests' && method === 'POST') {
+    const b = await getBody();
+    const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
+    const leaveTypeId = cleanStr(b.leaveTypeId, 80);
+    const startDate = cleanStr(b.startDate, 20);
+    const endDate = cleanStr(b.endDate || startDate, 20);
+
+    if (!targetEmpId || !leaveTypeId || !startDate) {
+      return errorResponse('Salarié, type de congé et date de début requis.', 400, origin);
+    }
+    if (endDate < startDate) {
+      return errorResponse('La date de fin doit être postérieure ou égale à la date de début.', 400, origin);
+    }
+    if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees) {
+      return errorResponse('Vous ne pouvez soumettre un congé que pour votre propre dossier.', 403, origin);
+    }
+
+    const lt = await db.prepare(`SELECT * FROM shr_leave_types WHERE id = ? AND tenant_id = ?`).bind(leaveTypeId, ctx.tenantId).first();
+    if (!lt) return errorResponse('Type de congé introuvable.', 404, origin);
+
+    // Contrôle anti-chevauchement
+    const existingLeaves = await db
+      .prepare(`SELECT id, start_date, end_date FROM shr_leave_requests WHERE tenant_id = ? AND employee_id = ? AND status IN ('pending','manager_approved','approved')`)
+      .bind(ctx.tenantId, targetEmpId)
+      .all();
+    for (const ex of existingLeaves?.results || []) {
+      if (checkDateRangeOverlap(startDate, endDate, ex.start_date, ex.end_date)) {
+        return errorResponse(`Chevauchement détecté avec une demande existante (${ex.start_date} au ${ex.end_date}).`, 409, origin);
+      }
+    }
+
+    const isHourly = Boolean(b.isHourlyPermission);
+    const hoursCount = isHourly ? Math.max(0.5, safeNum(b.hoursCount, 2)) : 0;
+    const daysCount = isHourly ? Number((hoursCount / 8).toFixed(2)) : countBusinessDays(startDate, endDate);
+
+    const id = randomId('lvr');
+    await db
+      .prepare(
+        `INSERT INTO shr_leave_requests (id, tenant_id, employee_id, requester_user_id, leave_type_id, leave_type_name, is_medical, start_date, end_date, days_count, is_hourly_permission, hours_count, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .bind(id, ctx.tenantId, targetEmpId, ctx.actorUserId, lt.id, lt.name, lt.is_medical ? 1 : 0, startDate, endDate, daysCount, isHourly ? 1 : 0, hoursCount, cleanStr(b.reason, 500), Date.now())
+      .run();
+
+    // Mettre à jour les jours en attente sur le solde
+    const year = Number(startDate.slice(0, 4)) || new Date().getUTCFullYear();
+    await db
+      .prepare(
+        `INSERT INTO shr_leave_balances (id, tenant_id, employee_id, leave_type_id, year, allocated_days, used_days, pending_days, carried_over_days)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0)
+         ON CONFLICT(tenant_id, employee_id, leave_type_id, year) DO UPDATE SET pending_days = pending_days + excluded.pending_days`
+      )
+      .bind(randomId('lb'), ctx.tenantId, targetEmpId, lt.id, year, Number(lt.annual_allowance_days || 0), daysCount)
+      .run();
+
+    // Notifier propriétaire / RH
+    if (ctx.org.owner_user_id !== ctx.actorUserId) {
+      await createNotification(db, ctx.tenantId, ctx.org.owner_user_id, 'Nouvelle demande de congé', `${ctx.actorName} demande ${daysCount} j (${startDate} → ${endDate})`, 'info', 'leaves');
+    }
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'leave.submit', 'leave_request', id, { daysCount, startDate, endDate });
+    return jsonResponse({ id, daysCount }, 201, origin);
+  }
+
+  const leaveDecision = path.match(/^\/api\/studyhr\/leave-requests\/([^/]+)\/decision$/);
+  if (leaveDecision && method === 'POST') {
+    const lr = await db.prepare(`SELECT * FROM shr_leave_requests WHERE id = ? AND tenant_id = ?`).bind(leaveDecision[1], ctx.tenantId).first();
+    if (!lr) return errorResponse('Demande de congé introuvable.', 404, origin);
+
+    const b = await getBody();
+    const decision = cleanStr(b.decision, 24);
+
+    if (decision === 'cancelled') {
+      if (lr.requester_user_id !== ctx.actorUserId && !ctx.perms.canManageEmployees) {
+        return errorResponse('Seul le demandeur ou un RH peut annuler cette demande.', 403, origin);
+      }
+      const prevStatus = lr.status;
+      await db.prepare(`UPDATE shr_leave_requests SET status = 'cancelled', approver_comment = ? WHERE id = ? AND tenant_id = ?`).bind(cleanStr(b.comment || 'Annulé', 300), lr.id, ctx.tenantId).run();
+      const year = Number(String(lr.start_date).slice(0, 4)) || new Date().getUTCFullYear();
+      if (prevStatus === 'pending') {
+        await db.prepare(`UPDATE shr_leave_balances SET pending_days = MAX(0, pending_days - ?) WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`).bind(Number(lr.days_count || 0), ctx.tenantId, lr.employee_id, lr.leave_type_id, year).run();
+      } else if (prevStatus === 'approved') {
+        await db.prepare(`UPDATE shr_leave_balances SET used_days = MAX(0, used_days - ?) WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`).bind(Number(lr.days_count || 0), ctx.tenantId, lr.employee_id, lr.leave_type_id, year).run();
+      }
+      await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'leave.cancel', 'leave_request', lr.id);
+      return jsonResponse({ ok: true, status: 'cancelled' }, 200, origin);
+    }
+
+    if (!ctx.perms.canApproveLeaves) {
+      return errorResponse('Vous n\'avez pas l\'autorisation d\'approuver des congés.', 403, origin);
+    }
+    if (!assertNotSelfApproval(lr.requester_user_id, ctx.actorUserId)) {
+      return errorResponse('Séparation des tâches : impossible d\'approuver sa propre demande de congé.', 403, origin);
+    }
+    if (lr.status !== 'pending' && lr.status !== 'manager_approved' && lr.status !== 'needs_info') {
+      return errorResponse('Cette demande a déjà été traitée.', 409, origin);
+    }
+
+    const nextStatus = decision === 'approved' ? 'approved' : decision === 'needs_info' ? 'needs_info' : 'rejected';
+    await db
+      .prepare(`UPDATE shr_leave_requests SET status = ?, approver_user_id = ?, approver_name = ?, approver_comment = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(nextStatus, ctx.actorUserId, ctx.actorName, cleanStr(b.comment, 300), lr.id, ctx.tenantId)
+      .run();
+
+    const year = Number(String(lr.start_date).slice(0, 4)) || new Date().getUTCFullYear();
+    if (nextStatus === 'approved') {
+      await db
+        .prepare(`UPDATE shr_leave_balances SET pending_days = MAX(0, pending_days - ?), used_days = used_days + ? WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`)
+        .bind(Number(lr.days_count || 0), Number(lr.days_count || 0), ctx.tenantId, lr.employee_id, lr.leave_type_id, year)
+        .run();
+    } else if (nextStatus === 'rejected') {
+      await db
+        .prepare(`UPDATE shr_leave_balances SET pending_days = MAX(0, pending_days - ?) WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`)
+        .bind(Number(lr.days_count || 0), ctx.tenantId, lr.employee_id, lr.leave_type_id, year)
+        .run();
+    }
+
+    await createNotification(db, ctx.tenantId, lr.requester_user_id, `Demande de congé : ${nextStatus === 'approved' ? 'Approuvée' : nextStatus === 'needs_info' ? 'Complément requis' : 'Refusée'}`, `${lr.start_date} au ${lr.end_date}`, nextStatus === 'approved' ? 'success' : 'warning', 'leaves');
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, `leave.${nextStatus}`, 'leave_request', lr.id);
+    return jsonResponse({ ok: true, status: nextStatus }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // J. RECRUTEMENT & CONVERSION CANDIDAT -> EMPLOYÉ EN 1 CLIC
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/job-postings' && method === 'POST') {
+    if (!ctx.perms.canManageRecruitment) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const title = cleanStr(b.title, 140);
+    if (!title) return errorResponse('Intitulé du poste requis.', 400, origin);
+    const id = randomId('job');
+    await db
+      .prepare(
+        `INSERT INTO shr_job_postings (id, tenant_id, title, department_id, site_id, contract_type, headcount, budget_min, budget_max, currency, skills, description, status, requested_by_name, approved_by_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, ctx.tenantId, title, b.departmentId || null, b.siteId || null, cleanStr(b.contractType || 'CDI', 24), Math.max(1, safeNum(b.headcount, 1)), b.budgetMin ? safeNum(b.budgetMin, 0) : null, b.budgetMax ? safeNum(b.budgetMax, 0) : null, cleanStr(b.currency || ctx.org.currency, 12), cleanStr(b.skills, 500), cleanStr(b.description, 2000), cleanStr(b.status || 'open', 24), ctx.actorName, ctx.perms.canManageOrg ? ctx.actorName : '', Date.now())
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'job.create', 'job_posting', id, { title });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  if (path === '/api/studyhr/candidates' && method === 'POST') {
+    if (!ctx.perms.canManageRecruitment) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const fullName = cleanStr(b.fullName, 140);
+    const jobPostingId = cleanStr(b.jobPostingId, 80);
+    if (!fullName || !jobPostingId) return errorResponse('Nom du candidat et offre liés requis.', 400, origin);
+    const id = randomId('cnd');
+    await db
+      .prepare(
+        `INSERT INTO shr_candidates (id, tenant_id, job_posting_id, full_name, email, phone, source, stage, score, interview_date, interviewer_name, notes, consent_given, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, ctx.tenantId, jobPostingId, fullName, cleanStr(b.email, 140), cleanStr(b.phone, 40), cleanStr(b.source || 'Candidature directe', 80), cleanStr(b.stage || 'new', 24), b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), b.consentGiven === false ? 0 : 1, Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const candUpdate = path.match(/^\/api\/studyhr\/candidates\/([^/]+)$/);
+  if (candUpdate && method === 'PUT') {
+    if (!ctx.perms.canManageRecruitment) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    await db
+      .prepare(`UPDATE shr_candidates SET stage = ?, score = ?, interview_date = ?, interviewer_name = ?, notes = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(cleanStr(b.stage || 'new', 24), b.score != null && b.score !== '' ? safeNum(b.score, 0) : null, cleanStr(b.interviewDate, 20), cleanStr(b.interviewerName, 120), cleanStr(b.notes, 1000), candUpdate[1], ctx.tenantId)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // Conversion 1-clic Candidat -> Dossier Employé + Checklist d'intégration
+  const candConvert = path.match(/^\/api\/studyhr\/candidates\/([^/]+)\/convert$/);
+  if (candConvert && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) return errorResponse('Seul un responsable RH peut convertir un candidat en salarié.', 403, origin);
+    const cand = await db.prepare(`SELECT * FROM shr_candidates WHERE id = ? AND tenant_id = ?`).bind(candConvert[1], ctx.tenantId).first();
+    if (!cand) return errorResponse('Candidat introuvable.', 404, origin);
+    if (cand.converted_employee_id) return errorResponse('Ce candidat a déjà été converti en salarié.', 409, origin);
+
+    const job = await db.prepare(`SELECT * FROM shr_job_postings WHERE id = ? AND tenant_id = ?`).bind(cand.job_posting_id, ctx.tenantId).first();
+    const parts = String(cand.full_name || '').trim().split(/\s+/);
+    const firstName = parts[0] || 'Nouveau';
+    const lastName = parts.slice(1).join(' ') || 'Salarié';
+    const cntRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).first();
+    const matricule = `${ctx.org.matricule_prefix || 'EMP'}-${String(Number(cntRow?.cnt || 0) + 1).padStart(4, '0')}`;
+    const empId = randomId('emp');
+    const now = Date.now();
+    const today = new Date().toISOString().slice(0, 10);
+
+    await db
+      .prepare(
+        `INSERT INTO shr_employees (id, tenant_id, matricule, first_name, last_name, email, phone, hire_date, status, department_id, site_id, job_title, work_mode, salary_currency, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'onboarding', ?, ?, ?, 'onsite', ?, ?, ?)`
+      )
+      .bind(empId, ctx.tenantId, matricule, firstName, lastName, cand.email || '', cand.phone || '', today, job?.department_id || null, job?.site_id || null, job?.title || 'Collaborateur', ctx.org.currency || 'XOF', now, now)
+      .run();
+
+    await db.prepare(`UPDATE shr_candidates SET stage = 'hired', converted_employee_id = ? WHERE id = ? AND tenant_id = ?`).bind(empId, cand.id, ctx.tenantId).run();
+
+    // Créer automatiquement la checklist d'intégration standard
+    const onboardingChecklist = [
+      { title: 'Collecte pièces d\'identité et dossier administratif', role: 'RH' },
+      { title: 'Signature du contrat de travail', role: 'RH' },
+      { title: 'Création comptes informatiques & accès badge', role: 'IT / Sécurité' },
+      { title: 'Remise matériel & présentation équipe', role: 'Manager' },
+    ];
+    for (const item of onboardingChecklist) {
+      await db
+        .prepare(`INSERT INTO shr_lifecycle_tasks (id, tenant_id, employee_id, kind, title, assignee_role, due_date, status, created_at) VALUES (?, ?, ?, 'onboarding', ?, ?, ?, 'todo', ?)`)
+        .bind(randomId('lct'), ctx.tenantId, empId, item.title, item.role, today, now)
+        .run();
+    }
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'candidate.convert_to_employee', 'employee', empId, { candidateId: cand.id, matricule });
+    return jsonResponse({ employeeId: empId, matricule }, 201, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // K. ONBOARDING / MOBILITÉ / OFFBOARDING, OBJECTIFS, ÉVALUATIONS, FORMATIONS
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/lifecycle-tasks' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const id = randomId('lct');
+    await db
+      .prepare(`INSERT INTO shr_lifecycle_tasks (id, tenant_id, employee_id, kind, title, assignee_role, due_date, status, proof_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', '', ?)`)
+      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.kind || 'onboarding', 24), cleanStr(b.title, 180), cleanStr(b.assigneeRole || 'RH', 60), cleanStr(b.dueDate, 20), Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const lifeUpdate = path.match(/^\/api\/studyhr\/lifecycle-tasks\/([^/]+)$/);
+  if (lifeUpdate && method === 'PUT') {
+    const b = await getBody();
+    await db
+      .prepare(`UPDATE shr_lifecycle_tasks SET status = ?, proof_note = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(cleanStr(b.status || 'done', 20), cleanStr(b.proofNote, 300), lifeUpdate[1], ctx.tenantId)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/goals' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const id = randomId('gol');
+    await db
+      .prepare(`INSERT INTO shr_goals (id, tenant_id, employee_id, cycle_name, title, indicator, target_value, weight_percent, progress_percent, due_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.cycleName || `Annuel ${new Date().getUTCFullYear()}`, 60), cleanStr(b.title, 180), cleanStr(b.indicator, 140), cleanStr(b.targetValue, 100), safeNum(b.weightPercent, 25), safeNum(b.progressPercent, 0), cleanStr(b.dueDate, 20), Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const goalUpdate = path.match(/^\/api\/studyhr\/goals\/([^/]+)$/);
+  if (goalUpdate && method === 'PUT') {
+    const b = await getBody();
+    await db
+      .prepare(`UPDATE shr_goals SET progress_percent = ?, status = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(Math.max(0, Math.min(100, safeNum(b.progressPercent, 0))), cleanStr(b.status || 'active', 24), goalUpdate[1], ctx.tenantId)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/evaluations' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const id = randomId('evl');
+    const status = cleanStr(b.status || 'draft', 24);
+    await db
+      .prepare(`INSERT INTO shr_evaluations (id, tenant_id, employee_id, cycle_name, reviewer_name, self_summary, manager_summary, private_notes, rating, progress_plan, status, published_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, cleanStr(b.employeeId, 80), cleanStr(b.cycleName || `Évaluation ${new Date().getUTCFullYear()}`, 60), ctx.actorName, cleanStr(b.selfSummary, 1500), cleanStr(b.managerSummary, 1500), cleanStr(b.privateNotes, 1500), b.rating != null && b.rating !== '' ? safeNum(b.rating, 0) : null, cleanStr(b.progressPlan, 1000), status, status === 'published' ? Date.now() : null, Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const evalUpdate = path.match(/^\/api\/studyhr\/evaluations\/([^/]+)$/);
+  if (evalUpdate && method === 'PUT') {
+    const existing = await db.prepare(`SELECT * FROM shr_evaluations WHERE id = ? AND tenant_id = ?`).bind(evalUpdate[1], ctx.tenantId).first();
+    if (!existing) return errorResponse('Évaluation introuvable.', 404, origin);
+    const b = await getBody();
+    const isSelf = existing.employee_id === ctx.myEmployeeId;
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) {
+      if (!isSelf) return errorResponse('Permission refusée.', 403, origin);
+      await db.prepare(`UPDATE shr_evaluations SET self_summary = ? WHERE id = ? AND tenant_id = ?`).bind(cleanStr(b.selfSummary, 1500), existing.id, ctx.tenantId).run();
+      return jsonResponse({ ok: true }, 200, origin);
+    }
+    const nextStatus = cleanStr(b.status || existing.status, 24);
+    await db
+      .prepare(`UPDATE shr_evaluations SET self_summary = ?, manager_summary = ?, private_notes = ?, rating = ?, progress_plan = ?, status = ?, published_at = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(cleanStr(b.selfSummary ?? existing.self_summary, 1500), cleanStr(b.managerSummary ?? existing.manager_summary, 1500), cleanStr(b.privateNotes ?? existing.private_notes, 1500), b.rating != null && b.rating !== '' ? safeNum(b.rating, 0) : existing.rating, cleanStr(b.progressPlan ?? existing.progress_plan, 1000), nextStatus, nextStatus === 'published' ? (existing.published_at || Date.now()) : null, existing.id, ctx.tenantId)
+      .run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/skills-trainings' && method === 'POST') {
+    if (!ctx.perms.canManageTraining) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    const id = randomId('skt');
+    await db
+      .prepare(`INSERT INTO shr_skills_trainings (id, tenant_id, kind, employee_id, title, category, provider, level_or_status, duration_hours, cost, currency, obtained_date, expires_date, mandatory, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, cleanStr(b.kind || 'training', 24), b.employeeId || null, cleanStr(b.title, 160), cleanStr(b.category, 80), cleanStr(b.provider, 120), cleanStr(b.levelOrStatus || 'Planifié', 40), safeNum(b.durationHours, 0), b.cost != null && b.cost !== '' ? safeNum(b.cost, 0) : null, cleanStr(b.currency || ctx.org.currency, 12), cleanStr(b.obtainedDate, 20), cleanStr(b.expiresDate, 20), b.mandatory ? 1 : 0, Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // L. RÉMUNÉRATION & PRÉPARATION DE PAIE (ACCÈS STRICT + VERROUILLAGE PÉRIODE)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/payroll' && method === 'POST') {
+    if (!ctx.perms.canManagePayroll) return errorResponse('Accès strictement réservé aux responsables paie autorisés.', 403, origin);
+    const b = await getBody();
+    const periodMonth = cleanStr(b.periodMonth || new Date().toISOString().slice(0, 7), 10);
+
+    // Génération automatique de la feuille de variables pour tous les employés actifs si mode = 'generate'
+    if (b.mode === 'generate') {
+      const locked = await db.prepare(`SELECT COUNT(*) AS cnt FROM shr_payroll_variables WHERE tenant_id = ? AND period_month = ? AND status = 'locked'`).bind(ctx.tenantId, periodMonth).first();
+      if (Number(locked?.cnt || 0) > 0) {
+        return errorResponse(`La période ${periodMonth} est verrouillée et ne peut plus être modifiée.`, 409, origin);
+      }
+      const emps = await db.prepare(`SELECT id, base_salary, salary_currency FROM shr_employees WHERE tenant_id = ? AND status IN ('active','probation','notice')`).bind(ctx.tenantId).all();
+      const now = Date.now();
+      let generated = 0;
+      for (const e of emps?.results || []) {
+        const base = Number(e.base_salary || 0);
+        await db
+          .prepare(
+            `INSERT INTO shr_payroll_variables (id, tenant_id, employee_id, period_month, base_salary, bonus_amount, allowance_amount, overtime_amount, deduction_amount, net_estimate, currency, notes, status, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, '', 'draft', ?)
+             ON CONFLICT(tenant_id, employee_id, period_month) DO NOTHING`
+          )
+          .bind(randomId('pay'), ctx.tenantId, e.id, periodMonth, base, base, e.salary_currency || ctx.org.currency || 'XOF', now)
+          .run();
+        generated++;
+      }
+      await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'payroll.generate', 'payroll', periodMonth, { generated });
+      return jsonResponse({ generated, periodMonth }, 200, origin);
+    }
+
+    // Verrouillage / Validation d'une période
+    if (b.mode === 'lock' || b.mode === 'validate') {
+      const targetStatus = b.mode === 'lock' ? 'locked' : 'validated';
+      await db
+        .prepare(`UPDATE shr_payroll_variables SET status = ?, validated_by_name = ? WHERE tenant_id = ? AND period_month = ? AND status != 'locked'`)
+        .bind(targetStatus, ctx.actorName, ctx.tenantId, periodMonth)
+        .run();
+      await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, `payroll.${b.mode}`, 'payroll', periodMonth);
+      return jsonResponse({ ok: true, status: targetStatus }, 200, origin);
+    }
+
+    // Création / édition d'une ligne variable
+    const employeeId = cleanStr(b.employeeId, 80);
+    if (!employeeId) return errorResponse('Salarié requis.', 400, origin);
+    const existing = await db.prepare(`SELECT status FROM shr_payroll_variables WHERE tenant_id = ? AND employee_id = ? AND period_month = ?`).bind(ctx.tenantId, employeeId, periodMonth).first();
+    if (existing?.status === 'locked') {
+      return errorResponse(`Période ${periodMonth} verrouillée : modification interdite.`, 409, origin);
+    }
+
+    const baseSalary = safeNum(b.baseSalary, 0);
+    const bonusAmount = safeNum(b.bonusAmount, 0);
+    const allowanceAmount = safeNum(b.allowanceAmount, 0);
+    const overtimeAmount = safeNum(b.overtimeAmount, 0);
+    const deductionAmount = safeNum(b.deductionAmount, 0);
+    const netEstimate = Math.max(0, baseSalary + bonusAmount + allowanceAmount + overtimeAmount - deductionAmount);
+
+    await db
+      .prepare(
+        `INSERT INTO shr_payroll_variables (id, tenant_id, employee_id, period_month, base_salary, bonus_amount, allowance_amount, overtime_amount, deduction_amount, net_estimate, currency, notes, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)
+         ON CONFLICT(tenant_id, employee_id, period_month) DO UPDATE SET
+           base_salary = excluded.base_salary, bonus_amount = excluded.bonus_amount, allowance_amount = excluded.allowance_amount,
+           overtime_amount = excluded.overtime_amount, deduction_amount = excluded.deduction_amount, net_estimate = excluded.net_estimate,
+           notes = excluded.notes`
+      )
+      .bind(randomId('pay'), ctx.tenantId, employeeId, periodMonth, baseSalary, bonusAmount, allowanceAmount, overtimeAmount, deductionAmount, netEstimate, cleanStr(b.currency || ctx.org.currency, 12), cleanStr(b.notes, 300), Date.now())
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'payroll.upsert', 'payroll', `${employeeId}:${periodMonth}`, { netEstimate });
+    return jsonResponse({ ok: true, netEstimate }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // M. CALENDRIER, WORKFLOWS, RÔLES/MEMBRES, NOTIFICATIONS
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/calendar-events' && method === 'POST') {
+    const b = await getBody();
+    const title = cleanStr(b.title, 140);
+    const eventDate = cleanStr(b.eventDate, 20);
+    if (!title || !eventDate) return errorResponse('Titre et date requis.', 400, origin);
+    const id = randomId('cal');
+    await db
+      .prepare(`INSERT INTO shr_calendar_events (id, tenant_id, title, category, event_date, start_time, end_time, participants, location, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, ctx.tenantId, title, cleanStr(b.category || 'meeting', 24), eventDate, cleanStr(b.startTime || '09:00', 10), cleanStr(b.endTime || '10:00', 10), cleanStr(b.participants, 300), cleanStr(b.location, 140), cleanStr(b.notes, 500), Date.now())
+      .run();
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const calDel = path.match(/^\/api\/studyhr\/calendar-events\/([^/]+)$/);
+  if (calDel && method === 'DELETE') {
+    await db.prepare(`DELETE FROM shr_calendar_events WHERE id = ? AND tenant_id = ?`).bind(calDel[1], ctx.tenantId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  const wfUpdate = path.match(/^\/api\/studyhr\/workflows\/([^/]+)$/);
+  if (wfUpdate && method === 'PUT') {
+    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
+    const b = await getBody();
+    await db
+      .prepare(`UPDATE shr_workflows SET name = ?, steps_json = ?, sla_hours = ?, require_double_approval = ?, active = ?, version = version + 1, updated_at = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(cleanStr(b.name, 140), typeof b.stepsJson === 'string' ? b.stepsJson : JSON.stringify(b.steps || []), safeNum(b.slaHours, 48), b.requireDoubleApproval ? 1 : 0, b.active === false ? 0 : 1, Date.now(), wfUpdate[1], ctx.tenantId)
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'workflow.update', 'workflow', wfUpdate[1]);
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/memberships' && method === 'POST') {
+    if (!ctx.perms.canManageRoles) return errorResponse('Seul le propriétaire ou l\'administrateur RH peut gérer les rôles.', 403, origin);
+    const b = await getBody();
+    const email = cleanStr(b.email, 140).toLowerCase();
+    const role = cleanStr(b.role || 'employee', 32) as StudyHrRole;
+    if (!email || !VALID_ROLES.has(role)) return errorResponse('Email valide et rôle reconnu requis.', 400, origin);
+
+    const existingUser = await db.prepare(`SELECT id, name FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
+    const targetUserId = existingUser?.id || `pending_${randomId('usr')}`;
+    const fullName = cleanStr(b.fullName || existingUser?.name || email.split('@')[0], 120);
+
+    const id = randomId('mem');
+    await db
+      .prepare(
+        `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, company_id, site_id, department_id, employee_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+         ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = excluded.role, company_id = excluded.company_id, site_id = excluded.site_id, department_id = excluded.department_id, employee_id = excluded.employee_id, status = 'active'`
+      )
+      .bind(id, ctx.tenantId, targetUserId, email, fullName, role, b.companyId || null, b.siteId || null, b.departmentId || null, b.employeeId || null, Date.now())
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'role.assign', 'membership', email, { role });
+    return jsonResponse({ id }, 201, origin);
+  }
+
+  const memDel = path.match(/^\/api\/studyhr\/memberships\/([^/]+)$/);
+  if (memDel && method === 'DELETE') {
+    if (!ctx.perms.canManageRoles) return errorResponse('Permission refusée.', 403, origin);
+    const target = await db.prepare(`SELECT * FROM shr_memberships WHERE id = ? AND tenant_id = ?`).bind(memDel[1], ctx.tenantId).first();
+    if (!target) return errorResponse('Membre introuvable.', 404, origin);
+    if (target.user_id === ctx.org.owner_user_id) {
+      return errorResponse('Impossible de révoquer le propriétaire principal de l\'organisation.', 400, origin);
+    }
+    await db.prepare(`DELETE FROM shr_memberships WHERE id = ? AND tenant_id = ?`).bind(memDel[1], ctx.tenantId).run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'role.revoke', 'membership', target.email || memDel[1]);
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (path === '/api/studyhr/notifications/read' && method === 'POST') {
+    await db.prepare(`UPDATE shr_notifications SET is_read = 1 WHERE tenant_id = ? AND recipient_user_id = ?`).bind(ctx.tenantId, ctx.actorUserId).run();
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // Enregistrement d'un export dans l'audit trail (conformité §17 & §19)
+  if (path === '/api/studyhr/audit/export' && method === 'POST') {
+    if (!ctx.perms.canExportReports) return errorResponse('Permission refusée pour exporter des rapports.', 403, origin);
+    const b = await getBody();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'report.export', 'report', cleanStr(b.reportType || 'custom', 60), {
+      format: cleanStr(b.format || 'CSV', 12),
+      classification: cleanStr(b.classification || 'standard', 32),
+      rowCount: safeNum(b.rowCount, 0),
+    });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // N. ASSISTANT IA STUDYHR (FILTRÉ PAR PERMISSIONS, BROUILLONS UNIQUEMENT)
+  // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/ai-assistant' && method === 'POST') {
+    const b = await getBody();
+    const prompt = cleanStr(b.prompt, 1500);
+    const taskType = cleanStr(b.taskType || 'general', 40);
+    if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant StudyHR.', 400, origin);
+
+    const [empRes, deptRes, leaveRes, ctrRes, jobRes] = await Promise.all([
+      db.prepare(`SELECT id, status, department_id, base_salary FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT id, name FROM shr_departments WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT COUNT(*) AS cnt FROM shr_leave_requests WHERE tenant_id = ? AND status = 'pending'`).bind(ctx.tenantId).first(),
+      db.prepare(`SELECT end_date FROM shr_contracts WHERE tenant_id = ? AND status = 'active' AND end_date != ''`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT COUNT(*) AS cnt FROM shr_job_postings WHERE tenant_id = ? AND status = 'open'`).bind(ctx.tenantId).first(),
+    ]);
+
+    const scopedEmps = filterEmployeesByScope(empRes?.results || [], ctx);
+    const activeEmps = scopedEmps.filter((e: any) => e.status === 'active' || e.status === 'probation');
+    const deptCounts = new Map<string, number>();
+    for (const e of activeEmps) {
+      if (e.department_id) deptCounts.set(e.department_id, (deptCounts.get(e.department_id) || 0) + 1);
+    }
+    const departments = (deptRes?.results || []).map((d: any) => ({ name: d.name, count: deptCounts.get(d.id) || 0 }));
+
+    const nowMs = Date.now();
+    const in60d = nowMs + 60 * 86400000;
+    const expiringContractsCount = (ctrRes?.results || []).filter((c: any) => {
+      const t = Date.parse(c.end_date);
+      return Number.isFinite(t) && t >= nowMs && t <= in60d;
+    }).length;
+
+    const totalMonthlyPayroll = ctx.perms.canViewPayroll
+      ? activeEmps.reduce((sum: number, e: any) => sum + Number(e.base_salary || 0), 0)
+      : null;
+
+    const contextBlock = buildPermissionFilteredAiContext(ctx, {
+      activeEmployeesCount: activeEmps.length,
+      departments,
+      pendingLeavesCount: Number(leaveRes?.cnt || 0),
+      expiringContractsCount,
+      openJobsCount: Number(jobRes?.cnt || 0),
+      totalMonthlyPayroll,
+      currency: ctx.org.currency || 'XOF',
+    });
+
+    const systemInstruction = [
+      'Tu es l\'Assistant RH StudyHR. Tu rédiges uniquement des brouillons, synthèses et analyses en français professionnel.',
+      'RÈGLES STRICTES :',
+      '1. Ne prends JAMAIS de décision automatique d\'embauche, rejet, promotion, sanction, licenciement ou rémunération.',
+      '2. Rappelle toujours que toute action RH exige une validation humaine.',
+      '3. N\'invente aucune donnée salariale, médicale ou personnelle non fournie dans le contexte autorisé.',
+      '4. Cite les sources internes (données agrégées StudyHR) et signale toute incertitude.',
+      '',
+      'CONTEXTE AUTORISÉ POUR CET UTILISATEUR :',
+      contextBlock,
+    ].join('\n');
+
+    let reply = '';
+    const geminiKey = rawEnv?.GEMINI_API_KEY || rawEnv?.GOOGLE_API_KEY;
+    if (geminiKey) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents: [{ role: 'user', parts: [{ text: `[Type: ${taskType}] ${prompt}` }] }],
+              generationConfig: { temperature: 0.35, maxOutputTokens: 1200 },
+            }),
+          }
+        );
+        if (res.ok) {
+          const data: any = await res.json();
+          reply = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
+        }
+      } catch {}
+    }
+
+    if (!reply && rawEnv?.AI) {
+      try {
+        const aiRes: any = await rawEnv.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: prompt },
+          ],
+          max_tokens: 900,
+        });
+        reply = aiRes?.response || '';
+      } catch {}
+    }
+
+    if (!reply) {
+      // Brouillon structuré déterministe basé uniquement sur le contexte autorisé
+      reply = [
+        `### Brouillon StudyHR (${taskType})`,
+        '',
+        `**Périmètre analysé :** ${ctx.org.name} (rôle : ${ctx.role})`,
+        `- Effectif actif visible : **${activeEmps.length}** collaborateur(s)`,
+        `- Demandes de congés en attente : **${Number(leaveRes?.cnt || 0)}**`,
+        `- Contrats arrivant à échéance sous 60 jours : **${expiringContractsCount}**`,
+        `- Postes ouverts : **${Number(jobRes?.cnt || 0)}**`,
+        ctx.perms.canViewPayroll && totalMonthlyPayroll !== null
+          ? `- Masse salariale agrégée autorisée : **${totalMonthlyPayroll.toLocaleString('fr-FR')} ${ctx.org.currency}**`
+          : `- Données salariales : non incluses selon vos permissions actuelles.`,
+        '',
+        `**Réponse à votre demande :** « ${prompt} »`,
+        `Ce document constitue un **brouillon préparatoire**. Vérifiez les éléments juridiques locaux et faites valider toute décision RH par les approbateurs habilités.`,
+      ].join('\n');
+    }
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'ai.query', 'ai_assistant', taskType, {
+      promptLength: prompt.length,
+      salaryIncluded: ctx.perms.canViewPayroll,
+    });
+
+    return jsonResponse({ reply, disclaimer: 'Brouillon généré selon vos droits d\'accès. Validation humaine obligatoire.' }, 200, origin);
+  }
+
+  return errorResponse('Route StudyHR introuvable.', 404, origin);
+}

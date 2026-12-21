@@ -1,0 +1,231 @@
+/**
+ * StudyCloud — Client API StudyHR (/api/studyhr/*)
+ */
+
+import { getWorkerApiUrl } from './api';
+import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
+import type {
+  StudyHrEmployeeHistoryItem,
+  StudyHrOrganization,
+  StudyHrWorkspacePayload,
+} from '../components/studyhr/types';
+
+async function studyHrFetch<T = any>(
+  path: string,
+  options: {
+    method?: string;
+    tenantId?: string;
+    body?: any;
+  } = {}
+): Promise<T> {
+  const base = getWorkerApiUrl().replace(/\/+$/, '');
+  const sep = path.includes('?') ? '&' : '?';
+  const url = options.tenantId ? `${base}${path}${sep}tenantId=${encodeURIComponent(options.tenantId)}` : `${base}${path}`;
+
+  const run = async (token: string | null) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (options.tenantId) headers['X-StudyHR-Tenant'] = options.tenantId;
+
+    return fetch(url, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  };
+
+  let token = getUnifiedAuthToken();
+  let res = await run(token);
+
+  if (res.status === 401) {
+    const refreshed = await refreshStudyCloudSession().catch(() => null);
+    if (refreshed) {
+      token = getUnifiedAuthToken();
+      res = await run(token);
+    }
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || data?.message || `Erreur StudyHR (${res.status})`);
+  }
+  return data as T;
+}
+
+export const studyHrApi = {
+  listOrganizations: () =>
+    studyHrFetch<{ organizations: StudyHrOrganization[] }>('/api/studyhr/organizations'),
+
+  createOrganization: (payload: {
+    name: string;
+    legalName?: string;
+    country?: string;
+    city?: string;
+    currency?: string;
+    timezone?: string;
+    matriculePrefix?: string;
+  }) => studyHrFetch<{ id: string; name: string }>('/api/studyhr/organizations', { method: 'POST', body: payload }),
+
+  updateOrganization: (orgId: string, payload: Partial<StudyHrOrganization>) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/organizations/${encodeURIComponent(orgId)}`, {
+      method: 'PUT',
+      tenantId: orgId,
+      body: payload,
+    }),
+
+  getWorkspace: (tenantId: string) =>
+    studyHrFetch<StudyHrWorkspacePayload>('/api/studyhr/workspace', { tenantId }),
+
+  search: (tenantId: string, q: string) =>
+    studyHrFetch<{ results: Array<{ type: string; id: string; title: string; subtitle: string; section: string }> }>(
+      `/api/studyhr/search?q=${encodeURIComponent(q)}`,
+      { tenantId }
+    ),
+
+  createCompany: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/companies', { method: 'POST', tenantId, body: payload }),
+  deleteCompany: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/companies/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createSite: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/sites', { method: 'POST', tenantId, body: payload }),
+  deleteSite: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/sites/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createDepartment: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/departments', { method: 'POST', tenantId, body: payload }),
+  deleteDepartment: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/departments/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createTeam: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/teams', { method: 'POST', tenantId, body: payload }),
+  deleteTeam: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/teams/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createPosition: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/positions', { method: 'POST', tenantId, body: payload }),
+  deletePosition: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/positions/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createDelegation: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/delegations', { method: 'POST', tenantId, body: payload }),
+  revokeDelegation: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/delegations/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createEmployee: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; matricule: string }>('/api/studyhr/employees', { method: 'POST', tenantId, body: payload }),
+  updateEmployee: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/employees/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  importEmployees: (tenantId: string, rows: any[]) =>
+    studyHrFetch<{ imported: number; skipped: Array<{ row: number; reason: string }> }>('/api/studyhr/employees/import', {
+      method: 'POST',
+      tenantId,
+      body: { rows },
+    }),
+  getEmployeeHistory: (tenantId: string, employeeId: string) =>
+    studyHrFetch<{ history: StudyHrEmployeeHistoryItem[] }>(
+      `/api/studyhr/employees/${encodeURIComponent(employeeId)}/history`,
+      { tenantId }
+    ),
+
+  createContract: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; version: number }>('/api/studyhr/contracts', { method: 'POST', tenantId, body: payload }),
+
+  uploadDocument: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; sizeBytes: number }>('/api/studyhr/documents', { method: 'POST', tenantId, body: payload }),
+  deleteDocument: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/documents/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  createSchedule: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/schedules', { method: 'POST', tenantId, body: payload }),
+  recordAttendance: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; recordedAt: number; lateMinutes: number; workedMinutes: number; overtimeMinutes: number }>(
+      '/api/studyhr/attendance',
+      { method: 'POST', tenantId, body: payload }
+    ),
+  submitAttendanceCorrection: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/attendance/corrections', { method: 'POST', tenantId, body: payload }),
+  decideAttendanceCorrection: (tenantId: string, id: string, decision: 'approved' | 'rejected' | 'needs_info', comment?: string) =>
+    studyHrFetch<{ ok: boolean; status: string }>(
+      `/api/studyhr/attendance/corrections/${encodeURIComponent(id)}/decision`,
+      { method: 'POST', tenantId, body: { decision, comment } }
+    ),
+
+  createLeaveType: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/leave-types', { method: 'POST', tenantId, body: payload }),
+  createHoliday: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/holidays', { method: 'POST', tenantId, body: payload }),
+  submitLeaveRequest: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string; daysCount: number }>('/api/studyhr/leave-requests', { method: 'POST', tenantId, body: payload }),
+  decideLeaveRequest: (
+    tenantId: string,
+    id: string,
+    decision: 'approved' | 'rejected' | 'needs_info' | 'cancelled',
+    comment?: string
+  ) =>
+    studyHrFetch<{ ok: boolean; status: string }>(
+      `/api/studyhr/leave-requests/${encodeURIComponent(id)}/decision`,
+      { method: 'POST', tenantId, body: { decision, comment } }
+    ),
+
+  createJobPosting: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/job-postings', { method: 'POST', tenantId, body: payload }),
+  createCandidate: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/candidates', { method: 'POST', tenantId, body: payload }),
+  updateCandidate: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/candidates/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+  convertCandidateToEmployee: (tenantId: string, id: string) =>
+    studyHrFetch<{ employeeId: string; matricule: string }>(
+      `/api/studyhr/candidates/${encodeURIComponent(id)}/convert`,
+      { method: 'POST', tenantId, body: {} }
+    ),
+
+  createLifecycleTask: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/lifecycle-tasks', { method: 'POST', tenantId, body: payload }),
+  updateLifecycleTask: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/lifecycle-tasks/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+
+  createGoal: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/goals', { method: 'POST', tenantId, body: payload }),
+  updateGoal: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/goals/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+
+  createEvaluation: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/evaluations', { method: 'POST', tenantId, body: payload }),
+  updateEvaluation: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/evaluations/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+
+  createSkillTraining: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/skills-trainings', { method: 'POST', tenantId, body: payload }),
+
+  upsertPayroll: (tenantId: string, payload: any) =>
+    studyHrFetch<any>('/api/studyhr/payroll', { method: 'POST', tenantId, body: payload }),
+
+  createCalendarEvent: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/calendar-events', { method: 'POST', tenantId, body: payload }),
+  deleteCalendarEvent: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/calendar-events/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  updateWorkflow: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/workflows/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
+
+  assignMembership: (tenantId: string, payload: any) =>
+    studyHrFetch<{ id: string }>('/api/studyhr/memberships', { method: 'POST', tenantId, body: payload }),
+  revokeMembership: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/memberships/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
+
+  markNotificationsRead: (tenantId: string) =>
+    studyHrFetch<{ ok: boolean }>('/api/studyhr/notifications/read', { method: 'POST', tenantId, body: {} }),
+
+  logExportAudit: (tenantId: string, payload: { reportType: string; format: string; classification: string; rowCount: number }) =>
+    studyHrFetch<{ ok: boolean }>('/api/studyhr/audit/export', { method: 'POST', tenantId, body: payload }),
+
+  askAiAssistant: (tenantId: string, prompt: string, taskType: string) =>
+    studyHrFetch<{ reply: string; disclaimer: string }>('/api/studyhr/ai-assistant', {
+      method: 'POST',
+      tenantId,
+      body: { prompt, taskType },
+    }),
+};

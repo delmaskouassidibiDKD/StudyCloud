@@ -1,0 +1,167 @@
+/**
+ * Tests métier & sécurité StudyHR (Cahier des charges §22)
+ * Exécution : npx tsx tests/studyHr.test.ts
+ */
+
+import assert from 'node:assert/strict';
+import {
+  assertNotSelfApproval,
+  buildPermissionFilteredAiContext,
+  canAccessDocumentClassification,
+  checkDateRangeOverlap,
+  computeStudyHrPermissions,
+  redactEmployeeRow,
+  validateMagicBytesForHrDoc,
+} from '../worker/src/studyHr';
+
+let passed = 0;
+function test(name: string, fn: () => void) {
+  fn();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+console.log('Exécution des tests sécurité & métier StudyHR...');
+
+// 1. RBAC & Confidentialité salariale / médicale
+test('Un manager ne peut pas voir les salaires ni les justificatifs médicaux', () => {
+  const mgrPerms = computeStudyHrPermissions('manager');
+  assert.equal(mgrPerms.canViewPayroll, false);
+  assert.equal(mgrPerms.canManagePayroll, false);
+  assert.equal(mgrPerms.canViewMedical, false);
+  assert.equal(mgrPerms.canApproveLeaves, true);
+});
+
+test('Un responsable paie voit et gère la paie mais pas les justificatifs médicaux', () => {
+  const payPerms = computeStudyHrPermissions('payroll_manager');
+  assert.equal(payPerms.canViewPayroll, true);
+  assert.equal(payPerms.canManagePayroll, true);
+  assert.equal(payPerms.canViewMedical, false);
+  assert.equal(payPerms.canManageRoles, false);
+});
+
+test('Un salarié n\'a aucun privilège administratif, RH ou paie', () => {
+  const empPerms = computeStudyHrPermissions('employee');
+  assert.equal(empPerms.canManageOrg, false);
+  assert.equal(empPerms.canManageEmployees, false);
+  assert.equal(empPerms.canViewPayroll, false);
+  assert.equal(empPerms.canApproveLeaves, false);
+  assert.equal(empPerms.canExportReports, false);
+});
+
+// 2. Masquage côté serveur des champs sensibles (salaire, IBAN, notes RH)
+test('redactEmployeeRow masque salaire, IBAN et notes confidentielles pour un manager', () => {
+  const rawRow = {
+    id: 'emp_1',
+    tenant_id: 'org_a',
+    user_id: 'usr_target',
+    matricule: 'EMP-0010',
+    first_name: 'Awa',
+    last_name: 'Kouassi',
+    base_salary: 1250000,
+    salary_currency: 'XOF',
+    bank_iban: 'CI93CI0080111100123456789012',
+    hr_confidential_notes: 'Note disciplinaire confidentielle',
+    national_id: 'CNI-998877',
+  };
+  const mgrPerms = computeStudyHrPermissions('manager');
+  const redacted = redactEmployeeRow(rawRow, mgrPerms, 'usr_manager');
+  assert.equal(redacted.baseSalary, null);
+  assert.equal(redacted.bankIban, null);
+  assert.equal(redacted.hrConfidentialNotes, null);
+  assert.equal(redacted.nationalId, '');
+});
+
+test('redactEmployeeRow expose le salaire au salarié lui-même (self) sans exposer les notes privées RH', () => {
+  const rawRow = {
+    id: 'emp_1',
+    tenant_id: 'org_a',
+    user_id: 'usr_target',
+    matricule: 'EMP-0010',
+    first_name: 'Awa',
+    last_name: 'Kouassi',
+    base_salary: 1250000,
+    salary_currency: 'XOF',
+    bank_iban: 'CI93CI0080111100123456789012',
+    hr_confidential_notes: 'Note RH interne',
+  };
+  const empPerms = computeStudyHrPermissions('employee');
+  const selfView = redactEmployeeRow(rawRow, empPerms, 'usr_target');
+  assert.equal(selfView.baseSalary, 1250000);
+  assert.equal(selfView.hrConfidentialNotes, null);
+});
+
+// 3. Classification documentaire
+test('Un manager ne peut pas accéder aux documents médicaux ou paie d\'un tiers', () => {
+  const mgrPerms = computeStudyHrPermissions('manager');
+  assert.equal(canAccessDocumentClassification('medical', mgrPerms, false), false);
+  assert.equal(canAccessDocumentClassification('payroll', mgrPerms, false), false);
+  assert.equal(canAccessDocumentClassification('standard', mgrPerms, false), true);
+  assert.equal(canAccessDocumentClassification('medical', mgrPerms, true), true);
+});
+
+// 4. Séparation des tâches (Demandeur !== Approbateur)
+test('Séparation des tâches : refuse l\'auto-approbation', () => {
+  assert.equal(assertNotSelfApproval('usr_123', 'usr_123'), false);
+  assert.equal(assertNotSelfApproval('usr_123', 'usr_manager_456'), true);
+});
+
+// 5. Contrôle chevauchement congés
+test('Détection des chevauchements de dates de congés', () => {
+  assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-04', '2026-07-10'), true);
+  assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-06', '2026-07-10'), false);
+  assert.equal(checkDateRangeOverlap('2026-07-01', '2026-07-05', '2026-07-05', '2026-07-05'), true);
+});
+
+// 6. Validation upload magic bytes (anti-upload dangereux)
+test('Rejette les fichiers exécutables, HTML/SVG et faux PDF', () => {
+  const fakePdf = new TextEncoder().encode('<script>alert(1)</script>');
+  assert.equal(validateMagicBytesForHrDoc(fakePdf, 'application/pdf', 'contrat.pdf').ok, false);
+  assert.equal(validateMagicBytesForHrDoc(fakePdf, 'text/plain', 'payload.html').ok, false);
+  assert.equal(validateMagicBytesForHrDoc(fakePdf, 'image/svg+xml', 'logo.svg').ok, false);
+
+  const realPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+  const res = validateMagicBytesForHrDoc(realPdf, 'application/pdf', 'contrat_cdi.pdf');
+  assert.equal(res.ok, true);
+  assert.equal(res.ext, 'pdf');
+});
+
+// 7. Anti-fuite IA (salaires exclus pour les rôles non autorisés)
+test('Assistant IA : n\'inclut jamais la masse salariale dans le contexte d\'un manager', () => {
+  const mgrCtx: any = {
+    org: { name: 'Entreprise Test', country: 'CI' },
+    role: 'manager',
+    perms: computeStudyHrPermissions('manager'),
+  };
+  const promptCtx = buildPermissionFilteredAiContext(mgrCtx, {
+    activeEmployeesCount: 42,
+    departments: [{ name: 'Tech', count: 20 }],
+    pendingLeavesCount: 3,
+    expiringContractsCount: 1,
+    openJobsCount: 2,
+    totalMonthlyPayroll: 85000000,
+    currency: 'XOF',
+  });
+  assert.equal(promptCtx.includes('85000000'), false);
+  assert.equal(promptCtx.includes('NON AUTORISÉES'), true);
+});
+
+test('Assistant IA : inclut la masse salariale agrégée pour un directeur RH autorisé', () => {
+  const hrCtx: any = {
+    org: { name: 'Entreprise Test', country: 'CI' },
+    role: 'hr_director',
+    perms: computeStudyHrPermissions('hr_director'),
+  };
+  const promptCtx = buildPermissionFilteredAiContext(hrCtx, {
+    activeEmployeesCount: 42,
+    departments: [{ name: 'Tech', count: 20 }],
+    pendingLeavesCount: 3,
+    expiringContractsCount: 1,
+    openJobsCount: 2,
+    totalMonthlyPayroll: 85000000,
+    currency: 'XOF',
+  });
+  assert.equal(promptCtx.includes('85000000'), true);
+});
+
+console.log(`\n✅ Tous les tests StudyHR ont réussi (${passed}/${passed}).`);
