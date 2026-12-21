@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  Award,
   Bell,
   Building2,
   Calendar,
@@ -11,24 +10,27 @@ import {
   Clock,
   Download,
   FileText,
-  GraduationCap,
   KeyRound,
   Lock,
   LogIn,
   LogOut,
+  Megaphone,
   RefreshCw,
   Save,
   Send,
-  Target,
   User,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
   EMPLOYEE_STATUS_LABELS,
+  type StudyHrAnnouncement,
   type StudyHrOrganization,
   type StudyHrWorkspacePayload,
 } from './types';
 import { StudyHr3DIcon } from './StudyHr3DIcon';
+import { DriveProFileIcon } from '../drive-pro/DriveProFileIcons';
+import { getSectionBreadcrumb } from './StudyHrSectionsAndFilesView';
 import {
   approvalTone,
   EmployeeAvatar,
@@ -46,7 +48,15 @@ import {
 } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
 
-type PortalTab = 'clock' | 'requests' | 'schedule' | 'dossier';
+type PortalTab = 'clock' | 'news' | 'requests' | 'schedule' | 'dossier';
+
+const PORTAL_ANNOUNCEMENT_META: Record<StudyHrAnnouncement['kind'], { label: string; tone: 'info' | 'success' | 'warning' | 'violet' | 'error' }> = {
+  info: { label: 'Information', tone: 'info' },
+  salary: { label: 'Salaires prêts', tone: 'success' },
+  convocation: { label: 'Convocation', tone: 'warning' },
+  event: { label: 'Événement', tone: 'violet' },
+  urgent: { label: 'Urgent', tone: 'error' },
+};
 
 const WEEKDAY_LABELS: Array<{ code: string; short: string; label: string }> = [
   { code: 'Mon', short: 'Lun', label: 'Lundi' },
@@ -189,9 +199,13 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
     [workspace.employees, myEmployeeId]
   );
 
+  const deptMap = useMemo(
+    () => new Map(workspace.departments.map((d) => [d.id, d])),
+    [workspace.departments]
+  );
   const deptName = useMemo(
-    () => workspace.departments.find((d) => d.id === myEmp?.departmentId)?.name || '',
-    [workspace.departments, myEmp]
+    () => (myEmp?.departmentId ? getSectionBreadcrumb(myEmp.departmentId, deptMap) : ''),
+    [deptMap, myEmp]
   );
   const siteName = useMemo(
     () => workspace.sites.find((s) => s.id === myEmp?.siteId)?.name || '',
@@ -291,17 +305,20 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
     () => workspace.documents.filter((d) => !d.employeeId || d.employeeId === myEmployeeId),
     [workspace.documents, myEmployeeId]
   );
-  const myGoals = useMemo(
-    () => workspace.goals.filter((g) => g.employeeId === myEmployeeId),
-    [workspace.goals, myEmployeeId]
+  const myPayrollRows = useMemo(
+    () =>
+      (workspace.payrollVariables || [])
+        .filter((p) => p.employeeId === myEmployeeId)
+        .sort((a, b) => (a.periodMonth < b.periodMonth ? 1 : -1)),
+    [workspace.payrollVariables, myEmployeeId]
   );
-  const myEvals = useMemo(
-    () => workspace.evaluations.filter((ev) => ev.employeeId === myEmployeeId),
-    [workspace.evaluations, myEmployeeId]
+  const myAnnouncements = useMemo(
+    () => workspace.announcements || [],
+    [workspace.announcements]
   );
-  const myTrainings = useMemo(
-    () => workspace.skillsTrainings.filter((st) => st.employeeId === myEmployeeId),
-    [workspace.skillsTrainings, myEmployeeId]
+  const upcomingEvents = useMemo(
+    () => (workspace.calendarEvents || []).filter((e) => e.eventDate >= todayDate),
+    [workspace.calendarEvents, todayDate]
   );
   const ltMap = useMemo(() => new Map(workspace.leaveTypes.map((t) => [t.id, t])), [workspace.leaveTypes]);
   const unreadNotifsCount = useMemo(
@@ -399,7 +416,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
       });
       setCorrOpen(false);
       setCorrForm((f) => ({ ...f, reason: '' }));
-      onToast('Demande de régularisation transmise aux RH.', 'success');
+      onToast('Demande de régularisation transmise à votre entreprise.', 'success');
       await onRefresh();
     } catch (err: any) {
       onToast(err?.message || 'Envoi impossible.', 'error');
@@ -535,17 +552,23 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
         </div>
       </header>
 
-      {/* Navigation interne 4 onglets (Desktop + Mobile compacte, accessible sans surcharger l'écran) */}
+      {/* Navigation interne 5 onglets (Desktop + Mobile compacte) */}
       <nav
         aria-label="Navigation Portail Employé"
         className="px-3 sm:px-6 py-2 bg-[#090E22]/90 border-b border-[#293451] shrink-0"
       >
-        <div className="max-w-5xl mx-auto grid grid-cols-4 gap-1.5">
+        <div className="max-w-5xl mx-auto grid grid-cols-5 gap-1.5">
           {[
             { id: 'clock' as PortalTab, label: 'Pointage', icon: <Clock className="w-4 h-4" /> },
+            {
+              id: 'news' as PortalTab,
+              label: 'Infos',
+              icon: <Megaphone className="w-4 h-4" />,
+              badge: myAnnouncements.length > 0 ? myAnnouncements.length : undefined,
+            },
             { id: 'requests' as PortalTab, label: 'Demandes', icon: <Send className="w-4 h-4" /> },
             { id: 'schedule' as PortalTab, label: 'Planning', icon: <CalendarDays className="w-4 h-4" /> },
-            { id: 'dossier' as PortalTab, label: 'Mon dossier', icon: <User className="w-4 h-4" /> },
+            { id: 'dossier' as PortalTab, label: 'Dossier', icon: <User className="w-4 h-4" /> },
           ].map((item) => {
             const active = tab === item.id;
             return (
@@ -553,7 +576,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[42px] px-1.5 sm:px-3 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#435BFF] text-white'
                     : 'bg-[#10172D] text-[#A3AEC7] hover:text-white border border-[#293451]/70'
@@ -561,6 +584,15 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
               >
                 {item.icon}
                 <span className="truncate">{item.label}</span>
+                {item.badge ? (
+                  <span
+                    className={`hidden sm:inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded text-[10px] font-bold ${
+                      active ? 'bg-white/20 text-white' : 'bg-[#27C58A]/20 text-[#27C58A]'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -592,7 +624,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
             <EmptyState
               icon={<User className="w-6 h-6" />}
               title="Dossier collaborateur introuvable"
-              description="Votre accès employé n'est pas encore associé à une fiche active. Demandez un nouveau code à votre responsable RH."
+              description="Votre accès employé n'est pas encore associé à une fiche active. Demandez un nouveau code à votre responsable."
               action={
                 <button type="button" onClick={onOpenSpaceSwitcher} className={hrBtnPrimary}>
                   Saisir un code d'accès
@@ -866,7 +898,94 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                 </div>
               )}
 
-              {/* ==================== ONGLET 2 : DEMANDES (CONGÉS & CORRECTIONS) ==================== */}
+              {/* ==================== ONGLET 2 : INFOS, ANNONCES & ÉVÉNEMENTS ==================== */}
+              {tab === 'news' && (
+                <div className="space-y-5">
+                  <div>
+                    <h1 className="text-lg sm:text-xl font-semibold text-[#F4F6FF]">Informations, Annonces & Événements</h1>
+                    <p className="text-xs text-[#A3AEC7] mt-0.5">
+                      Retrouvez les messages de {organization.name}, alertes de salaires, convocations et événements à venir.
+                    </p>
+                  </div>
+
+                  {/* Annonces & Convocations */}
+                  <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 space-y-3">
+                    <h2 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
+                      <Megaphone className="w-4 h-4 text-[#435BFF]" />
+                      <span>Messages & Convocations ({myAnnouncements.length})</span>
+                    </h2>
+                    {myAnnouncements.length === 0 ? (
+                      <p className="text-xs text-[#6E7CA0] py-6 text-center">
+                        Aucune annonce publiée par votre entreprise pour le moment.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {myAnnouncements.map((ann) => {
+                          const meta = PORTAL_ANNOUNCEMENT_META[ann.kind] || PORTAL_ANNOUNCEMENT_META.info;
+                          const scopeLabel =
+                            ann.targetScope === 'employee'
+                              ? 'Message personnel'
+                              : ann.targetScope === 'section'
+                              ? `Section : ${getSectionBreadcrumb(ann.targetDepartmentId, deptMap)}`
+                              : 'Toute l\'entreprise';
+                          return (
+                            <div
+                              key={ann.id}
+                              className="p-4 rounded-xl bg-[#10172D] border border-[#293451] space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <StatusBadge label={meta.label} tone={meta.tone} />
+                                <StatusBadge label={scopeLabel} tone="neutral" />
+                                <span className="text-[11px] text-[#6E7CA0] ml-auto">
+                                  {new Date(ann.createdAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })}
+                                </span>
+                              </div>
+                              <h3 className="text-sm font-semibold text-[#F4F6FF]">{ann.title}</h3>
+                              <p className="text-xs text-[#A3AEC7] whitespace-pre-wrap leading-relaxed">
+                                {ann.message}
+                              </p>
+                              {(ann.eventDate || ann.location) && (
+                                <div className="text-[11px] text-[#8DA0FF] pt-1">
+                                  {ann.eventDate ? `Date : ${formatDateFr(ann.eventDate)}${ann.eventTime ? ` à ${ann.eventTime}` : ''}` : ''}
+                                  {ann.location ? `${ann.eventDate ? ' · ' : ''}Lieu : ${ann.location}` : ''}
+                                </div>
+                              )}
+                              {ann.createdByName && (
+                                <div className="text-[11px] text-[#6E7CA0]">Publié par {ann.createdByName}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Événements du calendrier de l'entreprise */}
+                  <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 space-y-3">
+                    <h2 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#27C58A]" />
+                      <span>Événements à venir ({upcomingEvents.length})</span>
+                    </h2>
+                    {upcomingEvents.length === 0 ? (
+                      <p className="text-xs text-[#6E7CA0] py-4 text-center">Aucun événement planifié prochainement.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {upcomingEvents.slice(0, 8).map((ev) => (
+                          <div key={ev.id} className="p-3.5 rounded-xl bg-[#10172D] border border-[#293451] text-xs space-y-1">
+                            <div className="font-semibold text-[#F4F6FF]">{ev.title}</div>
+                            <div className="text-[#8DA0FF]">{formatDateFr(ev.eventDate)} · {ev.startTime} — {ev.endTime}</div>
+                            {(ev.location || ev.participants) && (
+                              <div className="text-[11px] text-[#6E7CA0]">{ev.location || ev.participants}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ==================== ONGLET 3 : DEMANDES (CONGÉS & CORRECTIONS) ==================== */}
               {tab === 'requests' && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1119,14 +1238,14 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                 </div>
               )}
 
-              {/* ==================== ONGLET 4 : MON DOSSIER COMPLET ==================== */}
+              {/* ==================== ONGLET 5 : MON DOSSIER COMPLET ==================== */}
               {tab === 'dossier' && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h1 className="text-lg sm:text-xl font-semibold text-[#F4F6FF]">Mon dossier personnel</h1>
                       <p className="text-xs text-[#A3AEC7] mt-0.5">
-                        Contrat en lecture, documents RH, objectifs, évaluations publiées et coordonnées.
+                        Coordonnées, section, contrat, suivi de paie et fichiers personnels.
                       </p>
                     </div>
                     <button
@@ -1153,6 +1272,14 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                       <h2 className="text-sm font-semibold text-[#F4F6FF]">Mes informations</h2>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         <div>
+                          <div className="text-[#6E7CA0]">Section / Catégorie</div>
+                          <div className="text-[#F4F6FF] font-medium mt-0.5">{deptName || 'Général'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[#6E7CA0]">Date d'entrée</div>
+                          <div className="text-[#F4F6FF] font-medium mt-0.5">{formatDateFr(myEmp.hireDate)}</div>
+                        </div>
+                        <div>
                           <div className="text-[#6E7CA0]">Téléphone</div>
                           <div className="text-[#F4F6FF] font-medium mt-0.5">{myEmp.phone || 'Non renseigné'}</div>
                         </div>
@@ -1170,14 +1297,6 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                             {myEmp.emergencyContactName || 'Non renseigné'}
                             {myEmp.emergencyContactPhone ? ` · ${myEmp.emergencyContactPhone}` : ''}
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-[#6E7CA0]">Date d'entrée</div>
-                          <div className="text-[#F4F6FF] font-medium mt-0.5">{formatDateFr(myEmp.hireDate)}</div>
-                        </div>
-                        <div>
-                          <div className="text-[#6E7CA0]">Matricule</div>
-                          <div className="text-[#8DA0FF] font-mono font-medium mt-0.5">{myEmp.matricule}</div>
                         </div>
                       </div>
                     </div>
@@ -1202,7 +1321,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                                 {c.endDate ? ` · Fin : ${formatDateFr(c.endDate)}` : ' · Durée indéterminée'}
                               </div>
                               <div className="text-[#6E7CA0] tabular-nums">
-                                {c.workHoursPerWeek} h/semaine · Rémunération brute : {formatMoney(c.salaryGross, c.currency)}
+                                {c.workHoursPerWeek} h/semaine · Rémunération : {formatMoney(c.salaryGross, c.currency)}
                               </div>
                             </div>
                           ))}
@@ -1211,30 +1330,59 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                     </div>
                   </div>
 
-                  {/* Documents RH */}
+                  {/* Suivi de paie personnel */}
+                  {myPayrollRows.length > 0 && (
+                    <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 space-y-3">
+                      <h2 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-[#27C58A]" />
+                        <span>Mes derniers salaires ({myPayrollRows.length})</span>
+                      </h2>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                        {myPayrollRows.slice(0, 6).map((p) => (
+                          <div key={p.id} className="p-3.5 rounded-xl bg-[#10172D] border border-[#293451] space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-[#F4F6FF]">{p.periodMonth}</span>
+                              <StatusBadge label={p.status === 'locked' ? 'Validé' : 'En cours'} tone={p.status === 'locked' ? 'success' : 'warning'} />
+                            </div>
+                            <div className="text-base font-bold text-[#27C58A] tabular-nums">
+                              {formatMoney(p.netEstimate, p.currency)}
+                            </div>
+                            <div className="text-[11px] text-[#6E7CA0]">
+                              Base {formatMoney(p.baseSalary, p.currency)} · Primes {formatMoney(p.bonusAmount, p.currency)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mes fichiers (style Espace Cloud Pro) */}
                   <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 space-y-3">
-                    <h2 className="text-sm font-semibold text-[#F4F6FF]">Mes documents RH ({myDocs.length})</h2>
+                    <h2 className="text-sm font-semibold text-[#F4F6FF]">Mes fichiers ({myDocs.length})</h2>
                     {myDocs.length === 0 ? (
-                      <p className="text-xs text-[#6E7CA0]">Aucun document partagé dans votre dossier pour le moment.</p>
+                      <p className="text-xs text-[#6E7CA0]">Aucun fichier partagé dans votre dossier pour le moment.</p>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                         {myDocs.map((d) => (
                           <div
                             key={d.id}
-                            className="p-3.5 rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-between gap-3 text-xs"
+                            className="p-3.5 rounded-xl bg-[#10172D] border border-[#293451] flex flex-col items-center text-center gap-2 text-xs"
                           >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-[#F4F6FF] truncate">{d.title}</div>
-                              <div className="text-[11px] text-[#6E7CA0] truncate mt-0.5">
-                                {d.category} · {d.fileName}
-                              </div>
+                            <DriveProFileIcon
+                              extension={((d.fileName || d.title || '').match(/\.([a-zA-Z0-9]{1,8})$/)?.[1] || '').toLowerCase()}
+                              mimeType={d.mimeType}
+                              size={50}
+                            />
+                            <div className="w-full min-w-0">
+                              <div className="font-semibold text-[#F4F6FF] truncate" title={d.title}>{d.title}</div>
+                              <div className="text-[11px] text-[#6E7CA0] truncate mt-0.5">{d.category}</div>
                             </div>
                             {d.downloadUrl && isSafeDownloadUrl(d.downloadUrl) && (
                               <a
                                 href={d.downloadUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="px-2.5 py-1.5 rounded-lg bg-[#151E38] border border-[#293451] text-[#8DA0FF] hover:text-white inline-flex items-center gap-1 shrink-0"
+                                className="w-full py-1.5 rounded-lg bg-[#151E38] border border-[#293451] text-[#8DA0FF] hover:text-white inline-flex items-center justify-center gap-1"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Ouvrir</span>
@@ -1244,71 +1392,6 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
                         ))}
                       </div>
                     )}
-                  </div>
-
-                  {/* Objectifs, Évaluations & Formations */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 space-y-2.5">
-                      <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
-                        <Target className="w-4 h-4 text-[#27C58A]" />
-                        <span>Mes objectifs ({myGoals.length})</span>
-                      </h3>
-                      {myGoals.length === 0 ? (
-                        <p className="text-xs text-[#6E7CA0]">Aucun objectif défini pour ce cycle.</p>
-                      ) : (
-                        myGoals.map((g) => (
-                          <div key={g.id} className="p-3 rounded-xl bg-[#10172D] border border-[#293451] text-xs space-y-1.5">
-                            <div className="font-medium text-[#F4F6FF]">{g.title}</div>
-                            <div className="w-full h-1.5 rounded-full bg-[#050817] overflow-hidden">
-                              <div className="h-full bg-[#27C58A]" style={{ width: `${g.progressPercent}%` }} />
-                            </div>
-                            <div className="flex justify-between text-[11px] text-[#6E7CA0] tabular-nums">
-                              <span>{g.progressPercent}%</span>
-                              <span>Échéance {formatDateFr(g.dueDate)}</span>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-
-                    <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 space-y-2.5">
-                      <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
-                        <Award className="w-4 h-4 text-[#F3B64B]" />
-                        <span>Évaluations publiées ({myEvals.length})</span>
-                      </h3>
-                      {myEvals.length === 0 ? (
-                        <p className="text-xs text-[#6E7CA0]">Aucune évaluation publiée.</p>
-                      ) : (
-                        myEvals.map((ev) => (
-                          <div key={ev.id} className="p-3 rounded-xl bg-[#10172D] border border-[#293451] text-xs space-y-1">
-                            <div className="flex justify-between items-center gap-2">
-                              <span className="font-medium text-[#F4F6FF]">{ev.cycleName}</span>
-                              {ev.rating !== null && <StatusBadge label={`${ev.rating}/5`} tone="success" />}
-                            </div>
-                            <p className="text-[#A3AEC7]">{ev.managerSummary || ev.progressPlan || 'En cours'}</p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-
-                    <div className="rounded-2xl bg-[#090E22] border border-[#293451] p-4 space-y-2.5">
-                      <h3 className="text-sm font-semibold text-[#F4F6FF] flex items-center gap-2">
-                        <GraduationCap className="w-4 h-4 text-[#8DA0FF]" />
-                        <span>Formations & Certifs ({myTrainings.length})</span>
-                      </h3>
-                      {myTrainings.length === 0 ? (
-                        <p className="text-xs text-[#6E7CA0]">Aucune formation enregistrée.</p>
-                      ) : (
-                        myTrainings.map((tr) => (
-                          <div key={tr.id} className="p-3 rounded-xl bg-[#10172D] border border-[#293451] text-xs">
-                            <div className="font-medium text-[#F4F6FF]">{tr.title}</div>
-                            <div className="text-[11px] text-[#6E7CA0] mt-0.5">
-                              {tr.provider || tr.category} · {tr.levelOrStatus}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
                   </div>
                 </div>
               )}
@@ -1321,7 +1404,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
       <HrModal open={leaveOpen} onClose={() => setLeaveOpen(false)} title="Demander un congé ou une permission">
         {workspace.leaveTypes.length === 0 ? (
           <div className="space-y-3 text-xs text-[#A3AEC7]">
-            <p>Votre entreprise n'a pas encore configuré de catégories de congés. Contactez votre responsable RH.</p>
+            <p>Votre entreprise n'a pas encore configuré de catégories de congés. Contactez votre responsable.</p>
             <div className="flex justify-end">
               <button type="button" onClick={() => setLeaveOpen(false)} className={hrBtnSecondary}>Fermer</button>
             </div>
@@ -1444,7 +1527,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setCorrOpen(false)} className={hrBtnSecondary}>Annuler</button>
             <button type="submit" disabled={formBusy} className={hrBtnPrimary}>
-              {formBusy ? 'Envoi...' : 'Soumettre aux RH'}
+              {formBusy ? 'Envoi...' : 'Envoyer la demande'}
             </button>
           </div>
         </form>

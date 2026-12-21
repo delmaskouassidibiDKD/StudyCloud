@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   AlertCircle,
   Calendar,
   Check,
   CheckCircle2,
   Clock,
+  Download,
+  FileSpreadsheet,
   LogIn,
   LogOut,
   Plus,
@@ -26,10 +29,12 @@ import {
   hrInputClass,
   HrModal,
   hrTextareaClass,
+  sanitizeSpreadsheetRows,
   SectionHeader,
   StatusBadge,
 } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
+import { getSectionBreadcrumb } from './StudyHrSectionsAndFilesView';
 
 type TimeLeavesSection = 'attendance' | 'schedules' | 'overtime' | 'leaves' | 'leave_balances';
 
@@ -49,10 +54,13 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   const { organization, permissions, myEmployeeId } = workspace;
   const tenantId = organization.id;
   const empMap = useMemo(() => new Map(workspace.employees.map((e) => [e.id, e])), [workspace.employees]);
+  const deptMap = useMemo(() => new Map(workspace.departments.map((d) => [d.id, d])), [workspace.departments]);
   const ltMap = useMemo(() => new Map(workspace.leaveTypes.map((t) => [t.id, t])), [workspace.leaveTypes]);
 
   const [modalKind, setModalKind] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [attendanceSubTab, setAttendanceSubTab] = useState<'today' | 'schedules' | 'corrections'>('today');
+  const [leavesSubTab, setLeavesSubTab] = useState<'requests' | 'balances'>('requests');
 
   const todayIso = workspace.serverLocalDate || new Date().toISOString().slice(0, 10);
   const activePolicy: StudyHrAttendancePolicy = workspace.attendancePolicy || {
@@ -92,6 +100,32 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   const [ltForm, setLtForm] = useState({ name: '', code: '', annualAllowanceDays: 10, requiresAttachment: false, isMedical: false, paid: true, carryOverMaxDays: 0, color: '#435BFF' });
   const [holForm, setHolForm] = useState({ holidayDate: todayIso, name: '', recurring: true });
 
+  const handleExportAttendance = async (format: 'XLSX' | 'CSV') => {
+    const rows = workspace.attendanceEvents.map((a) => {
+      const emp = empMap.get(a.employeeId);
+      return {
+        Date: a.workDate,
+        Heure: new Date(a.recordedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+        Matricule: emp?.matricule || '',
+        Employé: emp ? `${emp.firstName} ${emp.lastName}` : '',
+        Section: emp ? getSectionBreadcrumb(emp.departmentId, deptMap) : '',
+        Type: a.eventType === 'clock_in' ? 'Entrée' : a.eventType === 'clock_out' ? 'Sortie' : a.eventType,
+        RetardMin: a.lateMinutes || 0,
+        DuréeMin: a.workedMinutes || 0,
+        Note: a.note || '',
+      };
+    });
+    const safeRows = sanitizeSpreadsheetRows<Record<string, unknown>>(
+      rows.length > 0 ? rows : [{ Information: 'Aucun pointage enregistré' }]
+    );
+    const ws = XLSX.utils.json_to_sheet(safeRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Presences');
+    XLSX.writeFile(wb, `EntreprisePro_Presences_${todayIso}.${format.toLowerCase()}`);
+    await studyHrApi.logExportAudit(tenantId, { reportType: 'attendance', format, classification: 'standard', rowCount: rows.length }).catch(() => {});
+    onToast(`Export des présences (${format}) téléchargé.`, 'success');
+  };
+
   const openPolicyModal = () => {
     setPolicyForm({ ...activePolicy });
     setModalKind('policy');
@@ -120,7 +154,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
       return;
     }
     if (!backupClockForm.note.trim() || backupClockForm.note.trim().length < 4) {
-      onToast('Veuillez indiquer le motif de cette saisie RH de secours.', 'error');
+      onToast('Veuillez indiquer le motif de cette saisie de secours.', 'error');
       return;
     }
     setBusy(true);
@@ -135,7 +169,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
       });
       setModalKind(null);
       setBackupClockForm((prev) => ({ ...prev, note: '' }));
-      onToast('Pointage RH de secours enregistré et consigné dans le journal.', 'success');
+      onToast('Pointage de secours enregistré dans le journal.', 'success');
       await onRefresh();
     } catch (err: any) {
       onToast(err?.message || "Impossible d'enregistrer le pointage.", 'error');
@@ -173,13 +207,69 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   const SOURCE_LABELS_FR: Record<string, string> = {
     web: 'Portail employé',
     mobile: 'Portail mobile',
-    hr_backup: 'Saisie RH',
+    hr_backup: 'Saisie direction',
     manager: 'Responsable',
     terminal: 'Terminal',
   };
 
+  const pendingCorrectionsCount = workspace.attendanceCorrections.filter((c) => c.status === 'pending').length;
+
+  const effectiveSection: TimeLeavesSection =
+    section === 'attendance'
+      ? attendanceSubTab === 'schedules'
+        ? 'schedules'
+        : attendanceSubTab === 'corrections'
+        ? 'overtime'
+        : 'attendance'
+      : section === 'leaves'
+      ? leavesSubTab === 'balances'
+        ? 'leave_balances'
+        : 'leaves'
+      : section;
+
+  const renderAttendanceSubNav = () => (
+    <div className="flex flex-wrap items-center gap-1.5 bg-[#090E22] border border-[#293451] rounded-xl p-1 w-fit">
+      {[
+        { id: 'today' as const, label: 'Présences & Pointages' },
+        { id: 'schedules' as const, label: 'Horaires & Équipes' },
+        { id: 'corrections' as const, label: `Corrections${pendingCorrectionsCount > 0 ? ` (${pendingCorrectionsCount})` : ''}` },
+      ].map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          onClick={() => setAttendanceSubTab(t.id)}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+            attendanceSubTab === t.id ? 'bg-[#435BFF] text-white' : 'text-[#A3AEC7] hover:text-white'
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const renderLeavesSubNav = () => (
+    <div className="flex flex-wrap items-center gap-1.5 bg-[#090E22] border border-[#293451] rounded-xl p-1 w-fit">
+      {[
+        { id: 'requests' as const, label: 'Demandes de congés' },
+        { id: 'balances' as const, label: 'Soldes & Jours fériés' },
+      ].map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          onClick={() => setLeavesSubTab(t.id)}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+            leavesSubTab === t.id ? 'bg-[#435BFF] text-white' : 'text-[#A3AEC7] hover:text-white'
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+
   // ==================== 1. SUPERVISION PRÉSENCES & POINTAGES (ENTREPRISE) ====================
-  if (section === 'attendance') {
+  if (effectiveSection === 'attendance') {
     const activeEmployees = workspace.employees.filter(
       (e) => e.status === 'active' || e.status === 'probation' || e.status === 'onboarding' || e.status === 'intern'
     );
@@ -231,39 +321,51 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Temps / Supervision des présences"
+          breadcrumb="Suivi quotidien / Présences & Horaires"
           title="Suivi des présences & Pointages"
-          subtitle="Consultez en temps réel les pointages effectués par vos employés et stagiaires depuis leur portail personnel."
+          subtitle="Consultez en temps réel les arrivées et départs pointés par vos employés et stagiaires, et exportez vos feuilles de présence."
           actions={
-            (permissions.canManageEmployees || permissions.canApproveLeaves) && (
-              <>
-                {(permissions.canManageEmployees || permissions.canManageOrg) && (
-                  <button type="button" onClick={openPolicyModal} className={hrBtnPrimary}>
-                    <Settings2 className="w-4 h-4" />
-                    <span>Configurer les horaires</span>
+            <>
+              <button type="button" onClick={() => handleExportAttendance('XLSX')} className={hrBtnSecondary}>
+                <FileSpreadsheet className="w-4 h-4 text-[#27C58A]" />
+                <span>Excel</span>
+              </button>
+              <button type="button" onClick={() => handleExportAttendance('CSV')} className={hrBtnSecondary}>
+                <Download className="w-4 h-4 text-[#8DA0FF]" />
+                <span>CSV</span>
+              </button>
+              {(permissions.canManageEmployees || permissions.canApproveLeaves) && (
+                <>
+                  {(permissions.canManageEmployees || permissions.canManageOrg) && (
+                    <button type="button" onClick={openPolicyModal} className={hrBtnPrimary}>
+                      <Settings2 className="w-4 h-4" />
+                      <span>Horaires de pointage</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={workspace.employees.length === 0}
+                    onClick={() => {
+                      setBackupClockForm({
+                        employeeId: workspace.employees[0]?.id || '',
+                        eventType: 'clock_in',
+                        workDate: todayIso,
+                        note: '',
+                      });
+                      setModalKind('hr_backup_clock');
+                    }}
+                    className={hrBtnSecondary}
+                  >
+                    <Clock className="w-4 h-4" />
+                    <span>Saisie de secours</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={workspace.employees.length === 0}
-                  onClick={() => {
-                    setBackupClockForm({
-                      employeeId: workspace.employees[0]?.id || '',
-                      eventType: 'clock_in',
-                      workDate: todayIso,
-                      note: '',
-                    });
-                    setModalKind('hr_backup_clock');
-                  }}
-                  className={hrBtnSecondary}
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>Saisie RH de secours</span>
-                </button>
-              </>
-            )
+                </>
+              )}
+            </>
           }
         />
+
+        {renderAttendanceSubNav()}
 
         {/* Carte règles de pointage actives */}
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -616,8 +718,8 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
         <HrModal
           open={modalKind === 'hr_backup_clock'}
           onClose={() => setModalKind(null)}
-          title="Saisie RH de secours"
-          subtitle="À utiliser uniquement en cas d'oubli, panne de téléphone ou incident de pointage d'un collaborateur."
+          title="Saisie de secours (pointage)"
+          subtitle="À utiliser uniquement en cas d'oubli, panne de téléphone ou incident de pointage d'un membre."
         >
           <form onSubmit={handleBackupClock} className="space-y-3.5 text-xs">
             <Field label="Collaborateur concerné" required>
@@ -667,7 +769,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
             </Field>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Annuler</button>
-              <button type="submit" disabled={busy} className={hrBtnPrimary}>{busy ? 'Enregistrement...' : 'Valider la saisie RH'}</button>
+              <button type="submit" disabled={busy} className={hrBtnPrimary}>{busy ? 'Enregistrement...' : 'Valider la saisie'}</button>
             </div>
           </form>
         </HrModal>
@@ -676,11 +778,11 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   }
 
   // ==================== 2. HORAIRES & PLANNINGS ====================
-  if (section === 'schedules') {
+  if (effectiveSection === 'schedules') {
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Temps / Horaires & Plannings"
+          breadcrumb="Suivi quotidien / Horaires & Équipes"
           title="Horaires de travail & Équipes"
           subtitle="Horaires fixes, variables, équipes tournantes, travail de nuit et temps partiel."
           actions={
@@ -692,6 +794,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
             )
           }
         />
+        {renderAttendanceSubNav()}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {workspace.schedules.map((s) => (
             <div key={s.id} className="rounded-xl bg-[#090E22] border border-[#293451] p-4 space-y-2">
@@ -753,22 +856,23 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   }
 
   // ==================== 3. RETARDS, HEURES SUP & CORRECTIONS ====================
-  if (section === 'overtime') {
+  if (effectiveSection === 'overtime') {
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Temps / Anomalies & Corrections"
+          breadcrumb="Suivi quotidien / Corrections de pointage"
           title="Retards & Demandes de régularisation"
-          subtitle="Examinez et validez les demandes de correction envoyées par vos collaborateurs depuis leur portail."
+          subtitle="Examinez et validez les demandes de correction envoyées par vos employés et stagiaires depuis leur portail."
           actions={
             permissions.canManageEmployees && workspace.employees.length > 0 && (
               <button type="button" onClick={() => setModalKind('correction')} className={hrBtnSecondary}>
                 <Plus className="w-4 h-4" />
-                <span>Saisie RH (régularisation)</span>
+                <span>Enregistrer une correction</span>
               </button>
             )
           }
         />
+        {renderAttendanceSubNav()}
 
         {workspace.attendanceCorrections.length === 0 ? (
           <EmptyState icon={<Clock className="w-6 h-6" />} title="Aucune demande de correction reçue" description="Lorsque vos employés ou stagiaires signalent un oubli ou un horaire particulier depuis leur portail, leurs demandes apparaissent ici pour validation." />
@@ -873,23 +977,24 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   }
 
   // ==================== 4. CONGÉS, PERMISSIONS & ABSENCES ====================
-  if (section === 'leaves') {
+  if (effectiveSection === 'leaves') {
     const filteredLeaves = workspace.leaveRequests.filter((l) => (leaveFilter === 'all' ? true : l.status === leaveFilter));
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Absences / Validation des congés"
-          title="Demandes de congés & Permissions reçues"
-          subtitle="Approuvez ou refusez les demandes envoyées par vos employés et stagiaires. Saisie RH disponible en secours."
+          breadcrumb="Suivi quotidien / Congés & Permissions"
+          title="Demandes de congés & Permissions"
+          subtitle="Approuvez ou refusez les demandes envoyées par vos employés et stagiaires, ou saisissez une absence manuellement."
           actions={
             permissions.canManageEmployees && (
               <button type="button" onClick={() => setModalKind('leave')} className={hrBtnSecondary}>
                 <Plus className="w-4 h-4" />
-                <span>Saisie RH (congé / absence)</span>
+                <span>Enregistrer une absence</span>
               </button>
             )
           }
         />
+        {renderLeavesSubNav()}
 
         <div className="flex flex-wrap gap-2">
           {[
@@ -992,7 +1097,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
           </div>
         )}
 
-        <HrModal open={modalKind === 'leave'} onClose={() => setModalKind(null)} title="Saisie RH : enregistrer un congé ou une absence">
+        <HrModal open={modalKind === 'leave'} onClose={() => setModalKind(null)} title="Enregistrer un congé ou une absence">
           {workspace.leaveTypes.length === 0 ? (
             <div className="space-y-3 text-xs text-[#A3AEC7]">
               <p>Aucun type de congé n'est encore configuré dans votre entreprise. Créez d'abord au moins un type de congé (ex : Congés annuels, Permission, Maladie).</p>
@@ -1016,7 +1121,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
                   });
                   setModalKind(null);
                   setLeaveForm((f) => ({ ...f, reason: '' }));
-                  onToast('Demande soumise avec contrôle de chevauchement validé.', 'success');
+                  onToast('Demande enregistrée avec succès.', 'success');
                   await onRefresh();
                 } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
                 finally { setBusy(false); }
@@ -1024,7 +1129,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
               className="space-y-3"
             >
               {permissions.canManageEmployees && (
-                <Field label="Salarié" required>
+                <Field label="Employé / Stagiaire" required>
                   <select required value={leaveForm.employeeId || workspace.employees[0]?.id || ''} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className={hrInputClass}>
                     {workspace.employees.length === 0 && <option value="">Aucun dossier enregistré</option>}
                     {workspace.employees.map((em) => <option key={em.id} value={em.id}>{em.firstName} {em.lastName}</option>)}
@@ -1043,7 +1148,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
               <Field label="Motif"><textarea rows={2} value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className={hrTextareaClass} /></Field>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setModalKind(null)} className={hrBtnSecondary}>Annuler</button>
-                <button type="submit" disabled={busy || workspace.employees.length === 0} className={hrBtnPrimary}>Soumettre</button>
+                <button type="submit" disabled={busy || workspace.employees.length === 0} className={hrBtnPrimary}>Enregistrer</button>
               </div>
             </form>
           )}
@@ -1056,7 +1161,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       <SectionHeader
-        breadcrumb="Absences / Soldes & Jours fériés"
+        breadcrumb="Suivi quotidien / Soldes & Jours fériés"
         title="Types de congés, Soldes & Jours fériés"
         subtitle="Paramétrage des droits annuels, reports et calendrier officiel des jours fériés."
         actions={
@@ -1074,6 +1179,7 @@ export const StudyHrTimeAndLeavesView: React.FC<Props> = ({
           )
         }
       />
+      {renderLeavesSubNav()}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 space-y-3">

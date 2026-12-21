@@ -157,8 +157,8 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         const safeRows = sanitizeSpreadsheetRows(rows.length > 0 ? rows : [{ Information: 'Aucune donnée sur la période' }]);
         const ws = XLSX.utils.json_to_sheet(safeRows);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'StudyHR');
-        XLSX.writeFile(wb, `StudyHR_${kind}_${stamped}.${format.toLowerCase()}`);
+        XLSX.utils.book_append_sheet(wb, ws, 'EntreprisePro');
+        XLSX.writeFile(wb, `EntreprisePro_${kind}_${stamped}.${format.toLowerCase()}`);
       } else {
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([595, 842]);
@@ -176,7 +176,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
-        link.download = `StudyHR_${kind}_${stamped}.pdf`;
+        link.download = `EntreprisePro_${kind}_${stamped}.pdf`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 2000);
       }
@@ -248,7 +248,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
         const res = await studyHrApi.askAiAssistant(tenantId, q, aiTask);
         setAiMessages((prev) => [...prev, { role: 'assistant', text: res.reply, disclaimer: res.disclaimer }]);
       } catch (err: any) {
-        setAiMessages((prev) => [...prev, { role: 'assistant', text: err?.message || 'Erreur assistant StudyHR.' }]);
+        setAiMessages((prev) => [...prev, { role: 'assistant', text: err?.message || 'Erreur de l\'assistant.' }]);
       } finally {
         setBusy(false);
       }
@@ -257,29 +257,29 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Analyse / Assistant IA StudyHR"
-          title="Assistant IA StudyHR (Brouillons contrôlés)"
-          subtitle="Vos autorisations d'accès sont respectées automatiquement avant chaque génération. Aucune décision automatique d'embauche, de sanction ou de salaire."
+          breadcrumb="Outils / Assistant"
+          title="Assistant EntreprisePro"
+          subtitle="Rédigez vos notes internes, convocations, annonces, bilans d'équipe ou fiches de poste en respectant vos droits d'accès."
         />
 
         <div className="rounded-xl bg-[#10172D] border border-[#293451] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 text-[#A3AEC7]">
             <ShieldCheck className="w-4 h-4 text-[#27C58A] shrink-0" />
             <span>
-              Périmètre IA actif : <strong className="text-[#F4F6FF]">{ROLE_LABELS_FR[workspace.myRole]}</strong> · Notes privées RH & justificatifs médicaux <strong className="text-[#F4F6FF]">exclus</strong> · Salaires :{' '}
-              <strong className="text-[#F4F6FF]">{permissions.canViewPayroll ? 'Agrégés autorisés' : 'Strictement exclus'}</strong>.
+              Périmètre actif : <strong className="text-[#F4F6FF]">{ROLE_LABELS_FR[workspace.myRole]}</strong> · Données médicales et notes privées <strong className="text-[#F4F6FF]">exclues</strong> · Salaires :{' '}
+              <strong className="text-[#F4F6FF]">{permissions.canViewPayroll ? 'Autorisés' : 'Strictement exclus'}</strong>.
             </span>
           </div>
-          <StatusBadge label="Requête journalisée" tone="info" />
+          <StatusBadge label="Accès protégé" tone="info" />
         </div>
 
         <div className="rounded-xl bg-[#090E22] border border-[#293451] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap gap-2">
             {[
-              { id: 'job_description', label: 'Brouillon fiche de poste', prompt: 'Rédige un brouillon de description de poste structuré avec missions, compétences et critères objectifs pour un poste de Chef de Projet.' },
-              { id: 'deadlines', label: 'Repérer les échéances', prompt: 'Résume nos indicateurs RH actuels et les priorités sur les contrats à échéance et demandes en attente.' },
-              { id: 'communication', label: 'Note interne RH', prompt: 'Prépare un brouillon de note interne professionnelle pour rappeler la procédure de demande de congés et pointage.' },
-              { id: 'interview_guide', label: 'Grille d\'entretien', prompt: 'Prépare une grille d\'entretien structurée et neutre (sans biais) pour évaluer un candidat.' },
+              { id: 'communication', label: 'Note interne / Annonce', prompt: 'Prépare une note claire pour annoncer aux employés la mise à disposition des salaires du mois et rappeler les horaires de pointage.' },
+              { id: 'deadlines', label: 'Synthèse des priorités', prompt: 'Résume l\'état actuel de notre personnel, les contrats arrivant à échéance et les demandes en attente.' },
+              { id: 'job_description', label: 'Modèle de convocation', prompt: 'Rédige une convocation courtoise et professionnelle pour une réunion de section avec ordre du jour, date et lieu.' },
+              { id: 'interview_guide', label: 'Fiche d\'accueil stagiaire', prompt: 'Prépare une fiche d\'accueil claire pour un nouveau stagiaire rejoignant l\'entreprise (horaires, règles de pointage, contacts).' },
             ].map((preset) => (
               <button
                 key={preset.id}
@@ -299,7 +299,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
             {aiMessages.length === 0 ? (
               <div className="h-[200px] flex flex-col items-center justify-center text-center text-xs text-[#6E7CA0] gap-2">
                 <Bot className="w-7 h-7 text-[#435BFF]" />
-                <span>Sélectionnez un modèle ou posez votre question RH pour générer un brouillon vérifié selon vos droits.</span>
+                <span>Sélectionnez un modèle ou posez votre question pour rédiger un message, une note ou une synthèse.</span>
               </div>
             ) : (
               aiMessages.map((m, idx) => (
@@ -328,12 +328,12 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
               type="text"
               value={aiPrompt}
               onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Demandez un brouillon de poste, synthèse d'indicateurs, note interne..."
+              placeholder="Demandez une annonce, une convocation, une synthèse d'équipe..."
               className={`${hrInputClass} flex-1`}
             />
             <button type="submit" disabled={busy || !aiPrompt.trim()} className={hrBtnPrimary}>
               <Send className="w-4 h-4" />
-              <span>{busy ? 'Génération...' : 'Générer brouillon'}</span>
+              <span>{busy ? 'Génération...' : 'Envoyer'}</span>
             </button>
           </form>
         </div>
@@ -480,9 +480,9 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
     return (
       <div className="space-y-5">
         <SectionHeader
-          breadcrumb="Administration / Utilisateurs, Rôles & Délégations"
-          title="Utilisateurs, Rôles & Délégations"
-          subtitle="Contrôlez qui accède à l'espace privé de votre entreprise et attribuez des droits précis par site ou département."
+          breadcrumb="Administration / Responsables & Accès"
+          title="Responsables, Rôles & Délégations"
+          subtitle="Contrôlez qui accède au tableau de bord de votre entreprise et attribuez des droits précis par site ou section."
           actions={
             <>
               {(permissions.canApproveLeaves || permissions.canManageOrg) && (
@@ -506,7 +506,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
             <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] uppercase text-[11px]">
               <tr>
                 <th className="px-4 py-3">Utilisateur</th>
-                <th className="px-4 py-3">Rôle StudyHR</th>
+                <th className="px-4 py-3">Rôle</th>
                 <th className="px-4 py-3">Périmètre</th>
                 <th className="px-4 py-3">Statut</th>
                 <th className="px-4 py-3 text-right">Action</th>
@@ -571,7 +571,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
           )}
         </div>
 
-        <HrModal open={roleModalOpen} onClose={() => setRoleModalOpen(false)} title="Attribuer un rôle StudyHR">
+        <HrModal open={roleModalOpen} onClose={() => setRoleModalOpen(false)} title="Attribuer un rôle">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -662,9 +662,9 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       <SectionHeader
-        breadcrumb="Administration / Paramètres & Historique"
-        title="Paramètres de l'entreprise & Historique d'activité"
-        subtitle="Conformité protection des données (ARTCI / législation locale), politiques RH et journal protégé."
+        breadcrumb="Administration / Paramètres & Journal"
+        title="Paramètres de l'entreprise & Journal d'activité"
+        subtitle="Configurez les informations générales de votre société et consultez l'historique protégé des actions."
       />
 
       {permissions.canManageOrg && (
@@ -716,7 +716,7 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
           <StatusBadge label={`${workspace.auditEvents.length} événement(s)`} tone="info" />
         </div>
         {!permissions.canViewAudit ? (
-          <div className="p-6 text-xs text-[#A3AEC7]">Accès réservé aux administrateurs RH, direction RH et auditeurs.</div>
+          <div className="p-6 text-xs text-[#A3AEC7]">Accès réservé au propriétaire, à l'administrateur et à la direction.</div>
         ) : (
           <table className="w-full text-left text-xs">
             <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] uppercase text-[11px]">

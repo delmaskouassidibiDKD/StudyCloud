@@ -162,12 +162,12 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <StudyHr3DIcon size={28} />
             <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
-              Study<span className="text-[#435BFF]">HR</span>
+              Entreprise<span className="text-[#435BFF]">Pro</span>
             </span>
           </div>
         </div>
         <span className="hidden sm:inline text-xs text-[#A3AEC7] whitespace-nowrap">
-          Gestion RH & Portail Collaborateur
+          Gestion du Personnel & Portail Employé
         </span>
       </header>
 
@@ -196,10 +196,10 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                   <StudyHr3DIcon size={42} />
                 </div>
                 <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF] tracking-tight">
-                  Bienvenue dans StudyHR
+                  Bienvenue dans EntreprisePro
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A3AEC7] leading-relaxed">
-                  Choisissez l'espace qui correspond à votre rôle : créez le poste de pilotage privé de votre entreprise ou connectez-vous en tant qu'employé / stagiaire grâce au code remis par votre employeur.
+                  Choisissez l'espace qui correspond à votre rôle : créez le poste de gestion privé de votre entreprise ou connectez-vous en tant qu'employé / stagiaire grâce au code remis par votre employeur.
                 </p>
               </div>
 
@@ -262,26 +262,26 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                       <div className="w-11 h-11 rounded-xl bg-[#435BFF]/15 border border-[#435BFF]/35 flex items-center justify-center text-[#8DA0FF]">
                         <Building2 className="w-5 h-5" />
                       </div>
-                      <span className="text-xs font-medium text-[#8DA0FF]">Direction & Ressources Humaines</span>
+                      <span className="text-xs font-medium text-[#8DA0FF]">Direction & Gestion d'entreprise</span>
                     </div>
                     <div>
                       <h2 className="text-lg font-semibold text-[#F4F6FF]">Espace Entreprise</h2>
                       <p className="text-xs sm:text-sm text-[#A3AEC7] mt-1.5 leading-relaxed">
-                        Créez le tableau de bord privé de votre société pour gérer vos employés et stagiaires, générer leurs codes de connexion, définir les horaires de pointage et valider les congés.
+                        Créez le tableau de bord privé de votre société pour classer vos employés et stagiaires en sections, surveiller les présences, gérer la paie, diffuser des annonces et archiver leurs fichiers.
                       </p>
                     </div>
                     <ul className="space-y-2 text-xs text-[#A3AEC7] pt-1">
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 text-[#435BFF] shrink-0 mt-0.5" />
-                        <span>Dossiers personnel, contrats, coffre documentaire et paie</span>
+                        <span>Sections & catégories, fiches complètes imprimables, fichiers et paie</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 text-[#435BFF] shrink-0 mt-0.5" />
-                        <span>Génération de codes personnels à usage unique pour chaque salarié</span>
+                        <span>Génération de codes personnels uniques pour chaque employé et stagiaire</span>
                       </li>
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 text-[#435BFF] shrink-0 mt-0.5" />
-                        <span>Suivi temps réel des présences, retards et validations de congés</span>
+                        <span>Suivi temps réel des présences, congés, convocations et annonces</span>
                       </li>
                     </ul>
                   </div>
@@ -324,7 +324,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                       </li>
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 text-[#27C58A] shrink-0 mt-0.5" />
-                        <span>Consultation de votre contrat, planning, documents RH, objectifs et évaluations</span>
+                        <span>Annonces de l'entreprise, alertes salaires, convocations, contrat et fichiers</span>
                       </li>
                     </ul>
                   </div>
@@ -452,7 +452,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                                 <div className="min-w-0">
                                   <div className="text-xs sm:text-sm font-semibold text-[#F4F6FF] truncate">{comp.name}</div>
                                   <div className="text-[11px] text-[#6E7CA0] truncate">
-                                    {[comp.city, comp.country].filter(Boolean).join(' · ') || 'Entreprise StudyHR'}
+                                    {[comp.city, comp.country].filter(Boolean).join(' · ') || 'Entreprise enregistrée'}
                                   </div>
                                 </div>
                               </div>

@@ -6,8 +6,10 @@ import {
   Briefcase,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   GraduationCap,
   Lock,
+  Megaphone,
   Plus,
   Shield,
   Target,
@@ -599,8 +601,8 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
     return (
       <EmptyState
         icon={<Shield className="w-6 h-6 text-[#F16B78]" />}
-        title="Accès strictement restreint — Rémunération & Paie"
-        description="Seuls le propriétaire, l'administrateur RH, le directeur RH, la direction générale et le responsable paie peuvent consulter ce module."
+        title="Accès restreint — Salaires & Paie"
+        description="Seuls le propriétaire, l'administrateur, la direction générale et le responsable paie peuvent consulter ce module."
       />
     );
   }
@@ -610,19 +612,19 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
   const totalNet = periodRows.reduce((s, r) => s + r.netEstimate, 0);
   const zeroSalaryWarnings = periodRows.filter((r) => r.baseSalary <= 0).length;
 
-  const handleExportPayrollXlsx = async () => {
+  const handleExportPayroll = async (format: 'XLSX' | 'CSV') => {
     const data = periodRows.map((r) => {
       const emp = empMap.get(r.employeeId);
       return {
         Période: r.periodMonth,
         Matricule: emp?.matricule || '',
-        Salarié: emp ? `${emp.firstName} ${emp.lastName}` : '',
+        Employé: emp ? `${emp.firstName} ${emp.lastName}` : '',
         SalaireBase: r.baseSalary,
         Primes: r.bonusAmount,
         Indemnités: r.allowanceAmount,
         HeuresSup: r.overtimeAmount,
         Retenues: r.deductionAmount,
-        TotalPréparé: r.netEstimate,
+        NetAPayer: r.netEstimate,
         Devise: r.currency,
         Statut: r.status,
       };
@@ -630,17 +632,35 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
     const ws = XLSX.utils.json_to_sheet(sanitizeSpreadsheetRows(data));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `Paie_${payPeriod}`);
-    XLSX.writeFile(wb, `StudyHR_Variables_Paie_${payPeriod}.xlsx`);
-    await studyHrApi.logExportAudit(tenantId, { reportType: `payroll_${payPeriod}`, format: 'XLSX', classification: 'payroll', rowCount: data.length }).catch(() => {});
-    onToast('Export paie XLSX téléchargé et journalisé dans l\'audit.', 'success');
+    XLSX.writeFile(wb, `EntreprisePro_Paie_${payPeriod}.${format.toLowerCase()}`);
+    await studyHrApi.logExportAudit(tenantId, { reportType: `payroll_${payPeriod}`, format, classification: 'payroll', rowCount: data.length }).catch(() => {});
+    onToast(`Export paie (${format}) téléchargé.`, 'success');
+  };
+
+  const handleNotifySalariesReady = async () => {
+    setBusy(true);
+    try {
+      const res = await studyHrApi.createAnnouncement(tenantId, {
+        kind: 'salary',
+        targetScope: 'all',
+        title: `Salaires prêts — Période ${payPeriod}`,
+        message: `Les salaires de la période ${payPeriod} sont désormais prêts et disponibles. Vous pouvez consulter votre espace personnel ou vous rapprocher de la direction pour toute question.`,
+      });
+      onToast(`Notification « Salaires prêts » envoyée à ${res.notifiedCount} membre(s).`, 'success');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Envoi impossible.', 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <div className="space-y-5">
       <SectionHeader
-        breadcrumb="Rémunération / Préparation de paie"
-        title="Éléments variables & Préparation de paie"
-        subtitle="Collecte des variables mensuelles, contrôle d'anomalies, verrouillage de période et export vers prestataire/logiciel de paie."
+        breadcrumb="Suivi quotidien / Salaires & Paie"
+        title="Salaires & Préparation de paie"
+        subtitle="Suivez combien vous devez payer à chaque employé ou stagiaire, verrouillez la période, exportez vos tableaux et prévenez tout le personnel dès que les salaires sont prêts."
         actions={
           <>
             <input
@@ -657,7 +677,7 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
                   setBusy(true);
                   try {
                     const res = await studyHrApi.upsertPayroll(tenantId, { mode: 'generate', periodMonth: payPeriod });
-                    onToast(`Feuille ${payPeriod} préparée (${res.generated} salarié(s)).`, 'success');
+                    onToast(`Feuille ${payPeriod} préparée (${res.generated} membre(s)).`, 'success');
                     await onRefresh();
                   } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
                   finally { setBusy(false); }
@@ -682,11 +702,28 @@ export const StudyHrTalentsAndPayrollView: React.FC<Props> = ({
                 <span>Verrouiller période</span>
               </button>
             )}
-            {periodRows.length > 0 && (
-              <button type="button" onClick={handleExportPayrollXlsx} className={hrBtnSecondary}>
-                <Download className="w-4 h-4" />
-                <span>Export XLSX</span>
+            {permissions.canManageEmployees && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleNotifySalariesReady}
+                className="h-9 px-3 rounded-lg bg-[#27C58A]/15 hover:bg-[#27C58A]/25 border border-[#27C58A]/45 text-[#27C58A] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Megaphone className="w-4 h-4" />
+                <span>Notifier salaires prêts</span>
               </button>
+            )}
+            {periodRows.length > 0 && (
+              <>
+                <button type="button" onClick={() => handleExportPayroll('XLSX')} className={hrBtnSecondary}>
+                  <FileSpreadsheet className="w-4 h-4 text-[#27C58A]" />
+                  <span>Excel</span>
+                </button>
+                <button type="button" onClick={() => handleExportPayroll('CSV')} className={hrBtnSecondary}>
+                  <Download className="w-4 h-4 text-[#8DA0FF]" />
+                  <span>CSV</span>
+                </button>
+              </>
             )}
           </>
         }

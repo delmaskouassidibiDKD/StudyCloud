@@ -12,7 +12,6 @@ import {
   YAxis,
 } from 'recharts';
 import {
-  Briefcase,
   Cake,
   Calendar as CalendarIcon,
   Check,
@@ -20,6 +19,8 @@ import {
   ChevronRight,
   Clock,
   FileWarning,
+  Layers,
+  Megaphone,
   Plus,
   Trash2,
   UserCheck,
@@ -51,10 +52,10 @@ const DAYS_SHORT_FR = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
 
 const EVENT_CATEGORY_META: Record<string, { label: string; cls: string }> = {
   meeting: { label: 'Réunion', cls: 'bg-[#435BFF]/18 text-[#8DA0FF] border-[#435BFF]/40' },
-  interview: { label: 'Entretien', cls: 'bg-[#F3B64B]/18 text-[#F3B64B] border-[#F3B64B]/40' },
+  interview: { label: 'Rendez-vous', cls: 'bg-[#F3B64B]/18 text-[#F3B64B] border-[#F3B64B]/40' },
   todo: { label: 'Action', cls: 'bg-[#27C58A]/18 text-[#27C58A] border-[#27C58A]/40' },
-  training: { label: 'Formation', cls: 'bg-[#755BFF]/18 text-[#B4A5FF] border-[#755BFF]/40' },
-  hr_deadline: { label: 'Échéance RH', cls: 'bg-[#F16B78]/18 text-[#F16B78] border-[#F16B78]/40' },
+  training: { label: 'Atelier', cls: 'bg-[#755BFF]/18 text-[#B4A5FF] border-[#755BFF]/40' },
+  hr_deadline: { label: 'Échéance', cls: 'bg-[#F16B78]/18 text-[#F16B78] border-[#F16B78]/40' },
 };
 
 interface Props {
@@ -136,10 +137,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
     }).length;
   }, [workspace.contracts]);
 
-  const openJobsCount = useMemo(
-    () => workspace.jobPostings.filter((j) => j.status === 'open').length,
-    [workspace.jobPostings]
-  );
+  const announcementsCount = (workspace.announcements || []).length;
 
   const probationCount = useMemo(
     () => activeEmployees.filter((e) => e.status === 'probation').length,
@@ -270,7 +268,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
       await studyHrApi.createCalendarEvent(organization.id, evForm);
       setEventModalOpen(false);
       setEvForm({ ...evForm, title: '', participants: '', location: '', notes: '' });
-      onToast('Événement ajouté au calendrier RH.', 'success');
+      onToast('Événement ajouté au calendrier de l\'entreprise.', 'success');
       await onRefresh();
     } catch (err: any) {
       onToast(err?.message || 'Erreur lors de la création.', 'error');
@@ -305,18 +303,18 @@ export const StudyHrDashboardView: React.FC<Props> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wider text-[#6E7CA0]">
-            Pilotage RH · {organization.name}
+            EntreprisePro · {organization.name}
           </div>
           <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF] tracking-tight">Tableau de bord</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
-            aria-label="Filtrer par département"
+            aria-label="Filtrer par section"
             className="h-9 px-3 rounded-lg bg-[#090E22] border border-[#293451] text-xs text-[#F4F6FF] focus:outline-none focus:border-[#435BFF]"
           >
-            <option value="all">Tous les départements</option>
+            <option value="all">Toutes les sections</option>
             {workspace.departments.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
@@ -324,9 +322,15 @@ export const StudyHrDashboardView: React.FC<Props> = ({
             ))}
           </select>
           {permissions.canManageEmployees && (
+            <button type="button" onClick={() => onNavigate('announcements')} className={hrBtnSecondary}>
+              <Megaphone className="w-4 h-4" />
+              <span>Envoyer une annonce</span>
+            </button>
+          )}
+          {permissions.canManageEmployees && (
             <button type="button" onClick={() => onNavigate('employees')} className={hrBtnPrimary}>
               <Plus className="w-4 h-4" />
-              <span>Ajouter un employé</span>
+              <span>Ajouter un membre</span>
             </button>
           )}
         </div>
@@ -355,7 +359,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
                     Vous avez{' '}
                     <button
                       type="button"
-                      onClick={() => onNavigate('alerts')}
+                      onClick={() => onNavigate('leaves')}
                       className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
                     >
                       {totalPendingApprovals} validation(s) en attente
@@ -363,10 +367,10 @@ export const StudyHrDashboardView: React.FC<Props> = ({
                     et{' '}
                     <button
                       type="button"
-                      onClick={() => onNavigate('leaves')}
+                      onClick={() => onNavigate('attendance')}
                       className="text-[#8DA0FF] font-semibold underline underline-offset-2 hover:text-white cursor-pointer"
                     >
-                      {pendingLeaves.length} demande(s) de congés
+                      {presentTodayStats.present} présent(s) aujourd'hui
                     </button>
                     .
                   </p>
@@ -375,20 +379,20 @@ export const StudyHrDashboardView: React.FC<Props> = ({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate(filteredEmployees.length === 0 ? 'employees' : pendingLeaves.length > 0 ? 'leaves' : 'alerts')}
+              onClick={() => onNavigate(filteredEmployees.length === 0 ? 'employees' : pendingLeaves.length > 0 ? 'leaves' : 'sections')}
               className={`${hrBtnPrimary} shrink-0`}
             >
-              {filteredEmployees.length === 0 ? 'Ajouter mon équipe' : 'Examiner maintenant'}
+              {filteredEmployees.length === 0 ? 'Ajouter mon équipe' : pendingLeaves.length > 0 ? 'Examiner maintenant' : 'Voir les sections'}
             </button>
           </div>
 
-          {/* Ligne KPI principale (3 cartes comme capture + 3 indicateurs secondaires compacts) */}
+          {/* Ligne KPI principale */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <KpiCard
               value={activeEmployees.length}
               label="Effectif actif"
               sublabel={`${filteredEmployees.length} dossiers au total`}
-              definition="Nombre de salariés au statut actif, essai ou intégration dans votre périmètre."
+              definition="Nombre d'employés et stagiaires actifs dans votre entreprise."
               icon={<Users className="w-5 h-5" />}
               accent="#435BFF"
               onClick={() => onNavigate('employees')}
@@ -397,19 +401,19 @@ export const StudyHrDashboardView: React.FC<Props> = ({
               value={onLeaveToday}
               label="En congé aujourd'hui"
               sublabel={`${pendingLeaves.length} demande(s) en attente`}
-              definition="Salariés en absence ou congé approuvé couvrant la date du jour."
+              definition="Employés ou stagiaires en congé approuvé aujourd'hui."
               icon={<UserCheck className="w-5 h-5" />}
               accent="#755BFF"
               onClick={() => onNavigate('leaves')}
             />
             <KpiCard
-              value={workspace.holidays.length}
-              label="Jours fériés configurés"
-              sublabel={`Année ${new Date().getFullYear()}`}
-              definition="Calendrier officiel des jours fériés paramétrés pour l'organisation."
-              icon={<CalendarIcon className="w-5 h-5" />}
+              value={workspace.departments.length}
+              label="Sections & catégories"
+              sublabel={`${workspace.documents.length} fichier(s) archivé(s)`}
+              definition="Nombre de sections et sous-catégories configurées pour organiser votre personnel."
+              icon={<Layers className="w-5 h-5" />}
               accent="#27C58A"
-              onClick={() => onNavigate('leave_balances')}
+              onClick={() => onNavigate('sections')}
             />
           </div>
 
@@ -434,7 +438,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('contracts')}
+              onClick={() => onNavigate('documents')}
               className="rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#435BFF]/60 px-4 py-3 flex items-center justify-between text-left transition-colors cursor-pointer"
             >
               <div>
@@ -456,14 +460,14 @@ export const StudyHrDashboardView: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('recruitment')}
+              onClick={() => onNavigate('announcements')}
               className="rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#435BFF]/60 px-4 py-3 flex items-center justify-between text-left transition-colors cursor-pointer"
             >
               <div>
-                <div className="text-[11px] text-[#A3AEC7]">Recrutements ouverts</div>
-                <div className="text-lg font-semibold text-[#F4F6FF] tabular-nums">{openJobsCount}</div>
+                <div className="text-[11px] text-[#A3AEC7]">Annonces & convocations</div>
+                <div className="text-lg font-semibold text-[#F4F6FF] tabular-nums">{announcementsCount}</div>
               </div>
-              <Briefcase className="w-4 h-4 text-[#27C58A]" />
+              <Megaphone className="w-4 h-4 text-[#27C58A]" />
             </button>
           </div>
 
@@ -533,12 +537,12 @@ export const StudyHrDashboardView: React.FC<Props> = ({
           {/* Rangée inférieure : Donut par département + Anniversaires / Échéances */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <ChartPanel
-              title="Employés par département"
-              subtitle={`Répartition sur ${activeEmployees.length} collaborateur(s) actif(s)`}
+              title="Personnel par section"
+              subtitle={`Répartition sur ${activeEmployees.length} membre(s) actif(s)`}
             >
               {deptDonutData.length === 0 ? (
                 <div className="h-[200px] flex items-center justify-center text-xs text-[#6E7CA0]">
-                  Ajoutez des départements et salariés pour visualiser la répartition.
+                  Créez vos sections et ajoutez vos employés pour visualiser la répartition.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-[170px_1fr] items-center gap-4">
@@ -727,7 +731,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-[11px] text-[#A3AEC7] truncate">
-                          {ev.participants || ev.location || 'Équipe RH'}
+                          {ev.participants || ev.location || organization.name}
                         </div>
                         <button
                           type="button"
@@ -816,8 +820,8 @@ export const StudyHrDashboardView: React.FC<Props> = ({
       <HrModal
         open={eventModalOpen}
         onClose={() => setEventModalOpen(false)}
-        title="Nouvel événement calendrier RH"
-        subtitle="Réunion, entretien de recrutement, formation ou échéance contractuelle"
+        title="Nouvel événement d'entreprise"
+        subtitle="Réunion d'équipe, rendez-vous, atelier ou échéance importante"
       >
         <form onSubmit={handleCreateEvent} className="space-y-3.5">
           <Field label="Titre" required>
@@ -826,7 +830,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
               required
               value={evForm.title}
               onChange={(e) => setEvForm({ ...evForm, title: e.target.value })}
-              placeholder="Ex : Entretien Développeur Full-Stack"
+              placeholder="Ex : Réunion hebdomadaire Maintenance"
               className={hrInputClass}
             />
           </Field>
@@ -838,10 +842,10 @@ export const StudyHrDashboardView: React.FC<Props> = ({
                 className={hrInputClass}
               >
                 <option value="meeting">Réunion</option>
-                <option value="interview">Entretien</option>
-                <option value="todo">Action RH</option>
-                <option value="training">Formation</option>
-                <option value="hr_deadline">Échéance RH</option>
+                <option value="interview">Rendez-vous</option>
+                <option value="todo">Action</option>
+                <option value="training">Atelier / Session</option>
+                <option value="hr_deadline">Échéance</option>
               </select>
             </Field>
             <Field label="Date" required>

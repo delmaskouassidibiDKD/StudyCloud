@@ -54,6 +54,11 @@ import {
   StatusBadge,
 } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
+import {
+  downloadPrintableEmployeeSheet,
+  EmployeeUnifiedSheetModal,
+  getSectionBreadcrumb,
+} from './StudyHrSectionsAndFilesView';
 
 type OrgPeopleSection =
   | 'companies'
@@ -1000,8 +1005,8 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             />
           </div>
           <select value={empDeptFilter} onChange={(e) => setEmpDeptFilter(e.target.value)} className="h-9 px-3 rounded-lg bg-[#090E22] border border-[#293451] text-xs text-[#F4F6FF]">
-            <option value="all">Tous départements</option>
-            {workspace.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            <option value="all">Toutes les sections</option>
+            {workspace.departments.map((d) => <option key={d.id} value={d.id}>{getSectionBreadcrumb(d.id, deptMap)}</option>)}
           </select>
           <select value={empStatusFilter} onChange={(e) => setEmpStatusFilter(e.target.value)} className="h-9 px-3 rounded-lg bg-[#090E22] border border-[#293451] text-xs text-[#F4F6FF]">
             <option value="all">Tous statuts</option>
@@ -1014,9 +1019,9 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] uppercase text-[11px]">
               <tr>
-                <th className="px-4 py-3">Salarié / Stagiaire</th>
+                <th className="px-4 py-3">Employé / Stagiaire</th>
                 <th className="px-4 py-3">Matricule</th>
-                <th className="px-4 py-3">Poste & Département</th>
+                <th className="px-4 py-3">Poste & Section</th>
                 <th className="px-4 py-3">Site</th>
                 <th className="px-4 py-3">Statut</th>
                 <th className="px-4 py-3">Accès portail</th>
@@ -1054,7 +1059,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                     <td className="px-4 py-3 font-mono text-[#8DA0FF]">{emp.matricule}</td>
                     <td className="px-4 py-3">
                       <div className="text-[#F4F6FF]">{emp.jobTitle || '—'}</div>
-                      <div className="text-[11px] text-[#6E7CA0]">{deptMap.get(emp.departmentId || '')?.name || '—'}</div>
+                      <div className="text-[11px] text-[#6E7CA0]">{getSectionBreadcrumb(emp.departmentId, deptMap)}</div>
                     </td>
                     <td className="px-4 py-3 text-[#A3AEC7]">{siteMap.get(emp.siteId || '')?.name || '—'}</td>
                     <td className="px-4 py-3"><StatusBadge label={st.label} tone={st.tone} /></td>
@@ -1088,7 +1093,18 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                           </button>
                         )}
                         <button type="button" onClick={() => openEmployeeDossier(emp)} className="px-2.5 py-1 rounded-md bg-[#151E38] border border-[#293451] text-[#8DA0FF] hover:text-white cursor-pointer">
-                          Ouvrir
+                          Fiche
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadPrintableEmployeeSheet(emp, workspace);
+                            onToast(`Fiche téléchargée pour ${emp.firstName} ${emp.lastName}.`, 'success');
+                          }}
+                          className="p-1.5 rounded-md bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-[#27C58A] cursor-pointer"
+                          title="Tirer la fiche imprimable"
+                        >
+                          <Download className="w-3.5 h-3.5" />
                         </button>
                         {permissions.canManageEmployees && (
                           <>
@@ -1139,7 +1155,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             const formatTsFr = (ts: number) =>
               new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
             const inviteMessage = generatedAccessCode
-              ? `Bonjour ${liveEmp.firstName},\nVoici votre code personnel unique pour rejoindre l'espace ${organization.name} sur StudyHR :\n\nEntreprise à rechercher : ${organization.name}\nCode personnel : ${generatedAccessCode.code}\n\nComment vous connecter :\n1. Ouvrez StudyHR puis choisissez « Rejoindre mon entreprise »\n2. Recherchez « ${organization.name} » et sélectionnez-la\n3. Saisissez votre code ci-dessus (valide jusqu'au ${formatTsFr(generatedAccessCode.expiresAt)}).\n\nVotre compte sera lié une seule fois pour pointer vos présences et suivre vos congés.`
+              ? `Bonjour ${liveEmp.firstName},\nVoici votre code personnel unique pour rejoindre l'espace ${organization.name} sur EntreprisePro :\n\nEntreprise à rechercher : ${organization.name}\nCode personnel : ${generatedAccessCode.code}\n\nComment vous connecter :\n1. Ouvrez EntreprisePro puis choisissez « Rejoindre mon entreprise »\n2. Recherchez « ${organization.name} » et sélectionnez-la\n3. Saisissez votre code ci-dessus (valide jusqu'au ${formatTsFr(generatedAccessCode.expiresAt)}).\n\nVotre compte sera lié une seule fois pour pointer vos présences, voir les annonces et suivre vos congés.`
               : '';
             return (
               <div className="space-y-4 text-xs">
@@ -1195,7 +1211,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                   <div className="p-4 rounded-xl bg-[#F16B78]/10 border border-[#F16B78]/35 space-y-2">
                     <div className="font-semibold text-[#F16B78]">Cet utilisateur est actuellement bloqué</div>
                     <p className="text-[#A3AEC7] leading-relaxed">
-                      Son accès au portail employé est coupé immédiatement et ses codes en attente ont été annulés. Son dossier RH est conservé intact. Cliquez sur « Débloquer » ci-dessus pour réactiver son compte ou lui générer un nouveau code.
+                      Son accès au portail employé est coupé immédiatement et ses codes en attente ont été annulés. Son dossier est conservé intact. Cliquez sur « Débloquer » ci-dessus pour réactiver son compte ou lui générer un nouveau code.
                     </p>
                   </div>
                 ) : generatedAccessCode ? (
@@ -1325,180 +1341,22 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
           )}
         </HrModal>
 
-        {/* Modale Fiche Employé Complète (8 onglets conformes §7) */}
-        <HrModal
-          open={Boolean(selectedEmp)}
+        {/* Fiche Complète Unifiée avec tirage imprimable, pointages, salaires et fichiers 3D */}
+        <EmployeeUnifiedSheetModal
+          employee={selectedEmp}
+          workspace={workspace}
           onClose={() => setSelectedEmp(null)}
-          title={selectedEmp ? `${selectedEmp.firstName} ${selectedEmp.lastName} · ${selectedEmp.matricule}` : ''}
-          subtitle={selectedEmp?.jobTitle || 'Dossier salarié'}
-          maxWidth="max-w-3xl"
-        >
-          {selectedEmp && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-1.5 border-b border-[#293451] pb-3">
-                {[
-                  { id: 'summary', label: 'Résumé' },
-                  { id: 'personal', label: 'Données perso' },
-                  { id: 'org', label: 'Poste & Rattachement' },
-                  { id: 'contracts', label: 'Contrats' },
-                  { id: 'salary', label: 'Rémunération' },
-                  { id: 'docs', label: 'Documents' },
-                  { id: 'history', label: 'Historique' },
-                  ...(permissions.canManageEmployees ? [{ id: 'notes', label: 'Notes RH privées' }] : []),
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setEmpTab(t.id as any)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      empTab === t.id
-                        ? 'bg-[#435BFF] text-white'
-                        : 'bg-[#10172D] text-[#A3AEC7] hover:text-white border border-[#293451]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              {empTab === 'summary' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]">
-                    <div className="text-[#6E7CA0]">Statut & Mode</div>
-                    <div className="mt-1 flex items-center gap-2">
-                      <StatusBadge label={EMPLOYEE_STATUS_LABELS[selectedEmp.status]?.label || selectedEmp.status} tone={EMPLOYEE_STATUS_LABELS[selectedEmp.status]?.tone || 'neutral'} />
-                      <span className="text-[#A3AEC7] uppercase">{selectedEmp.workMode}</span>
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]">
-                    <div className="text-[#6E7CA0]">Date d'embauche / Fin d'essai</div>
-                    <div className="mt-1 text-[#F4F6FF] font-medium">
-                      {formatDateFr(selectedEmp.hireDate)} · Essai : {formatDateFr(selectedEmp.probationEndDate)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]">
-                    <div className="text-[#6E7CA0]">Email & Téléphone</div>
-                    <div className="mt-1 text-[#F4F6FF]">{selectedEmp.email || '—'} · {selectedEmp.phone || '—'}</div>
-                  </div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]">
-                    <div className="text-[#6E7CA0]">Manager direct</div>
-                    <div className="mt-1 text-[#F4F6FF]">
-                      {selectedEmp.managerEmployeeId && empMap.get(selectedEmp.managerEmployeeId)
-                        ? `${empMap.get(selectedEmp.managerEmployeeId)!.firstName} ${empMap.get(selectedEmp.managerEmployeeId)!.lastName}`
-                        : 'Direction / Non assigné'}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {empTab === 'personal' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Date de naissance</span><span className="text-[#F4F6FF]">{formatDateFr(selectedEmp.birthDate)}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Pièce d'identité / N° National</span><span className="text-[#F4F6FF]">{selectedEmp.nationalId || 'Accès restreint ou non renseigné'}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Adresse</span><span className="text-[#F4F6FF]">{selectedEmp.address || '—'}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Contact d'urgence</span><span className="text-[#F4F6FF]">{selectedEmp.emergencyContactName || '—'} ({selectedEmp.emergencyContactPhone || '—'})</span></div>
-                </div>
-              )}
-
-              {empTab === 'org' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Société</span><span className="text-[#F4F6FF]">{compMap.get(selectedEmp.companyId || '')?.name || organization.name}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Site</span><span className="text-[#F4F6FF]">{siteMap.get(selectedEmp.siteId || '')?.name || '—'}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Département</span><span className="text-[#F4F6FF]">{deptMap.get(selectedEmp.departmentId || '')?.name || '—'}</span></div>
-                  <div className="p-3 rounded-lg bg-[#10172D] border border-[#293451]"><span className="text-[#6E7CA0] block">Poste occupé</span><span className="text-[#F4F6FF]">{selectedEmp.jobTitle || '—'}</span></div>
-                </div>
-              )}
-
-              {empTab === 'contracts' && (
-                <div className="space-y-2 text-xs">
-                  {workspace.contracts.filter((c) => c.employeeId === selectedEmp.id).length === 0 ? (
-                    <p className="text-[#6E7CA0]">Aucun contrat rattaché à ce dossier.</p>
-                  ) : (
-                    workspace.contracts.filter((c) => c.employeeId === selectedEmp.id).map((c) => (
-                      <div key={c.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between gap-2">
-                        <div>
-                          <div className="font-semibold text-[#F4F6FF]">{c.title} (v{c.version})</div>
-                          <div className="text-[#A3AEC7]">{c.contractType} · Début {formatDateFr(c.startDate)} {c.endDate ? `→ Fin ${formatDateFr(c.endDate)}` : ''}</div>
-                        </div>
-                        <StatusBadge label={c.status} tone={c.status === 'active' ? 'success' : 'neutral'} />
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {empTab === 'salary' && (
-                <div className="p-4 rounded-xl bg-[#10172D] border border-[#293451] space-y-2 text-xs">
-                  {selectedEmp.baseSalary === null ? (
-                    <div className="flex items-center gap-2 text-[#F3B64B]">
-                      <Shield className="w-4 h-4 shrink-0" />
-                      <span>Accès confidentiel restreint : votre rôle ne permet pas de consulter la rémunération détaillée de ce collaborateur.</span>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="text-[#6E7CA0]">Salaire de base ({selectedEmp.payPeriodicity || 'mensuel'})</div>
-                      <div className="text-xl font-semibold text-[#F4F6FF]">{formatMoney(selectedEmp.baseSalary, selectedEmp.salaryCurrency || organization.currency)}</div>
-                      {selectedEmp.bankIban && <div className="text-[#A3AEC7]">RIB / IBAN : <span className="font-mono text-[#F4F6FF]">{selectedEmp.bankIban}</span></div>}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {empTab === 'docs' && (
-                <div className="space-y-2 text-xs">
-                  {workspace.documents.filter((d) => d.employeeId === selectedEmp.id).length === 0 ? (
-                    <p className="text-[#6E7CA0]">Aucun document stocké pour ce collaborateur.</p>
-                  ) : (
-                    workspace.documents.filter((d) => d.employeeId === selectedEmp.id).map((d) => (
-                      <div key={d.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-center justify-between gap-2">
-                        <div>
-                          <div className="font-medium text-[#F4F6FF]">{d.title}</div>
-                          <div className="text-[11px] text-[#6E7CA0]">{d.fileName} · {(d.sizeBytes / 1024).toFixed(1)} Ko</div>
-                        </div>
-                        {d.downloadUrl && isSafeDownloadUrl(d.downloadUrl) && (
-                          <a href={d.downloadUrl} target="_blank" rel="noopener noreferrer" className={hrBtnSecondary}>
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Télécharger</span>
-                          </a>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {empTab === 'history' && (
-                <div className="space-y-2 text-xs">
-                  {empHistory.length === 0 ? (
-                    <p className="text-[#6E7CA0]">Aucun événement d'historique enregistré.</p>
-                  ) : (
-                    empHistory.map((h) => (
-                      <div key={h.id} className="p-3 rounded-lg bg-[#10172D] border border-[#293451] flex items-start justify-between gap-3">
-                        <div>
-                          <div className="font-semibold text-[#F4F6FF] flex items-center gap-1.5">
-                            <History className="w-3.5 h-3.5 text-[#8DA0FF]" />
-                            <span>{h.changeType}</span>
-                          </div>
-                          <div className="text-[#A3AEC7] mt-0.5">
-                            {h.previousValue ? `${h.previousValue} → ` : ''}<strong className="text-[#F4F6FF]">{h.newValue}</strong>
-                          </div>
-                          {h.reason && <div className="text-[11px] text-[#6E7CA0] mt-0.5">Motif : {h.reason} · Par {h.actorName}</div>}
-                        </div>
-                        <span className="text-[11px] text-[#6E7CA0] shrink-0">{formatDateFr(h.effectiveDate)}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {empTab === 'notes' && permissions.canManageEmployees && (
-                <div className="p-4 rounded-xl bg-[#10172D] border border-[#293451] text-xs text-[#F4F6FF] whitespace-pre-wrap">
-                  {selectedEmp.hrConfidentialNotes || 'Aucune note confidentielle RH enregistrée.'}
-                </div>
-              )}
-            </div>
-          )}
-        </HrModal>
+          onEdit={(emp) => {
+            setSelectedEmp(null);
+            openEditEmployeeModal(emp);
+          }}
+          onOpenAccess={(emp) => {
+            setSelectedEmp(null);
+            openAccessModal(emp);
+          }}
+          onRefresh={onRefresh}
+          onToast={onToast}
+        />
 
         {/* Modale Création / Modification Employé */}
         <HrModal
@@ -1521,10 +1379,10 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Field label="Intitulé de poste"><input value={empForm.jobTitle} onChange={(e) => setEmpForm({ ...empForm, jobTitle: e.target.value })} className={hrInputClass} /></Field>
-              <Field label="Département">
+              <Field label="Section / Catégorie">
                 <select value={empForm.departmentId} onChange={(e) => setEmpForm({ ...empForm, departmentId: e.target.value })} className={hrInputClass}>
-                  <option value="">— Aucun —</option>
-                  {workspace.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  <option value="">— Aucune —</option>
+                  {workspace.departments.map((d) => <option key={d.id} value={d.id}>{getSectionBreadcrumb(d.id, deptMap)}</option>)}
                 </select>
               </Field>
               <Field label="Site">
@@ -1535,13 +1393,7 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
               </Field>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Fiche de poste (Budget)">
-                <select value={empForm.positionId} onChange={(e) => setEmpForm({ ...empForm, positionId: e.target.value })} className={hrInputClass}>
-                  <option value="">— Aucune —</option>
-                  {workspace.positions.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-                </select>
-              </Field>
-              <Field label="Manager direct">
+              <Field label="Responsable direct">
                 <select value={empForm.managerEmployeeId} onChange={(e) => setEmpForm({ ...empForm, managerEmployeeId: e.target.value })} className={hrInputClass}>
                   <option value="">— Direction —</option>
                   {workspace.employees.filter((e) => e.id !== editingEmpId).map((em) => <option key={em.id} value={em.id}>{em.firstName} {em.lastName}</option>)}
@@ -1552,10 +1404,6 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                   {Object.entries(EMPLOYEE_STATUS_LABELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                 </select>
               </Field>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Date d'entrée"><input type="date" value={empForm.hireDate} onChange={(e) => setEmpForm({ ...empForm, hireDate: e.target.value })} className={hrInputClass} /></Field>
-              <Field label="Fin période d'essai"><input type="date" value={empForm.probationEndDate} onChange={(e) => setEmpForm({ ...empForm, probationEndDate: e.target.value })} className={hrInputClass} /></Field>
               <Field label="Mode de travail">
                 <select value={empForm.workMode} onChange={(e) => setEmpForm({ ...empForm, workMode: e.target.value })} className={hrInputClass}>
                   <option value="onsite">Présentiel</option>
@@ -1564,19 +1412,23 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                 </select>
               </Field>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Date d'entrée"><input type="date" value={empForm.hireDate} onChange={(e) => setEmpForm({ ...empForm, hireDate: e.target.value })} className={hrInputClass} /></Field>
+              <Field label="Fin période d'essai"><input type="date" value={empForm.probationEndDate} onChange={(e) => setEmpForm({ ...empForm, probationEndDate: e.target.value })} className={hrInputClass} /></Field>
+            </div>
             {(permissions.canViewPayroll || permissions.canManagePayroll) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-[#10172D] border border-[#293451]">
-                <Field label={`Salaire mensuel brut (${organization.currency})`}>
+                <Field label={`Salaire mensuel (${organization.currency})`}>
                   <input type="number" min={0} value={empForm.baseSalary} onChange={(e) => setEmpForm({ ...empForm, baseSalary: e.target.value })} className={hrInputClass} />
                 </Field>
                 {permissions.canManagePayroll && (
-                  <Field label="RIB / IBAN (accès paie strict)">
+                  <Field label="RIB / IBAN">
                     <input value={empForm.bankIban} onChange={(e) => setEmpForm({ ...empForm, bankIban: e.target.value })} className={hrInputClass} />
                   </Field>
                 )}
               </div>
             )}
-            <Field label="Notes RH confidentielles (accès restreint RH)">
+            <Field label="Notes internes de direction">
               <textarea rows={2} value={empForm.hrConfidentialNotes} onChange={(e) => setEmpForm({ ...empForm, hrConfidentialNotes: e.target.value })} className={hrTextareaClass} />
             </Field>
             {!editingEmpId && (

@@ -21,6 +21,8 @@ export type StudyHrRole =
 
 export type StudyHrSection =
   | 'dashboard'
+  | 'sections'
+  | 'announcements'
   | 'my_space'
   | 'alerts'
   | 'companies'
@@ -566,6 +568,22 @@ export interface StudyHrNotification {
   createdAt: number;
 }
 
+export interface StudyHrAnnouncement {
+  id: string;
+  tenantId: string;
+  title: string;
+  message: string;
+  kind: 'info' | 'salary' | 'convocation' | 'event' | 'urgent';
+  targetScope: 'all' | 'section' | 'employee';
+  targetDepartmentId: string | null;
+  targetEmployeeId: string | null;
+  eventDate: string;
+  eventTime: string;
+  location: string;
+  createdByName: string;
+  createdAt: number;
+}
+
 export interface StudyHrAuditEvent {
   id: string;
   tenantId: string;
@@ -632,23 +650,24 @@ export interface StudyHrWorkspacePayload {
   workflows: StudyHrWorkflow[];
   memberships: StudyHrMembership[];
   notifications: StudyHrNotification[];
+  announcements: StudyHrAnnouncement[];
   auditEvents: StudyHrAuditEvent[];
 }
 
 export const ROLE_LABELS_FR: Record<StudyHrRole, string> = {
   owner: 'Direction / Propriétaire',
-  hr_admin: 'Administrateur RH',
-  hr_director: 'Directeur RH',
-  hr_manager: 'Gestionnaire RH',
+  hr_admin: 'Administrateur',
+  hr_director: 'Directeur du personnel',
+  hr_manager: 'Gestionnaire personnel',
   payroll_manager: 'Responsable Paie',
   executive: 'Direction Générale',
   site_director: 'Directeur de Site',
-  dept_head: 'Chef de Département',
-  manager: 'Manager',
-  recruiter: 'Recruteur',
+  dept_head: 'Chef de Section',
+  manager: 'Responsable d\'équipe',
+  recruiter: 'Chargé de recrutement',
   training_manager: 'Responsable Formation',
-  auditor: 'Auditeur (Lecture tracée)',
-  employee: 'Salarié',
+  auditor: 'Auditeur (Lecture seule)',
+  employee: 'Employé / Stagiaire',
 };
 
 export const EMPLOYEE_STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'info' | 'warning' | 'error' | 'neutral' | 'violet' }> = {

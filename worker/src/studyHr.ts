@@ -1220,6 +1220,24 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
       attempted_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_shr_attempts_user ON shr_code_attempts(user_id, attempted_at)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_announcements (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'info',
+      target_scope TEXT NOT NULL DEFAULT 'all',
+      target_department_id TEXT DEFAULT NULL,
+      target_employee_id TEXT DEFAULT NULL,
+      event_date TEXT DEFAULT '',
+      event_time TEXT DEFAULT '',
+      location TEXT DEFAULT '',
+      created_by_user_id TEXT NOT NULL,
+      created_by_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_ann_tenant ON shr_announcements(tenant_id, created_at)`,
   ];
 
   for (const sql of statements) {
@@ -2013,7 +2031,9 @@ export async function handleStudyHrRoutes(
       db.prepare(`SELECT * FROM shr_skills_trainings WHERE tenant_id = ? ORDER BY created_at DESC`).bind(ctx.tenantId),
       ctx.perms.canViewPayroll
         ? db.prepare(`SELECT * FROM shr_payroll_variables WHERE tenant_id = ? ORDER BY period_month DESC, created_at DESC`).bind(ctx.tenantId)
-        : db.prepare(`SELECT 1 WHERE 0`),
+        : ctx.myEmployeeId
+          ? db.prepare(`SELECT * FROM shr_payroll_variables WHERE tenant_id = ? AND employee_id = ? ORDER BY period_month DESC, created_at DESC`).bind(ctx.tenantId, ctx.myEmployeeId)
+          : db.prepare(`SELECT 1 WHERE 0`),
       db.prepare(`SELECT * FROM shr_calendar_events WHERE tenant_id = ? ORDER BY event_date ASC, start_time ASC`).bind(ctx.tenantId),
       db.prepare(`SELECT * FROM shr_workflows WHERE tenant_id = ? ORDER BY domain ASC`).bind(ctx.tenantId),
       ctx.perms.canManageRoles || ctx.perms.canManageOrg
@@ -2027,6 +2047,7 @@ export async function handleStudyHrRoutes(
       ctx.perms.canManageEmployees
         ? db.prepare(`SELECT employee_id, code_hint, status, expires_at, created_at FROM shr_employee_access_codes WHERE tenant_id = ? AND status = 'active' ORDER BY created_at DESC`).bind(ctx.tenantId)
         : db.prepare(`SELECT 1 WHERE 0`),
+      db.prepare(`SELECT * FROM shr_announcements WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 120`).bind(ctx.tenantId),
     ];
 
     const batchResults = typeof db.batch === 'function'
@@ -2064,6 +2085,7 @@ export async function handleStudyHrRoutes(
       auditRes,
       policyRes,
       accessCodesRes,
+      announcementsRes,
     ] = batchResults;
 
     const scopedEmpRows = filterEmployeesByScope(employeesRes?.results || [], ctx);
@@ -2379,6 +2401,42 @@ export async function handleStudyHrRoutes(
           severity: n.severity || 'info', linkSection: n.link_section || 'dashboard', isRead: Boolean(n.is_read),
           createdAt: Number(n.created_at || 0),
         })),
+        announcements: (() => {
+          const allDepts = (deptsRes?.results || []) as any[];
+          const deptParentMap = new Map<string, string | null>(allDepts.map((d) => [d.id, d.parent_department_id || null]));
+          const myEmpRow = (employeesRes?.results || []).find((e: any) => e.id === ctx.myEmployeeId);
+          const mySectionChain = new Set<string>();
+          let curDept: string | null = myEmpRow?.department_id || null;
+          let guard = 0;
+          while (curDept && guard < 8) {
+            mySectionChain.add(curDept);
+            curDept = deptParentMap.get(curDept) || null;
+            guard++;
+          }
+          return (announcementsRes?.results || [])
+            .filter((an: any) => {
+              if (ctx.perms.canManageEmployees || ctx.perms.canManageOrg) return true;
+              if (an.target_scope === 'all') return true;
+              if (an.target_scope === 'section' && an.target_department_id && mySectionChain.has(an.target_department_id)) return true;
+              if (an.target_scope === 'employee' && an.target_employee_id && an.target_employee_id === ctx.myEmployeeId) return true;
+              return false;
+            })
+            .map((an: any) => ({
+              id: an.id,
+              tenantId: an.tenant_id,
+              title: an.title,
+              message: an.message,
+              kind: an.kind || 'info',
+              targetScope: an.target_scope || 'all',
+              targetDepartmentId: an.target_department_id || null,
+              targetEmployeeId: an.target_employee_id || null,
+              eventDate: an.event_date || '',
+              eventTime: an.event_time || '',
+              location: an.location || '',
+              createdByName: an.created_by_name || 'Direction',
+              createdAt: Number(an.created_at || 0),
+            }));
+        })(),
         auditEvents: (auditRes?.results || []).map((a: any) => {
           let details = {};
           try { details = JSON.parse(a.details_json || '{}'); } catch {}
@@ -2487,20 +2545,59 @@ export async function handleStudyHrRoutes(
     if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
     const name = cleanStr(b.name, 120);
-    if (!name) return errorResponse('Nom du département requis.', 400, origin);
+    if (!name) return errorResponse('Nom de la section requis.', 400, origin);
+    const parentId = b.parentDepartmentId ? cleanStr(b.parentDepartmentId, 80) : null;
+    if (parentId) {
+      const okParent = await entityExistsInTenant(db, 'shr_departments', parentId, ctx.tenantId);
+      if (!okParent) return errorResponse('Section parente introuvable dans cette entreprise.', 400, origin);
+    }
     const id = randomId('dep');
     await db
       .prepare(`INSERT INTO shr_departments (id, tenant_id, company_id, site_id, parent_department_id, name, code, head_employee_id, color, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
-      .bind(id, ctx.tenantId, b.companyId || null, b.siteId || null, b.parentDepartmentId || null, name, cleanStr(b.code, 20), b.headEmployeeId || null, cleanStr(b.color || '#435BFF', 16), Date.now())
+      .bind(id, ctx.tenantId, b.companyId || null, b.siteId || null, parentId, name, cleanStr(b.code, 20), b.headEmployeeId || null, cleanStr(b.color || '#435BFF', 16), Date.now())
       .run();
-    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'department.create', 'department', id, { name });
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'section.create', 'section', id, { name, parentId });
     return jsonResponse({ id }, 201, origin);
   }
 
-  const deptDel = path.match(/^\/api\/studyhr\/departments\/([^/]+)$/);
-  if (deptDel && method === 'DELETE') {
-    if (!ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
-    await db.prepare(`DELETE FROM shr_departments WHERE id = ? AND tenant_id = ?`).bind(deptDel[1], ctx.tenantId).run();
+  const deptRoute = path.match(/^\/api\/studyhr\/departments\/([^/]+)$/);
+  if (deptRoute && method === 'PUT') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const secId = deptRoute[1];
+    const existing = await db.prepare(`SELECT * FROM shr_departments WHERE id = ? AND tenant_id = ?`).bind(secId, ctx.tenantId).first();
+    if (!existing) return errorResponse('Section introuvable.', 404, origin);
+    const b = await getBody();
+    const name = cleanStr(b.name ?? existing.name, 120);
+    if (!name) return errorResponse('Nom de la section requis.', 400, origin);
+    const parentId = b.parentDepartmentId !== undefined ? (b.parentDepartmentId ? cleanStr(b.parentDepartmentId, 80) : null) : existing.parent_department_id;
+    if (parentId === secId) return errorResponse('Une section ne peut pas être sa propre sous-section.', 400, origin);
+    if (parentId) {
+      const okParent = await entityExistsInTenant(db, 'shr_departments', parentId, ctx.tenantId);
+      if (!okParent) return errorResponse('Section parente introuvable.', 400, origin);
+    }
+    await db
+      .prepare(`UPDATE shr_departments SET name = ?, code = ?, color = ?, parent_department_id = ?, head_employee_id = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(
+        name,
+        cleanStr(b.code ?? existing.code, 20),
+        cleanStr(b.color ?? existing.color ?? '#435BFF', 16),
+        parentId,
+        b.headEmployeeId !== undefined ? (b.headEmployeeId || null) : existing.head_employee_id,
+        secId,
+        ctx.tenantId
+      )
+      .run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'section.update', 'section', secId, { name });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
+  if (deptRoute && method === 'DELETE') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) return errorResponse('Permission refusée.', 403, origin);
+    const secId = deptRoute[1];
+    await db.prepare(`UPDATE shr_employees SET department_id = NULL WHERE tenant_id = ? AND department_id = ?`).bind(ctx.tenantId, secId).run();
+    await db.prepare(`UPDATE shr_departments SET parent_department_id = NULL WHERE tenant_id = ? AND parent_department_id = ?`).bind(ctx.tenantId, secId).run();
+    await db.prepare(`DELETE FROM shr_departments WHERE id = ? AND tenant_id = ?`).bind(secId, ctx.tenantId).run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'section.delete', 'section', secId);
     return jsonResponse({ ok: true }, 200, origin);
   }
 
@@ -4136,6 +4233,114 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ ok: true }, 200, origin);
   }
 
+  // Annonces, convocations, alertes salaires et événements envoyés aux employés
+  if (path === '/api/studyhr/announcements' && method === 'POST') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg) {
+      return errorResponse('Permission refusée pour publier une annonce.', 403, origin);
+    }
+    const b = await getBody();
+    const title = cleanStr(b.title, 160);
+    const message = cleanStr(b.message, 2000);
+    const kindRaw = cleanStr(b.kind || 'info', 24);
+    const allowedKinds = new Set(['info', 'salary', 'convocation', 'event', 'urgent']);
+    const kind = allowedKinds.has(kindRaw) ? kindRaw : 'info';
+    const scopeRaw = cleanStr(b.targetScope || 'all', 24);
+    const targetScope = scopeRaw === 'section' || scopeRaw === 'employee' ? scopeRaw : 'all';
+    const targetDepartmentId = targetScope === 'section' ? cleanStr(b.targetDepartmentId, 80) || null : null;
+    const targetEmployeeId = targetScope === 'employee' ? cleanStr(b.targetEmployeeId, 80) || null : null;
+
+    if (!title || !message) {
+      return errorResponse('Le titre et le message sont requis.', 400, origin);
+    }
+    if (targetScope === 'section' && (!targetDepartmentId || !(await entityExistsInTenant(db, 'shr_departments', targetDepartmentId, ctx.tenantId)))) {
+      return errorResponse('Veuillez sélectionner une section valide.', 400, origin);
+    }
+    if (targetScope === 'employee' && (!targetEmployeeId || !(await entityExistsInTenant(db, 'shr_employees', targetEmployeeId, ctx.tenantId)))) {
+      return errorResponse('Veuillez sélectionner un employé valide.', 400, origin);
+    }
+
+    const now = Date.now();
+    const id = randomId('ann');
+    await db
+      .prepare(
+        `INSERT INTO shr_announcements (id, tenant_id, title, message, kind, target_scope, target_department_id, target_employee_id, event_date, event_time, location, created_by_user_id, created_by_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        ctx.tenantId,
+        title,
+        message,
+        kind,
+        targetScope,
+        targetDepartmentId,
+        targetEmployeeId,
+        cleanStr(b.eventDate, 20),
+        cleanStr(b.eventTime, 12),
+        cleanStr(b.location, 140),
+        ctx.actorUserId,
+        ctx.actorName,
+        now
+      )
+      .run();
+
+    // Diffuser immédiatement la notification aux collaborateurs ciblés (y compris les sous-sections)
+    const [allEmpsRes, allDeptsRes] = await Promise.all([
+      db.prepare(`SELECT id, user_id, department_id, status FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+      db.prepare(`SELECT id, parent_department_id FROM shr_departments WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
+    ]);
+    const matchingSectionIds = new Set<string>();
+    if (targetScope === 'section' && targetDepartmentId) {
+      matchingSectionIds.add(targetDepartmentId);
+      const depts = (allDeptsRes?.results || []) as any[];
+      let added = true;
+      while (added) {
+        added = false;
+        for (const d of depts) {
+          if (d.parent_department_id && matchingSectionIds.has(d.parent_department_id) && !matchingSectionIds.has(d.id)) {
+            matchingSectionIds.add(d.id);
+            added = true;
+          }
+        }
+      }
+    }
+
+    const recipientUserIds = new Set<string>();
+    for (const emp of (allEmpsRes?.results || []) as any[]) {
+      if (!emp.user_id || emp.status === 'suspended' || emp.status === 'exited' || emp.status === 'archived') continue;
+      if (targetScope === 'all') {
+        recipientUserIds.add(emp.user_id);
+      } else if (targetScope === 'section' && emp.department_id && matchingSectionIds.has(emp.department_id)) {
+        recipientUserIds.add(emp.user_id);
+      } else if (targetScope === 'employee' && emp.id === targetEmployeeId) {
+        recipientUserIds.add(emp.user_id);
+      }
+    }
+
+    const severity: 'info' | 'warning' | 'critical' =
+      kind === 'urgent' || kind === 'convocation' ? 'critical' : kind === 'salary' ? 'warning' : 'info';
+    for (const uid of recipientUserIds) {
+      await notifyUser(db, ctx.tenantId, uid, title, message.slice(0, 240), severity, 'announcements');
+    }
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'announcement.create', 'announcement', id, {
+      kind,
+      targetScope,
+      notifiedCount: recipientUserIds.size,
+    });
+    return jsonResponse({ id, notifiedCount: recipientUserIds.size }, 201, origin);
+  }
+
+  const annDel = path.match(/^\/api\/studyhr\/announcements\/([^/]+)$/);
+  if (annDel && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg) {
+      return errorResponse('Permission refusée.', 403, origin);
+    }
+    await db.prepare(`DELETE FROM shr_announcements WHERE id = ? AND tenant_id = ?`).bind(annDel[1], ctx.tenantId).run();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'announcement.delete', 'announcement', annDel[1]);
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
   // Enregistrement d'un export dans l'audit trail (conformité §17 & §19)
   if (path === '/api/studyhr/audit/export' && method === 'POST') {
     if (!ctx.perms.canExportReports) return errorResponse('Permission refusée pour exporter des rapports.', 403, origin);
@@ -4155,7 +4360,7 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const prompt = cleanStr(b.prompt, 1500);
     const taskType = cleanStr(b.taskType || 'general', 40);
-    if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant StudyHR.', 400, origin);
+    if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant EntreprisePro.', 400, origin);
 
     const [empRes, deptRes, leaveRes, ctrRes, jobRes] = await Promise.all([
       db.prepare(`SELECT id, status, department_id, base_salary FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
@@ -4195,12 +4400,12 @@ export async function handleStudyHrRoutes(
     });
 
     const systemInstruction = [
-      'Tu es l\'Assistant RH StudyHR. Tu rédiges uniquement des brouillons, synthèses et analyses en français professionnel.',
+      'Tu es l\'Assistant EntreprisePro. Tu rédiges uniquement des brouillons, synthèses et analyses de gestion d\'entreprise en français professionnel.',
       'RÈGLES STRICTES :',
       '1. Ne prends JAMAIS de décision automatique d\'embauche, rejet, promotion, sanction, licenciement ou rémunération.',
-      '2. Rappelle toujours que toute action RH exige une validation humaine.',
+      '2. Rappelle toujours que toute action administrative exige une validation humaine.',
       '3. N\'invente aucune donnée salariale, médicale ou personnelle non fournie dans le contexte autorisé.',
-      '4. Cite les sources internes (données agrégées StudyHR) et signale toute incertitude.',
+      '4. Cite les sources internes (données agrégées EntreprisePro) et signale toute incertitude.',
       '',
       'CONTEXTE AUTORISÉ POUR CET UTILISATEUR :',
       contextBlock,
@@ -4245,19 +4450,18 @@ export async function handleStudyHrRoutes(
     if (!reply) {
       // Brouillon structuré déterministe basé uniquement sur le contexte autorisé
       reply = [
-        `### Brouillon StudyHR (${taskType})`,
+        `### Brouillon EntreprisePro (${taskType})`,
         '',
         `**Périmètre analysé :** ${ctx.org.name} (rôle : ${ctx.role})`,
-        `- Effectif actif visible : **${activeEmps.length}** collaborateur(s)`,
+        `- Effectif actif visible : **${activeEmps.length}** personne(s)`,
         `- Demandes de congés en attente : **${Number(leaveRes?.cnt || 0)}**`,
         `- Contrats arrivant à échéance sous 60 jours : **${expiringContractsCount}**`,
-        `- Postes ouverts : **${Number(jobRes?.cnt || 0)}**`,
         ctx.perms.canViewPayroll && totalMonthlyPayroll !== null
           ? `- Masse salariale agrégée autorisée : **${totalMonthlyPayroll.toLocaleString('fr-FR')} ${ctx.org.currency}**`
           : `- Données salariales : non incluses selon vos permissions actuelles.`,
         '',
         `**Réponse à votre demande :** « ${prompt} »`,
-        `Ce document constitue un **brouillon préparatoire**. Vérifiez les éléments juridiques locaux et faites valider toute décision RH par les approbateurs habilités.`,
+        `Ce document constitue un **brouillon préparatoire**. Vérifiez les éléments applicables et faites valider toute décision par les responsables habilités.`,
       ].join('\n');
     }
 

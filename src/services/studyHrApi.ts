@@ -130,6 +130,8 @@ export const studyHrApi = {
 
   createDepartment: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string }>('/api/studyhr/departments', { method: 'POST', tenantId, body: payload }),
+  updateDepartment: (tenantId: string, id: string, payload: any) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/departments/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
   deleteDepartment: (tenantId: string, id: string) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/departments/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
@@ -304,6 +306,31 @@ export const studyHrApi = {
 
   markNotificationsRead: (tenantId: string) =>
     studyHrFetch<{ ok: boolean }>('/api/studyhr/notifications/read', { method: 'POST', tenantId, body: {} }),
+
+  createAnnouncement: (
+    tenantId: string,
+    payload: {
+      title: string;
+      message: string;
+      kind?: 'info' | 'salary' | 'convocation' | 'event' | 'urgent';
+      targetScope?: 'all' | 'section' | 'employee';
+      targetDepartmentId?: string | null;
+      targetEmployeeId?: string | null;
+      eventDate?: string;
+      eventTime?: string;
+      location?: string;
+    }
+  ) =>
+    studyHrFetch<{ id: string; notifiedCount: number }>('/api/studyhr/announcements', {
+      method: 'POST',
+      tenantId,
+      body: payload,
+    }),
+  deleteAnnouncement: (tenantId: string, id: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/announcements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      tenantId,
+    }),
 
   logExportAudit: (tenantId: string, payload: { reportType: string; format: string; classification: string; rowCount: number }) =>
     studyHrFetch<{ ok: boolean }>('/api/studyhr/audit/export', { method: 'POST', tenantId, body: payload }),

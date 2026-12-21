@@ -1,25 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Award,
-  BarChart3,
   Bell,
   Bot,
-  Briefcase,
   Building2,
   Calendar,
-  CalendarDays,
   ChevronDown,
   ChevronRight,
   Clock,
-  FileText,
-  FolderLock,
-  GitBranch,
-  GitMerge,
-  GraduationCap,
+  FolderOpen,
   Layers,
   LayoutDashboard,
+  Megaphone,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -27,7 +19,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Timer,
   UserCheck,
   UserCog,
   Users,
@@ -49,14 +40,13 @@ import {
   hrBtnSecondary,
   hrInputClass,
   HrModal,
-  StatusBadge,
 } from './StudyHrUi';
 import { StudyHrDashboardView } from './StudyHrDashboardView';
-import { StudyHrMySpaceAndAlertsView } from './StudyHrMySpaceAndAlertsView';
 import { StudyHrOrgAndPeopleView } from './StudyHrOrgAndPeopleView';
 import { StudyHrTimeAndLeavesView } from './StudyHrTimeAndLeavesView';
 import { StudyHrTalentsAndPayrollView } from './StudyHrTalentsAndPayrollView';
 import { StudyHrAnalyticsAdminView } from './StudyHrAnalyticsAdminView';
+import { StudyHrSectionsAndFilesView } from './StudyHrSectionsAndFilesView';
 import { StudyHrEntryView } from './StudyHrEntryView';
 import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
 import { studyHrApi } from '../../services/studyHrApi';
@@ -198,7 +188,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
       localStorage.setItem('studyhr_last_org_id', created.id);
       setNewOrgOpen(false);
       setNewOrgForm({ name: '', legalName: '', country: "Côte d'Ivoire", city: 'Abidjan', currency: 'XOF', timezone: 'Africa/Abidjan', matriculePrefix: 'EMP' });
-      showToast(`Organisation RH « ${created.name} » créée et configurée.`, 'success');
+      showToast(`Entreprise « ${created.name} » créée et prête.`, 'success');
       await bootstrap();
     } catch (err: any) {
       showToast(err?.message || 'Création impossible.', 'error');
@@ -220,77 +210,69 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     const perms = workspace?.permissions;
     return [
       {
-        id: 'pilotage',
-        label: 'PILOTAGE',
+        id: 'gestion',
+        label: 'GESTION',
         items: [
           { id: 'dashboard', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4" /> },
-          { id: 'alerts', label: 'Alertes & Échéances', icon: <AlertTriangle className="w-4 h-4" />, badge: pendingLeavesCount || undefined },
-        ],
-      },
-      {
-        id: 'organisation',
-        label: 'ORGANISATION',
-        items: [
-          { id: 'companies', label: 'Sociétés & Sites', icon: <Building2 className="w-4 h-4" /> },
-          { id: 'departments', label: 'Départements', icon: <Layers className="w-4 h-4" /> },
-          { id: 'teams', label: 'Équipes', icon: <Users className="w-4 h-4" /> },
-          { id: 'org_chart', label: 'Organigramme', icon: <GitBranch className="w-4 h-4" /> },
-          { id: 'positions', label: 'Postes & Effectifs', icon: <Briefcase className="w-4 h-4" /> },
-        ],
-      },
-      {
-        id: 'personnel',
-        label: 'PERSONNEL',
-        items: [
+          { id: 'sections', label: 'Sections & Catégories', icon: <Layers className="w-4 h-4" /> },
           { id: 'employees', label: 'Employés & Stagiaires', icon: <Users className="w-4 h-4" /> },
-          { id: 'contracts', label: 'Contrats & Avenants', icon: <FileText className="w-4 h-4" /> },
-          { id: 'documents', label: 'Documents RH', icon: <FolderLock className="w-4 h-4" /> },
-          { id: 'lifecycle', label: 'Intégration & Départs', icon: <UserCheck className="w-4 h-4" /> },
+          {
+            id: 'announcements',
+            label: 'Annonces & Convocations',
+            icon: <Megaphone className="w-4 h-4" />,
+            badge: (workspace?.announcements?.length || 0) > 0 ? workspace?.announcements.length : undefined,
+          },
         ],
       },
       {
-        id: 'temps',
-        label: 'TEMPS & ABSENCES',
+        id: 'quotidien',
+        label: 'SUIVI QUOTIDIEN',
         items: [
-          { id: 'attendance', label: 'Présences & Pointages', icon: <Clock className="w-4 h-4" /> },
-          { id: 'schedules', label: 'Horaires & Plannings', icon: <CalendarDays className="w-4 h-4" /> },
-          { id: 'overtime', label: 'Retards & Corrections', icon: <Timer className="w-4 h-4" /> },
+          { id: 'attendance', label: 'Présences & Horaires', icon: <Clock className="w-4 h-4" /> },
           { id: 'leaves', label: 'Congés & Permissions', icon: <Calendar className="w-4 h-4" />, badge: pendingLeavesCount || undefined },
-          { id: 'leave_balances', label: 'Soldes & Jours fériés', icon: <CalendarDays className="w-4 h-4" /> },
+          { id: 'payroll', label: 'Salaires & Paie', icon: <Wallet className="w-4 h-4" />, hidden: !perms?.canViewPayroll },
         ],
       },
       {
-        id: 'talents',
-        label: 'TALENTS & PAIE',
+        id: 'fichiers',
+        label: 'FICHIERS & OUTILS',
         items: [
-          { id: 'recruitment', label: 'Recrutement', icon: <Briefcase className="w-4 h-4" /> },
-          { id: 'performance', label: 'Objectifs & Évaluations', icon: <Award className="w-4 h-4" /> },
-          { id: 'skills_training', label: 'Formations & Certifs', icon: <GraduationCap className="w-4 h-4" /> },
-          { id: 'payroll', label: 'Préparation de paie', icon: <Wallet className="w-4 h-4" />, hidden: !perms?.canViewPayroll },
-        ],
-      },
-      {
-        id: 'analyse',
-        label: 'ANALYSE & IA',
-        items: [
-          { id: 'reports', label: 'Rapports & Exports', icon: <BarChart3 className="w-4 h-4" /> },
-          { id: 'ai_assistant', label: 'Assistant IA StudyHR', icon: <Bot className="w-4 h-4" /> },
+          { id: 'documents', label: 'Fichiers & Contrats', icon: <FolderOpen className="w-4 h-4" /> },
+          { id: 'ai_assistant', label: 'Assistant', icon: <Bot className="w-4 h-4" /> },
         ],
       },
       {
         id: 'admin',
         label: 'ADMINISTRATION',
         items: [
-          { id: 'workflows', label: 'Workflows', icon: <GitMerge className="w-4 h-4" /> },
-          { id: 'users_roles', label: 'Utilisateurs & Rôles', icon: <UserCog className="w-4 h-4" /> },
-          { id: 'settings_audit', label: 'Paramètres & Audit', icon: <Settings className="w-4 h-4" /> },
+          { id: 'users_roles', label: 'Responsables & Accès', icon: <UserCog className="w-4 h-4" /> },
+          { id: 'settings_audit', label: 'Paramètres & Journal', icon: <Settings className="w-4 h-4" /> },
         ],
       },
     ];
   }, [workspace, pendingLeavesCount]);
 
   const handleSelectSection = (sec: StudyHrSection) => {
-    setSection(sec);
+    const redirectMap: Partial<Record<StudyHrSection, StudyHrSection>> = {
+      alerts: 'leaves',
+      departments: 'sections',
+      teams: 'sections',
+      org_chart: 'sections',
+      positions: 'sections',
+      companies: 'settings_audit',
+      contracts: 'documents',
+      lifecycle: 'employees',
+      schedules: 'attendance',
+      overtime: 'attendance',
+      leave_balances: 'leaves',
+      recruitment: 'employees',
+      performance: 'employees',
+      skills_training: 'employees',
+      reports: 'payroll',
+      workflows: 'settings_audit',
+      my_space: 'dashboard',
+    };
+    setSection(redirectMap[sec] || sec);
     setMobileMenuOpen(false);
     setSearchOpen(false);
     setQuickAddOpen(false);
@@ -309,7 +291,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
             <div className="flex items-center gap-2 min-w-0">
               <StudyHr3DIcon size={28} />
               <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
-                Study<span className="text-[#435BFF]">HR</span>
+                Entreprise<span className="text-[#435BFF]">Pro</span>
               </span>
             </div>
           </div>
@@ -320,7 +302,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               <div className="w-12 h-12 mx-auto rounded-2xl bg-[#090E22] border border-[#293451] flex items-center justify-center">
                 <RefreshCw className="w-5 h-5 text-[#435BFF] animate-spin" />
               </div>
-              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace StudyHR...</div>
+              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace EntreprisePro...</div>
               <p className="text-xs text-[#6E7CA0]">Vérification de votre entreprise et de vos accès.</p>
             </div>
           ) : (
@@ -415,7 +397,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
           {(!sidebarCollapsed || isDrawer) && (
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight text-[#F4F6FF] leading-none">
-                Study<span className="text-[#435BFF]">HR</span>
+                Entreprise<span className="text-[#435BFF]">Pro</span>
               </div>
               <div className="text-[10px] text-[#6E7CA0] truncate mt-0.5">
                 {workspace?.organization.name || 'Chargement...'}
@@ -439,7 +421,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         )}
       </div>
 
-      <nav className="flex-1 overflow-y-auto studyhr-scroll px-2.5 py-3 space-y-3" aria-label="Navigation StudyHR">
+      <nav className="flex-1 overflow-y-auto studyhr-scroll px-2.5 py-3 space-y-3" aria-label="Navigation EntreprisePro">
         {navGroups.map((group) => {
           const visibleItems = group.items.filter((i) => !i.hidden);
           if (visibleItems.length === 0) return null;
@@ -664,11 +646,11 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               </button>
               {quickAddOpen && (
                 <div className="absolute right-0 top-10 z-50 w-56 rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-1.5 space-y-0.5 text-xs">
+                  <button type="button" onClick={() => handleSelectSection('sections')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvelle section / catégorie</button>
                   <button type="button" onClick={() => handleSelectSection('employees')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Nouvel employé / stagiaire</button>
+                  <button type="button" onClick={() => handleSelectSection('announcements')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Envoyer une annonce / convocation</button>
+                  <button type="button" onClick={() => handleSelectSection('documents')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Importer un fichier / contrat</button>
                   <button type="button" onClick={() => handleSelectSection('leaves')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Enregistrer un congé</button>
-                  <button type="button" onClick={() => handleSelectSection('contracts')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Contrat / Avenant</button>
-                  <button type="button" onClick={() => handleSelectSection('documents')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Déposer document RH</button>
-                  <button type="button" onClick={() => handleSelectSection('recruitment')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#10172D] text-[#F4F6FF] cursor-pointer">Ouvrir un recrutement</button>
                 </div>
               )}
             </div>
@@ -701,7 +683,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               {notifOpen && workspace && (
                 <div className="absolute right-0 top-10 z-50 w-80 max-w-[90vw] rounded-xl bg-[#090E22] border border-[#293451] shadow-2xl p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#F4F6FF]">Notifications RH</span>
+                    <span className="text-xs font-semibold text-[#F4F6FF]">Notifications</span>
                     {unreadNotifsCount > 0 && (
                       <button
                         type="button"
@@ -743,11 +725,11 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
 
             {/* Profil utilisateur */}
             <div className="hidden md:flex items-center gap-2 pl-2 border-l border-[#293451]">
-              <EmployeeAvatar name={user?.name || user?.email || 'RH'} size="sm" />
+              <EmployeeAvatar name={user?.name || user?.email || 'EP'} size="sm" />
               <div className="leading-tight max-w-[130px]">
                 <div className="text-xs font-semibold text-[#F4F6FF] truncate">{user?.name || 'Utilisateur'}</div>
                 <div className="text-[10px] text-[#8DA0FF] truncate">
-                  {workspace ? ROLE_LABELS_FR[workspace.myRole] : 'StudyHR'}
+                  {workspace ? ROLE_LABELS_FR[workspace.myRole] : 'EntreprisePro'}
                 </div>
               </div>
             </div>
@@ -792,7 +774,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
               {section === 'dashboard' && (
                 <StudyHrDashboardView
                   workspace={workspace}
-                  userName={user?.name || 'Responsable RH'}
+                  userName={user?.name || 'Direction'}
                   selectedSiteId={selectedSiteId}
                   onNavigate={handleSelectSection}
                   onRefresh={() => loadWorkspace(workspace.organization.id)}
@@ -800,39 +782,27 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 />
               )}
 
-              {(section === 'my_space' || section === 'alerts') && (
-                <StudyHrMySpaceAndAlertsView
-                  mode={section}
-                  workspace={workspace}
-                  onNavigate={handleSelectSection}
-                  onRefresh={() => loadWorkspace(workspace.organization.id)}
-                  onToast={showToast}
-                />
-              )}
-
-              {(section === 'companies' ||
-                section === 'departments' ||
-                section === 'teams' ||
-                section === 'org_chart' ||
-                section === 'positions' ||
-                section === 'employees' ||
-                section === 'contracts' ||
-                section === 'documents' ||
-                section === 'lifecycle') && (
-                <StudyHrOrgAndPeopleView
+              {(section === 'sections' || section === 'announcements' || section === 'documents') && (
+                <StudyHrSectionsAndFilesView
                   section={section}
                   workspace={workspace}
+                  onNavigate={handleSelectSection}
+                  onRefresh={() => loadWorkspace(workspace.organization.id)}
+                  onToast={showToast}
+                />
+              )}
+
+              {section === 'employees' && (
+                <StudyHrOrgAndPeopleView
+                  section="employees"
+                  workspace={workspace}
                   selectedSiteId={selectedSiteId}
                   onRefresh={() => loadWorkspace(workspace.organization.id)}
                   onToast={showToast}
                 />
               )}
 
-              {(section === 'attendance' ||
-                section === 'schedules' ||
-                section === 'overtime' ||
-                section === 'leaves' ||
-                section === 'leave_balances') && (
+              {(section === 'attendance' || section === 'leaves') && (
                 <StudyHrTimeAndLeavesView
                   section={section}
                   workspace={workspace}
@@ -841,23 +811,16 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 />
               )}
 
-              {(section === 'recruitment' ||
-                section === 'performance' ||
-                section === 'skills_training' ||
-                section === 'payroll') && (
+              {section === 'payroll' && (
                 <StudyHrTalentsAndPayrollView
-                  section={section}
+                  section="payroll"
                   workspace={workspace}
                   onRefresh={() => loadWorkspace(workspace.organization.id)}
                   onToast={showToast}
                 />
               )}
 
-              {(section === 'reports' ||
-                section === 'ai_assistant' ||
-                section === 'workflows' ||
-                section === 'users_roles' ||
-                section === 'settings_audit') && (
+              {(section === 'ai_assistant' || section === 'users_roles' || section === 'settings_audit') && (
                 <StudyHrAnalyticsAdminView
                   section={section}
                   workspace={workspace}
@@ -872,7 +835,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
       </div>
 
       {/* Modale nouvelle organisation (multi-entreprises) */}
-      <HrModal open={newOrgOpen} onClose={() => setNewOrgOpen(false)} title="Créer une nouvelle organisation StudyHR">
+      <HrModal open={newOrgOpen} onClose={() => setNewOrgOpen(false)} title="Créer une nouvelle entreprise">
         <form onSubmit={handleCreateOrg} className="space-y-3">
           <Field label="Nom de l'entreprise" required>
             <input required value={newOrgForm.name} onChange={(e) => setNewOrgForm({ ...newOrgForm, name: e.target.value })} className={hrInputClass} />
