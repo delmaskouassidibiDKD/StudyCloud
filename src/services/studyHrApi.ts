@@ -81,10 +81,15 @@ export const studyHrApi = {
   listOrganizations: () =>
     studyHrFetch<{ organizations: StudyHrOrganization[] }>('/api/studyhr/organizations'),
 
-  joinByAccessCode: (code: string) =>
+  searchOrganizationsDirectory: (q: string) =>
+    studyHrFetch<{ companies: Array<{ id: string; name: string; country: string; city: string }> }>(
+      `/api/studyhr/directory?q=${encodeURIComponent(q)}`
+    ),
+
+  joinByAccessCode: (tenantId: string, code: string) =>
     studyHrFetch<{ ok: boolean; tenantId: string; organizationName: string; employeeId: string; employeeName: string }>(
       '/api/studyhr/join',
-      { method: 'POST', body: { code } }
+      { method: 'POST', body: { tenantId, code } }
     ),
 
   createOrganization: (payload: {
@@ -144,7 +149,11 @@ export const studyHrApi = {
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/delegations/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
   createEmployee: (tenantId: string, payload: any) =>
-    studyHrFetch<{ id: string; matricule: string }>('/api/studyhr/employees', { method: 'POST', tenantId, body: payload }),
+    studyHrFetch<{
+      id: string;
+      matricule: string;
+      initialAccessCode?: { code: string; codeHint: string; expiresAt: number; validDays: number } | null;
+    }>('/api/studyhr/employees', { method: 'POST', tenantId, body: payload }),
   updateEmployee: (tenantId: string, id: string, payload: any) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/employees/${encodeURIComponent(id)}`, { method: 'PUT', tenantId, body: payload }),
   deleteEmployee: (tenantId: string, id: string) =>
@@ -183,6 +192,15 @@ export const studyHrApi = {
       method: 'DELETE',
       tenantId,
     }),
+  setEmployeeBlocked: (tenantId: string, employeeId: string, blocked: boolean, reason?: string) =>
+    studyHrFetch<{ ok: boolean; blocked: boolean; status: string }>(
+      `/api/studyhr/employees/${encodeURIComponent(employeeId)}/block`,
+      {
+        method: 'POST',
+        tenantId,
+        body: { blocked, reason },
+      }
+    ),
 
   createContract: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string; version: number }>('/api/studyhr/contracts', { method: 'POST', tenantId, body: payload }),

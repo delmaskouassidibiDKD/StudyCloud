@@ -82,7 +82,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   const [orgs, setOrgs] = useState<StudyHrOrganization[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [workspace, setWorkspace] = useState<StudyHrWorkspacePayload | null>(null);
-  const [face, setFace] = useState<'entry' | 'company' | 'employee'>('entry');
+  const [face, setFace] = useState<'loading' | 'entry' | 'company' | 'employee'>('loading');
   const [entryMode, setEntryMode] = useState<'choose' | 'create' | 'join'>('choose');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -296,15 +296,74 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     setQuickAddOpen(false);
   };
 
-  // ==================== FACE 0 : ÉCRAN D'ENTRÉE (CRÉER ENTREPRISE OU CODE EMPLOYÉ) ====================
-  if (face === 'entry' && (!loading || orgs.length === 0)) {
+  // ==================== CHARGEMENT INITIAL (ACCÈS DIRECT SANS ÉCRAN D'ENTRÉE POUR LES UTILISATEURS DÉJÀ LIÉS) ====================
+  if (face === 'loading') {
+    return (
+      <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden bg-[#050817]">
+        <header className="h-14 px-3.5 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button type="button" onClick={onBack} className={hrBtnSecondary}>
+              <ArrowLeft className="w-4 h-4" />
+              <span>Retour</span>
+            </button>
+            <div className="flex items-center gap-2 min-w-0">
+              <StudyHr3DIcon size={28} />
+              <span className="text-base font-bold tracking-tight text-[#F4F6FF] whitespace-nowrap">
+                Study<span className="text-[#435BFF]">HR</span>
+              </span>
+            </div>
+          </div>
+        </header>
+        <div className="flex-1 flex items-center justify-center p-6">
+          {loading ? (
+            <div className="text-center space-y-3">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-[#090E22] border border-[#293451] flex items-center justify-center">
+                <RefreshCw className="w-5 h-5 text-[#435BFF] animate-spin" />
+              </div>
+              <div className="text-sm font-medium text-[#F4F6FF]">Ouverture de votre espace StudyHR...</div>
+              <p className="text-xs text-[#6E7CA0]">Vérification de votre entreprise et de vos accès.</p>
+            </div>
+          ) : (
+            <div className="max-w-md w-full rounded-2xl bg-[#090E22] border border-[#293451] p-6 text-center space-y-4">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-center text-[#8DA0FF]">
+                <WifiOff className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[#F4F6FF]">Pas de connexion pour le moment</h2>
+                <p className="text-xs text-[#A3AEC7] leading-relaxed">
+                  {errorMsg || 'Connexion impossible. Vérifiez votre connexion internet puis réessayez.'}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2.5 pt-1">
+                <button type="button" onClick={onBack} className={hrBtnSecondary}>
+                  Retour
+                </button>
+                <button type="button" onClick={() => bootstrap()} className={hrBtnPrimary}>
+                  Réessayer
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== FACE 0 : ÉCRAN D'ENTRÉE (UNIQUEMENT 1ère VISITE OU CHANGEMENT VOLONTAIRE) ====================
+  if (face === 'entry') {
     return (
       <StudyHrEntryView
         existingOrgs={orgs}
         initialMode={entryMode}
         errorMsg={errorMsg}
         onRetry={() => bootstrap()}
-        onBack={onBack}
+        onBack={() => {
+          if (workspace) {
+            setFace(workspace.myRole === 'employee' ? 'employee' : 'company');
+          } else {
+            onBack();
+          }
+        }}
         onSelectExistingOrg={async (org, targetFace) => {
           setActiveOrgId(org.id);
           localStorage.setItem('studyhr_last_org_id', org.id);

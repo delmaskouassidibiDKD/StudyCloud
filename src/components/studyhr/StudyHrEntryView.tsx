@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Building2,
   CheckCircle2,
   KeyRound,
+  MapPin,
+  Search,
   ShieldCheck,
   UserCheck,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { ROLE_LABELS_FR, type StudyHrOrganization } from './types';
 import { StudyHr3DIcon } from './StudyHr3DIcon';
@@ -39,7 +42,12 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
 
-  // Formulaire Code Employé / Stagiaire
+  // Formulaire Recherche d'entreprise + Code Employé / Stagiaire
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [companyResults, setCompanyResults] = useState<Array<{ id: string; name: string; country: string; city: string }>>([]);
+  const [companySearching, setCompanySearching] = useState(false);
+  const [companySearchDone, setCompanySearchDone] = useState(false);
+  const [selectedCompany, setSelectedCompany] = useState<{ id: string; name: string; country: string; city: string } | null>(null);
   const [accessCode, setAccessCode] = useState('');
 
   // Formulaire Création Entreprise
@@ -53,21 +61,59 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
     matriculePrefix: 'EMP',
   });
 
+  // Recherche d'entreprise par nom (toutes les sociétés StudyHR)
+  useEffect(() => {
+    if (mode !== 'join' || selectedCompany) return;
+    const q = companyQuery.trim();
+    if (q.length < 2) {
+      setCompanyResults([]);
+      setCompanySearchDone(false);
+      setCompanySearching(false);
+      return;
+    }
+    let cancelled = false;
+    setCompanySearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await studyHrApi.searchOrganizationsDirectory(q);
+        if (!cancelled) {
+          setCompanyResults(res.companies || []);
+          setCompanySearchDone(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setCompanyResults([]);
+          setCompanySearchDone(true);
+        }
+      } finally {
+        if (!cancelled) setCompanySearching(false);
+      }
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [mode, companyQuery, selectedCompany]);
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedCompany) {
+      setLocalError('Recherchez puis sélectionnez d\'abord votre entreprise.');
+      return;
+    }
     const trimmed = accessCode.trim();
     if (trimmed.length < 8) {
-      setLocalError('Veuillez saisir le code complet remis par votre entreprise (ex : SHR-4829-K7M2).');
+      setLocalError('Veuillez saisir le code complet remis par votre entreprise (ex : SHR-4K7M-9P2Q-6W8N).');
       return;
     }
     setBusy(true);
     setLocalError('');
     try {
-      const res = await studyHrApi.joinByAccessCode(trimmed);
+      const res = await studyHrApi.joinByAccessCode(selectedCompany.id, trimmed);
       setAccessCode('');
       await onJoinedCompany(res.tenantId, res.organizationName, res.employeeName);
     } catch (err: any) {
-      setLocalError(err?.message || 'Code invalide ou expiré. Vérifiez auprès de votre entreprise.');
+      setLocalError(err?.message || 'Code invalide pour cette entreprise ou expiré. Vérifiez auprès de votre employeur.');
     } finally {
       setBusy(false);
     }
@@ -89,7 +135,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
   };
 
   const formatCodeInput = (val: string) => {
-    const clean = val.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
+    const clean = val.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 22);
     setAccessCode(clean);
   };
 
@@ -299,7 +345,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
             </>
           )}
 
-          {/* Mode Rejoindre une entreprise (Code Employé) */}
+          {/* Mode Rejoindre une entreprise (Étape 1 : Recherche entreprise -> Étape 2 : Code personnel) */}
           {mode === 'join' && (
             <div className="max-w-lg mx-auto rounded-2xl bg-[#090E22] border border-[#293451] p-5 sm:p-7 space-y-5 shadow-2xl">
               <div className="flex items-start gap-3.5">
@@ -308,10 +354,10 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                 </div>
                 <div>
                   <h1 className="text-lg sm:text-xl font-semibold text-[#F4F6FF]">
-                    Activer mon Portail Employé
+                    Rejoindre mon entreprise
                   </h1>
                   <p className="text-xs sm:text-sm text-[#A3AEC7] mt-1">
-                    Saisissez le code personnel à usage unique que votre responsable RH ou votre directeur vous a communiqué.
+                    Recherchez d'abord votre entreprise, puis saisissez le code personnel remis par votre responsable.
                   </p>
                 </div>
               </div>
@@ -323,22 +369,131 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
               )}
 
               <form onSubmit={handleJoin} className="space-y-4">
-                <Field label="Code d'accès personnel" required hint="Format habituel : SHR-XXXX-XXXX · Liaison unique à votre compte">
-                  <input
+                {/* Étape 1 : Recherche et sélection de l'entreprise */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#F4F6FF]">1. Votre entreprise</span>
+                    {selectedCompany && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompany(null);
+                          setLocalError('');
+                        }}
+                        className="text-[11px] text-[#8DA0FF] hover:text-white cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Changer d'entreprise</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedCompany ? (
+                    <div className="p-3.5 rounded-xl bg-[#10172D] border border-[#27C58A]/50 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-[#27C58A]/15 border border-[#27C58A]/35 flex items-center justify-center text-[#27C58A] shrink-0">
+                          <Building2 className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F4F6FF] truncate">{selectedCompany.name}</div>
+                          <div className="text-[11px] text-[#A3AEC7] flex items-center gap-1 truncate">
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            <span>
+                              {[selectedCompany.city, selectedCompany.country].filter(Boolean).join(', ') || 'Entreprise enregistrée'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <CheckCircle2 className="w-5 h-5 text-[#27C58A] shrink-0" />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-[#6E7CA0] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          autoFocus
+                          value={companyQuery}
+                          onChange={(e) => {
+                            setCompanyQuery(e.target.value);
+                            setLocalError('');
+                          }}
+                          placeholder="Tapez le nom de votre entreprise (ex : DKD Technologies)..."
+                          className={`${hrInputClass} h-11 pl-9`}
+                        />
+                      </div>
+
+                      {companyQuery.trim().length > 0 && companyQuery.trim().length < 2 && (
+                        <p className="text-[11px] text-[#6E7CA0]">Saisissez au moins 2 lettres pour lancer la recherche.</p>
+                      )}
+
+                      {companySearching && (
+                        <div className="p-3 rounded-xl bg-[#10172D] border border-[#293451] text-xs text-[#A3AEC7]">
+                          Recherche d'entreprises en cours...
+                        </div>
+                      )}
+
+                      {!companySearching && companyResults.length > 0 && (
+                        <div className="rounded-xl bg-[#050817] border border-[#293451] divide-y divide-[#293451]/70 max-h-56 overflow-y-auto studyhr-scroll">
+                          {companyResults.map((comp) => (
+                            <button
+                              key={comp.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedCompany(comp);
+                                setLocalError('');
+                              }}
+                              className="w-full text-left px-3.5 py-3 hover:bg-[#10172D] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-8 h-8 rounded-lg bg-[#435BFF]/15 border border-[#435BFF]/30 flex items-center justify-center text-[#8DA0FF] shrink-0">
+                                  <Building2 className="w-4 h-4" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-semibold text-[#F4F6FF] truncate">{comp.name}</div>
+                                  <div className="text-[11px] text-[#6E7CA0] truncate">
+                                    {[comp.city, comp.country].filter(Boolean).join(' · ') || 'Entreprise StudyHR'}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-medium text-[#27C58A] shrink-0">Choisir</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {!companySearching && companySearchDone && companyResults.length === 0 && (
+                        <div className="p-3 rounded-xl bg-[#10172D] border border-[#293451] text-xs text-[#A3AEC7]">
+                          Aucune entreprise trouvée pour « <strong className="text-[#F4F6FF]">{companyQuery.trim()}</strong> ». Vérifiez le nom exact auprès de votre employeur.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Étape 2 : Code personnel lié à l'entreprise choisie */}
+                <div className={`space-y-2 transition-opacity ${selectedCompany ? 'opacity-100' : 'opacity-45 pointer-events-none'}`}>
+                  <Field
+                    label="2. Code d'accès personnel"
                     required
-                    type="text"
-                    autoFocus
-                    value={accessCode}
-                    onChange={(e) => formatCodeInput(e.target.value)}
-                    placeholder="Ex : SHR-4829-K7M2"
-                    className={`${hrInputClass} h-12 text-center font-mono text-base tracking-[0.18em] uppercase`}
-                  />
-                </Field>
+                    hint="Format : SHR-XXXX-XXXX-XXXX · Code unique valable uniquement pour cette entreprise"
+                  >
+                    <input
+                      required
+                      type="text"
+                      disabled={!selectedCompany}
+                      value={accessCode}
+                      onChange={(e) => formatCodeInput(e.target.value)}
+                      placeholder="Ex : SHR-4K7M-9P2Q-6W8N"
+                      className={`${hrInputClass} h-12 text-center font-mono text-sm sm:text-base tracking-[0.14em] uppercase`}
+                    />
+                  </Field>
+                </div>
 
                 <div className="p-3 rounded-xl bg-[#10172D] border border-[#293451] flex items-start gap-2.5 text-xs text-[#A3AEC7]">
                   <ShieldCheck className="w-4 h-4 text-[#27C58A] shrink-0 mt-0.5" />
                   <span>
-                    Une fois validé, ce code est immédiatement désactivé et votre compte reste relié à votre entreprise sans ressaisie quotidienne.
+                    Votre code est vérifié pour l'entreprise sélectionnée, lié une seule fois à votre compte, puis désactivé automatiquement.
                   </span>
                 </div>
 
@@ -356,10 +511,10 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={busy || accessCode.trim().length < 8}
+                    disabled={busy || !selectedCompany || accessCode.trim().length < 8}
                     className="flex-1 min-h-[44px] px-4 rounded-lg bg-[#27C58A] hover:bg-[#22B07B] text-[#050817] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    <span>{busy ? 'Vérification en cours...' : 'Rejoindre mon entreprise'}</span>
+                    <span>{busy ? 'Vérification en cours...' : 'Valider et accéder à mon portail'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>

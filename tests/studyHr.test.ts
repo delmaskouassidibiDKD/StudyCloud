@@ -242,14 +242,23 @@ await test('Refuse de signer ou vérifier un lien documentaire si la clé secrè
   assert.equal(await verifyMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp - 3600, sig), false);
 });
 
-// 11. Sécurité : codes d'accès employé/stagiaire à usage unique (hachés, jamais en clair)
-await test('Génération, normalisation, masquage et hachage sécurisé des codes d\'accès employé', async () => {
+// 11. Sécurité : codes d'accès employé/stagiaire à usage unique (12 caractères, hachés, unicité globale)
+await test('Génération, normalisation, masquage, unicité et hachage sécurisé des codes d\'accès employé', async () => {
   const code = generateReadableAccessCode();
-  assert.match(code, /^SHR-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.match(code, /^SHR-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
   assert.equal(normalizeAccessCode(`  ${code.toLowerCase().replace(/-/g, ' ')}  `), normalizeAccessCode(code));
   const hint = maskAccessCode(code);
   assert.equal(hint.startsWith('SHR-****-'), true);
   assert.equal(hint.includes(code), false);
+
+  // Vérification d'unicité sur un lot de 500 codes générés
+  const batch = new Set<string>();
+  for (let i = 0; i < 500; i++) {
+    const c = generateReadableAccessCode();
+    assert.match(c, /^SHR-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    batch.add(c);
+  }
+  assert.equal(batch.size, 500);
 
   // Refuse de hacher sans secret serveur (fail-closed)
   assert.equal(await hashAccessCode(code, ''), '');

@@ -439,13 +439,13 @@ export function normalizeAccessCode(raw: string): string {
 }
 
 export function generateReadableAccessCode(): string {
-  const bytes = new Uint8Array(8);
+  const bytes = new Uint8Array(12);
   crypto.getRandomValues(bytes);
   let body = '';
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     body += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
   }
-  return `SHR-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+  return `SHR-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
 }
 
 export function maskAccessCode(formattedCode: string): string {
@@ -1206,7 +1206,13 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
       created_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_shr_eac_hash ON shr_employee_access_codes(code_hash, status)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_shr_eac_hash_unique ON shr_employee_access_codes(code_hash)`,
     `CREATE INDEX IF NOT EXISTS idx_shr_eac_emp ON shr_employee_access_codes(tenant_id, employee_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_code_registry (
+      code_hash TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL
+    )`,
 
     `CREATE TABLE IF NOT EXISTS shr_code_attempts (
       id TEXT PRIMARY KEY,
@@ -1389,11 +1395,24 @@ async function resolveTenantContext(
   if (!myEmployeeId) {
     const emp = await db
       .prepare(
-        `SELECT id FROM shr_employees WHERE tenant_id = ? AND (user_id = ? OR ((user_id IS NULL OR user_id = '') AND email != '' AND LOWER(email) = LOWER(?))) LIMIT 1`
+        `SELECT id, status FROM shr_employees WHERE tenant_id = ? AND (user_id = ? OR ((user_id IS NULL OR user_id = '') AND email != '' AND LOWER(email) = LOWER(?))) LIMIT 1`
       )
       .bind(tenantId, authUser.userId, authUser.email || '')
       .first();
-    if (emp) myEmployeeId = emp.id;
+    if (emp) {
+      if (role === 'employee' && (emp.status === 'suspended' || emp.status === 'exited' || emp.status === 'archived')) {
+        return null;
+      }
+      myEmployeeId = emp.id;
+    }
+  } else if (role === 'employee') {
+    const empStatusRow = await db
+      .prepare(`SELECT status FROM shr_employees WHERE id = ? AND tenant_id = ? LIMIT 1`)
+      .bind(myEmployeeId, tenantId)
+      .first();
+    if (empStatusRow && (empStatusRow.status === 'suspended' || empStatusRow.status === 'exited' || empStatusRow.status === 'archived')) {
+      return null;
+    }
   }
 
   return {
@@ -1406,6 +1425,82 @@ async function resolveTenantContext(
     actorName: authUser.name || membership.full_name || authUser.email || 'Utilisateur',
     actorUserId: authUser.userId,
   };
+}
+
+/**
+ * Génère un code d'accès personnel garanti 100% unique dans toute l'histoire de la plateforme
+ * grâce à shr_code_registry (clé primaire sur code_hash, jamais supprimé).
+ */
+async function issueUniqueEmployeeAccessCode(params: {
+  db: any;
+  jwtSecret: string;
+  tenantId: string;
+  employeeId: string;
+  actorUserId: string;
+  actorName: string;
+  validDays: number;
+  resetExistingLink?: boolean;
+  existingUserId?: string | null;
+}): Promise<{ ok: true; code: string; codeHint: string; expiresAt: number; validDays: number } | { ok: false; error: string }> {
+  const { db, jwtSecret, tenantId, employeeId, actorUserId, actorName, resetExistingLink, existingUserId } = params;
+  const validDays = Math.max(1, Math.min(30, Math.round(safeNum(params.validDays, 7))));
+  const now = Date.now();
+  const expiresAt = now + validDays * 24 * 60 * 60 * 1000;
+
+  let chosenCode = '';
+  let chosenHash = '';
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const candidate = generateReadableAccessCode();
+    const candidateHash = await hashAccessCode(candidate, jwtSecret);
+    if (!candidateHash) {
+      return { ok: false, error: "Impossible de sécuriser le code d'accès pour le moment." };
+    }
+    const alreadyInCodes = await db
+      .prepare(`SELECT 1 FROM shr_employee_access_codes WHERE code_hash = ? LIMIT 1`)
+      .bind(candidateHash)
+      .first();
+    if (alreadyInCodes) {
+      await db.prepare(`INSERT OR IGNORE INTO shr_code_registry (code_hash, created_at) VALUES (?, ?)`).bind(candidateHash, now).run();
+      continue;
+    }
+    const regRes = await db
+      .prepare(`INSERT OR IGNORE INTO shr_code_registry (code_hash, created_at) VALUES (?, ?)`)
+      .bind(candidateHash, now)
+      .run();
+    const inserted = Number(regRes?.meta?.changes ?? 0);
+    if (inserted === 1) {
+      chosenCode = candidate;
+      chosenHash = candidateHash;
+      break;
+    }
+  }
+
+  if (!chosenCode || !chosenHash) {
+    return { ok: false, error: "Impossible de générer un code unique. Veuillez réessayer." };
+  }
+
+  const codeHint = maskAccessCode(chosenCode);
+  const ops: any[] = [
+    db
+      .prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`)
+      .bind(tenantId, employeeId),
+    db
+      .prepare(
+        `INSERT INTO shr_employee_access_codes (id, tenant_id, employee_id, code_hash, code_hint, status, expires_at, created_by_user_id, created_by_name, created_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+      )
+      .bind(randomId('eac'), tenantId, employeeId, chosenHash, codeHint, expiresAt, actorUserId, actorName, now),
+  ];
+
+  if (resetExistingLink && existingUserId) {
+    ops.push(
+      db.prepare(`UPDATE shr_employees SET user_id = NULL, updated_at = ? WHERE id = ? AND tenant_id = ?`).bind(now, employeeId, tenantId),
+      db.prepare(`UPDATE shr_memberships SET status = 'suspended' WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(tenantId, employeeId)
+    );
+  }
+
+  await db.batch(ops);
+  return { ok: true, code: chosenCode, codeHint, expiresAt, validDays };
 }
 
 function filterEmployeesByScope(rows: any[], ctx: TenantContext): any[] {
@@ -1598,13 +1693,45 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ organizations: list }, 200, origin);
   }
 
-  // Rejoindre une entreprise en tant qu'employé / stagiaire via un code unique (POST /api/studyhr/join)
+  // Annuaire minimal de recherche d'entreprise pour rejoindre via code (GET /api/studyhr/directory?q=...)
+  if (path === '/api/studyhr/directory' && method === 'GET') {
+    const rawQ = cleanStr(url.searchParams.get('q') || '', 80);
+    if (rawQ.length < 2) {
+      return jsonResponse({ companies: [] }, 200, origin);
+    }
+    const escaped = rawQ.replace(/[\\%_]/g, '\\$&');
+    const likeTerm = `%${escaped}%`;
+    const rows = await db
+      .prepare(
+        `SELECT o.id, o.name, o.legal_name, o.country,
+                (SELECT s.city FROM shr_sites s WHERE s.tenant_id = o.id ORDER BY s.created_at ASC LIMIT 1) AS city
+         FROM shr_organizations o
+         WHERE LOWER(o.name) LIKE LOWER(?) ESCAPE '\\' OR LOWER(o.legal_name) LIKE LOWER(?) ESCAPE '\\'
+         ORDER BY o.name ASC
+         LIMIT 12`
+      )
+      .bind(likeTerm, likeTerm)
+      .all();
+    const companies = (rows?.results || []).map((r: any) => ({
+      id: r.id,
+      name: r.name,
+      country: r.country || '',
+      city: r.city || '',
+    }));
+    return jsonResponse({ companies }, 200, origin);
+  }
+
+  // Rejoindre une entreprise en tant qu'employé / stagiaire via entreprise sélectionnée + code unique (POST /api/studyhr/join)
   if (path === '/api/studyhr/join' && method === 'POST') {
     const body = await readBody();
+    const targetTenantId = cleanStr(body.tenantId, 80);
     const rawCode = cleanStr(body.code, 40);
     const normCode = normalizeAccessCode(rawCode);
+    if (!targetTenantId) {
+      return errorResponse('Veuillez d\'abord rechercher et sélectionner votre entreprise dans la liste.', 400, origin);
+    }
     if (normCode.length < 8) {
-      return errorResponse('Code d\'accès invalide. Vérifiez le code remis par votre entreprise (ex : SHR-XXXX-XXXX).', 400, origin);
+      return errorResponse('Code d\'accès invalide. Vérifiez le code remis par votre entreprise.', 400, origin);
     }
 
     const now = Date.now();
@@ -1623,8 +1750,8 @@ export async function handleStudyHrRoutes(
     }
 
     const codeRow = await db
-      .prepare(`SELECT * FROM shr_employee_access_codes WHERE code_hash = ? AND status = 'active' LIMIT 1`)
-      .bind(codeHash)
+      .prepare(`SELECT * FROM shr_employee_access_codes WHERE tenant_id = ? AND code_hash = ? AND status = 'active' LIMIT 1`)
+      .bind(targetTenantId, codeHash)
       .first();
 
     if (!codeRow || Number(codeRow.expires_at || 0) < now) {
@@ -1636,7 +1763,7 @@ export async function handleStudyHrRoutes(
         await db.prepare(`UPDATE shr_employee_access_codes SET status = 'expired' WHERE id = ?`).bind(codeRow.id).run();
         return errorResponse('Ce code d\'accès a expiré. Demandez un nouveau code à votre responsable RH.', 410, origin);
       }
-      return errorResponse('Code d\'accès introuvable ou déjà utilisé. Vérifiez auprès de votre entreprise.', 404, origin);
+      return errorResponse('Code invalide pour cette entreprise ou déjà utilisé. Vérifiez le nom de l\'entreprise et votre code.', 404, origin);
     }
 
     const emp = await db
@@ -1652,7 +1779,7 @@ export async function handleStudyHrRoutes(
       return errorResponse('Dossier collaborateur ou entreprise introuvable.', 404, origin);
     }
     if (emp.status === 'exited' || emp.status === 'archived' || emp.status === 'suspended') {
-      return errorResponse('Ce dossier collaborateur n\'est plus actif.', 403, origin);
+      return errorResponse('Votre accès a été suspendu ou ce dossier n\'est plus actif. Contactez votre entreprise.', 403, origin);
     }
     if (emp.user_id && emp.user_id !== authUser.userId) {
       return errorResponse('Ce dossier est déjà lié à un autre compte. Demandez aux RH de réinitialiser votre accès.', 409, origin);
@@ -2547,7 +2674,35 @@ export async function handleStudyHrRoutes(
       .run();
 
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.create', 'employee', id, { matricule, name: `${firstName} ${lastName}` });
-    return jsonResponse({ id, matricule }, 201, origin);
+
+    let initialAccessCode: { code: string; codeHint: string; expiresAt: number; validDays: number } | null = null;
+    if (b.generateAccessCode && empStatus !== 'exited' && empStatus !== 'archived' && empStatus !== 'suspended') {
+      const issued = await issueUniqueEmployeeAccessCode({
+        db,
+        jwtSecret,
+        tenantId: ctx.tenantId,
+        employeeId: id,
+        actorUserId: ctx.actorUserId,
+        actorName: ctx.actorName,
+        validDays: safeNum(b.accessCodeValidDays, 7),
+      });
+      if (issued.ok) {
+        initialAccessCode = {
+          code: issued.code,
+          codeHint: issued.codeHint,
+          expiresAt: issued.expiresAt,
+          validDays: issued.validDays,
+        };
+        await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.access_code_generated', 'employee', id, {
+          matricule,
+          codeHint: issued.codeHint,
+          validDays: issued.validDays,
+          atCreation: true,
+        });
+      }
+    }
+
+    return jsonResponse({ id, matricule, initialAccessCode }, 201, origin);
   }
 
   // Import CSV/XLSX en masse (POST /api/studyhr/employees/import)
@@ -2794,51 +2949,36 @@ export async function handleStudyHrRoutes(
     const b = await getBody();
     const validDays = Math.max(1, Math.min(30, Math.round(safeNum(b.validDays, 7))));
     const resetExistingLink = Boolean(b.resetExistingLink);
-    const now = Date.now();
-    const expiresAt = now + validDays * 24 * 60 * 60 * 1000;
 
-    const code = generateReadableAccessCode();
-    const codeHash = await hashAccessCode(code, jwtSecret);
-    if (!codeHash) {
-      return errorResponse('Impossible de sécuriser le code d\'accès pour le moment.', 500, origin);
+    const issued = await issueUniqueEmployeeAccessCode({
+      db,
+      jwtSecret,
+      tenantId: ctx.tenantId,
+      employeeId: empId,
+      actorUserId: ctx.actorUserId,
+      actorName: ctx.actorName,
+      validDays,
+      resetExistingLink,
+      existingUserId: emp.user_id || null,
+    });
+    if (!issued.ok) {
+      return errorResponse(issued.error, 500, origin);
     }
-    const codeHint = maskAccessCode(code);
-
-    const ops: any[] = [
-      db
-        .prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`)
-        .bind(ctx.tenantId, empId),
-      db
-        .prepare(
-          `INSERT INTO shr_employee_access_codes (id, tenant_id, employee_id, code_hash, code_hint, status, expires_at, created_by_user_id, created_by_name, created_at)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
-        )
-        .bind(randomId('eac'), ctx.tenantId, empId, codeHash, codeHint, expiresAt, ctx.actorUserId, ctx.actorName, now),
-    ];
-
-    if (resetExistingLink && emp.user_id) {
-      ops.push(
-        db.prepare(`UPDATE shr_employees SET user_id = NULL, updated_at = ? WHERE id = ? AND tenant_id = ?`).bind(now, empId, ctx.tenantId),
-        db.prepare(`UPDATE shr_memberships SET status = 'suspended' WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId)
-      );
-    }
-
-    await db.batch(ops);
 
     const employeeName = `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.access_code_generated', 'employee', empId, {
       matricule: emp.matricule,
-      codeHint,
-      validDays,
+      codeHint: issued.codeHint,
+      validDays: issued.validDays,
       resetExistingLink,
     });
 
     return jsonResponse(
       {
-        code,
-        codeHint,
-        expiresAt,
-        validDays,
+        code: issued.code,
+        codeHint: issued.codeHint,
+        expiresAt: issued.expiresAt,
+        validDays: issued.validDays,
         employeeId: empId,
         employeeName,
         organizationName: ctx.org.name,
@@ -2846,6 +2986,62 @@ export async function handleStudyHrRoutes(
       201,
       origin
     );
+  }
+
+  // Blocage / Déblocage immédiat de l'accès d'un employé / stagiaire (POST /api/studyhr/employees/:id/block)
+  const empBlockMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)\/block$/);
+  if (empBlockMatch && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) {
+      return errorResponse('Vous n\'avez pas l\'autorisation de bloquer ou débloquer cet accès.', 403, origin);
+    }
+    const empId = empBlockMatch[1];
+    const emp = await db
+      .prepare(`SELECT id, first_name, last_name, matricule, status, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(empId, ctx.tenantId)
+      .first();
+    if (!emp) return errorResponse('Dossier collaborateur introuvable.', 404, origin);
+    if (emp.user_id && emp.user_id === ctx.org.owner_user_id) {
+      return errorResponse('Impossible de bloquer le propriétaire principal de l\'entreprise.', 403, origin);
+    }
+
+    const b = await getBody();
+    const blocked = Boolean(b.blocked);
+    const reason = cleanStr(b.reason || (blocked ? 'Accès bloqué par la direction' : 'Accès réactivé par la direction'), 200);
+    const now = Date.now();
+    const nextStatus = blocked ? 'suspended' : 'active';
+
+    const ops: any[] = [
+      db.prepare(`UPDATE shr_employees SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).bind(nextStatus, now, empId, ctx.tenantId),
+      db
+        .prepare(
+          `INSERT INTO shr_employee_history (id, tenant_id, employee_id, change_type, effective_date, previous_value, new_value, reason, actor_user_id, actor_name, created_at)
+           VALUES (?, ?, ?, 'Changement de statut', ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(randomId('hst'), ctx.tenantId, empId, new Date(now).toISOString().slice(0, 10), String(emp.status || ''), nextStatus, reason, ctx.actorUserId, ctx.actorName, now),
+    ];
+
+    if (blocked) {
+      ops.push(
+        db.prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`).bind(ctx.tenantId, empId),
+        db.prepare(`UPDATE shr_memberships SET status = 'suspended' WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId)
+      );
+      if (emp.user_id) {
+        ops.push(
+          db.prepare(`UPDATE shr_memberships SET status = 'suspended' WHERE tenant_id = ? AND user_id = ? AND role = 'employee'`).bind(ctx.tenantId, emp.user_id)
+        );
+      }
+    } else if (emp.user_id) {
+      ops.push(
+        db.prepare(`UPDATE shr_memberships SET status = 'active', employee_id = ? WHERE tenant_id = ? AND user_id = ? AND role = 'employee'`).bind(empId, ctx.tenantId, emp.user_id)
+      );
+    }
+
+    await db.batch(ops);
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, blocked ? 'employee.access_blocked' : 'employee.access_unblocked', 'employee', empId, {
+      matricule: emp.matricule,
+      reason,
+    });
+    return jsonResponse({ ok: true, status: nextStatus }, 200, origin);
   }
 
   // Révocation immédiate de l'accès portail d'un employé / stagiaire (DELETE /api/studyhr/employees/:id/access)
@@ -2888,10 +3084,11 @@ export async function handleStudyHrRoutes(
       .first();
     if (!existing) return errorResponse('Dossier introuvable.', 404, origin);
 
+    // Note : on révoque les codes actifs sans jamais effacer shr_code_registry pour garantir l'unicité à vie
     await db.batch([
       db.prepare(`UPDATE shr_memberships SET status = 'suspended', employee_id = NULL WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_memberships SET employee_id = NULL WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
-      db.prepare(`DELETE FROM shr_employee_access_codes WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_employees SET manager_employee_id = NULL WHERE tenant_id = ? AND manager_employee_id = ?`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_departments SET head_employee_id = NULL WHERE tenant_id = ? AND head_employee_id = ?`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_teams SET lead_employee_id = NULL WHERE tenant_id = ? AND lead_employee_id = ?`).bind(ctx.tenantId, empId),
