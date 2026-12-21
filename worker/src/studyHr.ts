@@ -401,6 +401,245 @@ export async function verifyMediaToken(secret: string, tenantId: string, docId: 
   return diff === 0;
 }
 
+export interface StudyHrAttendancePolicy {
+  clockInWindowStart: string;
+  clockInWindowEnd: string;
+  workStartTime: string;
+  clockOutWindowStart: string;
+  clockOutWindowEnd: string;
+  workEndTime: string;
+  breakMinutes: number;
+  toleranceLateMinutes: number;
+  strictWindows: boolean;
+  workDays: string;
+  updatedAt: number;
+}
+
+export const DEFAULT_ATTENDANCE_POLICY: StudyHrAttendancePolicy = {
+  clockInWindowStart: '07:00',
+  clockInWindowEnd: '10:00',
+  workStartTime: '08:00',
+  clockOutWindowStart: '16:00',
+  clockOutWindowEnd: '20:00',
+  workEndTime: '17:00',
+  breakMinutes: 60,
+  toleranceLateMinutes: 10,
+  strictWindows: true,
+  workDays: 'Mon,Tue,Wed,Thu,Fri',
+  updatedAt: 0,
+};
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeAccessCode(raw: string): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .trim();
+}
+
+export function generateReadableAccessCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let body = '';
+  for (let i = 0; i < 8; i++) {
+    body += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return `SHR-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+}
+
+export function maskAccessCode(formattedCode: string): string {
+  const norm = normalizeAccessCode(formattedCode);
+  const suffix = norm.slice(-4) || 'XXXX';
+  return `SHR-****-${suffix}`;
+}
+
+export async function hashAccessCode(rawCode: string, serverSecret: string): Promise<string> {
+  const cleanSecret = String(serverSecret || '').trim();
+  const norm = normalizeAccessCode(rawCode);
+  if (cleanSecret.length < 16 || norm.length < 8) return '';
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(cleanSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`shr_emp_code_v1|${norm}`));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function parseTimeToMinutes(hhmm: string): number | null {
+  const m = String(hhmm || '').trim().match(/^(\d{2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function getLocalDateAndMinutes(nowMs: number, timeZone: string): {
+  workDate: string;
+  minutesOfDay: number;
+  weekdayShort: string;
+  localTimeLabel: string;
+} {
+  const safeTz = String(timeZone || 'Africa/Abidjan').trim() || 'UTC';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+  } catch {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+  }
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  const year = get('year') || '2026';
+  const month = get('month') || '01';
+  const day = get('day') || '01';
+  let hour = Number(get('hour') || '0');
+  if (hour === 24) hour = 0;
+  const minute = Number(get('minute') || '0');
+  const weekdayShort = get('weekday') || 'Mon';
+  return {
+    workDate: `${year}-${month}-${day}`,
+    minutesOfDay: hour * 60 + minute,
+    weekdayShort,
+    localTimeLabel: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+  };
+}
+
+export function evaluateAttendanceAttempt(params: {
+  eventType: string;
+  nowMinutes: number;
+  weekdayShort: string;
+  policy: StudyHrAttendancePolicy;
+  hasClockInToday: boolean;
+  hasClockOutToday: boolean;
+  isHrBackup: boolean;
+  note?: string;
+}): { ok: boolean; status?: number; reason?: string; lateMinutes: number; anomalyType: string } {
+  const { eventType, nowMinutes, weekdayShort, policy, hasClockInToday, hasClockOutToday, isHrBackup, note } = params;
+  const isArrival = eventType === 'clock_in' || eventType === 'remote' || eventType === 'mission';
+  const isDeparture = eventType === 'clock_out';
+
+  if (!isArrival && !isDeparture) {
+    return { ok: false, status: 400, reason: 'Type de pointage non reconnu.', lateMinutes: 0, anomalyType: '' };
+  }
+
+  if (isHrBackup) {
+    if (!cleanStr(note, 300)) {
+      return { ok: false, status: 400, reason: 'Veuillez préciser un motif pour une saisie RH de secours.', lateMinutes: 0, anomalyType: '' };
+    }
+    if (isArrival && hasClockInToday) {
+      return { ok: false, status: 409, reason: 'Une arrivée est déjà enregistrée pour ce collaborateur à cette date.', lateMinutes: 0, anomalyType: '' };
+    }
+    if (isDeparture && hasClockOutToday) {
+      return { ok: false, status: 409, reason: 'Un départ est déjà enregistré pour ce collaborateur à cette date.', lateMinutes: 0, anomalyType: '' };
+    }
+  } else {
+    if (isArrival && hasClockInToday) {
+      return { ok: false, status: 409, reason: 'Vous avez déjà pointé votre arrivée aujourd\'hui (1 entrée maximum par jour).', lateMinutes: 0, anomalyType: '' };
+    }
+    if (isDeparture && hasClockOutToday) {
+      return { ok: false, status: 409, reason: 'Vous avez déjà pointé votre départ aujourd\'hui (1 sortie maximum par jour).', lateMinutes: 0, anomalyType: '' };
+    }
+
+    if (policy.strictWindows) {
+      const allowedDays = String(policy.workDays || 'Mon,Tue,Wed,Thu,Fri')
+        .split(',')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean);
+      if (allowedDays.length > 0 && !allowedDays.includes(weekdayShort.toLowerCase())) {
+        return {
+          ok: false,
+          status: 403,
+          reason: 'Le pointage n\'est pas ouvert aujourd\'hui selon les jours ouvrés configurés par votre entreprise.',
+          lateMinutes: 0,
+          anomalyType: '',
+        };
+      }
+
+      if (isArrival) {
+        const inStart = parseTimeToMinutes(policy.clockInWindowStart) ?? 420;
+        const inEnd = parseTimeToMinutes(policy.clockInWindowEnd) ?? 600;
+        if (nowMinutes < inStart || nowMinutes > inEnd) {
+          return {
+            ok: false,
+            status: 403,
+            reason: `Le pointage d'arrivée est ouvert de ${policy.clockInWindowStart} à ${policy.clockInWindowEnd}. En cas d'imprévu, utilisez « Demander une régularisation ».`,
+            lateMinutes: 0,
+            anomalyType: '',
+          };
+        }
+      }
+
+      if (isDeparture) {
+        if (!hasClockInToday) {
+          return {
+            ok: false,
+            status: 400,
+            reason: 'Vous devez d\'abord pointer votre arrivée (ou soumettre une demande de régularisation) avant de pointer le départ.',
+            lateMinutes: 0,
+            anomalyType: '',
+          };
+        }
+        const outStart = parseTimeToMinutes(policy.clockOutWindowStart) ?? 960;
+        const outEnd = parseTimeToMinutes(policy.clockOutWindowEnd) ?? 1200;
+        if (nowMinutes < outStart || nowMinutes > outEnd) {
+          return {
+            ok: false,
+            status: 403,
+            reason: `Le pointage de départ est ouvert de ${policy.clockOutWindowStart} à ${policy.clockOutWindowEnd}. En cas d'imprévu, utilisez « Demander une régularisation ».`,
+            lateMinutes: 0,
+            anomalyType: '',
+          };
+        }
+      }
+    }
+  }
+
+  let lateMinutes = 0;
+  let anomalyType = '';
+  if (isArrival) {
+    const workStart = parseTimeToMinutes(policy.workStartTime) ?? 480;
+    const tol = Math.max(0, Math.min(120, Number(policy.toleranceLateMinutes || 0)));
+    if (nowMinutes > workStart + tol && nowMinutes - workStart < 480) {
+      lateMinutes = nowMinutes - workStart;
+      anomalyType = 'retard';
+    }
+  }
+  return { ok: true, lateMinutes, anomalyType };
+}
+
+function mapAttendancePolicyRow(row: any): StudyHrAttendancePolicy {
+  if (!row) return { ...DEFAULT_ATTENDANCE_POLICY };
+  return {
+    clockInWindowStart: row.clock_in_window_start || DEFAULT_ATTENDANCE_POLICY.clockInWindowStart,
+    clockInWindowEnd: row.clock_in_window_end || DEFAULT_ATTENDANCE_POLICY.clockInWindowEnd,
+    workStartTime: row.work_start_time || DEFAULT_ATTENDANCE_POLICY.workStartTime,
+    clockOutWindowStart: row.clock_out_window_start || DEFAULT_ATTENDANCE_POLICY.clockOutWindowStart,
+    clockOutWindowEnd: row.clock_out_window_end || DEFAULT_ATTENDANCE_POLICY.clockOutWindowEnd,
+    workEndTime: row.work_end_time || DEFAULT_ATTENDANCE_POLICY.workEndTime,
+    breakMinutes: Number(row.break_minutes ?? DEFAULT_ATTENDANCE_POLICY.breakMinutes),
+    toleranceLateMinutes: Number(row.tolerance_late_minutes ?? DEFAULT_ATTENDANCE_POLICY.toleranceLateMinutes),
+    strictWindows: row.strict_windows === undefined ? true : Boolean(row.strict_windows),
+    workDays: row.work_days || DEFAULT_ATTENDANCE_POLICY.workDays,
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
 function countBusinessDays(startDate: string, endDate: string): number {
   const s = new Date(`${startDate}T00:00:00Z`);
   const e = new Date(`${endDate}T00:00:00Z`);
@@ -936,6 +1175,45 @@ export async function ensureStudyHrSchema(db: any): Promise<void> {
       created_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_shr_audit_tenant ON shr_audit_events(tenant_id, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_attendance_policies (
+      tenant_id TEXT PRIMARY KEY,
+      clock_in_window_start TEXT NOT NULL DEFAULT '07:00',
+      clock_in_window_end TEXT NOT NULL DEFAULT '10:00',
+      work_start_time TEXT NOT NULL DEFAULT '08:00',
+      clock_out_window_start TEXT NOT NULL DEFAULT '16:00',
+      clock_out_window_end TEXT NOT NULL DEFAULT '20:00',
+      work_end_time TEXT NOT NULL DEFAULT '17:00',
+      break_minutes INTEGER NOT NULL DEFAULT 60,
+      tolerance_late_minutes INTEGER NOT NULL DEFAULT 10,
+      strict_windows INTEGER NOT NULL DEFAULT 1,
+      work_days TEXT NOT NULL DEFAULT 'Mon,Tue,Wed,Thu,Fri',
+      updated_at INTEGER NOT NULL
+    )`,
+
+    `CREATE TABLE IF NOT EXISTS shr_employee_access_codes (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      code_hint TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER DEFAULT NULL,
+      used_by_user_id TEXT DEFAULT NULL,
+      created_by_user_id TEXT NOT NULL,
+      created_by_name TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_eac_hash ON shr_employee_access_codes(code_hash, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_eac_emp ON shr_employee_access_codes(tenant_id, employee_id, status)`,
+
+    `CREATE TABLE IF NOT EXISTS shr_code_attempts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      attempted_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_shr_attempts_user ON shr_code_attempts(user_id, attempted_at)`,
   ];
 
   for (const sql of statements) {
@@ -1291,7 +1569,7 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/organizations' && method === 'GET') {
     const rows = await db
       .prepare(
-        `SELECT o.*, m.role AS my_role
+        `SELECT o.*, m.role AS my_role, m.employee_id AS my_employee_id
          FROM shr_organizations o
          INNER JOIN shr_memberships m ON m.tenant_id = o.id
          WHERE (m.user_id = ? OR (m.user_id LIKE 'pending_%' AND m.email != '' AND LOWER(m.email) = LOWER(?))) AND m.status = 'active'
@@ -1313,10 +1591,152 @@ export async function handleStudyHrRoutes(
       doubleSalaryApproval: Boolean(o.double_salary_approval),
       cvRetentionMonths: Number(o.cv_retention_months || 24),
       myRole: o.my_role || 'employee',
+      myEmployeeId: o.my_employee_id || null,
       createdAt: Number(o.created_at || 0),
       updatedAt: Number(o.updated_at || 0),
     }));
     return jsonResponse({ organizations: list }, 200, origin);
+  }
+
+  // Rejoindre une entreprise en tant qu'employé / stagiaire via un code unique (POST /api/studyhr/join)
+  if (path === '/api/studyhr/join' && method === 'POST') {
+    const body = await readBody();
+    const rawCode = cleanStr(body.code, 40);
+    const normCode = normalizeAccessCode(rawCode);
+    if (normCode.length < 8) {
+      return errorResponse('Code d\'accès invalide. Vérifiez le code remis par votre entreprise (ex : SHR-XXXX-XXXX).', 400, origin);
+    }
+
+    const now = Date.now();
+    const windowStart = now - 15 * 60 * 1000;
+    const recentAttempts = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM shr_code_attempts WHERE user_id = ? AND attempted_at >= ?`)
+      .bind(authUser.userId, windowStart)
+      .first();
+    if (Number(recentAttempts?.cnt || 0) >= 8) {
+      return errorResponse('Trop de tentatives. Veuillez patienter quelques minutes avant de réessayer.', 429, origin);
+    }
+
+    const codeHash = await hashAccessCode(normCode, jwtSecret);
+    if (!codeHash) {
+      return errorResponse('Service d\'activation temporairement indisponible.', 500, origin);
+    }
+
+    const codeRow = await db
+      .prepare(`SELECT * FROM shr_employee_access_codes WHERE code_hash = ? AND status = 'active' LIMIT 1`)
+      .bind(codeHash)
+      .first();
+
+    if (!codeRow || Number(codeRow.expires_at || 0) < now) {
+      await db
+        .prepare(`INSERT INTO shr_code_attempts (id, user_id, attempted_at) VALUES (?, ?, ?)`)
+        .bind(randomId('attc'), authUser.userId, now)
+        .run();
+      if (codeRow && Number(codeRow.expires_at || 0) < now) {
+        await db.prepare(`UPDATE shr_employee_access_codes SET status = 'expired' WHERE id = ?`).bind(codeRow.id).run();
+        return errorResponse('Ce code d\'accès a expiré. Demandez un nouveau code à votre responsable RH.', 410, origin);
+      }
+      return errorResponse('Code d\'accès introuvable ou déjà utilisé. Vérifiez auprès de votre entreprise.', 404, origin);
+    }
+
+    const emp = await db
+      .prepare(`SELECT * FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(codeRow.employee_id, codeRow.tenant_id)
+      .first();
+    const org = await db
+      .prepare(`SELECT * FROM shr_organizations WHERE id = ?`)
+      .bind(codeRow.tenant_id)
+      .first();
+
+    if (!emp || !org) {
+      return errorResponse('Dossier collaborateur ou entreprise introuvable.', 404, origin);
+    }
+    if (emp.status === 'exited' || emp.status === 'archived' || emp.status === 'suspended') {
+      return errorResponse('Ce dossier collaborateur n\'est plus actif.', 403, origin);
+    }
+    if (emp.user_id && emp.user_id !== authUser.userId) {
+      return errorResponse('Ce dossier est déjà lié à un autre compte. Demandez aux RH de réinitialiser votre accès.', 409, origin);
+    }
+
+    // Activation atomique : vérifie que le code est toujours 'active' avant de le consommer
+    const claimRes = await db
+      .prepare(`UPDATE shr_employee_access_codes SET status = 'used', used_at = ?, used_by_user_id = ? WHERE id = ? AND status = 'active'`)
+      .bind(now, authUser.userId, codeRow.id)
+      .run();
+    const changes = Number(claimRes?.meta?.changes ?? 1);
+    if (changes === 0) {
+      return errorResponse('Ce code d\'accès vient déjà d\'être utilisé.', 409, origin);
+    }
+
+    const existingMem = await db
+      .prepare(`SELECT * FROM shr_memberships WHERE tenant_id = ? AND user_id = ?`)
+      .bind(codeRow.tenant_id, authUser.userId)
+      .first();
+
+    const empFullName = `${emp.first_name || ''} ${emp.last_name || ''}`.trim() || authUser.name || 'Collaborateur';
+
+    if (existingMem) {
+      // Conserve le rôle supérieur s'il existe déjà, tout en liant le dossier employé
+      await db
+        .prepare(`UPDATE shr_memberships SET employee_id = ?, status = 'active', full_name = COALESCE(NULLIF(full_name, ''), ?) WHERE id = ?`)
+        .bind(emp.id, empFullName, existingMem.id)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, company_id, site_id, department_id, employee_id, status, created_at)
+           VALUES (?, ?, ?, ?, ?, 'employee', ?, ?, ?, ?, 'active', ?)`
+        )
+        .bind(
+          randomId('mem'),
+          codeRow.tenant_id,
+          authUser.userId,
+          authUser.email || emp.email || '',
+          empFullName,
+          emp.company_id || null,
+          emp.site_id || null,
+          emp.department_id || null,
+          emp.id,
+          now
+        )
+        .run();
+    }
+
+    await db
+      .prepare(`UPDATE shr_employees SET user_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`)
+      .bind(authUser.userId, now, emp.id, codeRow.tenant_id)
+      .run();
+
+    // Nettoyer les anciennes tentatives échouées de cet utilisateur
+    await db.prepare(`DELETE FROM shr_code_attempts WHERE user_id = ?`).bind(authUser.userId).run();
+
+    if (org.owner_user_id && org.owner_user_id !== authUser.userId) {
+      await createNotification(
+        db,
+        codeRow.tenant_id,
+        org.owner_user_id,
+        'Portail Employé activé',
+        `${empFullName} (${emp.matricule}) a lié son compte et rejoint votre entreprise.`,
+        'success',
+        'employees'
+      );
+    }
+
+    await logAudit(db, codeRow.tenant_id, authUser.userId, empFullName, 'employee', 'employee.access_code_claimed', 'employee', emp.id, {
+      matricule: emp.matricule,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        tenantId: codeRow.tenant_id,
+        organizationName: org.name,
+        employeeId: emp.id,
+        employeeName: empFullName,
+      },
+      200,
+      origin
+    );
   }
 
   if (path === '/api/studyhr/organizations' && method === 'POST') {
@@ -1476,6 +1896,10 @@ export async function handleStudyHrRoutes(
       ctx.perms.canViewAudit
         ? db.prepare(`SELECT * FROM shr_audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).bind(ctx.tenantId)
         : db.prepare(`SELECT 1 WHERE 0`),
+      db.prepare(`SELECT * FROM shr_attendance_policies WHERE tenant_id = ? LIMIT 1`).bind(ctx.tenantId),
+      ctx.perms.canManageEmployees
+        ? db.prepare(`SELECT employee_id, code_hint, status, expires_at, created_at FROM shr_employee_access_codes WHERE tenant_id = ? AND status = 'active' ORDER BY created_at DESC`).bind(ctx.tenantId)
+        : db.prepare(`SELECT 1 WHERE 0`),
     ];
 
     const batchResults = typeof db.batch === 'function'
@@ -1511,11 +1935,36 @@ export async function handleStudyHrRoutes(
       membersRes,
       notifsRes,
       auditRes,
+      policyRes,
+      accessCodesRes,
     ] = batchResults;
 
     const scopedEmpRows = filterEmployeesByScope(employeesRes?.results || [], ctx);
     const visibleEmpIds = new Set(scopedEmpRows.map((e: any) => e.id));
     const employees = scopedEmpRows.map((e: any) => redactEmployeeRow(e, ctx.perms, ctx.actorUserId));
+
+    const attendancePolicy = mapAttendancePolicyRow((policyRes?.results || [])[0] || null);
+    const serverNow = Date.now();
+    const serverLocal = getLocalDateAndMinutes(serverNow, ctx.org.timezone || 'Africa/Abidjan');
+
+    const employeeAccessStatus: Record<string, { linked: boolean; hasPendingCode: boolean; codeHint: string | null; codeExpiresAt: number | null }> = {};
+    if (ctx.perms.canManageEmployees) {
+      const activeCodesByEmp = new Map<string, any>();
+      for (const c of accessCodesRes?.results || []) {
+        if (!activeCodesByEmp.has(c.employee_id) && Number(c.expires_at || 0) > serverNow) {
+          activeCodesByEmp.set(c.employee_id, c);
+        }
+      }
+      for (const e of scopedEmpRows) {
+        const pending = activeCodesByEmp.get(e.id);
+        employeeAccessStatus[e.id] = {
+          linked: Boolean(e.user_id),
+          hasPendingCode: Boolean(pending),
+          codeHint: pending ? pending.code_hint : null,
+          codeExpiresAt: pending ? Number(pending.expires_at) : null,
+        };
+      }
+    }
 
     // Contrats filtrés : salarié ne voit que son contrat ; salaires masqués si !canViewPayroll && !self
     const contracts = (contractsRes?.results || [])
@@ -1655,6 +2104,13 @@ export async function handleStudyHrRoutes(
         myRole: ctx.role,
         myEmployeeId: ctx.myEmployeeId,
         permissions: ctx.perms,
+        attendancePolicy,
+        serverNow,
+        serverLocalDate: serverLocal.workDate,
+        serverLocalMinutes: serverLocal.minutesOfDay,
+        serverLocalTime: serverLocal.localTimeLabel,
+        serverWeekday: serverLocal.weekdayShort,
+        employeeAccessStatus,
         companies: (companiesRes?.results || []).map((c: any) => ({
           id: c.id, tenantId: c.tenant_id, name: c.name, code: c.code || '', registrationNumber: c.registration_number || '',
           country: c.country || '', currency: c.currency || 'XOF', address: c.address || '', status: c.status, createdAt: Number(c.created_at || 0),
@@ -2319,6 +2775,106 @@ export async function handleStudyHrRoutes(
     return jsonResponse({ ok: true }, 200, origin);
   }
 
+  // Génération d'un code d'accès unique pour un employé / stagiaire (POST /api/studyhr/employees/:id/access-code)
+  const empCodeMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)\/access-code$/);
+  if (empCodeMatch && method === 'POST') {
+    if (!ctx.perms.canManageEmployees) {
+      return errorResponse('Vous n\'avez pas l\'autorisation de générer un code d\'accès.', 403, origin);
+    }
+    const empId = empCodeMatch[1];
+    const emp = await db
+      .prepare(`SELECT id, first_name, last_name, matricule, status, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(empId, ctx.tenantId)
+      .first();
+    if (!emp) return errorResponse('Dossier collaborateur introuvable.', 404, origin);
+    if (emp.status === 'exited' || emp.status === 'archived' || emp.status === 'suspended') {
+      return errorResponse('Impossible de générer un code pour un dossier inactif ou archivé.', 400, origin);
+    }
+
+    const b = await getBody();
+    const validDays = Math.max(1, Math.min(30, Math.round(safeNum(b.validDays, 7))));
+    const resetExistingLink = Boolean(b.resetExistingLink);
+    const now = Date.now();
+    const expiresAt = now + validDays * 24 * 60 * 60 * 1000;
+
+    const code = generateReadableAccessCode();
+    const codeHash = await hashAccessCode(code, jwtSecret);
+    if (!codeHash) {
+      return errorResponse('Impossible de sécuriser le code d\'accès pour le moment.', 500, origin);
+    }
+    const codeHint = maskAccessCode(code);
+
+    const ops: any[] = [
+      db
+        .prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`)
+        .bind(ctx.tenantId, empId),
+      db
+        .prepare(
+          `INSERT INTO shr_employee_access_codes (id, tenant_id, employee_id, code_hash, code_hint, status, expires_at, created_by_user_id, created_by_name, created_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        )
+        .bind(randomId('eac'), ctx.tenantId, empId, codeHash, codeHint, expiresAt, ctx.actorUserId, ctx.actorName, now),
+    ];
+
+    if (resetExistingLink && emp.user_id) {
+      ops.push(
+        db.prepare(`UPDATE shr_employees SET user_id = NULL, updated_at = ? WHERE id = ? AND tenant_id = ?`).bind(now, empId, ctx.tenantId),
+        db.prepare(`UPDATE shr_memberships SET status = 'suspended' WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId)
+      );
+    }
+
+    await db.batch(ops);
+
+    const employeeName = `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.access_code_generated', 'employee', empId, {
+      matricule: emp.matricule,
+      codeHint,
+      validDays,
+      resetExistingLink,
+    });
+
+    return jsonResponse(
+      {
+        code,
+        codeHint,
+        expiresAt,
+        validDays,
+        employeeId: empId,
+        employeeName,
+        organizationName: ctx.org.name,
+      },
+      201,
+      origin
+    );
+  }
+
+  // Révocation immédiate de l'accès portail d'un employé / stagiaire (DELETE /api/studyhr/employees/:id/access)
+  const empAccessDel = path.match(/^\/api\/studyhr\/employees\/([^/]+)\/access$/);
+  if (empAccessDel && method === 'DELETE') {
+    if (!ctx.perms.canManageEmployees) {
+      return errorResponse('Vous n\'avez pas l\'autorisation de révoquer cet accès.', 403, origin);
+    }
+    const empId = empAccessDel[1];
+    const emp = await db
+      .prepare(`SELECT id, first_name, last_name, matricule, user_id FROM shr_employees WHERE id = ? AND tenant_id = ?`)
+      .bind(empId, ctx.tenantId)
+      .first();
+    if (!emp) return errorResponse('Dossier collaborateur introuvable.', 404, origin);
+
+    const now = Date.now();
+    await db.batch([
+      db.prepare(`UPDATE shr_employee_access_codes SET status = 'revoked' WHERE tenant_id = ? AND employee_id = ? AND status = 'active'`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_employees SET user_id = NULL, updated_at = ? WHERE id = ? AND tenant_id = ?`).bind(now, empId, ctx.tenantId),
+      db.prepare(`UPDATE shr_memberships SET status = 'suspended', employee_id = NULL WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId),
+      db.prepare(`UPDATE shr_memberships SET employee_id = NULL WHERE tenant_id = ? AND employee_id = ? AND role != 'employee'`).bind(ctx.tenantId, empId),
+    ]);
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'employee.access_revoked', 'employee', empId, {
+      matricule: emp.matricule,
+    });
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+
   // Suppression d'un dossier employé / stagiaire (direction / RH autorisé)
   const empDelMatch = path.match(/^\/api\/studyhr\/employees\/([^/]+)$/);
   if (empDelMatch && method === 'DELETE') {
@@ -2333,7 +2889,9 @@ export async function handleStudyHrRoutes(
     if (!existing) return errorResponse('Dossier introuvable.', 404, origin);
 
     await db.batch([
+      db.prepare(`UPDATE shr_memberships SET status = 'suspended', employee_id = NULL WHERE tenant_id = ? AND employee_id = ? AND role = 'employee'`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_memberships SET employee_id = NULL WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
+      db.prepare(`DELETE FROM shr_employee_access_codes WHERE tenant_id = ? AND employee_id = ?`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_employees SET manager_employee_id = NULL WHERE tenant_id = ? AND manager_employee_id = ?`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_departments SET head_employee_id = NULL WHERE tenant_id = ? AND head_employee_id = ?`).bind(ctx.tenantId, empId),
       db.prepare(`UPDATE shr_teams SET lead_employee_id = NULL WHERE tenant_id = ? AND lead_employee_id = ?`).bind(ctx.tenantId, empId),
@@ -2479,8 +3037,114 @@ export async function handleStudyHrRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // H. TEMPS, HORAIRES, POINTAGES & CORRECTIONS (SÉPARATION DES TÂCHES)
+  // H. TEMPS, HORAIRES, RÈGLES DE POINTAGE & CORRECTIONS
   // --------------------------------------------------------------------------
+  if (path === '/api/studyhr/attendance-policy' && method === 'PUT') {
+    if (!ctx.perms.canManageOrg && !ctx.perms.canManageEmployees) {
+      return errorResponse('Permission refusée pour modifier les règles de pointage.', 403, origin);
+    }
+    const b = await getBody();
+    const clockInWindowStart = cleanStr(b.clockInWindowStart || DEFAULT_ATTENDANCE_POLICY.clockInWindowStart, 8);
+    const clockInWindowEnd = cleanStr(b.clockInWindowEnd || DEFAULT_ATTENDANCE_POLICY.clockInWindowEnd, 8);
+    const workStartTime = cleanStr(b.workStartTime || DEFAULT_ATTENDANCE_POLICY.workStartTime, 8);
+    const clockOutWindowStart = cleanStr(b.clockOutWindowStart || DEFAULT_ATTENDANCE_POLICY.clockOutWindowStart, 8);
+    const clockOutWindowEnd = cleanStr(b.clockOutWindowEnd || DEFAULT_ATTENDANCE_POLICY.clockOutWindowEnd, 8);
+    const workEndTime = cleanStr(b.workEndTime || DEFAULT_ATTENDANCE_POLICY.workEndTime, 8);
+
+    const mInS = parseTimeToMinutes(clockInWindowStart);
+    const mInE = parseTimeToMinutes(clockInWindowEnd);
+    const mWorkS = parseTimeToMinutes(workStartTime);
+    const mOutS = parseTimeToMinutes(clockOutWindowStart);
+    const mOutE = parseTimeToMinutes(clockOutWindowEnd);
+    const mWorkE = parseTimeToMinutes(workEndTime);
+
+    if (mInS === null || mInE === null || mWorkS === null || mOutS === null || mOutE === null || mWorkE === null) {
+      return errorResponse('Format d\'heure invalide (utilisez HH:MM).', 400, origin);
+    }
+    if (mInS >= mInE) {
+      return errorResponse('La fin de plage d\'arrivée doit être postérieure au début.', 400, origin);
+    }
+    if (mOutS >= mOutE) {
+      return errorResponse('La fin de plage de départ doit être postérieure au début.', 400, origin);
+    }
+
+    const validDays = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    const rawDays = String(b.workDays || DEFAULT_ATTENDANCE_POLICY.workDays)
+      .split(',')
+      .map((d) => d.trim())
+      .filter((d) => validDays.has(d));
+    const workDays = rawDays.length > 0 ? rawDays.join(',') : DEFAULT_ATTENDANCE_POLICY.workDays;
+    const breakMinutes = Math.max(0, Math.min(240, Math.round(safeNum(b.breakMinutes, 60))));
+    const toleranceLateMinutes = Math.max(0, Math.min(120, Math.round(safeNum(b.toleranceLateMinutes, 10))));
+    const strictWindows = b.strictWindows === false ? 0 : 1;
+    const now = Date.now();
+
+    await db
+      .prepare(
+        `INSERT INTO shr_attendance_policies (
+           tenant_id, clock_in_window_start, clock_in_window_end, work_start_time,
+           clock_out_window_start, clock_out_window_end, work_end_time,
+           break_minutes, tolerance_late_minutes, strict_windows, work_days, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id) DO UPDATE SET
+           clock_in_window_start = excluded.clock_in_window_start,
+           clock_in_window_end = excluded.clock_in_window_end,
+           work_start_time = excluded.work_start_time,
+           clock_out_window_start = excluded.clock_out_window_start,
+           clock_out_window_end = excluded.clock_out_window_end,
+           work_end_time = excluded.work_end_time,
+           break_minutes = excluded.break_minutes,
+           tolerance_late_minutes = excluded.tolerance_late_minutes,
+           strict_windows = excluded.strict_windows,
+           work_days = excluded.work_days,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        ctx.tenantId,
+        clockInWindowStart,
+        clockInWindowEnd,
+        workStartTime,
+        clockOutWindowStart,
+        clockOutWindowEnd,
+        workEndTime,
+        breakMinutes,
+        toleranceLateMinutes,
+        strictWindows,
+        workDays,
+        now
+      )
+      .run();
+
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'attendance_policy.update', 'attendance_policy', ctx.tenantId, {
+      clockInWindowStart,
+      clockInWindowEnd,
+      clockOutWindowStart,
+      clockOutWindowEnd,
+      strictWindows: Boolean(strictWindows),
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        policy: {
+          clockInWindowStart,
+          clockInWindowEnd,
+          workStartTime,
+          clockOutWindowStart,
+          clockOutWindowEnd,
+          workEndTime,
+          breakMinutes,
+          toleranceLateMinutes,
+          strictWindows: Boolean(strictWindows),
+          workDays,
+          updatedAt: now,
+        },
+      },
+      200,
+      origin
+    );
+  }
+
   if (path === '/api/studyhr/schedules' && method === 'POST') {
     if (!ctx.perms.canManageEmployees && !ctx.perms.canManageOrg) return errorResponse('Permission refusée.', 403, origin);
     const b = await getBody();
@@ -2500,9 +3164,15 @@ export async function handleStudyHrRoutes(
   if (path === '/api/studyhr/attendance' && method === 'POST') {
     if (ctx.role === 'auditor') return errorResponse('Compte en lecture seule.', 403, origin);
     const b = await getBody();
+    const isHrBackup = Boolean(b.isHrBackup);
     const targetEmpId = cleanStr(b.employeeId || ctx.myEmployeeId || '', 80);
     if (!targetEmpId) return errorResponse('Aucun dossier salarié associé.', 400, origin);
-    if (targetEmpId !== ctx.myEmployeeId && !ctx.perms.canManageEmployees && !ctx.perms.canApproveLeaves) {
+
+    const canActAsHrBackup = ctx.perms.canManageEmployees || ctx.perms.canApproveLeaves;
+    if (isHrBackup && !canActAsHrBackup) {
+      return errorResponse('Seul un responsable RH autorisé peut effectuer une saisie de secours.', 403, origin);
+    }
+    if (targetEmpId !== ctx.myEmployeeId && !canActAsHrBackup) {
       return errorResponse('Vous ne pouvez pointer que pour votre propre dossier.', 403, origin);
     }
     if (!(await entityExistsInTenant(db, 'shr_employees', targetEmpId, ctx.tenantId))) {
@@ -2510,36 +3180,52 @@ export async function handleStudyHrRoutes(
     }
 
     const now = Date.now();
-    const workDate = cleanStr(b.workDate || new Date(now).toISOString().slice(0, 10), 20);
+    const tz = ctx.org.timezone || 'Africa/Abidjan';
+    const local = getLocalDateAndMinutes(now, tz);
+    // Pour un salarié, la date est TOUJOURS calculée par le serveur (fuseau de l'entreprise)
+    const workDate = isHrBackup && /^\d{4}-\d{2}-\d{2}$/.test(String(b.workDate || '')) ? String(b.workDate) : local.workDate;
     const eventType = cleanStr(b.eventType || 'clock_in', 24);
-    const source = cleanStr(b.source || 'web', 20);
+    const source = isHrBackup ? 'manager' : cleanStr(b.source || 'mobile', 20);
+    const note = cleanStr(b.note, 300);
 
-    // Détection indicative de retard/heures sup (jamais de sanction automatique)
-    let lateMinutes = 0;
+    const policyRow = await db.prepare(`SELECT * FROM shr_attendance_policies WHERE tenant_id = ? LIMIT 1`).bind(ctx.tenantId).first();
+    const policy = mapAttendancePolicyRow(policyRow);
+
+    const todayEventsRes = await db
+      .prepare(`SELECT event_type, recorded_at FROM shr_attendance_events WHERE tenant_id = ? AND employee_id = ? AND work_date = ? ORDER BY recorded_at ASC`)
+      .bind(ctx.tenantId, targetEmpId, workDate)
+      .all();
+    const todayEvents = todayEventsRes?.results || [];
+    const firstArrival = todayEvents.find((ev: any) => ev.event_type === 'clock_in' || ev.event_type === 'remote' || ev.event_type === 'mission');
+    const firstDeparture = todayEvents.find((ev: any) => ev.event_type === 'clock_out');
+
+    const check = evaluateAttendanceAttempt({
+      eventType,
+      nowMinutes: local.minutesOfDay,
+      weekdayShort: local.weekdayShort,
+      policy,
+      hasClockInToday: Boolean(firstArrival),
+      hasClockOutToday: Boolean(firstDeparture),
+      isHrBackup,
+      note,
+    });
+
+    if (!check.ok) {
+      return errorResponse(check.reason || 'Pointage non autorisé.', check.status || 400, origin);
+    }
+
     let workedMinutes = 0;
     let overtimeMinutes = 0;
-    let anomalyType = '';
+    let anomalyType = check.anomalyType;
 
-    const sched = await db.prepare(`SELECT * FROM shr_schedules WHERE tenant_id = ? LIMIT 1`).bind(ctx.tenantId).first();
-    if (eventType === 'clock_in' && sched?.start_time) {
-      const [sh, sm] = String(sched.start_time).split(':').map(Number);
-      const d = new Date(now);
-      const nowMin = d.getUTCHours() * 60 + d.getUTCMinutes();
-      const schedMin = (sh || 8) * 60 + (sm || 0) + Number(sched.tolerance_late_minutes || 10);
-      if (nowMin > schedMin && nowMin - schedMin < 480) {
-        lateMinutes = nowMin - ((sh || 8) * 60 + (sm || 0));
-        anomalyType = 'retard';
-      }
-    }
     if (eventType === 'clock_out') {
-      const firstIn = await db
-        .prepare(`SELECT recorded_at FROM shr_attendance_events WHERE tenant_id = ? AND employee_id = ? AND work_date = ? AND event_type IN ('clock_in','remote','mission') ORDER BY recorded_at ASC LIMIT 1`)
-        .bind(ctx.tenantId, targetEmpId, workDate)
-        .first();
-      if (firstIn?.recorded_at) {
-        workedMinutes = Math.max(0, Math.round((now - Number(firstIn.recorded_at)) / 60000) - Number(sched?.break_minutes || 0));
-        if (workedMinutes > 480) {
-          overtimeMinutes = workedMinutes - 480;
+      if (firstArrival?.recorded_at) {
+        workedMinutes = Math.max(0, Math.round((now - Number(firstArrival.recorded_at)) / 60000) - Number(policy.breakMinutes || 0));
+        const plannedStart = parseTimeToMinutes(policy.workStartTime) ?? 480;
+        const plannedEnd = parseTimeToMinutes(policy.workEndTime) ?? 1020;
+        const planned = Math.max(60, plannedEnd - plannedStart - Number(policy.breakMinutes || 0));
+        if (workedMinutes > planned) {
+          overtimeMinutes = workedMinutes - planned;
         }
       } else {
         anomalyType = 'entree_manquante';
@@ -2552,10 +3238,32 @@ export async function handleStudyHrRoutes(
         `INSERT INTO shr_attendance_events (id, tenant_id, employee_id, work_date, event_type, recorded_at, timezone, source, planned_minutes, worked_minutes, late_minutes, overtime_minutes, anomaly_type, note, actor_user_id, actor_name)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 480, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(id, ctx.tenantId, targetEmpId, workDate, eventType, now, ctx.org.timezone || 'Africa/Abidjan', source, workedMinutes, lateMinutes, overtimeMinutes, anomalyType, cleanStr(b.note, 300), ctx.actorUserId, ctx.actorName)
+      .bind(id, ctx.tenantId, targetEmpId, workDate, eventType, now, tz, source, workedMinutes, check.lateMinutes, overtimeMinutes, anomalyType, note, ctx.actorUserId, ctx.actorName)
       .run();
 
-    return jsonResponse({ id, recordedAt: now, lateMinutes, workedMinutes, overtimeMinutes, anomalyType }, 201, origin);
+    if (isHrBackup) {
+      await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'attendance.hr_backup', 'attendance', id, {
+        employeeId: targetEmpId,
+        workDate,
+        eventType,
+        note,
+      });
+    }
+
+    return jsonResponse(
+      {
+        id,
+        workDate,
+        recordedAt: now,
+        localTime: local.localTimeLabel,
+        lateMinutes: check.lateMinutes,
+        workedMinutes,
+        overtimeMinutes,
+        anomalyType,
+      },
+      201,
+      origin
+    );
   }
 
   if (path === '/api/studyhr/attendance/corrections' && method === 'POST') {
@@ -2578,6 +3286,17 @@ export async function handleStudyHrRoutes(
       )
       .bind(id, ctx.tenantId, targetEmpId, ctx.actorUserId, cleanStr(b.workDate, 20), cleanStr(b.requestedIn, 12), cleanStr(b.requestedOut, 12), cleanStr(b.previousSummary, 200), reason, Date.now())
       .run();
+    if (ctx.org.owner_user_id && ctx.org.owner_user_id !== ctx.actorUserId) {
+      await createNotification(
+        db,
+        ctx.tenantId,
+        ctx.org.owner_user_id,
+        'Demande de régularisation de pointage',
+        `${ctx.actorName} demande une correction pour le ${cleanStr(b.workDate, 20)}`,
+        'warning',
+        'overtime'
+      );
+    }
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'attendance_correction.submit', 'attendance_correction', id);
     return jsonResponse({ id }, 201, origin);
   }

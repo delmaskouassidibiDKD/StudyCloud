@@ -75,7 +75,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
   onToast,
 }) => {
   const { organization, permissions } = workspace;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = workspace.serverLocalDate || new Date().toISOString().slice(0, 10);
 
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [calMonthOffset, setCalMonthOffset] = useState<number>(0);
@@ -145,6 +145,19 @@ export const StudyHrDashboardView: React.FC<Props> = ({
     () => activeEmployees.filter((e) => e.status === 'probation').length,
     [activeEmployees]
   );
+
+  const presentTodayStats = useMemo(() => {
+    const activeIds = new Set(activeEmployees.map((e) => e.id));
+    const clockedIn = new Set<string>();
+    const lateIds = new Set<string>();
+    for (const ev of workspace.attendanceEvents) {
+      if (ev.workDate === todayIso && ev.eventType === 'clock_in' && activeIds.has(ev.employeeId)) {
+        clockedIn.add(ev.employeeId);
+        if (ev.lateMinutes > 0) lateIds.add(ev.employeeId);
+      }
+    }
+    return { present: clockedIn.size, late: lateIds.size };
+  }, [workspace.attendanceEvents, activeEmployees, todayIso]);
 
   const totalPendingApprovals = pendingLeaves.length + pendingCorrections.length;
 
@@ -401,7 +414,24 @@ export const StudyHrDashboardView: React.FC<Props> = ({
           </div>
 
           {/* Barre secondaire KPI compacts */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('attendance')}
+              className="rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#27C58A]/60 px-4 py-3 flex items-center justify-between text-left transition-colors cursor-pointer"
+            >
+              <div>
+                <div className="text-[11px] text-[#A3AEC7]">Présents aujourd'hui</div>
+                <div className="text-lg font-semibold text-[#F4F6FF] tabular-nums">
+                  {presentTodayStats.present}
+                  <span className="text-xs font-normal text-[#6E7CA0]"> / {activeEmployees.length}</span>
+                </div>
+                {presentTodayStats.late > 0 && (
+                  <div className="text-[10px] text-[#F3B64B]">{presentTodayStats.late} retard(s)</div>
+                )}
+              </div>
+              <Check className="w-4 h-4 text-[#27C58A]" />
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('contracts')}
@@ -419,7 +449,7 @@ export const StudyHrDashboardView: React.FC<Props> = ({
               className="rounded-xl bg-[#090E22] border border-[#293451] hover:border-[#435BFF]/60 px-4 py-3 flex items-center justify-between text-left transition-colors cursor-pointer"
             >
               <div>
-                <div className="text-[11px] text-[#A3AEC7]">Périodes d'essai en cours</div>
+                <div className="text-[11px] text-[#A3AEC7]">Périodes d'essai</div>
                 <div className="text-lg font-semibold text-[#F4F6FF] tabular-nums">{probationCount}</div>
               </div>
               <Clock className="w-4 h-4 text-[#8DA0FF]" />

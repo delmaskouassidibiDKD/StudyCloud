@@ -57,6 +57,8 @@ import { StudyHrOrgAndPeopleView } from './StudyHrOrgAndPeopleView';
 import { StudyHrTimeAndLeavesView } from './StudyHrTimeAndLeavesView';
 import { StudyHrTalentsAndPayrollView } from './StudyHrTalentsAndPayrollView';
 import { StudyHrAnalyticsAdminView } from './StudyHrAnalyticsAdminView';
+import { StudyHrEntryView } from './StudyHrEntryView';
+import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
 import { studyHrApi } from '../../services/studyHrApi';
 
 interface StudyHrAppProps {
@@ -80,6 +82,8 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
   const [orgs, setOrgs] = useState<StudyHrOrganization[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [workspace, setWorkspace] = useState<StudyHrWorkspacePayload | null>(null);
+  const [face, setFace] = useState<'entry' | 'company' | 'employee'>('entry');
+  const [entryMode, setEntryMode] = useState<'choose' | 'create' | 'join'>('choose');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -116,13 +120,20 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), 4200);
   }, []);
 
-  const loadWorkspace = useCallback(async (tenantId: string) => {
+  const loadWorkspace = useCallback(async (tenantId: string, preferredFace?: 'company' | 'employee') => {
     if (!tenantId) return;
     setLoading(true);
     setErrorMsg('');
     try {
       const ws = await studyHrApi.getWorkspace(tenantId);
       setWorkspace(ws);
+      if (ws.myRole === 'employee') {
+        setFace('employee');
+      } else if (preferredFace) {
+        setFace(preferredFace);
+      } else {
+        setFace('company');
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Pas de connexion internet ou service momentanément indisponible.');
     } finally {
@@ -130,7 +141,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     }
   }, []);
 
-  const bootstrap = useCallback(async () => {
+  const bootstrap = useCallback(async (preferredOrgId?: string, preferredFace?: 'company' | 'employee') => {
     setLoading(true);
     setErrorMsg('');
     try {
@@ -138,12 +149,16 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
       const list = res.organizations || [];
       setOrgs(list);
       if (list.length > 0) {
-        const stored = localStorage.getItem('studyhr_last_org_id');
-        const chosen = list.find((o) => o.id === stored)?.id || list[0].id;
-        setActiveOrgId(chosen);
-        await loadWorkspace(chosen);
+        const stored = preferredOrgId || localStorage.getItem('studyhr_last_org_id');
+        const chosenOrg = list.find((o) => o.id === stored) || list[0];
+        setActiveOrgId(chosenOrg.id);
+        localStorage.setItem('studyhr_last_org_id', chosenOrg.id);
+        const initialFace = chosenOrg.myRole === 'employee' ? 'employee' : (preferredFace || 'company');
+        await loadWorkspace(chosenOrg.id, initialFace);
       } else {
         setWorkspace(null);
+        setEntryMode('choose');
+        setFace('entry');
         setLoading(false);
       }
     } catch (err: any) {
@@ -209,7 +224,6 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         label: 'PILOTAGE',
         items: [
           { id: 'dashboard', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4" /> },
-          { id: 'my_space', label: 'Mon espace RH', icon: <UserCheck className="w-4 h-4" />, hidden: !workspace?.myEmployeeId },
           { id: 'alerts', label: 'Alertes & Échéances', icon: <AlertTriangle className="w-4 h-4" />, badge: pendingLeavesCount || undefined },
         ],
       },
@@ -282,107 +296,54 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
     setQuickAddOpen(false);
   };
 
-  // ==================== ÉCRAN ONBOARDING PREMIÈRE ORGANISATION ====================
-  if (!loading && !workspace && orgs.length === 0) {
+  // ==================== FACE 0 : ÉCRAN D'ENTRÉE (CRÉER ENTREPRISE OU CODE EMPLOYÉ) ====================
+  if (face === 'entry' && (!loading || orgs.length === 0)) {
     return (
-      <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden">
-        <header className="h-14 px-3 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button type="button" onClick={onBack} className={hrBtnSecondary}>
-              <ArrowLeft className="w-4 h-4" />
-              <span>Retour</span>
-            </button>
-            <div className="flex items-center gap-2 min-w-0">
-              <StudyHr3DIcon size={28} />
-              <span className="text-base font-bold tracking-tight text-[#F4F6FF] truncate">StudyHR</span>
-            </div>
-          </div>
-          <span className="hidden sm:inline-flex">
-            <StatusBadge label="Espace Privé Entreprise" tone="info" />
-          </span>
-        </header>
+      <StudyHrEntryView
+        existingOrgs={orgs}
+        initialMode={entryMode}
+        errorMsg={errorMsg}
+        onRetry={() => bootstrap()}
+        onBack={onBack}
+        onSelectExistingOrg={async (org, targetFace) => {
+          setActiveOrgId(org.id);
+          localStorage.setItem('studyhr_last_org_id', org.id);
+          setSelectedSiteId('all');
+          await loadWorkspace(org.id, org.myRole === 'employee' ? 'employee' : targetFace);
+        }}
+        onCreatedOrg={async (tenantId, name) => {
+          localStorage.setItem('studyhr_last_org_id', tenantId);
+          showToast(`Espace entreprise « ${name} » créé et prêt.`, 'success');
+          await bootstrap(tenantId, 'company');
+        }}
+        onJoinedCompany={async (tenantId, organizationName, employeeName) => {
+          localStorage.setItem('studyhr_last_org_id', tenantId);
+          showToast(`Bienvenue ${employeeName} ! Vous êtes connecté à ${organizationName}.`, 'success');
+          await bootstrap(tenantId, 'employee');
+        }}
+      />
+    );
+  }
 
-        <div className="flex-1 overflow-y-auto studyhr-scroll px-3.5 py-5 sm:p-8 flex items-start sm:items-center justify-center">
-          <div className="w-full max-w-xl rounded-2xl bg-[#090E22] border border-[#293451] p-5 sm:p-8 space-y-5 shadow-2xl mb-6">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-[#10172D] border border-[#293451] flex items-center justify-center shrink-0">
-                <StudyHr3DIcon size={44} />
-              </div>
-              <div>
-                <h1 className="text-xl sm:text-2xl font-semibold text-[#F4F6FF]">
-                  Créer l'espace de votre entreprise
-                </h1>
-                <p className="text-xs sm:text-sm text-[#A3AEC7] mt-1">
-                  Votre tableau de bord privé pour gérer vos employés, stagiaires, contrats, présences, congés, recrutements et préparation de paie en toute confidentialité.
-                </p>
-              </div>
-            </div>
-
-            {errorMsg && (
-              <div className="p-3.5 rounded-xl bg-[#10172D] border border-[#F3B64B]/40 flex items-center justify-between gap-3 text-xs text-[#F3B64B]">
-                <div className="flex items-center gap-2">
-                  <WifiOff className="w-4 h-4 shrink-0" />
-                  <span>{errorMsg}</span>
-                </div>
-                <button type="button" onClick={bootstrap} className="px-2.5 py-1 rounded-md bg-[#435BFF] text-white font-medium shrink-0 cursor-pointer">
-                  Réessayer
-                </button>
-              </div>
-            )}
-
-            <form onSubmit={handleCreateOrg} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <Field label="Nom de l'entreprise" required>
-                  <input
-                    required
-                    value={newOrgForm.name}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, name: e.target.value })}
-                    placeholder="Ex : DKD Technologies SARL"
-                    className={hrInputClass}
-                  />
-                </Field>
-                <Field label="Raison sociale">
-                  <input
-                    value={newOrgForm.legalName}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, legalName: e.target.value })}
-                    placeholder="Nom juridique officiel"
-                    className={hrInputClass}
-                  />
-                </Field>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <Field label="Pays">
-                  <input value={newOrgForm.country} onChange={(e) => setNewOrgForm({ ...newOrgForm, country: e.target.value })} className={hrInputClass} />
-                </Field>
-                <Field label="Ville siège">
-                  <input value={newOrgForm.city} onChange={(e) => setNewOrgForm({ ...newOrgForm, city: e.target.value })} className={hrInputClass} />
-                </Field>
-                <Field label="Devise">
-                  <select value={newOrgForm.currency} onChange={(e) => setNewOrgForm({ ...newOrgForm, currency: e.target.value })} className={hrInputClass}>
-                    <option value="XOF">XOF (FCFA)</option>
-                    <option value="XAF">XAF (FCFA)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="USD">USD ($)</option>
-                    <option value="MAD">MAD</option>
-                    <option value="CAD">CAD</option>
-                  </select>
-                </Field>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <Field label="Fuseau horaire">
-                  <input value={newOrgForm.timezone} onChange={(e) => setNewOrgForm({ ...newOrgForm, timezone: e.target.value })} className={hrInputClass} />
-                </Field>
-                <Field label="Préfixe matricule">
-                  <input value={newOrgForm.matriculePrefix} onChange={(e) => setNewOrgForm({ ...newOrgForm, matriculePrefix: e.target.value })} className={hrInputClass} />
-                </Field>
-              </div>
-              <button type="submit" disabled={newOrgBusy} className="w-full h-10 rounded-lg bg-[#435BFF] hover:bg-[#5268FF] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50">
-                {newOrgBusy ? 'Initialisation sécurisée...' : 'Créer l\'espace RH de mon entreprise'}
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
+  // ==================== FACE 2 : PORTAIL EMPLOYÉ / STAGIAIRE ====================
+  if (workspace && (face === 'employee' || workspace.myRole === 'employee')) {
+    return (
+      <StudyHrEmployeePortal
+        workspace={workspace}
+        orgs={orgs}
+        canSwitchToCompanyFace={workspace.myRole !== 'employee'}
+        loading={loading}
+        toast={toast}
+        onDismissToast={() => setToast(null)}
+        onBack={onBack}
+        onRefresh={() => loadWorkspace(workspace.organization.id, 'employee')}
+        onToast={showToast}
+        onSwitchToCompanyFace={() => setFace('company')}
+        onOpenSpaceSwitcher={() => {
+          setEntryMode('choose');
+          setFace('entry');
+        }}
+      />
     );
   }
 
@@ -471,8 +432,35 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
         })}
       </nav>
 
-      {/* Pied sidebar : Retour */}
-      <div className="p-2.5 border-t border-[#293451] shrink-0">
+      {/* Pied sidebar : Portail employé (si lié) + Changer d'espace + Retour */}
+      <div className="p-2.5 border-t border-[#293451] shrink-0 space-y-1.5">
+        {workspace?.myEmployeeId && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setFace('employee');
+            }}
+            className="w-full flex items-center justify-center gap-2 h-9 px-2.5 rounded-lg bg-[#435BFF]/15 hover:bg-[#435BFF]/25 border border-[#435BFF]/40 text-xs font-medium text-[#8DA0FF] hover:text-white transition-colors cursor-pointer"
+            title="Ouvrir mon portail personnel"
+          >
+            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+            {(!sidebarCollapsed || isDrawer) && <span>Mon portail employé</span>}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setEntryMode('choose');
+            setFace('entry');
+          }}
+          className="w-full flex items-center justify-center gap-2 h-8 px-2.5 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-[11px] font-medium text-[#A3AEC7] hover:text-white transition-colors cursor-pointer"
+          title="Créer ou rejoindre une entreprise"
+        >
+          <Building2 className="w-3.5 h-3.5 shrink-0" />
+          {(!sidebarCollapsed || isDrawer) && <span>Changer / Rejoindre</span>}
+        </button>
         <button
           type="button"
           onClick={onBack}
@@ -531,20 +519,27 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                     setNewOrgOpen(true);
                     return;
                   }
+                  if (val === '__join__') {
+                    setEntryMode('join');
+                    setFace('entry');
+                    return;
+                  }
+                  const targetOrg = orgs.find((o) => o.id === val);
                   setActiveOrgId(val);
                   localStorage.setItem('studyhr_last_org_id', val);
                   setSelectedSiteId('all');
-                  await loadWorkspace(val);
+                  await loadWorkspace(val, targetOrg?.myRole === 'employee' ? 'employee' : 'company');
                 }}
                 aria-label="Organisation active"
-                className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs font-medium text-[#F4F6FF] max-w-[175px]"
+                className="h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-xs font-medium text-[#F4F6FF] max-w-[185px]"
               >
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.name}
+                    {o.name}{o.myRole === 'employee' ? ' (Employé)' : ''}
                   </option>
                 ))}
-                <option value="__new__">+ Nouvelle organisation</option>
+                <option value="__new__">+ Nouvelle entreprise</option>
+                <option value="__join__">Rejoindre avec un code employé</option>
               </select>
 
               {workspace && workspace.sites.length > 1 && (
@@ -731,7 +726,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack }) => {
                 <h2 className="text-base font-semibold text-[#F4F6FF]">Pas de connexion pour le moment</h2>
                 <p className="text-xs text-[#A3AEC7] leading-relaxed">{errorMsg}</p>
               </div>
-              <button type="button" onClick={bootstrap} className={hrBtnPrimary}>Réessayer</button>
+              <button type="button" onClick={() => bootstrap()} className={hrBtnPrimary}>Réessayer</button>
             </div>
           ) : workspace ? (
             <>

@@ -94,8 +94,30 @@ export interface StudyHrOrganization {
   doubleSalaryApproval: boolean;
   cvRetentionMonths: number;
   myRole: StudyHrRole;
+  myEmployeeId?: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface StudyHrAttendancePolicy {
+  clockInWindowStart: string;
+  clockInWindowEnd: string;
+  workStartTime: string;
+  clockOutWindowStart: string;
+  clockOutWindowEnd: string;
+  workEndTime: string;
+  breakMinutes: number;
+  toleranceLateMinutes: number;
+  strictWindows: boolean;
+  workDays: string;
+  updatedAt: number;
+}
+
+export interface StudyHrEmployeeAccessStatus {
+  linked: boolean;
+  hasPendingCode: boolean;
+  codeHint: string | null;
+  codeExpiresAt: number | null;
 }
 
 export interface StudyHrMembership {
@@ -576,6 +598,13 @@ export interface StudyHrWorkspacePayload {
   myRole: StudyHrRole;
   myEmployeeId: string | null;
   permissions: StudyHrPermissionsMap;
+  attendancePolicy: StudyHrAttendancePolicy;
+  serverNow: number;
+  serverLocalDate: string;
+  serverLocalMinutes: number;
+  serverLocalTime: string;
+  serverWeekday: string;
+  employeeAccessStatus: Record<string, StudyHrEmployeeAccessStatus>;
   companies: StudyHrCompany[];
   sites: StudyHrSite[];
   departments: StudyHrDepartment[];

@@ -13,6 +13,12 @@ import {
   canClaimPendingMembership,
   checkDateRangeOverlap,
   computeStudyHrPermissions,
+  DEFAULT_ATTENDANCE_POLICY,
+  evaluateAttendanceAttempt,
+  generateReadableAccessCode,
+  hashAccessCode,
+  maskAccessCode,
+  normalizeAccessCode,
   redactEmployeeRow,
   signMediaToken,
   validateMagicBytesForHrDoc,
@@ -234,6 +240,167 @@ await test('Refuse de signer ou vérifier un lien documentaire si la clé secrè
   assert.equal(await verifyMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp, sig), true);
   assert.equal(await verifyMediaToken(secret, 'org_2', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp, sig), false);
   assert.equal(await verifyMediaToken(secret, 'org_1', 'doc_1', 'studyhr/org_1/doc_1.pdf', futureExp - 3600, sig), false);
+});
+
+// 11. Sécurité : codes d'accès employé/stagiaire à usage unique (hachés, jamais en clair)
+await test('Génération, normalisation, masquage et hachage sécurisé des codes d\'accès employé', async () => {
+  const code = generateReadableAccessCode();
+  assert.match(code, /^SHR-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal(normalizeAccessCode(`  ${code.toLowerCase().replace(/-/g, ' ')}  `), normalizeAccessCode(code));
+  const hint = maskAccessCode(code);
+  assert.equal(hint.startsWith('SHR-****-'), true);
+  assert.equal(hint.includes(code), false);
+
+  // Refuse de hacher sans secret serveur (fail-closed)
+  assert.equal(await hashAccessCode(code, ''), '');
+  const secret = 'server-hmac-secret-studyhr-2026';
+  const h1 = await hashAccessCode(code, secret);
+  const h2 = await hashAccessCode(code.toLowerCase().replace(/-/g, ''), secret);
+  assert.equal(h1.length, 64);
+  assert.equal(h1, h2);
+});
+
+// 12. Règles strictes de pointage : 1 entrée & 1 sortie/jour dans les plages configurées + saisie RH auditée
+await test('Bloque double entrée, double sortie, pointages hors plage horaire et exige un motif pour la saisie RH', () => {
+  const policy = { ...DEFAULT_ATTENDANCE_POLICY, strictWindows: true };
+
+  // Arrivée trop tôt (05:30 < 07:00) -> bloqué 403
+  const tooEarlyIn = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 5 * 60 + 30,
+    weekdayShort: 'Mon',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(tooEarlyIn.ok, false);
+  assert.equal(tooEarlyIn.status, 403);
+
+  // Arrivée valide avec retard indicatif (08:25 vs début 08:00 + 10 min tolérance => retard 25 min)
+  const validLateIn = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 8 * 60 + 25,
+    weekdayShort: 'Mon',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(validLateIn.ok, true);
+  assert.equal(validLateIn.lateMinutes, 25);
+
+  // 2ème entrée le même jour -> bloqué 409
+  const duplicateIn = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 9 * 60,
+    weekdayShort: 'Mon',
+    hasClockInToday: true,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(duplicateIn.ok, false);
+  assert.equal(duplicateIn.status, 409);
+
+  // Sortie sans entrée préalable -> bloqué 400
+  const outWithoutIn = evaluateAttendanceAttempt({
+    eventType: 'clock_out',
+    policy,
+    nowMinutes: 17 * 60,
+    weekdayShort: 'Mon',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(outWithoutIn.ok, false);
+  assert.equal(outWithoutIn.status, 400);
+
+  // Sortie hors plage (13:00 < 16:00) -> bloqué 403
+  const earlyOut = evaluateAttendanceAttempt({
+    eventType: 'clock_out',
+    policy,
+    nowMinutes: 13 * 60,
+    weekdayShort: 'Mon',
+    hasClockInToday: true,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(earlyOut.ok, false);
+  assert.equal(earlyOut.status, 403);
+
+  // Sortie valide (17:30)
+  const validOut = evaluateAttendanceAttempt({
+    eventType: 'clock_out',
+    policy,
+    nowMinutes: 17 * 60 + 30,
+    weekdayShort: 'Mon',
+    hasClockInToday: true,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(validOut.ok, true);
+
+  // 2ème sortie le même jour -> bloqué 409
+  const duplicateOut = evaluateAttendanceAttempt({
+    eventType: 'clock_out',
+    policy,
+    nowMinutes: 18 * 60,
+    weekdayShort: 'Mon',
+    hasClockInToday: true,
+    hasClockOutToday: true,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(duplicateOut.ok, false);
+  assert.equal(duplicateOut.status, 409);
+
+  // Jour non ouvré (Dimanche) -> bloqué 403
+  const sundayAttempt = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 8 * 60,
+    weekdayShort: 'Sun',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: false,
+    note: '',
+  });
+  assert.equal(sundayAttempt.ok, false);
+  assert.equal(sundayAttempt.status, 403);
+
+  // Saisie RH de secours sans motif -> rejetée 400
+  const hrNoNote = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 12 * 60,
+    weekdayShort: 'Sun',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: true,
+    note: '  ',
+  });
+  assert.equal(hrNoNote.ok, false);
+  assert.equal(hrNoNote.status, 400);
+
+  // Saisie RH de secours avec motif -> autorisée
+  const hrWithNote = evaluateAttendanceAttempt({
+    eventType: 'clock_in',
+    policy,
+    nowMinutes: 12 * 60,
+    weekdayShort: 'Sun',
+    hasClockInToday: false,
+    hasClockOutToday: false,
+    isHrBackup: true,
+    note: 'Téléphone déchargé à l arrivée, confirmé sur site',
+  });
+  assert.equal(hrWithNote.ok, true);
 });
 
 console.log(`\n✅ Tous les tests StudyHR ont réussi (${passed}/${passed}).`);

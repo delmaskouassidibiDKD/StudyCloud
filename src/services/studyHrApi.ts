@@ -5,6 +5,7 @@
 import { getWorkerApiUrl } from './api';
 import { getUnifiedAuthToken, refreshStudyCloudSession } from './sessionRefresh';
 import type {
+  StudyHrAttendancePolicy,
   StudyHrEmployeeHistoryItem,
   StudyHrOrganization,
   StudyHrWorkspacePayload,
@@ -80,6 +81,12 @@ export const studyHrApi = {
   listOrganizations: () =>
     studyHrFetch<{ organizations: StudyHrOrganization[] }>('/api/studyhr/organizations'),
 
+  joinByAccessCode: (code: string) =>
+    studyHrFetch<{ ok: boolean; tenantId: string; organizationName: string; employeeId: string; employeeName: string }>(
+      '/api/studyhr/join',
+      { method: 'POST', body: { code } }
+    ),
+
   createOrganization: (payload: {
     name: string;
     legalName?: string;
@@ -153,6 +160,29 @@ export const studyHrApi = {
       `/api/studyhr/employees/${encodeURIComponent(employeeId)}/history`,
       { tenantId }
     ),
+  generateEmployeeAccessCode: (
+    tenantId: string,
+    employeeId: string,
+    payload: { validDays?: number; resetExistingLink?: boolean } = {}
+  ) =>
+    studyHrFetch<{
+      code: string;
+      codeHint: string;
+      expiresAt: number;
+      validDays: number;
+      employeeId: string;
+      employeeName: string;
+      organizationName: string;
+    }>(`/api/studyhr/employees/${encodeURIComponent(employeeId)}/access-code`, {
+      method: 'POST',
+      tenantId,
+      body: payload,
+    }),
+  revokeEmployeeAccess: (tenantId: string, employeeId: string) =>
+    studyHrFetch<{ ok: boolean }>(`/api/studyhr/employees/${encodeURIComponent(employeeId)}/access`, {
+      method: 'DELETE',
+      tenantId,
+    }),
 
   createContract: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string; version: number }>('/api/studyhr/contracts', { method: 'POST', tenantId, body: payload }),
@@ -162,13 +192,25 @@ export const studyHrApi = {
   deleteDocument: (tenantId: string, id: string) =>
     studyHrFetch<{ ok: boolean }>(`/api/studyhr/documents/${encodeURIComponent(id)}`, { method: 'DELETE', tenantId }),
 
+  updateAttendancePolicy: (tenantId: string, payload: Partial<StudyHrAttendancePolicy>) =>
+    studyHrFetch<{ ok: boolean; policy: StudyHrAttendancePolicy }>('/api/studyhr/attendance-policy', {
+      method: 'PUT',
+      tenantId,
+      body: payload,
+    }),
+
   createSchedule: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string }>('/api/studyhr/schedules', { method: 'POST', tenantId, body: payload }),
   recordAttendance: (tenantId: string, payload: any) =>
-    studyHrFetch<{ id: string; recordedAt: number; lateMinutes: number; workedMinutes: number; overtimeMinutes: number }>(
-      '/api/studyhr/attendance',
-      { method: 'POST', tenantId, body: payload }
-    ),
+    studyHrFetch<{
+      id: string;
+      workDate: string;
+      recordedAt: number;
+      localTime: string;
+      lateMinutes: number;
+      workedMinutes: number;
+      overtimeMinutes: number;
+    }>('/api/studyhr/attendance', { method: 'POST', tenantId, body: payload }),
   submitAttendanceCorrection: (tenantId: string, payload: any) =>
     studyHrFetch<{ id: string }>('/api/studyhr/attendance/corrections', { method: 'POST', tenantId, body: payload }),
   decideAttendanceCorrection: (tenantId: string, id: string, decision: 'approved' | 'rejected' | 'needs_info', comment?: string) =>

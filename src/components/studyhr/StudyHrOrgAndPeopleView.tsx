@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  Copy,
   Download,
   Edit3,
   FilePlus2,
@@ -11,9 +12,11 @@ import {
   FolderLock,
   GitBranch,
   History,
+  KeyRound,
   Layers,
   MapPin,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   Trash2,
@@ -21,6 +24,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  UserX,
 } from 'lucide-react';
 import {
   EMPLOYEE_STATUS_LABELS,
@@ -119,6 +123,11 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
   });
   const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
   const [deleteEmpTarget, setDeleteEmpTarget] = useState<StudyHrEmployee | null>(null);
+  const [accessEmpTarget, setAccessEmpTarget] = useState<StudyHrEmployee | null>(null);
+  const [accessCodeDays, setAccessCodeDays] = useState<number>(7);
+  const [resetExistingLink, setResetExistingLink] = useState<boolean>(false);
+  const [generatedAccessCode, setGeneratedAccessCode] = useState<{ code: string; expiresAt: number; employeeName: string } | null>(null);
+  const [copiedLabel, setCopiedLabel] = useState<string>('');
 
   // Import CSV/XLSX
   const [importPreview, setImportPreview] = useState<any[]>([]);
@@ -154,6 +163,61 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
       setEmpHistory(res.history || []);
     } catch {
       setEmpHistory([]);
+    }
+  };
+
+  const openAccessModal = (emp: StudyHrEmployee) => {
+    setAccessEmpTarget(emp);
+    setAccessCodeDays(7);
+    setResetExistingLink(false);
+    setGeneratedAccessCode(null);
+    setCopiedLabel('');
+  };
+
+  const handleGenerateAccessCode = async () => {
+    if (!accessEmpTarget) return;
+    setBusy(true);
+    try {
+      const res = await studyHrApi.generateEmployeeAccessCode(tenantId, accessEmpTarget.id, {
+        validDays: accessCodeDays,
+        resetExistingLink,
+      });
+      setGeneratedAccessCode({
+        code: res.code,
+        expiresAt: res.expiresAt,
+        employeeName: res.employeeName,
+      });
+      onToast("Code d'accès personnel généré. Copiez-le et transmettez-le au collaborateur.", 'success');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || "Impossible de générer le code d'accès.", 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeAccess = async () => {
+    if (!accessEmpTarget) return;
+    setBusy(true);
+    try {
+      await studyHrApi.revokeEmployeeAccess(tenantId, accessEmpTarget.id);
+      setGeneratedAccessCode(null);
+      onToast('Accès portail révoqué immédiatement pour ce collaborateur.', 'info');
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Révocation impossible.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyTextSafe = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLabel(label);
+      setTimeout(() => setCopiedLabel(''), 2500);
+    } catch {
+      onToast('Sélectionnez le code manuellement pour le copier.', 'info');
     }
   };
 
@@ -871,14 +935,14 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-[#10172D] border-b border-[#293451] text-[#A3AEC7] uppercase text-[11px]">
               <tr>
-                <th className="px-4 py-3">Salarié</th>
+                <th className="px-4 py-3">Salarié / Stagiaire</th>
                 <th className="px-4 py-3">Matricule</th>
                 <th className="px-4 py-3">Poste & Département</th>
                 <th className="px-4 py-3">Site</th>
-                <th className="px-4 py-3">Entrée</th>
                 <th className="px-4 py-3">Statut</th>
+                <th className="px-4 py-3">Accès portail</th>
                 {permissions.canViewPayroll && <th className="px-4 py-3 text-right">Salaire base</th>}
-                <th className="px-4 py-3 text-right">Dossier</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#293451]/70">
@@ -894,6 +958,9 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
               ) : (
               filtered.map((emp) => {
                 const st = EMPLOYEE_STATUS_LABELS[emp.status] || EMPLOYEE_STATUS_LABELS.active;
+                const accessInfo = workspace.employeeAccessStatus?.[emp.id];
+                const isLinked = Boolean(accessInfo?.linked || emp.userId);
+                const hasPendingCode = Boolean(accessInfo?.hasPendingCode);
                 return (
                   <tr key={emp.id} className="hover:bg-[#10172D]/60 transition-colors">
                     <td className="px-4 py-3">
@@ -911,8 +978,16 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                       <div className="text-[11px] text-[#6E7CA0]">{deptMap.get(emp.departmentId || '')?.name || '—'}</div>
                     </td>
                     <td className="px-4 py-3 text-[#A3AEC7]">{siteMap.get(emp.siteId || '')?.name || '—'}</td>
-                    <td className="px-4 py-3 text-[#A3AEC7]">{formatDateFr(emp.hireDate)}</td>
                     <td className="px-4 py-3"><StatusBadge label={st.label} tone={st.tone} /></td>
+                    <td className="px-4 py-3">
+                      {isLinked ? (
+                        <StatusBadge label="Compte lié" tone="success" />
+                      ) : hasPendingCode ? (
+                        <StatusBadge label={`Code ${accessInfo?.codeHint || 'actif'}`} tone="warning" />
+                      ) : (
+                        <StatusBadge label="Non connecté" tone="neutral" />
+                      )}
+                    </td>
                     {permissions.canViewPayroll && (
                       <td className="px-4 py-3 text-right font-medium text-[#F4F6FF] tabular-nums">
                         {formatMoney(emp.baseSalary, emp.salaryCurrency || organization.currency)}
@@ -920,6 +995,17 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
                     )}
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        {permissions.canManageEmployees && (
+                          <button
+                            type="button"
+                            onClick={() => openAccessModal(emp)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#435BFF]/15 border border-[#435BFF]/40 text-[#8DA0FF] hover:bg-[#435BFF]/25 hover:text-white cursor-pointer"
+                            title="Gérer le code d'accès au portail employé"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span className="hidden xl:inline">Code</span>
+                          </button>
+                        )}
                         <button type="button" onClick={() => openEmployeeDossier(emp)} className="px-2.5 py-1 rounded-md bg-[#151E38] border border-[#293451] text-[#8DA0FF] hover:text-white cursor-pointer">
                           Ouvrir
                         </button>
@@ -942,6 +1028,141 @@ export const StudyHrOrgAndPeopleView: React.FC<Props> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Modale Code d'accès Portail Employé / Stagiaire */}
+        <HrModal
+          open={Boolean(accessEmpTarget)}
+          onClose={() => { setAccessEmpTarget(null); setGeneratedAccessCode(null); }}
+          title="Accès Portail Employé / Stagiaire"
+          subtitle={accessEmpTarget ? `${accessEmpTarget.firstName} ${accessEmpTarget.lastName} · ${accessEmpTarget.matricule}` : ''}
+        >
+          {accessEmpTarget && (() => {
+            const st = workspace.employeeAccessStatus?.[accessEmpTarget.id];
+            const isLinked = Boolean(st?.linked || accessEmpTarget.userId);
+            const hasPending = Boolean(st?.hasPendingCode);
+            const formatTsFr = (ts: number) =>
+              new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+            const inviteMessage = generatedAccessCode
+              ? `Bonjour ${accessEmpTarget.firstName},\nVoici votre code personnel pour rejoindre l'espace ${organization.name} sur StudyHR :\n\nCode : ${generatedAccessCode.code}\n\nComment vous connecter :\n1. Ouvrez StudyCloud puis cliquez sur StudyHR\n2. Choisissez "Rejoindre mon entreprise"\n3. Saisissez votre code ci-dessus (valide jusqu'au ${formatTsFr(generatedAccessCode.expiresAt)}).\n\nVotre compte sera lié une seule fois pour pointer vos présences et suivre vos congés.`
+              : '';
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="p-3.5 rounded-xl bg-[#10172D] border border-[#293451] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[#6E7CA0]">État de connexion actuel</div>
+                    <div className="mt-1 flex items-center gap-2">
+                      {isLinked ? (
+                        <StatusBadge label="Compte lié et actif" tone="success" />
+                      ) : hasPending ? (
+                        <StatusBadge label={`Code en attente (${st?.codeHint || 'actif'})`} tone="warning" />
+                      ) : (
+                        <StatusBadge label="Non encore connecté" tone="neutral" />
+                      )}
+                    </div>
+                    {hasPending && st?.codeExpiresAt && !isLinked && (
+                      <div className="text-[11px] text-[#6E7CA0] mt-1">
+                        Expire le {formatTsFr(st.codeExpiresAt)}
+                      </div>
+                    )}
+                  </div>
+                  {(isLinked || hasPending) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleRevokeAccess}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F16B78]/15 border border-[#F16B78]/40 text-[#F16B78] hover:bg-[#F16B78]/25 font-medium cursor-pointer shrink-0"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>Révoquer</span>
+                    </button>
+                  )}
+                </div>
+
+                {generatedAccessCode ? (
+                  <div className="p-4 rounded-xl bg-[#050817] border border-[#27C58A]/45 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] uppercase tracking-wider font-semibold text-[#27C58A]">
+                        Code personnel à usage unique
+                      </span>
+                      <span className="text-[11px] text-[#A3AEC7]">
+                        Valide jusqu'au {formatTsFr(generatedAccessCode.expiresAt)}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-lg bg-[#10172D] border border-[#293451] text-center font-mono text-xl sm:text-2xl font-bold tracking-[0.2em] text-[#F4F6FF] select-all">
+                      {generatedAccessCode.code}
+                    </div>
+                    <p className="text-[11px] text-[#F3B64B]">
+                      Par sécurité, ce code n'est affiché qu'une seule fois. Copiez-le maintenant pour le transmettre à {accessEmpTarget.firstName}.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => copyTextSafe(generatedAccessCode.code, 'code')}
+                        className={hrBtnSecondary}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedLabel === 'code' ? 'Code copié !' : 'Copier le code'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyTextSafe(inviteMessage, 'invite')}
+                        className={hrBtnPrimary}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedLabel === 'invite' ? 'Message copié !' : "Copier le message d'invitation"}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-[#A3AEC7] leading-relaxed">
+                      Générez un code personnel sécurisé. Lorsque <strong className="text-[#F4F6FF]">{accessEmpTarget.firstName} {accessEmpTarget.lastName}</strong> le saisira dans StudyHR (« Rejoindre mon entreprise »), son compte sera lié définitivement à son dossier pour pointer ses présences et demander ses congés.
+                    </p>
+                    <Field label="Durée de validité du code">
+                      <select
+                        value={accessCodeDays}
+                        onChange={(e) => setAccessCodeDays(Number(e.target.value))}
+                        className={hrInputClass}
+                      >
+                        <option value={3}>3 jours</option>
+                        <option value={7}>7 jours (recommandé)</option>
+                        <option value={14}>14 jours</option>
+                        <option value={30}>30 jours</option>
+                      </select>
+                    </Field>
+                    {isLinked && (
+                      <label className="flex items-start gap-2 p-3 rounded-lg bg-[#F3B64B]/10 border border-[#F3B64B]/30 text-[#F3B64B] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={resetExistingLink}
+                          onChange={(e) => setResetExistingLink(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          Ce collaborateur a déjà un compte lié. Cocher cette case pour délier l'ancien compte et autoriser un nouveau code.
+                        </span>
+                      </label>
+                    )}
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button type="button" onClick={() => setAccessEmpTarget(null)} className={hrBtnSecondary}>
+                        Fermer
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || (isLinked && !resetExistingLink)}
+                        onClick={handleGenerateAccessCode}
+                        className={hrBtnPrimary}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                        <span>{busy ? 'Génération...' : hasPending ? 'Régénérer un code' : "Générer un code d'accès"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </HrModal>
 
         {/* Modale Confirmation Suppression Employé */}
         <HrModal
