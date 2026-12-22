@@ -7150,7 +7150,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + studioR2Bytes + mpR2Bytes + dpR2Bytes + nfSchoolR2Bytes + studyHrR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
@@ -7228,6 +7228,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           activeFilesCount: Number(driveProStorage?.activeFilesCount || 0),
           trashedFilesCount: Number(driveProStorage?.trashedFilesCount || 0),
           versionsCount: Number(driveProStorage?.versionsCount || 0),
+        },
+        studyhr_documents: {
+          count: studyHrR2FilesCount,
+          bytes: studyHrR2Bytes,
+          originalBytes: studyHrR2Bytes,
+          compressedBytes: studyHrR2Bytes,
         }
       },
       boutique: {
@@ -7312,6 +7318,13 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           bytes: Number(driveProStorage?.d1EstimatedBytes || 0),
           textBytes: Number(driveProStorage?.d1TextBytes || 0),
           totalBytes: Number(driveProStorage?.totalBytes || 0)
+        },
+        studyhr_all: {
+          count: Number(studyHrStorage?.d1RowsCount || 0),
+          r2FilesCount: studyHrR2FilesCount,
+          r2Bytes: studyHrR2Bytes,
+          bytes: Number(studyHrStorage?.d1Bytes || 0),
+          totalBytes: studyHrR2Bytes + Number(studyHrStorage?.d1Bytes || 0)
         }
       }
     };
@@ -9173,6 +9186,15 @@ a:hover{transform:translateY(-2px)}
             }
           } catch {}
 
+          // Récupérer les entreprises StudyHR (Axio) dont cet utilisateur est propriétaire pour purger leurs documents R2 privés
+          const ownedStudyHrOrgIds: string[] = [];
+          try {
+            const shrOrgsRes = await db.prepare('SELECT id FROM shr_organizations WHERE owner_user_id = ?').bind(userId).all();
+            for (const row of (shrOrgsRes?.results || [])) {
+              if (row?.id) ownedStudyHrOrgIds.push(String(row.id));
+            }
+          } catch {}
+
           // Sécurité anti-suppression cross-tenant : ne supprimer que les objets appartenant au préfixe de userId
           const ownedUserPrefixes = [
             `user-files/${userId}/`,
@@ -9198,6 +9220,7 @@ a:hover{transform:translateY(-2px)}
             `teacher-school-logos/${sanitizeTeacherSegment(userId)}/`,
             `drive-pro/${userId}/`,
             `maintpro/${userId}/`,
+            ...ownedStudyHrOrgIds.map((oid) => `studyhr/${oid}/`),
           ];
           const isOwnedByUser = (rk: string): boolean => {
             const s = String(rk || '').trim();
@@ -9250,6 +9273,28 @@ a:hover{transform:translateY(-2px)}
           { sql: 'DELETE FROM products WHERE seller_id = ?', params: [userId] },
           { sql: 'DELETE FROM referrals WHERE referrer_id = ? OR referee_id = ? OR referred_user_id = ?', params: [userId, userId, userId] },
         ];
+        // Purger toutes les tables StudyHR (Axio) des entreprises possédées par cet utilisateur (RGPD)
+        try {
+          const ownedShrOrgs = await db.prepare('SELECT id FROM shr_organizations WHERE owner_user_id = ?').bind(userId).all();
+          const shrOrgIds = (ownedShrOrgs?.results || []).map((r: any) => String(r.id)).filter(Boolean);
+          if (shrOrgIds.length > 0) {
+            const ph = shrOrgIds.map(() => '?').join(',');
+            const shrTenantTables = [
+              'shr_ai_messages', 'shr_ai_conversations', 'shr_announcements', 'shr_attendance_policies',
+              'shr_employee_access_codes', 'shr_audit_events', 'shr_notifications', 'shr_workflows',
+              'shr_calendar_events', 'shr_payroll_variables', 'shr_skills_trainings', 'shr_evaluations',
+              'shr_goals', 'shr_lifecycle_tasks', 'shr_candidates', 'shr_job_postings', 'shr_holidays',
+              'shr_leave_requests', 'shr_leave_balances', 'shr_leave_types', 'shr_attendance_corrections',
+              'shr_attendance_events', 'shr_schedules', 'shr_documents', 'shr_contracts',
+              'shr_employee_history', 'shr_employees', 'shr_delegations', 'shr_positions', 'shr_teams',
+              'shr_departments', 'shr_sites', 'shr_companies', 'shr_memberships',
+            ];
+            for (const st of shrTenantTables) {
+              childQueries.push({ sql: `DELETE FROM ${st} WHERE tenant_id IN (${ph})`, params: shrOrgIds });
+            }
+            childQueries.push({ sql: 'DELETE FROM shr_organizations WHERE owner_user_id = ?', params: [userId] });
+          }
+        } catch {}
         for (const cq of childQueries) {
           try {
             await db.prepare(cq.sql).bind(...cq.params).run();
@@ -9371,6 +9416,9 @@ a:hover{transform:translateY(-2px)}
           'mp_workshops',
           'shr_ai_messages',
           'shr_ai_conversations',
+          'shr_memberships',
+          'shr_code_attempts',
+          'shr_rate_limits',
         ];
 
         for (const table of tablesWithUserId) {

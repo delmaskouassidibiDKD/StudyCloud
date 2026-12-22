@@ -16,9 +16,14 @@
 
 import {
   checkStudyHrRateLimit,
+  deductUserAiCreditsAtomic,
+  ensureAndGetUserAiCredits,
   ensureStudyHrAiSchema,
   handleStudyHrAiRoutes,
+  resolveAxioAiModels,
 } from './studyHrAi';
+import { evaluateUserBillingGuard } from './billingEmailAndPolicy';
+import { detectPromptAttackOrExfiltration } from './maintProSecurity';
 
 export interface StudyHrDeps {
   db: any;
@@ -1318,25 +1323,28 @@ export async function computeStudyHrStorageForOwner(
   userId: string
 ): Promise<{ r2Bytes: number; filesCount: number; d1Bytes: number; d1RowsCount: number }> {
   try {
-    const [orgs, aiConvStats, aiMsgStats] = await Promise.all([
-      db.prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`).bind(userId).all().catch(() => ({ results: [] })),
-      db
-        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(title) + LENGTH(COALESCE(last_message_preview, ''))), 0) AS textBytes FROM shr_ai_conversations WHERE user_id = ?`)
-        .bind(userId)
-        .first()
-        .catch(() => null),
-      db
-        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(content) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE user_id = ?`)
-        .bind(userId)
-        .first()
-        .catch(() => null),
-    ]);
+    const orgs = await db
+      .prepare(`SELECT id FROM shr_organizations WHERE owner_user_id = ?`)
+      .bind(userId)
+      .all()
+      .catch(() => ({ results: [] }));
+    const orgIds: string[] = (orgs?.results || []).map((r: any) => String(r.id)).filter(Boolean);
 
-    const aiRows = Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0);
-    const aiTextBytes = Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0);
-
-    const orgIds: string[] = (orgs?.results || []).map((r: any) => r.id);
     if (orgIds.length === 0) {
+      const [aiConvStats, aiMsgStats] = await Promise.all([
+        db
+          .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(last_message_preview, ''))), 0) AS textBytes FROM shr_ai_conversations WHERE user_id = ?`)
+          .bind(userId)
+          .first()
+          .catch(() => null),
+        db
+          .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE user_id = ?`)
+          .bind(userId)
+          .first()
+          .catch(() => null),
+      ]);
+      const aiRows = Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0);
+      const aiTextBytes = Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0);
       return {
         r2Bytes: 0,
         filesCount: 0,
@@ -1346,26 +1354,118 @@ export async function computeStudyHrStorageForOwner(
     }
 
     const placeholders = orgIds.map(() => '?').join(',');
-    const docStats = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM shr_documents WHERE tenant_id IN (${placeholders})`
-      )
-      .bind(...orgIds)
-      .first();
+    const countTenantTable = (table: string, textExpr: string) =>
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(${textExpr}), 0) AS textBytes FROM ${table} WHERE tenant_id IN (${placeholders})`)
+        .bind(...orgIds)
+        .first()
+        .catch(() => ({ cnt: 0, textBytes: 0 }));
 
-    const empStats = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM shr_employees WHERE tenant_id IN (${placeholders})`
-      )
-      .bind(...orgIds)
-      .first();
+    const [
+      docStats,
+      aiConvStats,
+      aiMsgStats,
+      empStats,
+      deptStats,
+      contractStats,
+      attStats,
+      leaveStats,
+      payrollStats,
+      annStats,
+      calStats,
+      histStats,
+      auditStats,
+      notifStats,
+      memStats,
+      miscRowCounts,
+    ] = await Promise.all([
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(file_name, '')) + LENGTH(COALESCE(r2_key, ''))), 0) AS textBytes FROM shr_documents WHERE tenant_id IN (${placeholders})`)
+        .bind(...orgIds)
+        .first()
+        .catch(() => ({ cnt: 0, bytes: 0, textBytes: 0 })),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(last_message_preview, ''))), 0) AS textBytes FROM shr_ai_conversations WHERE tenant_id IN (${placeholders}) OR user_id = ?`)
+        .bind(...orgIds, userId)
+        .first()
+        .catch(() => ({ cnt: 0, textBytes: 0 })),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(proposed_actions_json, '')) + LENGTH(COALESCE(sources_json, '')) + LENGTH(COALESCE(attachments_json, ''))), 0) AS textBytes FROM shr_ai_messages WHERE tenant_id IN (${placeholders}) OR user_id = ?`)
+        .bind(...orgIds, userId)
+        .first()
+        .catch(() => ({ cnt: 0, textBytes: 0 })),
+      countTenantTable('shr_employees', `LENGTH(COALESCE(first_name,'')) + LENGTH(COALESCE(last_name,'')) + LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(job_title,'')) + LENGTH(COALESCE(notes,'')) + LENGTH(COALESCE(confidential_notes,''))`),
+      countTenantTable('shr_departments', `LENGTH(COALESCE(name,'')) + LENGTH(COALESCE(code,''))`),
+      countTenantTable('shr_contracts', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(benefits,'')) + LENGTH(COALESCE(notes,''))`),
+      countTenantTable('shr_attendance_events', `LENGTH(COALESCE(note,'')) + LENGTH(COALESCE(event_type,''))`),
+      countTenantTable('shr_leave_requests', `LENGTH(COALESCE(reason,'')) + LENGTH(COALESCE(decision_comment,''))`),
+      countTenantTable('shr_payroll_variables', `LENGTH(COALESCE(notes,'')) + LENGTH(COALESCE(period_month,''))`),
+      countTenantTable('shr_announcements', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(message,'')) + LENGTH(COALESCE(location,''))`),
+      countTenantTable('shr_calendar_events', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(location,'')) + LENGTH(COALESCE(notes,''))`),
+      countTenantTable('shr_employee_history', `LENGTH(COALESCE(previous_value,'')) + LENGTH(COALESCE(new_value,'')) + LENGTH(COALESCE(reason,''))`),
+      countTenantTable('shr_audit_events', `LENGTH(COALESCE(action,'')) + LENGTH(COALESCE(details_json,''))`),
+      countTenantTable('shr_notifications', `LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(body,''))`),
+      countTenantTable('shr_memberships', `LENGTH(COALESCE(email,'')) + LENGTH(COALESCE(full_name,''))`),
+      Promise.all(
+        [
+          'shr_companies',
+          'shr_sites',
+          'shr_teams',
+          'shr_positions',
+          'shr_delegations',
+          'shr_schedules',
+          'shr_attendance_corrections',
+          'shr_attendance_policies',
+          'shr_leave_types',
+          'shr_leave_balances',
+          'shr_holidays',
+          'shr_job_postings',
+          'shr_candidates',
+          'shr_lifecycle_tasks',
+          'shr_goals',
+          'shr_evaluations',
+          'shr_skills_trainings',
+          'shr_workflows',
+          'shr_employee_access_codes',
+        ].map((t) =>
+          db
+            .prepare(`SELECT COUNT(*) AS cnt FROM ${t} WHERE tenant_id IN (${placeholders})`)
+            .bind(...orgIds)
+            .first()
+            .catch(() => ({ cnt: 0 }))
+        )
+      ),
+    ]);
 
-    const orgRows = Number(empStats?.cnt || 0) * 6 + orgIds.length * 10;
+    const miscRows = miscRowCounts.reduce((acc: number, r: any) => acc + Number(r?.cnt || 0), 0);
+    const countedStats = [
+      docStats,
+      aiConvStats,
+      aiMsgStats,
+      empStats,
+      deptStats,
+      contractStats,
+      attStats,
+      leaveStats,
+      payrollStats,
+      annStats,
+      calStats,
+      histStats,
+      auditStats,
+      notifStats,
+      memStats,
+    ];
+    const totalRows = orgIds.length + miscRows + countedStats.reduce((acc, r: any) => acc + Number(r?.cnt || 0), 0);
+    const totalTextBytes =
+      orgIds.length * 256 +
+      miscRows * 160 +
+      countedStats.reduce((acc, r: any) => acc + Number(r?.textBytes || 0), 0);
+
     return {
       r2Bytes: Number(docStats?.bytes || 0),
       filesCount: Number(docStats?.cnt || 0),
-      d1Bytes: orgRows * 512 + aiTextBytes + aiRows * 160,
-      d1RowsCount: orgRows + aiRows,
+      d1Bytes: totalTextBytes + totalRows * 160,
+      d1RowsCount: totalRows,
     };
   } catch {
     return { r2Bytes: 0, filesCount: 0, d1Bytes: 0, d1RowsCount: 0 };
@@ -1921,6 +2021,12 @@ export async function handleStudyHrRoutes(
   }
 
   if (path === '/api/studyhr/organizations' && method === 'POST') {
+    if (checkStorageQuota) {
+      const q = await checkStorageQuota(authUser.userId, 4096);
+      if (!q.allowed) {
+        return errorResponse(q.error || 'Votre quota de stockage est atteint. Augmentez votre espace pour créer une entreprise.', 413, origin);
+      }
+    }
     const body = await readBody();
     const name = cleanStr(body.name, 140);
     if (!name) return errorResponse('Le nom de l\'organisation est obligatoire.', 400, origin);
@@ -1954,6 +2060,9 @@ export async function handleStudyHrRoutes(
       .run();
 
     await logAudit(db, tenantId, authUser.userId, fullName, 'owner', 'org.create', 'organization', tenantId, { name });
+    if (recalculateUserStorage) {
+      recalculateUserStorage(authUser.userId).catch(() => {});
+    }
 
     return jsonResponse({ id: tenantId, name }, 201, origin);
   }
@@ -1984,6 +2093,27 @@ export async function handleStudyHrRoutes(
     if (!ctx) return errorResponse('Accès refusé à cette organisation.', 403, origin);
     if (!ctx.perms.canManageOrg) return errorResponse('Permission insuffisante pour modifier les paramètres.', 403, origin);
 
+    const orgOwnerId = String(ctx.org?.owner_user_id || ctx.actorUserId);
+    const ownerGuard = await evaluateUserBillingGuard(db, orgOwnerId).catch(() => null);
+    if (
+      ownerGuard &&
+      (ownerGuard.fullAccountBlocked ||
+        ownerGuard.readOnlyBlocked ||
+        ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'Modification impossible : le compte créateur est actuellement suspendu ou en lecture seule suite à la facturation.',
+        },
+        403,
+        origin
+      );
+    }
+
     const b = await getBody();
     await db
       .prepare(
@@ -2008,6 +2138,9 @@ export async function handleStudyHrRoutes(
       .run();
 
     await logAudit(db, targetOrgId, ctx.actorUserId, ctx.actorName, ctx.role, 'org.update', 'organization', targetOrgId, { name: b.name });
+    if (recalculateUserStorage) {
+      recalculateUserStorage(orgOwnerId).catch(() => {});
+    }
     return jsonResponse({ ok: true }, 200, origin);
   }
 
@@ -2017,7 +2150,10 @@ export async function handleStudyHrRoutes(
     return errorResponse('Organisation introuvable ou accès non autorisé.', 403, origin);
   }
 
-  // Routes Assistant IA Axio (/api/studyhr/ai/*) — gérées avant le reste avec contexte RBAC + stockage + crédits
+  const ownerUserId = String(ctx.org?.owner_user_id || ctx.actorUserId);
+  const isWriteMethod = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+
+  // Routes Assistant IA Axio (/api/studyhr/ai/*) — gérées avant le reste avec contexte RBAC + stockage créateur + crédits
   if (path.startsWith('/api/studyhr/ai/')) {
     const aiResp = await handleStudyHrAiRoutes(request, url, path, method, {
       db,
@@ -2042,6 +2178,56 @@ export async function handleStudyHrRoutes(
     if (aiResp) return aiResp;
   }
 
+  // Garde-fou facturation & quota de stockage du créateur (owner_user_id) sur toutes les écritures StudyHR
+  if (isWriteMethod) {
+    const ownerGuard = await evaluateUserBillingGuard(db, ownerUserId).catch(() => null);
+    if (ownerGuard?.fullAccountBlocked) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_OWNER_ACCOUNT_BLOCKED',
+          error:
+            'L’espace entreprise est temporairement suspendu suite à la facturation du compte créateur. Régularisez dans « Mes abonnements ».',
+        },
+        403,
+        origin
+      );
+    }
+    if (
+      method !== 'DELETE' &&
+      ownerGuard &&
+      (ownerGuard.readOnlyBlocked || ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_STORAGE_READ_ONLY',
+          error:
+            'L’espace entreprise est actuellement en lecture seule suite à un abonnement de stockage expiré ou impayé sur le compte créateur.',
+        },
+        403,
+        origin
+      );
+    }
+    if (
+      method !== 'DELETE' &&
+      path !== '/api/studyhr/documents' &&
+      path !== '/api/studyhr/ai-assistant' &&
+      checkStorageQuota
+    ) {
+      const q = await checkStorageQuota(ownerUserId, 2048);
+      if (!q.allowed) {
+        return errorResponse(
+          q.error || 'Espace de stockage du créateur de l’entreprise atteint. Augmentez votre espace dans « Mon Stockage ».',
+          413,
+          origin
+        );
+      }
+    }
+  }
+
   // Helper URL signée pour documents
   const buildSignedDocUrl = async (docRow: any): Promise<string | null> => {
     const isSelfDoc = Boolean(ctx.myEmployeeId && docRow.employee_id === ctx.myEmployeeId);
@@ -2051,6 +2237,8 @@ export async function handleStudyHrRoutes(
     if (!sig) return null;
     return `${url.origin}/api/studyhr/media?t=${encodeURIComponent(ctx.tenantId)}&id=${encodeURIComponent(docRow.id)}&exp=${exp}&sig=${sig}`;
   };
+
+  const tenantResponse = await (async (): Promise<Response> => {
 
   // --------------------------------------------------------------------------
   // B. WORKSPACE COMPLET FILTRÉ PAR PERMISSIONS (GET /api/studyhr/workspace)
@@ -3159,7 +3347,7 @@ export async function handleStudyHrRoutes(
       resetExistingLink,
       existingUserId: emp.user_id || null,
     });
-    if (!issued.ok) {
+    if (issued.ok === false) {
       return errorResponse(issued.error, 500, origin);
     }
 
@@ -4471,13 +4659,60 @@ export async function handleStudyHrRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // N. ASSISTANT IA STUDYHR (FILTRÉ PAR PERMISSIONS, BROUILLONS UNIQUEMENT)
+  // N. ASSISTANT IA STUDYHR (FILTRÉ PAR PERMISSIONS, SÉCURISÉ & FACTURÉ CRÉDITS IA)
   // --------------------------------------------------------------------------
   if (path === '/api/studyhr/ai-assistant' && method === 'POST') {
+    await ensureStudyHrAiSchema(db);
+    const rl = await checkStudyHrRateLimit(db, 'axio_ai_legacy', ctx.actorUserId, 20, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return errorResponse('Trop de requêtes IA en peu de temps. Patientez quelques instants avant de réessayer.', 429, origin);
+    }
+
     const b = await getBody();
     const prompt = cleanStr(b.prompt, 1500);
     const taskType = cleanStr(b.taskType || 'general', 40);
     if (!prompt) return errorResponse('Veuillez saisir votre demande pour l\'assistant Axio.', 400, origin);
+
+    const attackCheck = detectPromptAttackOrExfiltration(prompt);
+    if (attackCheck.blocked) {
+      return errorResponse(
+        'Votre demande contient une formulation non autorisée. Reformulez votre question autour de votre entreprise.',
+        400,
+        origin
+      );
+    }
+
+    const actorGuard = await evaluateUserBillingGuard(db, ctx.actorUserId).catch(() => null);
+    if (actorGuard && (actorGuard.fullAccountBlocked || actorGuard.blockedSubscriptions.some((s) => s.productType === 'ai'))) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          code: 'BILLING_AI_BLOCKED',
+          error:
+            'Votre accès IA est temporairement suspendu suite à un abonnement expiré ou impayé. Régularisez-le dans « Mes abonnements ».',
+        },
+        403,
+        origin
+      );
+    }
+
+    const { models } = await resolveAxioAiModels(db, rawEnv);
+    const billingModel = models.find((m) => m.is_default === 1) || models[0];
+    const creditsBefore = await ensureAndGetUserAiCredits(db, ctx.actorUserId);
+    const minNeeded = Math.max(0.01, billingModel?.min_credits_per_call || 0.01);
+    if (creditsBefore < minNeeded) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'INSUFFICIENT_AI_CREDITS',
+          creditsRemaining: creditsBefore,
+          error: 'Vos crédits IA sont épuisés. Rechargez votre solde pour continuer à utiliser l’Assistant Axio.',
+        },
+        402,
+        origin
+      );
+    }
 
     const [empRes, deptRes, leaveRes, ctrRes, jobRes] = await Promise.all([
       db.prepare(`SELECT id, status, department_id, base_salary FROM shr_employees WHERE tenant_id = ?`).bind(ctx.tenantId).all(),
@@ -4529,6 +4764,10 @@ export async function handleStudyHrRoutes(
     ].join('\n');
 
     let reply = '';
+    let usedLlm = false;
+    let promptTokens = Math.max(40, Math.ceil((systemInstruction.length + prompt.length) / 4));
+    let completionTokens = 0;
+
     const geminiKey = rawEnv?.GEMINI_API_KEY || rawEnv?.GOOGLE_API_KEY;
     if (geminiKey) {
       try {
@@ -4542,11 +4781,17 @@ export async function handleStudyHrRoutes(
               contents: [{ role: 'user', parts: [{ text: `[Type: ${taskType}] ${prompt}` }] }],
               generationConfig: { temperature: 0.35, maxOutputTokens: 1200 },
             }),
+            signal: AbortSignal.timeout(45000),
           }
         );
         if (res.ok) {
           const data: any = await res.json();
           reply = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
+          if (reply) {
+            usedLlm = true;
+            promptTokens = Number(data?.usageMetadata?.promptTokenCount || promptTokens);
+            completionTokens = Number(data?.usageMetadata?.candidatesTokenCount || Math.ceil(reply.length / 4));
+          }
         }
       } catch {}
     }
@@ -4561,8 +4806,17 @@ export async function handleStudyHrRoutes(
           max_tokens: 900,
         });
         reply = aiRes?.response || '';
+        if (reply) {
+          usedLlm = true;
+          completionTokens = Math.ceil(reply.length / 4);
+        }
       } catch {}
     }
+
+    const billing =
+      usedLlm && billingModel
+        ? await deductUserAiCreditsAtomic(db, ctx.actorUserId, billingModel, promptTokens, completionTokens)
+        : { creditsDeducted: 0, creditsRemaining: creditsBefore };
 
     if (!reply) {
       // Brouillon structuré déterministe basé uniquement sur le contexte autorisé
@@ -4585,10 +4839,28 @@ export async function handleStudyHrRoutes(
     await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'ai.query', 'ai_assistant', taskType, {
       promptLength: prompt.length,
       salaryIncluded: ctx.perms.canViewPayroll,
+      creditsUsed: billing.creditsDeducted,
     });
 
-    return jsonResponse({ reply, disclaimer: 'Brouillon généré selon vos droits d\'accès. Validation humaine obligatoire.' }, 200, origin);
+    return jsonResponse(
+      {
+        reply,
+        creditsUsed: billing.creditsDeducted,
+        creditsRemaining: billing.creditsRemaining,
+        disclaimer: 'Brouillon généré selon vos droits d\'accès. Validation humaine obligatoire.',
+      },
+      200,
+      origin
+    );
   }
 
   return errorResponse('Action introuvable.', 404, origin);
+  })();
+
+  // Synchronisation automatique du stockage sur le compte créateur (owner_user_id) après chaque écriture réussie
+  if (isWriteMethod && tenantResponse.status >= 200 && tenantResponse.status < 300 && recalculateUserStorage && path !== '/api/studyhr/documents') {
+    recalculateUserStorage(ownerUserId).catch(() => {});
+  }
+
+  return tenantResponse;
 }

@@ -971,7 +971,7 @@ export async function resolveAxioAiModels(
   }
 }
 
-async function ensureAndGetUserAiCredits(db: any, userId: string): Promise<number> {
+export async function ensureAndGetUserAiCredits(db: any, userId: string): Promise<number> {
   if (!db || !userId) return 0;
   let welcomeCredits = 50;
   let dailyFreeCredits = 0;
@@ -1036,7 +1036,7 @@ async function ensureAndGetUserAiCredits(db: any, userId: string): Promise<numbe
   }
 }
 
-async function deductUserAiCreditsAtomic(
+export async function deductUserAiCreditsAtomic(
   db: any,
   userId: string,
   model: ResolvedAxioAiModel,
@@ -1438,8 +1438,8 @@ export async function buildAxioReadOnlyCompanySummary(ctx: AxioAiRouteContext) {
       pointagesAujourdhui: presentTodayList.length,
       retardsAujourdhui: lateTodayList.length,
       nonPointesAujourdhui: notClockedInToday.length,
-      congesEnAttente: visibleLeaves.filter((l) => l.status === 'pending').length,
-      contratsActifs: visibleContracts.filter((c) => c.status === 'active').length,
+      congesEnAttente: visibleLeaves.filter((l) => l.statut === 'pending').length,
+      contratsActifs: visibleContracts.filter((c) => c.statut === 'active').length,
       annonces: (annRes?.results || []).length,
       fichiers: (docsRes?.results || []).length,
     },
@@ -1656,8 +1656,8 @@ async function invokeAxioLlm(
 
   // 4. OpenRouter / OpenAI / DeepSeek / Groq / Mistral / xAI (format OpenAI compatible, validé anti-SSRF)
   const targetUrl = model._apiUrl || resolveMaintAiDefaultUrl(model.provider);
-  const urlCheck = validateMaintAiProviderUrl(targetUrl);
-  if (!urlCheck.ok) {
+  const safeTargetUrl = validateMaintAiProviderUrl(targetUrl);
+  if (!safeTargetUrl) {
     return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: 'Fournisseur IA non autorisé.' };
   }
   const token = model._apiToken;
@@ -1673,7 +1673,7 @@ async function invokeAxioLlm(
       headers['HTTP-Referer'] = 'https://studycloud.app';
       headers['X-Title'] = 'Axio Assistant';
     }
-    const res = await fetch(targetUrl, {
+    const res = await fetch(safeTargetUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify({ model: model.model_id, messages, max_tokens: maxTokens, temperature }),
@@ -1825,12 +1825,18 @@ export async function handleStudyHrAiRoutes(
 ): Promise<Response | null> {
   if (!path.startsWith('/api/studyhr/ai/')) return null;
 
-  const { db, rawEnv, origin, tenantId, actorUserId, jsonResponse, errorResponse, checkStorageQuota, recalculateUserStorage } = ctx;
+  const { db, rawEnv, origin, tenantId, org, actorUserId, jsonResponse, errorResponse, checkStorageQuota, recalculateUserStorage } = ctx;
   await ensureStudyHrAiSchema(db);
+
+  // Le stockage de l'espace entreprise (conversations IA, dossiers, fichiers) est rattaché au créateur (owner_user_id)
+  const storageOwnerUserId = String(org?.owner_user_id || actorUserId);
 
   const syncStorage = () => {
     if (recalculateUserStorage) {
-      recalculateUserStorage(actorUserId).catch(() => {});
+      recalculateUserStorage(storageOwnerUserId).catch(() => {});
+      if (actorUserId !== storageOwnerUserId) {
+        recalculateUserStorage(actorUserId).catch(() => {});
+      }
     }
   };
 
@@ -1887,8 +1893,8 @@ export async function handleStudyHrAiRoutes(
     if (!bodyRes.ok) return errorResponse(bodyRes.error, bodyRes.status, origin);
     const body = bodyRes.data || {};
     if (checkStorageQuota) {
-      const q = await checkStorageQuota(actorUserId, 2048);
-      if (!q.allowed) return errorResponse(q.error || 'Espace de stockage insuffisant.', 413, origin);
+      const q = await checkStorageQuota(storageOwnerUserId, 2048);
+      if (!q.allowed) return errorResponse(q.error || 'Espace de stockage insuffisant sur le compte créateur.', 413, origin);
     }
     const id = randomId('axc');
     const now = Date.now();
@@ -2040,7 +2046,8 @@ export async function handleStudyHrAiRoutes(
       return errorResponse('Votre message est trop long.', 400, origin);
     }
 
-    if (rawPrompt && detectPromptAttackOrExfiltration(rawPrompt)) {
+    const promptAttack = rawPrompt ? detectPromptAttackOrExfiltration(rawPrompt) : { blocked: false };
+    if (promptAttack.blocked) {
       return errorResponse(
         'Votre demande contient une formulation non autorisée. Reformulez votre question autour de votre entreprise.',
         400,
@@ -2055,78 +2062,80 @@ export async function handleStudyHrAiRoutes(
 
     for (const att of rawAttachments) {
       if (!att || typeof att !== 'object') continue;
-      const nameCheck = validateAiAttachmentNameStrict(String(att.name || ''));
-      if (!nameCheck.ok) return errorResponse(nameCheck.error, 400, origin);
+      const attKind: 'image' | 'file' = att.kind === 'image' ? 'image' : 'file';
+      const nameCheck = validateAiAttachmentNameStrict(String(att.name || ''), attKind);
+      if (!nameCheck.ok) return errorResponse(nameCheck.reason || 'Nom de pièce jointe invalide.', 400, origin);
 
-      if (att.kind === 'image') {
+      if (attKind === 'image') {
         const decoded = decodeBase64DataUrlSafe(String(att.dataUrl || ''), MAX_AI_IMAGE_BYTES);
-        if (!decoded.ok) return errorResponse(decoded.error, 400, origin);
-        const imgCheck = validateImageBytesStrict(decoded.bytes, decoded.mime);
-        if (!imgCheck.ok) return errorResponse(imgCheck.error, 400, origin);
+        if (!decoded) return errorResponse('Image invalide ou trop volumineuse (max 600 Ko).', 400, origin);
+        const imgCheck = validateImageBytesStrict(decoded.bytes);
+        if (!imgCheck.ok) return errorResponse(imgCheck.reason || 'Format image refusé.', 400, origin);
         validatedImages.push({
-          name: nameCheck.cleanName,
-          mimeType: imgCheck.detectedMime,
+          name: nameCheck.safeName,
+          mimeType: imgCheck.mime,
           dataUrl: String(att.dataUrl),
           sizeBytes: decoded.bytes.length,
         });
         attachmentsMeta.push({
-          name: nameCheck.cleanName,
+          name: nameCheck.safeName,
           kind: 'image',
-          mimeType: imgCheck.detectedMime,
+          mimeType: imgCheck.mime,
           sizeBytes: decoded.bytes.length,
         });
       } else {
-        const textCheck = inspectAiUploadedTextStrict(String(att.textContent || ''), MAX_AI_FILE_CHARS);
-        if (!textCheck.ok) return errorResponse(textCheck.error, 400, origin);
+        const textCheck = inspectAiUploadedTextStrict(String(att.textContent || '').slice(0, MAX_AI_FILE_CHARS));
+        if (!textCheck.ok) return errorResponse(textCheck.reason || 'Contenu de document refusé.', 400, origin);
         validatedFiles.push({
-          name: nameCheck.cleanName,
+          name: nameCheck.safeName,
           mimeType: cleanStr(att.mimeType || 'text/plain', 80),
-          text: textCheck.safeText,
-          sizeBytes: textCheck.safeText.length,
+          text: textCheck.sanitized,
+          sizeBytes: textCheck.sanitized.length,
         });
         attachmentsMeta.push({
-          name: nameCheck.cleanName,
+          name: nameCheck.safeName,
           kind: 'file',
           mimeType: cleanStr(att.mimeType || 'text/plain', 80),
-          sizeBytes: textCheck.safeText.length,
+          sizeBytes: textCheck.sanitized.length,
         });
       }
     }
 
-    // Vérification facturation StudyCloud + solde crédits IA
-    try {
-      const guard = await evaluateUserBillingGuard(db, actorUserId, 'ai');
-      if (guard && !guard.allowed) {
-        return jsonResponse(
-          {
-            error: guard.message || 'Votre accès IA est actuellement bloqué par votre statut de facturation.',
-            code: 'BILLING_AI_BLOCKED',
-            billingStatus: guard.status,
-          },
-          402,
-          origin
-        );
-      }
-    } catch {}
-
-    const creditsBefore = await ensureAndGetUserAiCredits(db, actorUserId);
-    if (creditsBefore <= 0) {
+    // Vérification facturation StudyCloud (acteur + propriétaire/créateur de l'espace entreprise)
+    const [actorGuard, ownerGuard] = await Promise.all([
+      evaluateUserBillingGuard(db, actorUserId).catch(() => null),
+      storageOwnerUserId !== actorUserId ? evaluateUserBillingGuard(db, storageOwnerUserId).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (actorGuard && (actorGuard.fullAccountBlocked || actorGuard.blockedSubscriptions.some((s) => s.productType === 'ai'))) {
       return jsonResponse(
         {
-          error: 'Vos crédits IA sont épuisés. Rechargez votre solde pour continuer à utiliser l’Assistant Axio.',
-          code: 'INSUFFICIENT_AI_CREDITS',
-          creditsRemaining: 0,
+          success: false,
+          billingBlocked: true,
+          error:
+            'Votre accès IA est temporairement suspendu suite à un abonnement expiré ou impayé. Régularisez-le dans « Mes abonnements ».',
+          code: 'BILLING_AI_BLOCKED',
         },
-        402,
+        403,
         origin
       );
     }
-
-    if (checkStorageQuota) {
-      const q = await checkStorageQuota(actorUserId, Math.max(4096, rawPrompt.length * 4));
-      if (!q.allowed) {
-        return errorResponse(q.error || 'Espace de stockage StudyCloud insuffisant pour sauvegarder cette conversation.', 413, origin);
-      }
+    if (
+      ownerGuard &&
+      (ownerGuard.fullAccountBlocked ||
+        ownerGuard.readOnlyBlocked ||
+        ownerGuard.blockedSubscriptions.some((s) => s.productType === 'storage'))
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          billingBlocked: true,
+          error:
+            'L’espace entreprise est temporairement en lecture seule suite à la facturation du compte créateur. Contactez le propriétaire de l’espace.',
+          code: 'BILLING_OWNER_ACCOUNT_BLOCKED',
+        },
+        403,
+        origin
+      );
     }
 
     const lang = resolveMaintAiLanguage(body.language || 'fr');
@@ -2134,7 +2143,7 @@ export async function handleStudyHrAiRoutes(
     const hasAttachments = validatedImages.length > 0 || validatedFiles.length > 0;
     const intent = classifyAxioAiIntent({ prompt: rawPrompt, hasAttachments, forceWebSearch });
 
-    // Résolution du modèle IA choisi
+    // Résolution du modèle IA choisi avant contrôle des crédits IA
     const { models } = await resolveAxioAiModels(db, rawEnv);
     const requestedModelId = cleanStr(body.modelId || '', 120);
     let chosenModel =
@@ -2150,6 +2159,36 @@ export async function handleStudyHrAiRoutes(
         provider: 'cloudflare',
         name: 'Agent Delmas Vision',
       };
+    }
+
+    const creditsBefore = await ensureAndGetUserAiCredits(db, actorUserId);
+    const minNeeded = Math.max(0.01, chosenModel.min_credits_per_call || 0.01);
+    if (creditsBefore < minNeeded) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Vos crédits IA sont épuisés. Rechargez votre solde pour continuer à utiliser l’Assistant Axio.',
+          code: 'INSUFFICIENT_AI_CREDITS',
+          creditsRemaining: creditsBefore,
+        },
+        402,
+        origin
+      );
+    }
+
+    if (checkStorageQuota) {
+      const estimatedIncomingBytes = Math.max(
+        4096,
+        rawPrompt.length * 4 + attachmentsMeta.reduce((acc, a) => acc + Math.min(a.sizeBytes, 65536), 0)
+      );
+      const q = await checkStorageQuota(storageOwnerUserId, estimatedIncomingBytes);
+      if (!q.allowed) {
+        return errorResponse(
+          q.error || 'Espace de stockage StudyCloud du compte créateur insuffisant pour sauvegarder cette conversation.',
+          413,
+          origin
+        );
+      }
     }
 
     // Créer ou vérifier la conversation (isolée par tenant_id + user_id)
@@ -2200,7 +2239,7 @@ export async function handleStudyHrAiRoutes(
     const todayStr = companySummary?.todayStr || ctx.getLocalDateAndMinutes(now, ctx.org.timezone || 'Africa/Abidjan').workDate;
     const systemPrompt = buildAxioSystemPrompt({
       intent,
-      langName: lang.name,
+      langName: lang.label,
       orgName: ctx.org.name || 'Entreprise',
       actorName: ctx.actorName,
       role: ctx.role,
