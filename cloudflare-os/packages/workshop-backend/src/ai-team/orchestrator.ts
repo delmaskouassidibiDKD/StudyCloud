@@ -337,14 +337,24 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
         reqBody.reasoning_effort = "low";
       }
 
-      const res = await fetch(chatUrl, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${cfToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(reqBody),
-      });
+      const timeoutMs =
+        conciseness.mode === "detailed" && !hasSingleImage ? 28_000 : 20_000;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      let res: Response;
+      try {
+        res = await fetch(chatUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(reqBody),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (!res.ok) {
         lastErrorText = `${candidateModel} HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`;
@@ -357,6 +367,15 @@ ${conciseness.mode === "detailed" ? decision.pedagogicalDirective : ""}${adminEx
       const rawAns = typeof msg?.content === "string" && msg.content.trim() ? msg.content : "";
       if (!rawAns) {
         lastErrorText = `${candidateModel} réponse finale vide`;
+        continue;
+      }
+      if (
+        hasSingleImage &&
+        /\b(je ne peux pas (?:voir|lire|analyser)|impossible de (?:voir|lire)|aucune image n['’]a [ée]t[ée]|cannot (?:see|view|read) (?:the |this )?image|no image was provided)\b/i.test(
+          rawAns
+        )
+      ) {
+        lastErrorText = `${candidateModel} refus vision alors qu'une image est jointe`;
         continue;
       }
 

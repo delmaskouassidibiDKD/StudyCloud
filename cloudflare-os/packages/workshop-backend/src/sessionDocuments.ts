@@ -308,18 +308,22 @@ async function runSessionVisionOcr(params: {
       : "image/jpeg";
   const dataUrl = `data:${detectedMime};base64,${cleanB64}`;
 
-  const prompt = `Tu es le moteur de lecture optique (OCR) haute précision de StudyCloud pour le document « ${docName || "Document"} ».
-Retranscris intégralement et fidèlement tout ce qui apparaît sur cette image/page :
-1. TEXTE COMPLET : titres, paragraphes, consignes, exercices, tableaux, numéros et données chiffrées avec unités.
-2. FORMULES : écris toutes les équations et formules mathématiques/physiques/chimiques en LaTeX standard ($...$ ou $$...$$).
-3. SCHÉMAS / FIGURES / GRAPHES : décris factuellement les composants, légendes, axes, courbes ou éléments illustrés.
+  const prompt = `Tu es le moteur d'analyse visuelle haute précision de StudyCloud pour « ${docName || "Image"} ».
+Analyse fidèlement tout ce qui apparaît sur cette image/page :
+1. TEXTE COMPLET (s'il y en a) : titres, paragraphes, consignes, exercices, tableaux, numéros et valeurs chiffrées avec unités.
+2. FORMULES : écris toutes les équations mathématiques/physiques/chimiques en LaTeX standard ($...$ ou $$...$$).
+3. ÉLÉMENTS VISUELS / PHOTOS / SCHÉMAS : décris factuellement et clairement ce que montre l'image (objets, personnes, machines, schémas, graphes, couleurs, contexte) même si l'image ne contient aucun texte.
 Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
 
-  const models = [OPTION_B_MODELS.TUTOR_VISION, OPTION_B_MODELS.FALLBACK_MULTIMODAL];
-  for (const model of models) {
+  // Proposition A : Llama 4 Scout 17B Vision en 1er (très rapide 2-4s), Gemma 4 26B en secours (16s)
+  const visionChain = [
+    { model: OPTION_B_MODELS.FALLBACK_MULTIMODAL, timeoutMs: 14_000 },
+    { model: OPTION_B_MODELS.TUTOR_VISION, timeoutMs: 16_000 },
+  ];
+  for (const step of visionChain) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25_000);
+      const timeoutId = setTimeout(() => controller.abort(), step.timeoutMs);
       try {
         const res = await fetch(
           `https://api.cloudflare.com/client/v4/accounts/${cfAccountId}/ai/v1/chat/completions`,
@@ -330,7 +334,7 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              model,
+              model: step.model,
               messages: [
                 {
                   role: "user",
@@ -340,7 +344,7 @@ Ne rajoute aucun commentaire méta et n'invente rien qui ne soit visible.`;
                   ],
                 },
               ],
-              max_tokens: 4096,
+              max_tokens: 2048,
             }),
             signal: controller.signal,
           }

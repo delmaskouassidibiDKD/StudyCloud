@@ -172,49 +172,65 @@ DIRECTIVES STRICTES :
 2. SCHÉMAS, GRAPHIQUES & FIGURES : Décris avec précision chaque composant, axe, courbe, étiquette ou relation visible.
 3. SI C'EST UN EXERCICE À RÉSOUDRE : Prépare toutes les données numériques exactes et les équations nécessaires sans rien inventer.`;
 
-    const visionCandidates = Array.from(
-      new Set([
-        visionModelOverride || OPTION_B_MODELS.TUTOR_VISION,
-        fallbackVisionModel || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
-      ])
-    );
+    // Proposition A : Llama 4 Scout 17B en 1er (vision rapide 2-4s), puis Gemma 4 26B en secours si non surchargé explicitement
+    const primaryFastVision =
+      visionModelOverride && visionModelOverride !== OPTION_B_MODELS.TUTOR_VISION
+        ? visionModelOverride
+        : OPTION_B_MODELS.FALLBACK_MULTIMODAL;
+    const secondaryVision =
+      primaryFastVision === OPTION_B_MODELS.FALLBACK_MULTIMODAL
+        ? OPTION_B_MODELS.TUTOR_VISION
+        : fallbackVisionModel || OPTION_B_MODELS.FALLBACK_MULTIMODAL;
+    const visionCandidates = Array.from(new Set([primaryFastVision, secondaryVision]));
+
+    const refusalRx =
+      /\b(je ne peux pas (?:voir|lire|analyser)|impossible de (?:voir|lire)|aucune image n['’]a [ée]t[ée]|cannot (?:see|view|read) (?:the |this )?image|no image was provided)\b/i;
 
     const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
-    for (const model of visionCandidates) {
+    for (let idx = 0; idx < visionCandidates.length; idx++) {
+      const model = visionCandidates[idx];
+      const timeoutMs = idx === 0 ? 14_000 : 16_000;
       try {
-        const res = await fetch(chatUrl, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${cfToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model,
-            messages: [
-              {
-                role: "user",
-                content: [
-                  { type: "text", text: promptVision },
-                  { type: "image_url", image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-            max_tokens: 4096,
-          }),
-        });
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(chatUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${cfToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model,
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: promptVision },
+                    { type: "image_url", image_url: { url: dataUrl } },
+                  ],
+                },
+              ],
+              max_tokens: 2400,
+            }),
+            signal: controller.signal,
+          });
 
-        if (res.ok) {
-          const data: any = await res.json();
-          const runContent = data?.choices?.[0]?.message?.content || "";
-          if (runContent.trim().length > 10) {
-            visionOcrCache.set(cacheKey, runContent.trim());
-            return {
-              expert: "gemma-vision",
-              status: "success",
-              summary: `Analyse visuelle réussie (${model})`,
-              content: runContent.trim(),
-            };
+          if (res.ok) {
+            const data: any = await res.json();
+            const runContent = String(data?.choices?.[0]?.message?.content || "").trim();
+            if (runContent.length > 10 && !refusalRx.test(runContent)) {
+              visionOcrCache.set(cacheKey, runContent);
+              return {
+                expert: "gemma-vision",
+                status: "success",
+                summary: `Analyse visuelle réussie (${model})`,
+                content: runContent,
+              };
+            }
           }
+        } finally {
+          clearTimeout(timeoutId);
         }
       } catch {
         // Passe au modèle vision suivant

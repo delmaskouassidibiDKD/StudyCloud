@@ -186,7 +186,7 @@ function createVisionReadyImageDataUrl(file: File): Promise<string | undefined> 
       const img = new Image();
       img.onload = () => {
         try {
-          const maxDim = 1500;
+          const maxDim = 1360;
           const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
           const w = Math.max(1, Math.round(img.width * ratio));
           const h = Math.max(1, Math.round(img.height * ratio));
@@ -201,7 +201,13 @@ function createVisionReadyImageDataUrl(file: File): Promise<string | undefined> 
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.86));
+          let quality = 0.84;
+          let out = canvas.toDataURL('image/jpeg', quality);
+          while (out.length > 820_000 && quality > 0.45) {
+            quality -= 0.1;
+            out = canvas.toDataURL('image/jpeg', quality);
+          }
+          resolve(out);
         } catch {
           resolve(undefined);
         }

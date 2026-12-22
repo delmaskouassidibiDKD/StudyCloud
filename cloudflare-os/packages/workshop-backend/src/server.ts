@@ -1096,12 +1096,16 @@ Donne une observation fidèle et exhaustive sans inventer.`;
         : "image/jpeg";
     const dataUrl = `data:${detectedMime};base64,${cleanB64}`;
 
-    // Tentative 1 & 2 (Option B — Vision Haute Précision OCR/PDF/Manuscrit) :
-    // Gemma 4 26B Vision ($0.10/$0.30) puis Llama 4 Scout 17B Vision ($0.27/$0.85)
-    for (const visionModel of [OPTION_B_MODELS.TUTOR_VISION, OPTION_B_MODELS.FALLBACK_MULTIMODAL]) {
+    // Proposition A (Vision globale rapide pour TOUTES les apps StudyCloud : Création, Moyennes, Boutique, MaintPro, Axio) :
+    // Llama 4 Scout 17B Vision en 1er (très rapide 2-4s, 14s max), puis Gemma 4 26B Vision en secours (16s max)
+    const visionSteps = [
+      { model: OPTION_B_MODELS.FALLBACK_MULTIMODAL, timeoutMs: 14_000 },
+      { model: OPTION_B_MODELS.TUTOR_VISION, timeoutMs: 16_000 },
+    ];
+    for (const step of visionSteps) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 25_000);
+        const timeoutId = setTimeout(() => controller.abort(), step.timeoutMs);
         try {
           const visionRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
             method: "POST",
@@ -1110,7 +1114,7 @@ Donne une observation fidèle et exhaustive sans inventer.`;
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              model: visionModel,
+              model: step.model,
               messages: [
                 {
                   role: "user",
@@ -1120,7 +1124,7 @@ Donne une observation fidèle et exhaustive sans inventer.`;
                   ],
                 },
               ],
-              max_tokens: 4096,
+              max_tokens: 2400,
             }),
             signal: controller.signal,
           });

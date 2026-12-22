@@ -17,6 +17,7 @@ import {
   isPlaceholderExtractedText,
   resolveImageBase64,
 } from './documentTextExtractor';
+import { ensureCompactVisualDataUrl } from '../utils/assistantMultimodalExtractor';
 
 export const MAX_CONVERSATION_ATTACHED_FILES = 2;
 export const MAX_CONVERSATION_MEMORY_FILES = 20;
@@ -463,9 +464,35 @@ export async function ingestFileIntoSession(params: {
         } catch {}
       }
 
-      let imageBase64 = details.imageBase64 || item.imageBase64 || '';
+      let imageBase64 =
+        (typeof item?._preparedImage?.base64 === 'string' && item._preparedImage.base64.length > 50
+          ? item._preparedImage.base64
+          : '') ||
+        details.imageBase64 ||
+        item.imageBase64 ||
+        '';
       if (details.fileType === 'image' && !imageBase64) {
         imageBase64 = await resolveImageBase64(item);
+      }
+      // Proposition A : toujours normaliser en JPEG propre (< 600 Ko, max 1360px) pour une Vision Cloudflare rapide (2-4s)
+      if (imageBase64 && imageBase64.startsWith('data:image/')) {
+        const compactImg = await ensureCompactVisualDataUrl(imageBase64, 1360, 600_000);
+        if (compactImg && compactImg.length > 50) {
+          imageBase64 = compactImg;
+          if (typeof item === 'object' && item) {
+            item.imageBase64 = compactImg;
+            item._preparedImage = { base64: compactImg, mimeType: 'image/jpeg' };
+          }
+        }
+      }
+      if (documentImages.length > 0) {
+        documentImages = await Promise.all(
+          documentImages.map(async (p) => {
+            if (!p?.base64 || !p.base64.startsWith('data:image/')) return p;
+            const compactPage = await ensureCompactVisualDataUrl(p.base64, 1280, 550_000);
+            return { ...p, base64: compactPage, mimeType: 'image/jpeg' };
+          })
+        );
       }
       const documentBase64 = details.documentBase64 || item.documentBase64 || item.pdfBase64 || '';
       const audioBase64 = details.audioBase64 || item.audioBase64 || '';
@@ -571,8 +598,24 @@ export async function ingestFileIntoSession(params: {
         isSelected,
       }).catch(() => null);
 
+      const hasValidLocalVisual = Boolean(
+        (imageBase64 && imageBase64.length > 50) || documentImages.length > 0
+      );
+
       if (res && Array.isArray(res.documents)) {
-        const normalized = res.documents.map((d) => normalizeServerDoc(d, cleanConv));
+        const normalized = res.documents.map((d) => {
+          const norm = normalizeServerDoc(d, cleanConv);
+          // Proposition A : ne JAMAIS bloquer une vraie image compressée en « Illisible » si la pré-OCR a expiré —
+          // l'image reste directement lisible par l'IA au moment du message !
+          if (hasValidLocalVisual && norm.fileId === fileId && norm.status === 'error') {
+            return {
+              ...norm,
+              status: 'ready' as const,
+              errorMessage: '',
+            };
+          }
+          return norm;
+        });
         const { kept, evicted } = capSessionDocumentsList(normalized, [fileId], MAX_CONVERSATION_MEMORY_FILES);
         const orderedKept = sortConversationDocumentsChronologically(kept);
         storeByConv.set(cleanConv, orderedKept);
@@ -583,8 +626,12 @@ export async function ingestFileIntoSession(params: {
 
       if (res && res.document) {
         const normDoc = normalizeServerDoc(res.document, cleanConv);
-        upsertLocalDoc(cleanConv, normDoc, cleanUser);
-        return normDoc;
+        const safeDoc =
+          hasValidLocalVisual && normDoc.status === 'error'
+            ? { ...normDoc, status: 'ready' as const, errorMessage: '' }
+            : normDoc;
+        upsertLocalDoc(cleanConv, safeDoc, cleanUser);
+        return safeDoc;
       }
 
       // L'extraction locale a RÉUSSI : ne JAMAIS afficher faussement « Illisible » si l'indexation D1 distante a échoué temporairement

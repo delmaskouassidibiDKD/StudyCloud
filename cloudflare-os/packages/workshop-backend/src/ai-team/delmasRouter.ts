@@ -375,11 +375,19 @@ export function routeAgentDelmasModel(params: {
   } else {
     // Mode Chat & Tutorat Pédagogique
     if (hasImageOrVisual) {
-      primaryModel = vision;
+      const fastVision =
+        vision && vision !== OPTION_B_MODELS.TUTOR_VISION
+          ? vision
+          : OPTION_B_MODELS.FALLBACK_MULTIMODAL;
+      const backupVision =
+        fastVision === OPTION_B_MODELS.FALLBACK_MULTIMODAL
+          ? OPTION_B_MODELS.TUTOR_VISION
+          : fallback;
+      primaryModel = fastVision;
       roleUsed = "tutor_vision";
       pedagogicalMode = isExercise ? "exercise_solver" : "socratic_course";
-      fallbackChain = buildUniqueChain([vision, fallback, reasoning, structured, legacy]);
-      reason = "Analyse visuelle directe (image / schéma / PDF scanné) -> Vision Gemma 4 / Llama 4 Scout";
+      fallbackChain = buildUniqueChain([fastVision, backupVision, reasoning, structured, legacy]);
+      reason = "Analyse visuelle directe rapide -> Llama 4 Scout 17B puis Gemma 4 26B";
     } else if (isCode) {
       primaryModel = reasoning;
       roleUsed = "reasoning_code";

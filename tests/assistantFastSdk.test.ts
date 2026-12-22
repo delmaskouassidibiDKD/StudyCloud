@@ -268,3 +268,19 @@ test('transcribeAudioFast transcrit avec Whisper Large v3 Turbo et bascule sur W
   assert.equal(okFallback.ok, true);
   assert.match(okFallback.text, /éclairage atelier ADM/i);
 });
+
+test('Proposition A: routeAgentDelmasModel priorise Llama 4 Scout 17B Vision avant Gemma 4 26B sur les images', async () => {
+  const { routeAgentDelmasModel, DEFAULT_DELMAS_ROLE_CONFIG, OPTION_B_MODELS } = await import(
+    '../cloudflare-os/packages/workshop-backend/src/ai-team/delmasRouter.ts'
+  );
+  const decision = routeAgentDelmasModel({
+    roleConfig: DEFAULT_DELMAS_ROLE_CONFIG,
+    userPrompt: 'Analyse cette image',
+    hasImageOrVisual: true,
+    isAgentCreationTask: false,
+  });
+  assert.equal(decision.primaryModel, OPTION_B_MODELS.FALLBACK_MULTIMODAL);
+  assert.equal(decision.fallbackChain[0], OPTION_B_MODELS.FALLBACK_MULTIMODAL);
+  assert.equal(decision.fallbackChain[1], OPTION_B_MODELS.TUTOR_VISION);
+});
+

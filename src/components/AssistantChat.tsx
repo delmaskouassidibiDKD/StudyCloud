@@ -408,21 +408,20 @@ async function extractImageBase64FromItem(item: any): Promise<{ base64: string; 
     });
   };
 
-  // Traitement d'image conforme à la méthode Robot Rouge (prepareChatAttachment) :
-  // Redimensionne sur Canvas à max 1568px et compresse à < 1 Mo pour une vision IA optimale
-  const CHAT_ATTACHMENT_IMAGE_MAX_EDGE = 1568;
-  const CHAT_ATTACHMENT_IMAGE_QUALITY = 0.85;
-  const MAX_CHAT_ATTACHMENT_BYTES = 1024 * 1024;
+  // Traitement d'image optimisé Proposition A :
+  // Redimensionne sur Canvas à max 1360px et compresse en JPEG universel < 600 Ko (2-4s sur Cloudflare Vision)
+  const CHAT_ATTACHMENT_IMAGE_MAX_EDGE = 1360;
+  const CHAT_ATTACHMENT_IMAGE_QUALITY = 0.84;
+  const MAX_CHAT_ATTACHMENT_BYTES = 600 * 1024;
 
   const prepareImageBlob = async (blob: Blob): Promise<{ base64: string; mimeType: string }> => {
     try {
       const bitmap = await createImageBitmap(blob);
       try {
         const maxEdge = Math.max(bitmap.width, bitmap.height);
-        const supportedOrig = blob.type === "image/jpeg" || blob.type === "image/png" || blob.type === "image/webp";
-        if (supportedOrig && blob.size <= MAX_CHAT_ATTACHMENT_BYTES && maxEdge <= CHAT_ATTACHMENT_IMAGE_MAX_EDGE) {
+        if (blob.type === "image/jpeg" && blob.size <= MAX_CHAT_ATTACHMENT_BYTES && maxEdge <= CHAT_ATTACHMENT_IMAGE_MAX_EDGE) {
           const b64 = await blobToBase64(blob);
-          return { base64: b64, mimeType: blob.type };
+          return { base64: b64, mimeType: "image/jpeg" };
         }
 
         const scale = Math.min(1, CHAT_ATTACHMENT_IMAGE_MAX_EDGE / maxEdge);
@@ -436,18 +435,20 @@ async function extractImageBase64FromItem(item: any): Promise<{ base64: string; 
           const b64 = await blobToBase64(blob);
           return { base64: b64, mimeType: blob.type || "image/jpeg" };
         }
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
         ctx.drawImage(bitmap, 0, 0, width, height);
 
         const toBlobPromise = (t: string, q: number) => new Promise<Blob | null>(res => canvas.toBlob(res, t, q));
-        let outBlob = await toBlobPromise("image/webp", CHAT_ATTACHMENT_IMAGE_QUALITY);
-        let outMime = "image/webp";
-        if (!outBlob || outBlob.size > MAX_CHAT_ATTACHMENT_BYTES) {
-          outBlob = await toBlobPromise("image/jpeg", CHAT_ATTACHMENT_IMAGE_QUALITY);
-          outMime = "image/jpeg";
+        let quality = CHAT_ATTACHMENT_IMAGE_QUALITY;
+        let outBlob = await toBlobPromise("image/jpeg", quality);
+        while (outBlob && outBlob.size > MAX_CHAT_ATTACHMENT_BYTES && quality > 0.45) {
+          quality -= 0.1;
+          outBlob = await toBlobPromise("image/jpeg", quality);
         }
         const finalBlob = outBlob || blob;
         const b64 = await blobToBase64(finalBlob);
-        return { base64: b64, mimeType: finalBlob.type || outMime };
+        return { base64: b64, mimeType: finalBlob.type || "image/jpeg" };
       } finally {
         bitmap.close();
       }
@@ -463,6 +464,7 @@ async function extractImageBase64FromItem(item: any): Promise<{ base64: string; 
     try {
       const res = await prepareImageBlob(item.file);
       item._preparedImage = res;
+      item.imageBase64 = res.base64;
       return res;
     } catch { }
   }

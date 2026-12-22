@@ -91,12 +91,12 @@ export function detectAssistantAttachmentKind(file: File): AssistantMediaKind {
 }
 
 /**
- * Optimise une image pour la Vision IA (netteté OCR maximale sur tableaux manuscrits tout en restant < 1.1 Mo).
+ * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG universel < 600 Ko pour réponse Cloudflare en 2-4s).
  */
 export async function compressImageForVisionFast(
   fileOrBlob: Blob,
-  maxSide = 1520,
-  maxBytes = 1_100_000
+  maxSide = 1360,
+  maxBytes = 600_000
 ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const objectUrl = URL.createObjectURL(fileOrBlob);
   try {
@@ -118,7 +118,7 @@ export async function compressImageForVisionFast(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    let quality = 0.86;
+    let quality = 0.84;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
     let bytes = approxDataUrlBytes(dataUrl);
     while (bytes > maxBytes && quality > 0.45) {
@@ -133,11 +133,21 @@ export async function compressImageForVisionFast(
 }
 
 /**
- * Compresse un dataUrl existant (ex: page PDF rendue) si sa taille dépasse la limite de transfert rapide.
+ * Compresse et normalise un dataUrl existant en JPEG propre (< 600 Ko, max 1360px)
+ * afin d'éviter les timeouts / refus Cloudflare Vision sur les PNG/WebP lourds.
  */
-async function ensureCompactVisualDataUrl(dataUrl: string, maxSide = 1280, maxBytes = 850_000): Promise<string> {
-  if (!dataUrl.startsWith('data:image/')) return dataUrl;
-  if (approxDataUrlBytes(dataUrl) <= maxBytes) return dataUrl;
+export async function ensureCompactVisualDataUrl(
+  dataUrl: string,
+  maxSide = 1360,
+  maxBytes = 600_000
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  const isAlreadyCompactJpeg =
+    dataUrl.startsWith('data:image/jpeg;base64,') && approxDataUrlBytes(dataUrl) <= maxBytes;
+  if (isAlreadyCompactJpeg) return dataUrl;
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return dataUrl;
+  }
   try {
     const resp = await fetch(dataUrl);
     const blob = await resp.blob();
