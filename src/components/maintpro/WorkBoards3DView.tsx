@@ -5,6 +5,7 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowUpDown,
   BarChart3,
   Bold,
   Calculator,
@@ -79,7 +80,15 @@ import {
   formatShortFrDate,
   getCurrentMonthKey,
   getExcelColumnLetter,
+  getNextAvailablePriority,
+  getUsedPrioritiesInSheet,
+  isMachineStateColumn,
+  isPostponedColumn,
+  isPriorityColumn,
+  isRowContentFilled,
+  isStatusColumn,
   makeWorkBoardId,
+  parsePriorityRank,
   renameColumnInSheet,
   renumberSheetRows,
   resizeAllRowsInSheet,
@@ -88,6 +97,8 @@ import {
   sanitizeCssHexColor,
   sanitizeLoadedWorkbook,
   sanitizeSpreadsheetFormulaCell,
+  setUniquePriorityInSheet,
+  sortSheetRowsByPriority,
   toggleRowDoneInSheet,
   toggleSheetDoneColumn,
   updateCellStyleInSheet,
@@ -102,6 +113,7 @@ import {
 } from './workBoardsTypes';
 import {
   autoComputeSheetPercentages,
+  autoFixWorkBoardAnomalies,
   evaluateDeadlineRaw,
   syncWorkbookToMonthly,
 } from './workBoardsAnalytics';
@@ -139,7 +151,6 @@ type SelectedResizeLine =
 const DAYS_31 = Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0'));
 const WEEKS_5 = ['S1', 'S2', 'S3', 'S4', 'S5'] as const;
 const DEFAULT_ROW_HEIGHT = 38;
-const DONE_COL_WIDTH = 42;
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -552,15 +563,16 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     isFullscreen,
   ]);
 
-  // Active sheet resolution
+  // Active sheet resolution — en vue 1 tableau, l'onglet actif fait toujours foi
   const activeSheet: WorkBoardSheet = useMemo(() => {
-    const targetSheetId = activeTarget?.sheetId || workbook.activeSheetId;
+    const targetSheetId =
+      sideBySideMode && activeTarget?.sheetId ? activeTarget.sheetId : workbook.activeSheetId;
     return (
       workbook.sheets.find((s) => s.id === targetSheetId) ||
       workbook.sheets.find((s) => s.id === workbook.activeSheetId) ||
       workbook.sheets[0]
     );
-  }, [workbook, activeTarget]);
+  }, [workbook, activeTarget, sideBySideMode]);
 
   // Active column & active row (for Dimensions popover)
   const activeColumnObj = useMemo(() => {
@@ -635,12 +647,90 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     return { coord: '—', value: '', editable: false };
   }, [activeTarget, workbook.sheets]);
 
+  const handleCellValueEdit = useCallback(
+    (sheetId: string, rowId: string, colId: string, rawVal: string) => {
+      const sheet = workbookRef.current.sheets.find((s) => s.id === sheetId);
+      const col = sheet?.columns.find((c) => c.id === colId);
+      const row = sheet?.rows.find((r) => r.id === rowId);
+      if (!sheet || !col || !row) return;
+
+      if (isPriorityColumn(col)) {
+        const res = setUniquePriorityInSheet(sheet, rowId, colId, rawVal);
+        if (!res.ok) {
+          onToast?.(
+            res.error || 'Ce numéro de priorité est déjà attribué à une autre tâche dans ce tableau.',
+            'warn'
+          );
+          return;
+        }
+        mutateSheet(sheetId, () => res.sheet);
+        return;
+      }
+
+      if (isStatusColumn(col)) {
+        const upper = rawVal.trim().toUpperCase();
+        const isMarkingOk =
+          upper === 'OK' ||
+          upper === 'FAIT' ||
+          upper === 'CLOS' ||
+          upper === 'TERMINE' ||
+          upper === 'TERMINÉ' ||
+          upper === 'SATISFAIT';
+        if (isMarkingOk && !isRowContentFilled(sheet, row)) {
+          onToast?.('Écrivez d’abord une tâche sur cette ligne avant de la valider OK.', 'warn');
+          return;
+        }
+      }
+
+      mutateSheet(sheetId, (s) => updateCellValueInSheet(s, rowId, colId, rawVal));
+    },
+    [mutateSheet, onToast]
+  );
+
+  const handleSortActiveByPriority = useCallback(() => {
+    let count = 0;
+    mutateSheet(activeSheet.id, (s) => {
+      const res = sortSheetRowsByPriority(s);
+      count = res.prioritizedCount;
+      return res.sheet;
+    });
+    onToast?.(
+      count > 0
+        ? `${count} tâche(s) classée(s) dans l’ordre des priorités (1, 2, 3…).`
+        : 'Aucune priorité numérotée à trier dans ce tableau.',
+      count > 0 ? 'success' : 'info'
+    );
+  }, [activeSheet.id, mutateSheet, onToast]);
+
+  const handleSelectSheetTab = useCallback(
+    (sheet: WorkBoardSheet) => {
+      setActiveTarget(null);
+      setSelectedLine(null);
+      setRenamingColKey(null);
+      closePopover();
+      setViewMode('boards');
+      setSideBySideMode(false);
+      setWorkbook((prev) => {
+        if (sheet.kind === 'monthly') {
+          const synced = syncWorkbookToMonthly(
+            prev,
+            sheet.monthKey || selectedMonthKeyRef.current
+          ).workbook;
+          return { ...synced, activeSheetId: sheet.id };
+        }
+        return { ...prev, activeSheetId: sheet.id };
+      });
+      if (gridContainerRef.current) {
+        gridContainerRef.current.scrollLeft = 0;
+      }
+    },
+    [closePopover]
+  );
+
   const handleFormulaBarChange = (val: string) => {
     if (!activeTarget) return;
     if (activeTarget.kind === 'cell') {
-      mutateSheet(activeTarget.sheetId, (s) =>
-        updateCellValueInSheet(s, activeTarget.rowId, activeTarget.colId, val)
-      );
+      handleCellValueEdit(activeTarget.sheetId, activeTarget.rowId, activeTarget.colId, val);
     } else if (activeTarget.kind === 'header') {
       mutateSheet(activeTarget.sheetId, (s) =>
         renameColumnInSheet(s, activeTarget.colId, val)
@@ -772,6 +862,13 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     if (!sheet || !col) return;
     if (col.isRowIndex) {
       onToast?.('La colonne de numérotation N° ne peut pas être supprimée.', 'warn');
+      return;
+    }
+    if (isStatusColumn(col)) {
+      onToast?.(
+        'La colonne SATISFAIT (OK / S) est protégée. Utilisez le menu « Cases » en haut pour afficher ou masquer les cases à cocher.',
+        'warn'
+      );
       return;
     }
     if (sheet.columns.length <= 2) {
@@ -1228,15 +1325,15 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     const colZone = targetSheet.columns.find((c) => c.key === 'zone');
     const colProblem = targetSheet.columns.find((c) => c.key === 'problem');
     const colAction = targetSheet.columns.find((c) => c.key === 'action');
-    const colP = targetSheet.columns.find((c) => c.key === 'p');
+    const colP = targetSheet.columns.find((c) => isPriorityColumn(c));
     const colTeam = targetSheet.columns.find((c) => c.key === 'team');
     const colDeadline = targetSheet.columns.find((c) => c.key === 'deadline');
-    const colS = targetSheet.columns.find((c) => c.key === 's');
-    const colE = targetSheet.columns.find((c) => c.key === 'e');
+    const colS = targetSheet.columns.find((c) => isStatusColumn(c));
+    const colE = targetSheet.columns.find((c) => isMachineStateColumn(c));
 
     mutateSheet(targetSheet.id, (s) => {
       const nextRows = [...s.rows];
-      const indexIds = new Set(s.columns.filter((c) => c.isRowIndex).map((c) => c.id));
+      const usedPrios = new Set<number>(getUsedPrioritiesInSheet(s));
 
       for (const task of tasks) {
         const asset = task.assetId ? assetsById.get(task.assetId) : undefined;
@@ -1245,8 +1342,16 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         const actionText = task.description?.trim() || 'Inspecter & réparer';
         const dateLabel = formatShortFrDate(task.scheduledDate);
         const dueLabel = formatShortFrDate(task.dueDate || task.scheduledDate);
-        const prioVal =
-          task.priority === 'URGENTE' ? '1' : task.priority === 'HAUTE' ? '2' : task.priority === 'NORMALE' ? '3' : '';
+        const preferredRank =
+          task.priority === 'URGENTE' ? 1 : task.priority === 'HAUTE' ? 2 : task.priority === 'NORMALE' ? 3 : null;
+        let assignedRank: number | null = null;
+        if (preferredRank !== null) {
+          let candidate = preferredRank;
+          while (usedPrios.has(candidate)) candidate += 1;
+          usedPrios.add(candidate);
+          assignedRank = candidate;
+        }
+        const prioVal = assignedRank !== null ? String(assignedRank) : '';
         const statusVal = isTaskClosedStatus(task.status)
           ? 'OK'
           : task.status === 'EN_COURS'
@@ -1267,9 +1372,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         );
         if (alreadyExists) continue;
 
-        let targetIdx = nextRows.findIndex((r) =>
-          Object.entries(r.cells).every(([cid, v]) => indexIds.has(cid) || String(v || '').trim() === '')
-        );
+        let targetIdx = nextRows.findIndex((r) => !isRowContentFilled(s, r));
         if (targetIdx < 0) {
           nextRows.push(createBlankRow(s.columns, nextRows.length + 1));
           targetIdx = nextRows.length - 1;
@@ -1278,6 +1381,8 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           ...nextRows[targetIdx],
           cells: { ...nextRows[targetIdx].cells },
           styles: { ...(nextRows[targetIdx].styles || {}) },
+          done: statusVal === 'OK',
+          completedAt: statusVal === 'OK' ? new Date().toISOString().slice(0, 10) : undefined,
         };
         if (colDate) row.cells[colDate.id] = dateLabel;
         if (colZone) row.cells[colZone.id] = zoneLabel;
@@ -1539,6 +1644,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         activeSheetId: id,
         sheets: [...prev.sheets, created],
       }));
+      setActiveTarget(null);
       setSideBySideMode(false);
       setViewMode('boards');
       closePopover();
@@ -1546,6 +1652,23 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     },
     [activeSheet, workbook.sheets, commitWorkbook, closePopover, onToast]
   );
+
+  const handleAutoFixAnomalies = useCallback(() => {
+    let fixed = 0;
+    commitWorkbook(
+      (prev) => {
+        const res = autoFixWorkBoardAnomalies(prev, selectedMonthKeyRef.current);
+        fixed = res.fixedCount;
+        return res.workbook;
+      },
+      { recordHistory: true, immediateSave: true }
+    );
+    if (fixed > 0) {
+      onToast?.(`${fixed} correction(s) appliquée(s) sur les tableaux.`, 'success');
+    } else {
+      onToast?.('Aucune anomalie à corriger dans les tableaux.', 'info');
+    }
+  }, [commitWorkbook, onToast]);
 
   const handleDeleteSheet = useCallback(
     (sheetId: string) => {
@@ -1626,11 +1749,20 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     [activeSheet]
   );
 
+  const availablePrioritySuggestions = useMemo(() => {
+    const used = getUsedPrioritiesInSheet(activeSheet);
+    const out: string[] = [];
+    for (let n = 1; n <= 20 && out.length < 10; n += 1) {
+      if (!used.has(n)) out.push(String(n));
+    }
+    return out;
+  }, [activeSheet]);
+
   const getFilteredRows = useCallback(
     (sheet: WorkBoardSheet) => {
       const q = searchQuery.trim().toLowerCase();
-      const sCol = sheet.columns.find((c) => c.key === 's' || c.label.toUpperCase() === 'S');
-      const pCol = sheet.columns.find((c) => c.key === 'p' || c.label.toUpperCase() === 'P');
+      const sCol = sheet.columns.find((c) => isStatusColumn(c));
+      const pCol = sheet.columns.find((c) => isPriorityColumn(c));
       const indexIds = new Set(sheet.columns.filter((c) => c.isRowIndex).map((c) => c.id));
 
       return sheet.rows.filter((row) => {
@@ -1641,10 +1773,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           if (!matchesQuery) return false;
         }
         if (statusFilter === 'ALL') return true;
-        const hasAnyContent = Object.entries(row.cells).some(
-          ([cid, val]) => !indexIds.has(cid) && String(val || '').trim().length > 0
-        );
-        if (!hasAnyContent) return false;
+        if (!isRowContentFilled(sheet, row)) return false;
 
         const sVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
         const pVal = pCol ? String(row.cells[pCol.id] || '').trim().toUpperCase() : '';
@@ -1654,11 +1783,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           sVal === 'FAIT' ||
           sVal === 'CLOS' ||
           sVal === 'TERMINE' ||
-          sVal === 'TERMINÉ';
+          sVal === 'TERMINÉ' ||
+          sVal === 'SATISFAIT';
 
         if (statusFilter === 'DONE') return isDone;
         if (statusFilter === 'OPEN') return !isDone;
-        if (statusFilter === 'P1') return pVal === '1' || pVal === 'P1' || pVal === 'URGENT';
+        if (statusFilter === 'P1') return parsePriorityRank(pVal) === 1 || pVal === 'URGENT';
         return true;
       });
     },
@@ -1811,8 +1941,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   const renderBoardFrame = (sheet: WorkBoardSheet) => {
     const displayedRows = getFilteredRows(sheet);
     const showDoneCol = sheet.showDoneColumn !== false;
-    const totalBoardWidth =
-      sheet.columns.reduce((sum, c) => sum + c.width, 0) + 48 + (showDoneCol ? DONE_COL_WIDTH : 0);
+    const totalBoardWidth = sheet.columns.reduce((sum, c) => sum + c.width, 0) + 48;
     const trackerStats =
       sheet.kind === 'daily' || sheet.kind === 'monthly'
         ? computeDailyTrackerAverage(sheet.dailyTracker)
@@ -1820,7 +1949,8 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     const sheetMetrics = countSheetMetrics(sheet);
     const dateCol = sheet.columns.find((c) => c.key === 'date');
     const deadlineCol = sheet.columns.find((c) => c.key === 'deadline');
-    const sCol = sheet.columns.find((c) => c.key === 's' || c.label.toUpperCase() === 'S');
+    const sCol = sheet.columns.find((c) => isStatusColumn(c));
+    const nextFreePrio = getNextAvailablePriority(sheet);
     const isThisSheetActive = activeSheet.id === sheet.id;
 
     return (
@@ -1978,21 +2108,6 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
                   {renderColResizeHandle(sheet, col, true)}
                 </div>
-
-                {/* Colonne protégée des cases à cocher "Tâche faite" — gérée uniquement via le menu en haut */}
-                {showDoneCol && cIdx === 0 && (
-                  <div
-                    style={{
-                      width: `${DONE_COL_WIDTH}px`,
-                      minWidth: `${DONE_COL_WIDTH}px`,
-                      maxWidth: `${DONE_COL_WIDTH}px`,
-                    }}
-                    title="Cases à cocher (colonne protégée — activer/désactiver uniquement via le menu « Cases » en haut)"
-                    className="min-h-10 border-r border-slate-300 dark:border-[#293746] bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-center text-emerald-700 dark:text-emerald-400 select-none"
-                  >
-                    <CheckSquare className="w-3.5 h-3.5" />
-                  </div>
-                )}
               </React.Fragment>
             );
           })}
@@ -2029,15 +2144,19 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
               const rowHeight = Math.max(30, Math.min(320, row.height || DEFAULT_ROW_HEIGHT));
               const useMultiline = rowHeight > 44;
 
+              const rowHasContent = isRowContentFilled(sheet, row);
               const rowSVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
-              const isRowDone = Boolean(
-                row.done ||
-                  rowSVal === 'OK' ||
-                  rowSVal === 'FAIT' ||
-                  rowSVal === 'CLOS' ||
-                  rowSVal === 'TERMINE' ||
-                  rowSVal === 'TERMINÉ'
-              );
+              const isRowDone =
+                rowHasContent &&
+                Boolean(
+                  row.done ||
+                    rowSVal === 'OK' ||
+                    rowSVal === 'FAIT' ||
+                    rowSVal === 'CLOS' ||
+                    rowSVal === 'TERMINE' ||
+                    rowSVal === 'TERMINÉ' ||
+                    rowSVal === 'SATISFAIT'
+                );
               const rowDateVal = dateCol ? String(row.cells[dateCol.id] || '').trim() : '';
               const rowDeadlineVal = deadlineCol ? String(row.cells[deadlineCol.id] || '').trim() : '';
               const deadlineEval = rowDeadlineVal
@@ -2072,17 +2191,21 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                     const align: CellAlign = cellStyle.align || col.defaultAlign || 'left';
                     const cellValue = row.cells[col.id] ?? '';
                     const isCellMultiline = useMultiline || cellValue.includes('\n');
+                    const isColStatus = isStatusColumn(col);
+                    const isColPrio = isPriorityColumn(col);
+                    const isColMachineState = isMachineStateColumn(col);
+                    const isColPostponed = isPostponedColumn(col);
 
                     const listId =
                       col.key === 'zone'
                         ? 'wb-list-machines'
                         : col.key === 'team'
                         ? 'wb-list-team'
-                        : col.key === 's'
+                        : isColStatus
                         ? 'wb-list-status'
-                        : col.key === 'p'
+                        : isColPrio
                         ? 'wb-list-priority'
-                        : col.key === 'e'
+                        : isColMachineState
                         ? 'wb-list-e'
                         : undefined;
 
@@ -2093,19 +2216,32 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
                     // Semantic default colors adapted cleanly to BOTH Light & Dark modes
                     if (!semanticBg && !semanticColor) {
-                      if (col.key === 's' && (upperVal === 'OK' || upperVal === 'FAIT')) {
+                      if (
+                        isColStatus &&
+                        rowHasContent &&
+                        (upperVal === 'OK' || upperVal === 'FAIT' || upperVal === 'SATISFAIT' || isRowDone)
+                      ) {
                         semanticBg = isDark ? '#14532d' : '#dcfce7';
                         semanticColor = isDark ? '#86efac' : '#15803d';
                         semanticBold = true;
-                      } else if (col.key === 's' && (upperVal === 'BLOQ' || upperVal === 'ATT')) {
+                      } else if (isColStatus && (upperVal === 'BLOQ' || upperVal === 'ATT')) {
                         semanticBg = isDark ? '#78350f' : '#fef3c7';
                         semanticColor = isDark ? '#fde68a' : '#b45309';
                         semanticBold = true;
-                      } else if (col.key === 'p' && (upperVal === '1' || upperVal === 'P1')) {
+                      } else if (isColPrio && parsePriorityRank(upperVal) === 1) {
                         semanticColor = isDark ? '#f87171' : '#dc2626';
                         semanticBold = true;
-                      } else if (col.key === 'e' && upperVal === 'A') {
+                      } else if (
+                        isColMachineState &&
+                        (upperVal === 'A' || upperVal === 'ARRET' || upperVal === 'ARRÊT' || upperVal === 'PANNE')
+                      ) {
                         semanticColor = isDark ? '#f87171' : '#dc2626';
+                        semanticBold = true;
+                      } else if (
+                        isColMachineState &&
+                        (upperVal === 'M' || upperVal === 'MARCHE')
+                      ) {
+                        semanticColor = isDark ? '#4ade80' : '#15803d';
                         semanticBold = true;
                       }
                     }
@@ -2168,6 +2304,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                                     ? ` · Réel : ${deadlineEval.actualIntervalDays} j`
                                     : ''
                                 }`
+                              : isColPrio
+                              ? `Priorité unique (1, 2, 3…) — Prochain numéro libre : ${nextFreePrio}`
+                              : isColPostponed
+                              ? 'Indiquer la nouvelle date ou mention si la tâche est rapportée'
+                              : isColStatus && !rowHasContent
+                              ? 'Écrivez d’abord une tâche sur cette ligne avant de cocher OK'
                               : undefined
                           }
                           className={`relative border-r border-slate-300 dark:border-[#293746] flex items-center ${
@@ -2178,6 +2320,65 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                             <span className="w-full text-center font-mono tabular-nums text-xs font-black text-slate-600 dark:text-[#9AAAB6] select-none">
                               {cellValue || rIdx + 1}
                             </span>
+                          ) : isColStatus && showDoneCol ? (
+                            <div className="w-full h-full flex items-center justify-center gap-1.5 px-1.5">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={isRowDone}
+                                aria-disabled={!rowHasContent}
+                                aria-label={
+                                  !rowHasContent
+                                    ? 'Ligne vide — écrivez une tâche avant de cocher OK'
+                                    : isRowDone
+                                    ? 'Tâche satisfaite (OK)'
+                                    : 'Cocher OK lorsque la tâche est faite'
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!rowHasContent) {
+                                    onToast?.(
+                                      'Écrivez d’abord une tâche sur cette ligne avant de cocher OK.',
+                                      'warn'
+                                    );
+                                    return;
+                                  }
+                                  mutateSheet(sheet.id, (s) => toggleRowDoneInSheet(s, row.id));
+                                }}
+                                title={
+                                  !rowHasContent
+                                    ? 'Écrivez d’abord une tâche sur cette ligne avant de cocher OK'
+                                    : isRowDone
+                                    ? `Satisfait (OK)${row.completedAt ? ` le ${row.completedAt}` : ''} — Cliquer pour décocher`
+                                    : 'Cocher lorsque la tâche est satisfaite (OK)'
+                                }
+                                className={`w-4.5 h-4.5 shrink-0 rounded-xs border-2 flex items-center justify-center transition ${
+                                  !rowHasContent
+                                    ? 'bg-slate-100 dark:bg-[#141E27] border-slate-300 dark:border-[#304254] opacity-45 cursor-not-allowed'
+                                    : isRowDone
+                                    ? 'bg-emerald-600 border-emerald-600 text-white cursor-pointer'
+                                    : 'bg-white dark:bg-[#1B2632] border-slate-400 dark:border-[#52687C] hover:border-emerald-500 cursor-pointer'
+                                }`}
+                              >
+                                {isRowDone && <Check className="w-3 h-3 stroke-[3]" />}
+                              </button>
+                              <input
+                                type="text"
+                                list={listId}
+                                data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
+                                value={cellValue}
+                                placeholder={rowHasContent ? 'OK' : ''}
+                                onFocus={() =>
+                                  setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
+                                }
+                                onChange={(e) =>
+                                  handleCellValueEdit(sheet.id, row.id, col.id, e.target.value)
+                                }
+                                onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
+                                style={{ ...sharedStyle, textAlign: 'left' }}
+                                className="mp-wb-cell min-w-0 flex-1 h-full px-1 py-1 bg-transparent outline-none uppercase"
+                              />
+                            </div>
                           ) : isCellMultiline ? (
                             <textarea
                               data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
@@ -2186,9 +2387,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                                 setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
                               }
                               onChange={(e) =>
-                                mutateSheet(sheet.id, (s) =>
-                                  updateCellValueInSheet(s, row.id, col.id, e.target.value)
-                                )
+                                handleCellValueEdit(sheet.id, row.id, col.id, e.target.value)
                               }
                               onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
                               style={sharedStyle}
@@ -2200,18 +2399,19 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                               list={listId}
                               data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
                               value={cellValue}
+                              placeholder={
+                                isColPrio && rowHasContent && !cellValue ? String(nextFreePrio) : undefined
+                              }
                               onFocus={() =>
                                 setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
                               }
                               onChange={(e) =>
-                                mutateSheet(sheet.id, (s) =>
-                                  updateCellValueInSheet(s, row.id, col.id, e.target.value)
-                                )
+                                handleCellValueEdit(sheet.id, row.id, col.id, e.target.value)
                               }
                               onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
                               style={sharedStyle}
                               className={`mp-wb-cell w-full h-full px-2 py-1 bg-transparent outline-none ${
-                                col.key === 'date' || col.key === 'deadline' || col.key === 'p' || col.key === 'r'
+                                col.key === 'date' || col.key === 'deadline' || isColPrio || isColPostponed
                                   ? 'tabular-nums'
                                   : ''
                               }`}
@@ -2237,41 +2437,6 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                           {/* Poignée verticale de redimensionnement directement sur la bordure de chaque case ! */}
                           {renderColResizeHandle(sheet, col, false)}
                         </div>
-
-                        {/* Case à cocher protégée "Tâche faite" (synchronisée avec le statut OK et la date réelle) */}
-                        {showDoneCol && cIdx === 0 && (
-                          <div
-                            style={{
-                              width: `${DONE_COL_WIDTH}px`,
-                              minWidth: `${DONE_COL_WIDTH}px`,
-                              maxWidth: `${DONE_COL_WIDTH}px`,
-                            }}
-                            className="border-r border-slate-300 dark:border-[#293746] flex items-center justify-center bg-slate-50/40 dark:bg-[#141E27]/60"
-                          >
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={isRowDone}
-                              aria-label={isRowDone ? 'Tâche terminée' : 'Marquer cette tâche comme faite'}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                mutateSheet(sheet.id, (s) => toggleRowDoneInSheet(s, row.id));
-                              }}
-                              title={
-                                isRowDone
-                                  ? `Terminée${row.completedAt ? ` le ${row.completedAt}` : ''} — Cliquer pour décocher`
-                                  : 'Cocher lorsque la tâche est faite'
-                              }
-                              className={`w-4.5 h-4.5 rounded-xs border-2 flex items-center justify-center transition cursor-pointer ${
-                                isRowDone
-                                  ? 'bg-emerald-600 border-emerald-600 text-white'
-                                  : 'bg-white dark:bg-[#1B2632] border-slate-400 dark:border-[#52687C] hover:border-emerald-500'
-                              }`}
-                            >
-                              {isRowDone && <Check className="w-3 h-3 stroke-[3]" />}
-                            </button>
-                          </div>
-                        )}
                       </React.Fragment>
                     );
                   })}
@@ -2536,13 +2701,16 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         <option value="BLOQ" />
       </datalist>
       <datalist id="wb-list-priority">
-        <option value="1" />
-        <option value="2" />
-        <option value="3" />
+        {availablePrioritySuggestions.map((p) => (
+          <option key={p} value={p} />
+        ))}
       </datalist>
       <datalist id="wb-list-e">
-        <option value="A" />
-        <option value="M" />
+        <option value="A" label="Arrêt" />
+        <option value="M" label="Marche" />
+        <option value="Arrêt" />
+        <option value="Marche" />
+        <option value="Dégradé" />
       </datalist>
 
       {/* =================================================================== */}
@@ -2773,6 +2941,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           }}
           maintTasks={state.tasks || []}
           onSyncMonth={() => handleSyncToMonthly(selectedMonthKey)}
+          onAutoFixAnomalies={handleAutoFixAnomalies}
           onBackToBoards={() => setViewMode('boards')}
         />
       ) : (
@@ -2914,7 +3083,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
               </div>
             </div>
 
-            {/* GROUPE 3 : DIMENSIONS, CASES PROTÉGÉES, LIGNES & COLONNES */}
+            {/* GROUPE 3 : DIMENSIONS, CASES PROTÉGÉES, TRI PRIORITÉS, LIGNES & COLONNES */}
             <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
               <button
                 type="button"
@@ -2924,11 +3093,20 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                     ? 'border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
                     : 'border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] text-slate-700 dark:text-[#C6D4DF]'
                 } ${openPopover === 'doneColumn' ? 'ring-2 ring-blue-500' : ''}`}
-                title="Activer ou masquer la colonne protégée de cases à cocher « Fait »"
+                title="Afficher ou masquer les cases à cocher dans la colonne SATISFAIT (OK / S)"
               >
                 <CheckSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Cases</span>
                 <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSortActiveByPriority}
+                className={ribbonBtn}
+                title="Classer les tâches dans l’ordre des priorités (1, 2, 3…)"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                <span>Trier priorités</span>
               </button>
               <button
                 type="button"
@@ -3178,14 +3356,9 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
             return (
               <div
                 key={sheet.id}
-                onClick={() => {
-                  setViewMode('boards');
-                  setSideBySideMode(false);
-                  if (sheet.kind === 'monthly') {
-                    handleSyncToMonthly(sheet.monthKey || selectedMonthKey, true);
-                  }
-                  setWorkbook((prev) => ({ ...prev, activeSheetId: sheet.id }));
-                }}
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => handleSelectSheetTab(sheet)}
                 onDoubleClick={() => {
                   setRenamingTabId(sheet.id);
                   setRenamingTabValue(sheet.tabLabel);
@@ -3695,7 +3868,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#293746] pb-2">
           <span className="font-bold flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Cases à cocher (Fait)
+            Cases à cocher — SATISFAIT (OK / S)
           </span>
           <span
             className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
@@ -3709,7 +3882,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         </div>
 
         <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] leading-relaxed">
-          Cette colonne protégée permet de cocher les tâches déjà terminées. Elle ne peut pas être supprimée par erreur depuis le tableau : seul ce menu permet de l’afficher ou la masquer.
+          Les cases à cocher apparaissent dans la colonne protégée <strong>SATISFAIT (OK / S)</strong>. Une ligne vide ne peut pas être cochée tant qu’aucune tâche n’y est écrite. Seul ce menu permet d’afficher ou masquer ces cases.
         </p>
 
         <div className="space-y-1.5">

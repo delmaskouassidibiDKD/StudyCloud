@@ -220,22 +220,21 @@ export function formatMonthKeyFr(monthKey: string): string {
 export function createDailyColumns(): WorkBoardColumn[] {
   return [
     { id: 'col_num', key: 'num', label: 'N°', width: 46, defaultAlign: 'center', isRowIndex: true },
-    { id: 'col_date', key: 'date', label: 'DATE', width: 82, defaultAlign: 'center' },
+    { id: 'col_date', key: 'date', label: 'DATE', width: 84, defaultAlign: 'center' },
     { id: 'col_zone', key: 'zone', label: 'ZON./MAC.', width: 138, defaultAlign: 'left' },
     { id: 'col_problem', key: 'problem', label: 'PROBLEME', width: 235, defaultAlign: 'left' },
-    { id: 'col_e', key: 'e', label: 'E', width: 44, defaultAlign: 'center' },
+    { id: 'col_e', key: 'e', label: 'ÉTAT MACHINE (E)', width: 132, defaultAlign: 'center' },
     { id: 'col_action', key: 'action', label: 'ACTION', width: 250, defaultAlign: 'left' },
-    { id: 'col_p', key: 'p', label: 'P', width: 44, headerColor: '#dc2626', defaultAlign: 'center' },
-    { id: 'col_r', key: 'r', label: 'R', width: 44, defaultAlign: 'center' },
+    { id: 'col_p', key: 'p', label: 'PRIORITÉ (P)', width: 112, headerColor: '#dc2626', defaultAlign: 'center' },
+    { id: 'col_r', key: 'r', label: 'RAPPORTER (R)', width: 118, defaultAlign: 'center' },
     { id: 'col_team', key: 'team', label: 'EQUIPE', width: 155, defaultAlign: 'left' },
-    { id: 'col_deadline', key: 'deadline', label: 'DELAI', width: 88, headerColor: '#dc2626', defaultAlign: 'center' },
-    { id: 'col_s', key: 's', label: 'S', width: 52, defaultAlign: 'center' },
+    { id: 'col_deadline', key: 'deadline', label: 'DELAI', width: 92, headerColor: '#dc2626', defaultAlign: 'center' },
+    { id: 'col_s', key: 's', label: 'SATISFAIT (OK / S)', width: 146, defaultAlign: 'center' },
   ];
 }
 
 /**
  * Colonnes officielles du tableau "POINT DES TRAVAUX HEBDO. / PROJETS"
- * Ordre exact : N° | DATE | ZON./MAC. | PROBLEME | ACTION | P | R | EQUIPE | DELAI | S
  */
 export function createWeeklyColumns(): WorkBoardColumn[] {
   return [
@@ -244,11 +243,11 @@ export function createWeeklyColumns(): WorkBoardColumn[] {
     { id: 'col_zone', key: 'zone', label: 'ZON./MAC.', width: 145, defaultAlign: 'left' },
     { id: 'col_problem', key: 'problem', label: 'PROBLEME', width: 255, defaultAlign: 'left' },
     { id: 'col_action', key: 'action', label: 'ACTION', width: 295, defaultAlign: 'left' },
-    { id: 'col_p', key: 'p', label: 'P', width: 46, headerColor: '#dc2626', defaultAlign: 'center' },
-    { id: 'col_r', key: 'r', label: 'R', width: 46, defaultAlign: 'center' },
+    { id: 'col_p', key: 'p', label: 'PRIORITÉ (P)', width: 112, headerColor: '#dc2626', defaultAlign: 'center' },
+    { id: 'col_r', key: 'r', label: 'RAPPORTER (R)', width: 118, defaultAlign: 'center' },
     { id: 'col_team', key: 'team', label: 'EQUIPE', width: 165, defaultAlign: 'left' },
     { id: 'col_deadline', key: 'deadline', label: 'DELAI', width: 96, headerColor: '#dc2626', defaultAlign: 'center' },
-    { id: 'col_s', key: 's', label: 'S', width: 52, defaultAlign: 'center' },
+    { id: 'col_s', key: 's', label: 'SATISFAIT (OK / S)', width: 146, defaultAlign: 'center' },
   ];
 }
 
@@ -262,12 +261,12 @@ export function createMonthlyColumns(): WorkBoardColumn[] {
     { id: 'col_zone', key: 'zone', label: 'ZON./MAC.', width: 142, defaultAlign: 'left' },
     { id: 'col_problem', key: 'problem', label: 'PROBLEME', width: 235, defaultAlign: 'left' },
     { id: 'col_action', key: 'action', label: 'ACTION', width: 250, defaultAlign: 'left' },
-    { id: 'col_p', key: 'p', label: 'P', width: 44, headerColor: '#dc2626', defaultAlign: 'center' },
-    { id: 'col_r', key: 'r', label: 'R', width: 44, defaultAlign: 'center' },
+    { id: 'col_p', key: 'p', label: 'PRIORITÉ (P)', width: 112, headerColor: '#dc2626', defaultAlign: 'center' },
+    { id: 'col_r', key: 'r', label: 'RAPPORTER (R)', width: 118, defaultAlign: 'center' },
     { id: 'col_team', key: 'team', label: 'EQUIPE', width: 150, defaultAlign: 'left' },
     { id: 'col_deadline', key: 'deadline', label: 'DELAI', width: 92, headerColor: '#dc2626', defaultAlign: 'center' },
     { id: 'col_cost', key: 'cost', label: 'COÛT (FCFA)', width: 108, defaultAlign: 'right' },
-    { id: 'col_s', key: 's', label: 'S', width: 56, defaultAlign: 'center' },
+    { id: 'col_s', key: 's', label: 'SATISFAIT (OK / S)', width: 146, defaultAlign: 'center' },
   ];
 }
 
@@ -660,10 +659,146 @@ export function renameColumnInSheet(
   };
 }
 
+export function isStatusColumn(col: WorkBoardColumn): boolean {
+  const lbl = col.label.trim().toUpperCase();
+  return col.key === 's' || lbl === 'S' || lbl.startsWith('SATISFAIT');
+}
+
+export function isPriorityColumn(col: WorkBoardColumn): boolean {
+  const lbl = col.label.trim().toUpperCase();
+  return col.key === 'p' || lbl === 'P' || lbl.startsWith('PRIORIT');
+}
+
+export function isMachineStateColumn(col: WorkBoardColumn): boolean {
+  const lbl = col.label.trim().toUpperCase();
+  return col.key === 'e' || lbl === 'E' || lbl.includes('ETAT MACHINE') || lbl.includes('ÉTAT MACHINE');
+}
+
+export function isPostponedColumn(col: WorkBoardColumn): boolean {
+  const lbl = col.label.trim().toUpperCase();
+  return col.key === 'r' || lbl === 'R' || lbl.startsWith('RAPPORTER') || lbl.startsWith('REPORT');
+}
+
+/**
+ * Vérifie si une ligne possède au moins une vraie donnée métier écrite
+ * (hors colonne N° et hors colonne SATISFAIT (OK / S)).
+ * Tant qu'il n'y a aucune écriture dans la ligne, on ne peut pas la cocher OK.
+ */
+export function isRowContentFilled(sheet: WorkBoardSheet, row: WorkBoardRow): boolean {
+  const ignoredIds = new Set(
+    sheet.columns.filter((c) => c.isRowIndex || isStatusColumn(c)).map((c) => c.id)
+  );
+  return Object.entries(row.cells).some(
+    ([colId, val]) => !ignoredIds.has(colId) && String(val || '').trim().length > 0
+  );
+}
+
+export function parsePriorityRank(raw: unknown): number | null {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (!s) return null;
+  const cleaned = s.replace(/^P/, '').trim();
+  if (!/^\d+$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isInteger(num) && num >= 1 && num <= 999 ? num : null;
+}
+
+export function getUsedPrioritiesInSheet(sheet: WorkBoardSheet, excludeRowId?: string): Set<number> {
+  const pCol = sheet.columns.find((c) => isPriorityColumn(c));
+  const used = new Set<number>();
+  if (!pCol) return used;
+  for (const r of sheet.rows) {
+    if (excludeRowId && r.id === excludeRowId) continue;
+    const rank = parsePriorityRank(r.cells[pCol.id]);
+    if (rank !== null) used.add(rank);
+  }
+  return used;
+}
+
+export function getNextAvailablePriority(sheet: WorkBoardSheet, excludeRowId?: string): number {
+  const used = getUsedPrioritiesInSheet(sheet, excludeRowId);
+  let candidate = 1;
+  while (used.has(candidate)) candidate++;
+  return candidate;
+}
+
+/**
+ * Définit une priorité unique (1, 2, 3...) sur une ligne.
+ * Empêche deux tâches d'avoir le même numéro de priorité dans un même tableau.
+ */
+export function setUniquePriorityInSheet(
+  sheet: WorkBoardSheet,
+  rowId: string,
+  colId: string,
+  rawValue: string
+): { ok: boolean; sheet: WorkBoardSheet; conflictRowNumber?: number; error?: string } {
+  const trimmed = String(rawValue ?? '').trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      sheet: updateCellValueInSheet(sheet, rowId, colId, ''),
+    };
+  }
+  const rank = parsePriorityRank(trimmed);
+  if (rank === null) {
+    return {
+      ok: false,
+      sheet,
+      error: 'Saisissez un numéro de priorité entier (1, 2, 3...).',
+    };
+  }
+  const conflictIdx = sheet.rows.findIndex(
+    (r) => r.id !== rowId && parsePriorityRank(r.cells[colId]) === rank
+  );
+  if (conflictIdx >= 0) {
+    return {
+      ok: false,
+      sheet,
+      conflictRowNumber: conflictIdx + 1,
+      error: `La priorité ${rank} est déjà attribuée à la ligne ${conflictIdx + 1}. Choisissez un autre numéro.`,
+    };
+  }
+  const updated = updateCellValueInSheet(sheet, rowId, colId, String(rank));
+  return { ok: true, sheet: updated };
+}
+
+/**
+ * Trie les lignes du tableau par ordre de priorité croissant (1, 2, 3...),
+ * suivi des tâches remplies sans priorité, puis des lignes vides en bas,
+ * et renumérote automatiquement N°.
+ */
+export function sortSheetRowsByPriority(sheet: WorkBoardSheet): {
+  sheet: WorkBoardSheet;
+  prioritizedCount: number;
+} {
+  const pCol = sheet.columns.find((c) => isPriorityColumn(c));
+  if (!pCol) return { sheet, prioritizedCount: 0 };
+
+  const indexed = sheet.rows.map((row, idx) => ({
+    row,
+    idx,
+    rank: parsePriorityRank(row.cells[pCol.id]),
+    filled: isRowContentFilled(sheet, row),
+  }));
+
+  const prioritized = indexed
+    .filter((item) => item.rank !== null)
+    .sort((a, b) => (a.rank! - b.rank!) || (a.idx - b.idx));
+  const filledNoPrio = indexed.filter((item) => item.rank === null && item.filled);
+  const blanks = indexed.filter((item) => item.rank === null && !item.filled);
+
+  const sortedRows = [...prioritized, ...filledNoPrio, ...blanks].map((x) => x.row);
+  const nextSheet = renumberSheetRows({
+    ...sheet,
+    rows: sortedRows,
+    updatedAt: new Date().toISOString(),
+  });
+  return { sheet: nextSheet, prioritizedCount: prioritized.length };
+}
+
 export function deleteColumnFromSheet(sheet: WorkBoardSheet, colId: string): WorkBoardSheet {
-  // Empêche de supprimer la dernière colonne restante ou la colonne N°
+  // Empêche de supprimer la dernière colonne restante, la colonne N° ou la colonne protégée SATISFAIT (OK / S)
   const target = sheet.columns.find((c) => c.id === colId);
-  if (!target || target.isRowIndex || sheet.columns.length <= 2) {
+  if (!target || target.isRowIndex || isStatusColumn(target) || sheet.columns.length <= 2) {
     return sheet;
   }
   const nextCols = sheet.columns.filter((c) => c.id !== colId);
@@ -770,30 +905,51 @@ export function updateCellValueInSheet(
   value: string
 ): WorkBoardSheet {
   const col = sheet.columns.find((c) => c.id === colId);
-  const isStatusCol = Boolean(col && (col.key === 's' || col.label.trim().toUpperCase() === 'S'));
+  const isStatCol = Boolean(col && isStatusColumn(col));
   const upper = value.trim().toUpperCase();
-  const isNowDoneStatus = upper === 'OK' || upper === 'FAIT' || upper === 'CLOS' || upper === 'TERMINE' || upper === 'TERMINÉ';
+  const isNowDoneStatus =
+    upper === 'OK' || upper === 'FAIT' || upper === 'CLOS' || upper === 'TERMINE' || upper === 'TERMINÉ';
   const todayIso = new Date().toISOString().slice(0, 10);
 
   return {
     ...sheet,
     rows: sheet.rows.map((r) => {
       if (r.id !== rowId) return r;
-      const nextDone = isStatusCol ? (isNowDoneStatus ? true : upper === '' ? false : r.done) : r.done;
+      // Tant qu'il n'y a aucune écriture dans la ligne, impossible de mettre OK / Satisfait
+      if (isStatCol && isNowDoneStatus && !isRowContentFilled(sheet, r)) {
+        return r;
+      }
+      const nextCells = {
+        ...r.cells,
+        [colId]: value,
+      };
+      const rowAfterEdit: WorkBoardRow = { ...r, cells: nextCells };
+      const stillHasContent = isRowContentFilled(sheet, rowAfterEdit);
+
+      // Si l'utilisateur efface tout le texte d'une ligne déjà cochée, on décoche automatiquement OK
+      if (!stillHasContent) {
+        const sCol = sheet.columns.find((c) => isStatusColumn(c));
+        if (sCol) nextCells[sCol.id] = '';
+        return {
+          ...r,
+          done: false,
+          completedAt: undefined,
+          cells: nextCells,
+        };
+      }
+
+      const nextDone = isStatCol ? (isNowDoneStatus ? true : upper === '' ? false : r.done) : r.done;
       const nextCompletedAt =
-        isStatusCol && isNowDoneStatus
+        isStatCol && isNowDoneStatus
           ? r.completedAt || todayIso
-          : isStatusCol && upper === ''
+          : isStatCol && upper === ''
           ? undefined
           : r.completedAt;
       return {
         ...r,
         done: nextDone,
         completedAt: nextCompletedAt,
-        cells: {
-          ...r.cells,
-          [colId]: value,
-        },
+        cells: nextCells,
       };
     }),
     updatedAt: new Date().toISOString(),
@@ -801,15 +957,15 @@ export function updateCellValueInSheet(
 }
 
 /**
- * Coche ou décoche une tâche dans le tableau (colonne protégée "Fait").
- * Synchronise automatiquement la colonne S ("OK") et la date réelle de fin pour le suivi des délais.
+ * Coche ou décoche une tâche dans la colonne protégée SATISFAIT (OK / S).
+ * Refuse automatiquement si la ligne ne contient encore aucune écriture.
  */
 export function toggleRowDoneInSheet(
   sheet: WorkBoardSheet,
   rowId: string,
   explicitDone?: boolean
 ): WorkBoardSheet {
-  const sCol = sheet.columns.find((c) => c.key === 's' || c.label.trim().toUpperCase() === 'S');
+  const sCol = sheet.columns.find((c) => isStatusColumn(c));
   const todayIso = new Date().toISOString().slice(0, 10);
 
   return {
@@ -821,11 +977,17 @@ export function toggleRowDoneInSheet(
         r.done || curS === 'OK' || curS === 'FAIT' || curS === 'CLOS' || curS === 'TERMINE' || curS === 'TERMINÉ'
       );
       const nextDone = explicitDone !== undefined ? explicitDone : !currentlyDone;
+
+      // Règle métier : impossible de cocher OK sur une ligne totalement vide
+      if (nextDone && !isRowContentFilled(sheet, r)) {
+        return r;
+      }
+
       const nextCells = { ...r.cells };
       if (sCol) {
-        if (nextDone && !curS) {
+        if (nextDone) {
           nextCells[sCol.id] = 'OK';
-        } else if (!nextDone && (curS === 'OK' || curS === 'FAIT')) {
+        } else if (curS === 'OK' || curS === 'FAIT' || curS === 'CLOS' || curS === 'TERMINE' || curS === 'TERMINÉ') {
           nextCells[sCol.id] = '';
         }
       }
@@ -952,19 +1114,15 @@ export function countSheetMetrics(sheet: WorkBoardSheet): {
   priorityOneRows: number;
   percentDone: number;
 } {
-  const indexIds = new Set(sheet.columns.filter((c) => c.isRowIndex).map((c) => c.id));
-  const sCol = sheet.columns.find((c) => c.key === 's' || c.label.trim().toUpperCase() === 'S');
-  const pCol = sheet.columns.find((c) => c.key === 'p' || c.label.trim().toUpperCase() === 'P');
+  const sCol = sheet.columns.find((c) => isStatusColumn(c));
+  const pCol = sheet.columns.find((c) => isPriorityColumn(c));
 
   let filledRows = 0;
   let doneRows = 0;
   let priorityOneRows = 0;
 
   for (const row of sheet.rows) {
-    const hasContent = Object.entries(row.cells).some(
-      ([colId, val]) => !indexIds.has(colId) && String(val || '').trim().length > 0
-    );
-    if (!hasContent) continue;
+    if (!isRowContentFilled(sheet, row)) continue;
     filledRows += 1;
 
     const sVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
@@ -979,8 +1137,8 @@ export function countSheetMetrics(sheet: WorkBoardSheet): {
       doneRows += 1;
     }
     if (pCol) {
-      const pVal = String(row.cells[pCol.id] || '').trim().toUpperCase();
-      if (pVal === '1' || pVal === 'P1' || pVal === 'URGENT') {
+      const rank = parsePriorityRank(row.cells[pCol.id]);
+      if (rank === 1) {
         priorityOneRows += 1;
       }
     }
@@ -1007,6 +1165,44 @@ export function stripDangerousKeysDeep<T>(input: T, depth = 0): T {
   return out as T;
 }
 
+function upgradeLegacyColumnMeta(col: WorkBoardColumn): WorkBoardColumn {
+  const upper = String(col.label || '').trim().toUpperCase();
+  if (col.key === 'e' || upper === 'E') {
+    return {
+      ...col,
+      key: 'e',
+      label: upper === 'E' ? 'ÉTAT MACHINE (E)' : col.label,
+      width: col.width < 118 ? 132 : col.width,
+    };
+  }
+  if (col.key === 'p' || upper === 'P') {
+    return {
+      ...col,
+      key: 'p',
+      label: upper === 'P' ? 'PRIORITÉ (P)' : col.label,
+      width: col.width < 104 ? 112 : col.width,
+      headerColor: col.headerColor || '#dc2626',
+    };
+  }
+  if (col.key === 'r' || upper === 'R') {
+    return {
+      ...col,
+      key: 'r',
+      label: upper === 'R' ? 'RAPPORTER (R)' : col.label,
+      width: col.width < 108 ? 118 : col.width,
+    };
+  }
+  if (col.key === 's' || upper === 'S') {
+    return {
+      ...col,
+      key: 's',
+      label: upper === 'S' ? 'SATISFAIT (OK / S)' : col.label,
+      width: col.width < 136 ? 146 : col.width,
+    };
+  }
+  return col;
+}
+
 export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const clean = stripDangerousKeysDeep(parsed as WorkBoardsWorkbook);
@@ -1014,39 +1210,76 @@ export function sanitizeLoadedWorkbook(parsed: unknown): WorkBoardsWorkbook | nu
   const safeSheets: WorkBoardSheet[] = clean.sheets
     .filter((s) => s && typeof s === 'object' && Array.isArray(s.columns) && Array.isArray(s.rows))
     .slice(0, 20)
-    .map((s) => ({
-      ...s,
-      id: SAFE_WB_ID_RE.test(String(s.id || '')) ? String(s.id) : makeWorkBoardId('sheet'),
-      kind: s.kind === 'weekly' ? 'weekly' : s.kind === 'monthly' ? 'monthly' : 'daily',
-      showDoneColumn: s.showDoneColumn !== false,
-      monthKey: SAFE_MONTH_KEY_RE.test(String(s.monthKey || '')) ? String(s.monthKey) : getCurrentMonthKey(),
-      columns: s.columns
+    .map((s) => {
+      const upgradedCols: WorkBoardColumn[] = s.columns
         .filter((c) => c && typeof c === 'object' && !FORBIDDEN_KEYS.has(String(c.id || '')))
         .slice(0, 40)
-        .map((c) => ({
-          ...c,
-          id: SAFE_WB_ID_RE.test(String(c.id || '')) ? String(c.id) : makeWorkBoardId('col'),
-          width: Math.max(38, Math.min(560, Math.round(Number(c.width) || 100))),
-          headerColor: c.headerColor ? sanitizeCssHexColor(c.headerColor, '') || undefined : undefined,
-          headerBg: c.headerBg ? sanitizeCssHexColor(c.headerBg, '') || undefined : undefined,
-        })),
-      rows: s.rows
+        .map((c) =>
+          upgradeLegacyColumnMeta({
+            ...c,
+            id: SAFE_WB_ID_RE.test(String(c.id || '')) ? String(c.id) : makeWorkBoardId('col'),
+            width: Math.max(38, Math.min(560, Math.round(Number(c.width) || 100))),
+            headerColor: c.headerColor ? sanitizeCssHexColor(c.headerColor, '') || undefined : undefined,
+            headerBg: c.headerBg ? sanitizeCssHexColor(c.headerBg, '') || undefined : undefined,
+          })
+        );
+
+      const ignoredForContent = new Set(
+        upgradedCols.filter((c) => c.isRowIndex || isStatusColumn(c)).map((c) => c.id)
+      );
+      const sCol = upgradedCols.find((c) => isStatusColumn(c));
+
+      const safeRows: WorkBoardRow[] = s.rows
         .filter((r) => r && typeof r === 'object' && !FORBIDDEN_KEYS.has(String(r.id || '')))
         .slice(0, 400)
-        .map((r) => ({
-          ...r,
-          id: SAFE_WB_ID_RE.test(String(r.id || '')) ? String(r.id) : makeWorkBoardId('row'),
-          height: r.height ? Math.max(30, Math.min(320, Math.round(Number(r.height) || 38))) : undefined,
-          done: Boolean(r.done),
-          completedAt: typeof r.completedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.completedAt) ? r.completedAt : undefined,
-          costFcfa: r.costFcfa !== undefined && Number.isFinite(Number(r.costFcfa)) ? Math.max(0, Math.min(1_000_000_000, Math.round(Number(r.costFcfa)))) : undefined,
-          sourceSheetId: typeof r.sourceSheetId === 'string' && SAFE_WB_ID_RE.test(r.sourceSheetId) ? r.sourceSheetId : undefined,
-          sourceRowId: typeof r.sourceRowId === 'string' && SAFE_WB_ID_RE.test(r.sourceRowId) ? r.sourceRowId : undefined,
-          cells: r.cells && typeof r.cells === 'object' ? r.cells : {},
-          styles: r.styles && typeof r.styles === 'object' ? r.styles : {},
-        })),
-    }));
+        .map((r) => {
+          const cells = r.cells && typeof r.cells === 'object' ? { ...r.cells } : {};
+          const hasRealContent = Object.entries(cells).some(
+            ([cid, val]) => !ignoredForContent.has(cid) && String(val || '').trim().length > 0
+          );
+          if (!hasRealContent && sCol) {
+            cells[sCol.id] = '';
+          }
+          return {
+            ...r,
+            id: SAFE_WB_ID_RE.test(String(r.id || '')) ? String(r.id) : makeWorkBoardId('row'),
+            height: r.height ? Math.max(30, Math.min(320, Math.round(Number(r.height) || 38))) : undefined,
+            done: hasRealContent ? Boolean(r.done) : false,
+            completedAt:
+              hasRealContent && typeof r.completedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.completedAt)
+                ? r.completedAt
+                : undefined,
+            costFcfa:
+              r.costFcfa !== undefined && Number.isFinite(Number(r.costFcfa))
+                ? Math.max(0, Math.min(1_000_000_000, Math.round(Number(r.costFcfa))))
+                : undefined,
+            sourceSheetId:
+              typeof r.sourceSheetId === 'string' && SAFE_WB_ID_RE.test(r.sourceSheetId)
+                ? r.sourceSheetId
+                : undefined,
+            sourceRowId:
+              typeof r.sourceRowId === 'string' && SAFE_WB_ID_RE.test(r.sourceRowId) ? r.sourceRowId : undefined,
+            cells,
+            styles: r.styles && typeof r.styles === 'object' ? r.styles : {},
+          };
+        });
+
+      return {
+        ...s,
+        id: SAFE_WB_ID_RE.test(String(s.id || '')) ? String(s.id) : makeWorkBoardId('sheet'),
+        kind: s.kind === 'weekly' ? 'weekly' : s.kind === 'monthly' ? 'monthly' : 'daily',
+        showDoneColumn: s.showDoneColumn !== false,
+        monthKey: SAFE_MONTH_KEY_RE.test(String(s.monthKey || '')) ? String(s.monthKey) : getCurrentMonthKey(),
+        columns: upgradedCols,
+        rows: safeRows,
+      };
+    });
   if (safeSheets.length === 0) return null;
+
+  // Garantir la présence d'un onglet "Activités du Mois" même sur les anciens classeurs sauvegardés
+  if (!safeSheets.some((s) => s.kind === 'monthly')) {
+    safeSheets.push(createMonthlyBoardSheet({ monthKey: getCurrentMonthKey() }));
+  }
 
   const safeArchives: Record<string, MonthlyWorkBoardArchive> = {};
   if (clean.monthlyArchives && typeof clean.monthlyArchives === 'object' && !Array.isArray(clean.monthlyArchives)) {

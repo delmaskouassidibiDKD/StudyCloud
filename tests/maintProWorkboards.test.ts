@@ -5,12 +5,17 @@ import {
   createDailyBoardSheet,
   createDefaultWorkbook,
   deleteColumnFromSheet,
+  sanitizeLoadedWorkbook,
+  setUniquePriorityInSheet,
+  sortSheetRowsByPriority,
   toggleRowDoneInSheet,
   toggleSheetDoneColumn,
   updateCellValueInSheet,
 } from '../src/components/maintpro/workBoardsTypes';
 import {
+  auditWorkBoardData,
   autoComputeSheetPercentages,
+  autoFixWorkBoardAnomalies,
   computeMonthlyAnalytics,
   evaluateDeadlineRaw,
   parseWorkBoardDate,
@@ -276,3 +281,179 @@ test('6. Backend sanitizeProposedMaintActions validates all 6 workboard AI actio
   assert.equal(actions[1].payload.rows[0].costFcfa, 25000);
   assert.equal(actions[1].payload.rows[0].rowBg, '#dcfce7');
 });
+
+test('7. Clear French column headers & legacy migration: E/P/R/S upgraded to explicit headers + SATISFAIT protected from deletion', () => {
+  const sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 3 });
+  const labels = sheet.columns.map((c) => c.label);
+  assert.ok(labels.includes('ÉTAT MACHINE (E)'), 'Must label E clearly');
+  assert.ok(labels.includes('PRIORITÉ (P)'), 'Must label P clearly');
+  assert.ok(labels.includes('RAPPORTER (R)'), 'Must label R clearly');
+  assert.ok(labels.includes('SATISFAIT (OK / S)'), 'Must label S clearly');
+
+  // Cannot delete SATISFAIT (OK / S) column via deleteColumnFromSheet
+  const afterDelS = deleteColumnFromSheet(sheet, 'col_s');
+  assert.equal(afterDelS.columns.length, sheet.columns.length);
+
+  // Legacy saved workbook with E/P/R/S headers and no monthly sheet gets upgraded automatically
+  const legacyRaw: any = {
+    version: 1,
+    activeSheetId: 'legacy_daily',
+    updatedAt: new Date().toISOString(),
+    sheets: [
+      {
+        id: 'legacy_daily',
+        kind: 'daily',
+        tabLabel: 'Travaux Journaliers',
+        bannerTitle: 'POINT DES TRAVAUX JOURNALIERS',
+        leftTag: 'PANNE !',
+        rightTag: '',
+        columns: [
+          { id: 'col_num', key: 'num', label: 'N°', width: 42, isRowIndex: true },
+          { id: 'col_e', key: 'e', label: 'E', width: 40 },
+          { id: 'col_p', key: 'p', label: 'P', width: 40 },
+          { id: 'col_r', key: 'r', label: 'R', width: 42 },
+          { id: 'col_s', key: 's', label: 'S', width: 52 },
+        ],
+        rows: [
+          {
+            id: 'r1',
+            cells: { col_num: '1', col_e: '', col_p: '', col_r: '', col_s: 'OK' },
+            done: true,
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+  };
+
+  const migrated = sanitizeLoadedWorkbook(legacyRaw);
+  const migratedDaily = migrated.sheets.find((s) => s.id === 'legacy_daily')!;
+  assert.equal(migratedDaily.columns.find((c) => c.id === 'col_e')?.label, 'ÉTAT MACHINE (E)');
+  assert.equal(migratedDaily.columns.find((c) => c.id === 'col_p')?.label, 'PRIORITÉ (P)');
+  assert.equal(migratedDaily.columns.find((c) => c.id === 'col_r')?.label, 'RAPPORTER (R)');
+  assert.equal(migratedDaily.columns.find((c) => c.id === 'col_s')?.label, 'SATISFAIT (OK / S)');
+  // Phantom OK on empty row is cleaned on load
+  assert.equal(migratedDaily.rows[0].done, false);
+  assert.equal(migratedDaily.rows[0].cells.col_s, '');
+  // Monthly sheet is guaranteed to exist
+  assert.ok(migrated.sheets.some((s) => s.kind === 'monthly'));
+});
+
+test('8. Empty rows cannot be checked OK; erasing row text automatically unchecks OK', () => {
+  let sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 3 });
+  const row1 = sheet.rows[0];
+
+  // Empty row refuses toggleRowDoneInSheet
+  sheet = toggleRowDoneInSheet(sheet, row1.id, true);
+  assert.equal(Boolean(sheet.rows[0].done), false);
+  assert.equal(sheet.rows[0].cells.col_s, '');
+
+  // Empty row refuses typing OK into SATISFAIT
+  sheet = updateCellValueInSheet(sheet, row1.id, 'col_s', 'OK');
+  assert.equal(Boolean(sheet.rows[0].done), false);
+  assert.equal(sheet.rows[0].cells.col_s, '');
+
+  // Writing content allows checking OK
+  sheet = updateCellValueInSheet(sheet, row1.id, 'col_problem', 'Courroie cassée');
+  sheet = toggleRowDoneInSheet(sheet, row1.id, true);
+  assert.equal(sheet.rows[0].done, true);
+  assert.equal(sheet.rows[0].cells.col_s, 'OK');
+
+  // Erasing the text automatically unchecks OK
+  sheet = updateCellValueInSheet(sheet, row1.id, 'col_problem', '');
+  assert.equal(Boolean(sheet.rows[0].done), false);
+  assert.equal(sheet.rows[0].cells.col_s, '');
+});
+
+test('9. Unique priorities: blocks duplicate rank in same sheet & sorts priorities in order (1, 2, 3...)', () => {
+  let sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 4 });
+  sheet = updateCellValueInSheet(sheet, sheet.rows[0].id, 'col_problem', 'Tâche C');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[1].id, 'col_problem', 'Tâche A');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[2].id, 'col_problem', 'Tâche B');
+
+  const r0 = setUniquePriorityInSheet(sheet, sheet.rows[0].id, 'col_p', '3');
+  assert.equal(r0.ok, true);
+  sheet = r0.sheet;
+
+  const r1 = setUniquePriorityInSheet(sheet, sheet.rows[1].id, 'col_p', '1');
+  assert.equal(r1.ok, true);
+  sheet = r1.sheet;
+
+  // Duplicate priority 1 on row 2 must be rejected
+  const dup = setUniquePriorityInSheet(sheet, sheet.rows[2].id, 'col_p', '1');
+  assert.equal(dup.ok, false);
+  assert.match(String(dup.error || ''), /déjà attribuée|déjà utilisée/i);
+
+  // Unique priority 2 succeeds
+  const r2 = setUniquePriorityInSheet(sheet, sheet.rows[2].id, 'col_p', '2');
+  assert.equal(r2.ok, true);
+  sheet = r2.sheet;
+
+  // Sort orders 1, 2, 3 followed by empty row, and renumbers N°
+  const { sheet: sorted, prioritizedCount } = sortSheetRowsByPriority(sheet);
+  assert.equal(prioritizedCount, 3);
+  assert.equal(sorted.rows[0].cells.col_problem, 'Tâche A');
+  assert.equal(sorted.rows[0].cells.col_p, '1');
+  assert.equal(sorted.rows[0].cells.col_num, '1');
+  assert.equal(sorted.rows[1].cells.col_problem, 'Tâche B');
+  assert.equal(sorted.rows[1].cells.col_p, '2');
+  assert.equal(sorted.rows[1].cells.col_num, '2');
+  assert.equal(sorted.rows[2].cells.col_problem, 'Tâche C');
+  assert.equal(sorted.rows[2].cells.col_p, '3');
+  assert.equal(sorted.rows[2].cells.col_num, '3');
+  assert.equal(sorted.rows[3].cells.col_problem, '');
+  assert.equal(sorted.rows[3].cells.col_num, '4');
+});
+
+test('10. Data audit, auto-fix & true verified analytics: detects empty-OK, duplicate prio, inverted deadline, tracker drift & prioritizes real task %', () => {
+  const wb = createDefaultWorkbook(false);
+  const daily = wb.sheets.find((s) => s.kind === 'daily')!;
+  daily.monthKey = '2026-12';
+
+  // Row 0: real done task on 05-12, priority 1, punctuation variant "Palan H.S."
+  daily.rows[0].cells.col_date = '05-12';
+  daily.rows[0].cells.col_zone = 'Schnell 2';
+  daily.rows[0].cells.col_problem = 'Palan H.S.';
+  daily.rows[0].cells.col_p = '1';
+  daily.rows[0].cells.col_deadline = '06-12';
+  daily.rows[0].cells.col_s = 'OK';
+  daily.rows[0].done = true;
+
+  // Row 1: duplicate priority 1 + inverted deadline (deadline 03-12 < date 05-12), not done, variant "Palan HS"
+  daily.rows[1].cells.col_date = '05-12';
+  daily.rows[1].cells.col_zone = 'Schnell 2';
+  daily.rows[1].cells.col_problem = 'Palan HS';
+  daily.rows[1].cells.col_p = '1';
+  daily.rows[1].cells.col_deadline = '03-12';
+  daily.rows[1].done = false;
+
+  // Row 2: empty row falsely marked OK
+  daily.rows[2].cells.col_s = 'OK';
+  daily.rows[2].done = true;
+
+  // Mistyped manual tracker says 100% on day 05 even though real tasks are 1/2 = 50%
+  daily.dailyTracker = { ...(daily.dailyTracker || {}), '05': '100%' };
+
+  const report = auditWorkBoardData(wb, '2026-12');
+  assert.equal(report.verifiedRowsCount, 2);
+  assert.ok(report.issues.some((i) => i.id.startsWith('empty_ok_')), 'Should flag empty row marked OK');
+  assert.ok(report.issues.some((i) => i.id.startsWith('dup_prio_')), 'Should flag duplicate priority');
+  assert.ok(report.issues.some((i) => i.id.startsWith('inv_dl_')), 'Should flag inverted deadline');
+  assert.ok(report.issues.some((i) => i.id.startsWith('pct_drift_')), 'Should flag tracker % drift');
+
+  // Analytics prioritizes real 50% on day 05 over mistyped 100% and merges "Palan H.S." + "Palan HS"
+  const analytics = computeMonthlyAnalytics(wb, '2026-12', [], '2026-12-10');
+  const day05 = analytics.dailyProgressSeries.find((d) => d.day === '05')!;
+  assert.equal(day05.avancementPct, 50);
+  assert.equal(analytics.recurringProblems[0].count, 2);
+
+  // Auto-fix cleans empty OK, shifts duplicate priority to 2, and aligns dailyTracker['05'] to '50%'
+  const fixed = autoFixWorkBoardAnomalies(wb, '2026-12');
+  assert.ok(fixed.fixedCount >= 2);
+  const fixedDaily = fixed.workbook.sheets.find((s) => s.kind === 'daily')!;
+  assert.equal(fixedDaily.rows[2].done, false);
+  assert.equal(fixedDaily.rows[2].cells.col_s, '');
+  assert.equal(fixedDaily.rows[1].cells.col_p, '2');
+  assert.equal(fixedDaily.dailyTracker?.['05'], '50%');
+});
+

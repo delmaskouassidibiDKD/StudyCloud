@@ -16,19 +16,31 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
+  Loader2,
   RefreshCw,
+  ShieldCheck,
   TrendingUp,
   Wrench,
+  X,
 } from 'lucide-react';
+import { MaintProAPI } from '../../services/maintProApi';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
 import type { MaintTask } from './types';
 import type { WorkBoardsWorkbook } from './workBoardsTypes';
-import { computeMonthlyAnalytics, type DeadlineVerdict } from './workBoardsAnalytics';
+import {
+  auditWorkBoardData,
+  computeMonthlyAnalytics,
+  type DeadlineVerdict,
+} from './workBoardsAnalytics';
 
 interface WorkBoardsAnalyticsPanelProps {
   workbook: WorkBoardsWorkbook;
@@ -36,6 +48,7 @@ interface WorkBoardsAnalyticsPanelProps {
   onChangeMonthKey: (monthKey: string) => void;
   maintTasks: MaintTask[];
   onSyncMonth: () => void;
+  onAutoFixAnomalies?: () => void;
   onBackToBoards: () => void;
 }
 
@@ -79,17 +92,80 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
   onChangeMonthKey,
   maintTasks,
   onSyncMonth,
+  onAutoFixAnomalies,
   onBackToBoards,
 }) => {
   const { isDark } = useStudyCloudTheme();
   const [progressScope, setProgressScope] = useState<'daily' | 'monthly'>('daily');
   const [costScope, setCostScope] = useState<'weekly' | 'monthly'>('weekly');
   const [deadlineFilter, setDeadlineFilter] = useState<'ALL' | 'LATE' | 'ON_TIME' | 'OPEN'>('ALL');
+  const [showAuditDetails, setShowAuditDetails] = useState<boolean>(false);
+  const [aiAuditLoading, setAiAuditLoading] = useState<boolean>(false);
+  const [aiAuditText, setAiAuditText] = useState<string | null>(null);
+  const [aiAuditError, setAiAuditError] = useState<string | null>(null);
 
   const analytics = useMemo(
     () => computeMonthlyAnalytics(workbook, selectedMonthKey, maintTasks),
     [workbook, selectedMonthKey, maintTasks]
   );
+
+  const auditReport = useMemo(
+    () => auditWorkBoardData(workbook, selectedMonthKey),
+    [workbook, selectedMonthKey]
+  );
+
+  const handleRunAiAudit = async () => {
+    setAiAuditLoading(true);
+    setAiAuditError(null);
+    try {
+      const topProblems = analytics.recurringProblems
+        .slice(0, 5)
+        .map((p) => `- ${p.problem} : ${p.count} fois (machines : ${p.machines.join(', ') || 'non précisé'})`)
+        .join('\n');
+      const topMachines = analytics.recurringMachines
+        .slice(0, 5)
+        .map((m) => `- ${m.machine} : ${m.count} intervention(s)`)
+        .join('\n');
+      const detectedIssues = auditReport.issues
+        .slice(0, 8)
+        .map((i) => `- [${i.sheetLabel}${i.rowNumber ? ` · L${i.rowNumber}` : ''}] ${i.title} : ${i.detail}`)
+        .join('\n');
+
+      const prompt = [
+        `Tu es l'assistant maintenance d'atelier. Vérifie les chiffres réels du mois de ${analytics.monthLabel} pour t'assurer que nos courbes et graphiques reposent sur des données fiables, puis donne un bilan clair, court et concret en français simple (sans jargon technique).`,
+        '',
+        `Indicateurs calculés (${analytics.monthLabel}) :`,
+        `- Tâches remplies : ${analytics.kpis.totalActivities} (${analytics.kpis.doneActivities} terminées = ${analytics.kpis.completionRatePct}%)`,
+        `- Respect des délais : ${analytics.kpis.punctualRatePct}% (${analytics.kpis.onTimeCount} à temps, ${analytics.kpis.lateDoneCount} faites en retard, ${analytics.kpis.overdueCount} en retard non clôturées)`,
+        `- Coût total estimé : ${formatFcfa(analytics.kpis.totalCostFcfa)}`,
+        `- Pannes récurrentes (>= 2 fois) : ${analytics.kpis.recurringBreakdownsCount}`,
+        '',
+        topProblems ? `Pannes les plus fréquentes :\n${topProblems}` : 'Pannes les plus fréquentes : aucune enregistrée.',
+        topMachines ? `Machines les plus sollicitées :\n${topMachines}` : '',
+        detectedIssues
+          ? `Anomalies détectées lors du contrôle automatique :\n${detectedIssues}`
+          : 'Contrôle automatique des tableaux : 0 anomalie détectée.',
+        '',
+        'Réponds en 3 parties courtes : 1) Fiabilité des chiffres affichés, 2) Ce qu’il faut éventuellement corriger dans les tableaux, 3) Points prioritaires pour le mois.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const res = await MaintProAPI.askLia({ prompt, mode: 'ANALYSE' });
+      const answer = String(res?.answer || '').trim();
+      if (!answer) {
+        setAiAuditError('Aucune réponse reçue de l’assistant IA pour le moment.');
+      } else {
+        setAiAuditText(answer);
+      }
+    } catch (err: any) {
+      setAiAuditError(
+        err?.message || 'Impossible de contacter l’assistant IA. Vérifiez votre connexion puis réessayez.'
+      );
+    } finally {
+      setAiAuditLoading(false);
+    }
+  };
 
   const filteredDeadlineRows = useMemo(() => {
     return analytics.deadlineRows.filter((r) => {
@@ -190,6 +266,150 @@ export const WorkBoardsAnalyticsPanel: React.FC<WorkBoardsAnalyticsPanelProps> =
             Synchroniser le mois
           </button>
         </div>
+      </div>
+
+      {/* Bandeau Contrôle Qualité des Données & Vérification IA */}
+      <div className="bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#2A3948] rounded-xl p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                auditReport.issues.length === 0
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {auditReport.issues.length === 0 ? (
+                <ShieldCheck className="w-4 h-4" />
+              ) : (
+                <AlertTriangle className="w-4 h-4" />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#E7EDF2]">
+                  {auditReport.issues.length === 0
+                    ? `Données vérifiées · Fiabilité ${auditReport.scorePct}%`
+                    : `${auditReport.issues.length} point(s) à vérifier · Fiabilité ${auditReport.scorePct}%`}
+                </span>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-[#9AAAB6]">
+                  ({auditReport.verifiedRowsCount} ligne(s) réelle(s) contrôlée(s) — les lignes vides sont exclues)
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] mt-0.5">
+                {auditReport.issues.length === 0
+                  ? 'Toutes les courbes et statistiques ci-dessous reposent uniquement sur vos tâches réelles.'
+                  : 'Les graphiques écartent déjà les lignes vides et privilégient vos tâches réellement cochées OK.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {auditReport.issues.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAuditDetails((v) => !v)}
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-[#304254] bg-slate-50 dark:bg-[#141E27] text-slate-700 dark:text-[#E7EDF2] hover:bg-slate-100 dark:hover:bg-[#223242] transition-colors cursor-pointer"
+              >
+                <span>{showAuditDetails ? 'Masquer détails' : 'Voir détails'}</span>
+                {showAuditDetails ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+
+            {auditReport.fixableCount > 0 && onAutoFixAnomalies && (
+              <button
+                type="button"
+                onClick={onAutoFixAnomalies}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Corriger automatiquement ({auditReport.fixableCount})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleRunAiAudit()}
+              disabled={aiAuditLoading}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/80 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {aiAuditLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Bot className="w-3.5 h-3.5" />
+              )}
+              <span>{aiAuditLoading ? 'Examen en cours...' : 'Examiner avec l’IA'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Liste détaillée des anomalies détectées */}
+        {showAuditDetails && auditReport.issues.length > 0 && (
+          <div className="border-t border-slate-200 dark:border-[#2A3948] pt-2.5 space-y-1.5">
+            {auditReport.issues.map((issue) => (
+              <div
+                key={issue.id}
+                className={`flex flex-wrap items-start justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                  issue.severity === 'error'
+                    ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-900/60 text-red-800 dark:text-red-200'
+                    : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div>
+                  <span className="font-bold">{issue.title}</span>
+                  <span className="mx-1.5 opacity-60">·</span>
+                  <span>{issue.detail}</span>
+                </div>
+                {issue.autoFixable && (
+                  <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#141E27]/80 border border-current/20 shrink-0">
+                    Corrigeable
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Erreur ou résultat de l'examen IA */}
+        {aiAuditError && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            <span>{aiAuditError}</span>
+            <button
+              type="button"
+              onClick={() => setAiAuditError(null)}
+              className="p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer"
+              aria-label="Fermer le message"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {aiAuditText && (
+          <div className="border-t border-slate-200 dark:border-[#2A3948] pt-3">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-blue-300">
+                <Bot className="w-4 h-4" />
+                <span>Rapport d’examen IA — {analytics.monthLabel}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiAuditText(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-white p-0.5 rounded cursor-pointer"
+                aria-label="Fermer le rapport IA"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="text-xs leading-relaxed text-slate-700 dark:text-[#D4DFE8] whitespace-pre-wrap bg-slate-50 dark:bg-[#141E27] border border-slate-200 dark:border-[#2A3948] rounded-lg p-3">
+              {aiAuditText}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 5 KPI Cards */}

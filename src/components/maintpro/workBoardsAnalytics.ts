@@ -11,6 +11,10 @@ import {
   createMonthlyBoardSheet,
   formatMonthKeyFr,
   getCurrentMonthKey,
+  isPriorityColumn,
+  isRowContentFilled,
+  isStatusColumn,
+  parsePriorityRank,
   renumberSheetRows,
   type MonthlyWorkBoardArchive,
   type MonthlyWorkBoardEntry,
@@ -148,6 +152,14 @@ function normText(raw: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normEntityKey(raw: string): string {
+  return normText(raw)
+    .replace(/[.,;:/\-_'"()]+/g, ' ')
+    .replace(/\bh\s+s\b/g, 'hs')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -362,21 +374,18 @@ export function extractRowStructuredData(
   sheet: WorkBoardSheet,
   fallbackMonthKey?: string
 ): ExtractedWorkBoardRow | null {
-  const indexIds = new Set(sheet.columns.filter((c) => c.isRowIndex).map((c) => c.id));
-  const hasContent = Object.entries(row.cells).some(
-    ([colId, val]) => !indexIds.has(colId) && String(val || '').trim().length > 0
-  );
-  if (!hasContent && !row.done) return null;
+  // Ignore strictement toute ligne sans contenu métier écrit
+  if (!isRowContentFilled(sheet, row)) return null;
 
   const dateCol = findColumnByKeysOrLabels(sheet.columns, ['date'], [/^date$/]);
   const zoneCol = findColumnByKeysOrLabels(sheet.columns, ['zone'], [/zon|mac|equip|machine|atelier/]);
   const problemCol = findColumnByKeysOrLabels(sheet.columns, ['problem'], [/prob|panne|defaut|anomalie/]);
   const actionCol = findColumnByKeysOrLabels(sheet.columns, ['action'], [/action|tache|travail|intervention/]);
   const pCol = findColumnByKeysOrLabels(sheet.columns, ['p'], [/^p$|priorit|prevu/]);
-  const rCol = findColumnByKeysOrLabels(sheet.columns, ['r'], [/^r$|realis|report/]);
+  const rCol = findColumnByKeysOrLabels(sheet.columns, ['r'], [/^r$|realis|rapport|report/]);
   const teamCol = findColumnByKeysOrLabels(sheet.columns, ['team'], [/equipe|resp|tech|intervenant/]);
   const deadlineCol = findColumnByKeysOrLabels(sheet.columns, ['deadline'], [/delai|echeance|fin|limite/]);
-  const sCol = findColumnByKeysOrLabels(sheet.columns, ['s'], [/^s$|statut|etat/]);
+  const sCol = findColumnByKeysOrLabels(sheet.columns, ['s'], [/^s$|satisfait|statut/]);
   const costCol = findColumnByKeysOrLabels(sheet.columns, ['cost'], [/cout|montant|prix|budget|fcfa/]);
   const pctCol = findColumnByKeysOrLabels(sheet.columns, ['pct', 'progress'], [/%|avancement|taux|pourcent/]);
 
@@ -718,12 +727,12 @@ export function syncWorkbookToMonthly(
   const zoneCol = findColumnByKeysOrLabels(baseMonthly.columns, ['zone'], [/zon|mac|equip/]);
   const problemCol = findColumnByKeysOrLabels(baseMonthly.columns, ['problem'], [/prob|panne/]);
   const actionCol = findColumnByKeysOrLabels(baseMonthly.columns, ['action'], [/action|tache/]);
-  const pCol = findColumnByKeysOrLabels(baseMonthly.columns, ['p'], [/^p$/]);
-  const rCol = findColumnByKeysOrLabels(baseMonthly.columns, ['r'], [/^r$/]);
+  const pCol = findColumnByKeysOrLabels(baseMonthly.columns, ['p'], [/^p$|priorit/]);
+  const rCol = findColumnByKeysOrLabels(baseMonthly.columns, ['r'], [/^r$|rapport|report/]);
   const teamCol = findColumnByKeysOrLabels(baseMonthly.columns, ['team'], [/equipe|resp/]);
   const deadlineCol = findColumnByKeysOrLabels(baseMonthly.columns, ['deadline'], [/delai|echeance/]);
   const costCol = findColumnByKeysOrLabels(baseMonthly.columns, ['cost'], [/cout|montant|fcfa/]);
-  const sCol = findColumnByKeysOrLabels(baseMonthly.columns, ['s'], [/^s$|statut/]);
+  const sCol = findColumnByKeysOrLabels(baseMonthly.columns, ['s'], [/^s$|satisfait|statut/]);
 
   const syncedRows: WorkBoardRow[] = activeArchive.entries.map((entry, idx) => {
     const existingRow = baseMonthly.rows.find(
@@ -786,7 +795,8 @@ export function syncWorkbookToMonthly(
 export function computeMonthlyAnalytics(
   workbook: WorkBoardsWorkbook,
   selectedMonthKey: string,
-  maintTasks: MaintTask[] = []
+  maintTasks: MaintTask[] = [],
+  todayIso?: string
 ): WorkBoardMonthlyAnalytics {
   // Synchroniser en mémoire (sans muter l'original) pour garantir des chiffres toujours à jour
   const synced = syncWorkbookToMonthly(workbook, selectedMonthKey).workbook;
@@ -860,6 +870,7 @@ export function computeMonthlyAnalytics(
       done: entry.done,
       completedAt: entry.completedAt,
       referenceMonthKey: selectedMonthKey,
+      todayIso,
     });
 
     if (entry.done) doneActivities += 1;
@@ -885,7 +896,7 @@ export function computeMonthlyAnalytics(
       eval: evalRes,
     });
 
-    const pKey = normText(entry.problem);
+    const pKey = normEntityKey(entry.problem);
     if (pKey && pKey !== 'entretien') {
       const cur = problemAgg.get(pKey) || {
         label: entry.problem.trim(),
@@ -901,7 +912,7 @@ export function computeMonthlyAnalytics(
       problemAgg.set(pKey, cur);
     }
 
-    const mKey = normText(entry.zone);
+    const mKey = normEntityKey(entry.zone);
     if (mKey) {
       const cur = machineAgg.get(mKey) || {
         label: entry.zone.trim(),
@@ -953,7 +964,7 @@ export function computeMonthlyAnalytics(
     }
   }
 
-  // Série journalière 01..31 (combine dailyTracker manuel/auto + calcul sur lignes)
+  // Série journalière 01..31 : privilégie TOUJOURS le taux réel vérifié des lignes présentes ce jour
   const dailyTracker = currentArchive?.dailyTracker || {};
   const dailyProgressSeries: WorkBoardMonthlyAnalytics['dailyProgressSeries'] = [];
   for (let d = 1; d <= 31; d++) {
@@ -965,10 +976,10 @@ export function computeMonthlyAnalytics(
       .trim();
     const trackerNum = rawTracker ? Number(rawTracker) : NaN;
     const computedPct =
-      Number.isFinite(trackerNum) && trackerNum >= 0 && trackerNum <= 100
-        ? Math.round(trackerNum)
-        : st && st.taches > 0
+      st && st.taches > 0
         ? Math.round(st.pctSum / st.taches)
+        : Number.isFinite(trackerNum) && trackerNum >= 0 && trackerNum <= 100
+        ? Math.round(trackerNum)
         : null;
 
     dailyProgressSeries.push({
@@ -980,7 +991,7 @@ export function computeMonthlyAnalytics(
     });
   }
 
-  // Série hebdomadaire Coûts en fonction des pourcentages (S1..S5)
+  // Série hebdomadaire Coûts en fonction des pourcentages (S1..S5) : privilégie les données réelles vérifiées
   const weeklyTracker = currentArchive?.weeklyTracker || {};
   const weeklyCostVsProgress: WorkBoardMonthlyAnalytics['weeklyCostVsProgress'] = (
     ['S1', 'S2', 'S3', 'S4', 'S5'] as const
@@ -992,10 +1003,10 @@ export function computeMonthlyAnalytics(
       .trim();
     const parsedW = rawW ? Number(rawW) : NaN;
     const pct =
-      Number.isFinite(parsedW) && parsedW >= 0 && parsedW <= 100
-        ? Math.round(parsedW)
-        : st.taches > 0
+      st.taches > 0
         ? Math.round(st.pctSum / st.taches)
+        : Number.isFinite(parsedW) && parsedW >= 0 && parsedW <= 100
+        ? Math.round(parsedW)
         : 0;
     const coutSharePct = totalCostFcfa > 0 ? Math.round((st.cout / totalCostFcfa) * 100) : 0;
     return {
@@ -1142,4 +1153,272 @@ export function computeMonthlyAnalytics(
     recurringMachines,
     deadlineRows,
   };
+}
+
+// ============================================================================
+// AUDIT & CORRECTION INTELLIGENTE DES DONNÉES AVANT AFFICHAGE DES GRAPHIQUES
+// ============================================================================
+
+export interface WorkBoardAuditIssue {
+  id: string;
+  severity: 'warn' | 'error';
+  sheetId: string;
+  sheetLabel: string;
+  rowNumber?: number;
+  title: string;
+  detail: string;
+  autoFixable: boolean;
+}
+
+export interface WorkBoardDataAuditReport {
+  verifiedRowsCount: number;
+  scorePct: number;
+  issues: WorkBoardAuditIssue[];
+  fixableCount: number;
+}
+
+/**
+ * Analyse les tableaux pour détecter les erreurs de saisie susceptibles de fausser
+ * les courbes : lignes vides marquées OK, priorités en doublon, délais antérieurs à la date,
+ * dates illisibles, ou pourcentages manuels décalés par rapport aux tâches réellement terminées.
+ */
+export function auditWorkBoardData(
+  workbook: WorkBoardsWorkbook,
+  selectedMonthKey?: string
+): WorkBoardDataAuditReport {
+  const issues: WorkBoardAuditIssue[] = [];
+  let verifiedRowsCount = 0;
+
+  for (const sheet of workbook.sheets) {
+    if (sheet.kind === 'monthly') continue;
+    const pCol = sheet.columns.find((c) => isPriorityColumn(c));
+    const sCol = sheet.columns.find((c) => isStatusColumn(c));
+    const dateCol = findColumnByKeysOrLabels(sheet.columns, ['date'], [/^date$/]);
+    const deadlineCol = findColumnByKeysOrLabels(sheet.columns, ['deadline'], [/delai|echeance/]);
+    const seenPriorities = new Map<number, number>();
+    const refMk = sheet.monthKey || selectedMonthKey || getCurrentMonthKey();
+
+    sheet.rows.forEach((row, idx) => {
+      const rowNum = idx + 1;
+      const filled = isRowContentFilled(sheet, row);
+      const sVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
+      const markedOk = Boolean(row.done || sVal === 'OK' || sVal === 'FAIT' || sVal === 'CLOS');
+
+      if (!filled) {
+        if (markedOk) {
+          issues.push({
+            id: `empty_ok_${sheet.id}_${row.id}`,
+            severity: 'error',
+            sheetId: sheet.id,
+            sheetLabel: sheet.tabLabel,
+            rowNumber: rowNum,
+            title: `Ligne ${rowNum} vide cochée OK`,
+            detail: `La ligne ${rowNum} de « ${sheet.tabLabel} » est vide mais marquée OK. Elle est ignorée des courbes.`,
+            autoFixable: true,
+          });
+        }
+        return;
+      }
+
+      verifiedRowsCount += 1;
+
+      if (pCol) {
+        const rank = parsePriorityRank(row.cells[pCol.id]);
+        if (rank !== null) {
+          const firstRow = seenPriorities.get(rank);
+          if (firstRow !== undefined) {
+            issues.push({
+              id: `dup_prio_${sheet.id}_${row.id}`,
+              severity: 'warn',
+              sheetId: sheet.id,
+              sheetLabel: sheet.tabLabel,
+              rowNumber: rowNum,
+              title: `Priorité ${rank} en doublon`,
+              detail: `« ${sheet.tabLabel} » : la priorité ${rank} figure sur les lignes ${firstRow} et ${rowNum}.`,
+              autoFixable: true,
+            });
+          } else {
+            seenPriorities.set(rank, rowNum);
+          }
+        }
+      }
+
+      const dRaw = dateCol ? String(row.cells[dateCol.id] || '').trim() : '';
+      const dlRaw = deadlineCol ? String(row.cells[deadlineCol.id] || '').trim() : '';
+      const dParsed = dRaw ? parseWorkBoardDate(dRaw, refMk) : null;
+      const dlParsed = dlRaw ? parseWorkBoardDate(dlRaw, refMk) : null;
+
+      if (dRaw && !dParsed) {
+        issues.push({
+          id: `bad_date_${sheet.id}_${row.id}`,
+          severity: 'warn',
+          sheetId: sheet.id,
+          sheetLabel: sheet.tabLabel,
+          rowNumber: rowNum,
+          title: `Format de date inhabituel (ligne ${rowNum})`,
+          detail: `Date « ${dRaw} » difficile à lire dans « ${sheet.tabLabel} » (format recommandé : JJ-MM).`,
+          autoFixable: false,
+        });
+      }
+      if (dlRaw && !dlParsed) {
+        issues.push({
+          id: `bad_dl_${sheet.id}_${row.id}`,
+          severity: 'warn',
+          sheetId: sheet.id,
+          sheetLabel: sheet.tabLabel,
+          rowNumber: rowNum,
+          title: `Format de délai inhabituel (ligne ${rowNum})`,
+          detail: `Délai « ${dlRaw} » difficile à lire dans « ${sheet.tabLabel} » (format recommandé : JJ-MM).`,
+          autoFixable: false,
+        });
+      }
+      if (dParsed && dlParsed && dlParsed.date.getTime() < dParsed.date.getTime()) {
+        issues.push({
+          id: `inv_dl_${sheet.id}_${row.id}`,
+          severity: 'error',
+          sheetId: sheet.id,
+          sheetLabel: sheet.tabLabel,
+          rowNumber: rowNum,
+          title: `Délai antérieur à la date (ligne ${rowNum})`,
+          detail: `Dans « ${sheet.tabLabel} », le délai (${dlRaw}) précède la date de début (${dRaw}).`,
+          autoFixable: false,
+        });
+      }
+    });
+
+    // Vérifier l'écart entre le tracker manuel et le taux réel calculé
+    if (sheet.kind === 'daily' && sheet.dailyTracker) {
+      const computed = autoComputeSheetPercentages(sheet);
+      let mismatchedDays = 0;
+      for (const [dk, realVal] of Object.entries(computed.sheet.dailyTracker || {})) {
+        const manualRaw = String(sheet.dailyTracker[dk] || '').trim();
+        if (manualRaw && realVal && manualRaw !== realVal) {
+          mismatchedDays += 1;
+        }
+      }
+      if (mismatchedDays > 0) {
+        issues.push({
+          id: `pct_drift_${sheet.id}`,
+          severity: 'warn',
+          sheetId: sheet.id,
+          sheetLabel: sheet.tabLabel,
+          title: `Pourcentages décalés sur ${mismatchedDays} jour(s)`,
+          detail: `Des taux saisis dans la bande 01→31 de « ${sheet.tabLabel} » diffèrent des tâches réellement cochées OK. Les graphiques utilisent déjà les vraies valeurs.`,
+          autoFixable: true,
+        });
+      }
+    }
+  }
+
+  const fixableCount = issues.filter((i) => i.autoFixable).length;
+  const penalty = issues.reduce((acc, i) => acc + (i.severity === 'error' ? 14 : 7), 0);
+  const scorePct = Math.max(25, 100 - penalty);
+
+  return {
+    verifiedRowsCount,
+    scorePct,
+    issues,
+    fixableCount,
+  };
+}
+
+/**
+ * Corrige automatiquement les anomalies sûres (lignes vides cochées OK, doublons de priorités,
+ * synchronisation des % journaliers/hebdo et consolidation mensuelle).
+ */
+export function autoFixWorkBoardAnomalies(
+  workbook: WorkBoardsWorkbook,
+  selectedMonthKey?: string
+): { workbook: WorkBoardsWorkbook; fixedCount: number } {
+  let fixedCount = 0;
+
+  const cleanedSheets = workbook.sheets.map((sheet) => {
+    if (sheet.kind === 'monthly') return sheet;
+    const pCol = sheet.columns.find((c) => isPriorityColumn(c));
+    const sCol = sheet.columns.find((c) => isStatusColumn(c));
+    const usedPrios = new Set<number>();
+
+    const nextRows = sheet.rows.map((row) => {
+      const filled = isRowContentFilled(sheet, row);
+      const nextCells = { ...row.cells };
+      let nextDone = Boolean(row.done);
+      let nextCompletedAt = row.completedAt;
+
+      if (!filled) {
+        if (nextDone || (sCol && String(nextCells[sCol.id] || '').trim())) {
+          fixedCount += 1;
+          nextDone = false;
+          nextCompletedAt = undefined;
+          if (sCol) nextCells[sCol.id] = '';
+        }
+        return { ...row, done: nextDone, completedAt: nextCompletedAt, cells: nextCells };
+      }
+
+      // Résoudre les doublons de priorité en décalant au prochain numéro libre
+      if (pCol) {
+        const rank = parsePriorityRank(nextCells[pCol.id]);
+        if (rank !== null) {
+          if (usedPrios.has(rank)) {
+            let candidate = rank + 1;
+            while (usedPrios.has(candidate)) candidate++;
+            nextCells[pCol.id] = String(candidate);
+            usedPrios.add(candidate);
+            fixedCount += 1;
+          } else {
+            usedPrios.add(rank);
+          }
+        }
+      }
+
+      // Aligner SATISFAIT (OK / S) et done
+      if (sCol) {
+        const sVal = String(nextCells[sCol.id] || '').trim().toUpperCase();
+        const isOkText = sVal === 'OK' || sVal === 'FAIT' || sVal === 'CLOS';
+        if (nextDone && !isOkText) {
+          nextCells[sCol.id] = 'OK';
+          fixedCount += 1;
+        } else if (!nextDone && isOkText) {
+          nextDone = true;
+          nextCompletedAt = nextCompletedAt || new Date().toISOString().slice(0, 10);
+          fixedCount += 1;
+        }
+      }
+
+      return { ...row, done: nextDone, completedAt: nextCompletedAt, cells: nextCells };
+    });
+
+    const recomputed = autoComputeSheetPercentages({
+      ...sheet,
+      rows: nextRows,
+      updatedAt: new Date().toISOString(),
+    });
+    const prevDaily = sheet.dailyTracker || {};
+    const nextDaily = recomputed.sheet.dailyTracker || {};
+    let trackerChanged = false;
+    for (const [k, v] of Object.entries(nextDaily)) {
+      if (v && String(prevDaily[k] || '').trim() !== String(v).trim()) {
+        trackerChanged = true;
+        break;
+      }
+    }
+    if (!trackerChanged) {
+      const prevWeekly = sheet.weeklyTracker || {};
+      const nextWeekly = recomputed.sheet.weeklyTracker || {};
+      for (const [k, v] of Object.entries(nextWeekly)) {
+        if (v && String(prevWeekly[k] || '').trim() !== String(v).trim()) {
+          trackerChanged = true;
+          break;
+        }
+      }
+    }
+    if (trackerChanged) fixedCount += 1;
+    return recomputed.sheet;
+  });
+
+  const synced = syncWorkbookToMonthly(
+    { ...workbook, sheets: cleanedSheets },
+    selectedMonthKey || getCurrentMonthKey()
+  ).workbook;
+
+  return { workbook: synced, fixedCount };
 }
