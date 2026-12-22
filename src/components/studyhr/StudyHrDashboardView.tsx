@@ -341,17 +341,17 @@ export const StudyHrDashboardView: React.FC<Props> = ({
         {/* COLONNE GAUCHE */}
         <div className="space-y-5 min-w-0">
           {/* Bannière d'accueil exécutive */}
-          <div className="rounded-xl bg-gradient-to-r from-[#10172D] via-[#151E38] to-[#10172D] border border-[#293451] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="rounded-xl bg-gradient-to-r from-[#EEF2FF] via-white to-[#F5F7FF] dark:from-[#10172D] dark:via-[#151E38] dark:to-[#10172D] border border-[#CBD5E1] dark:border-[#293451] shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-xl bg-[#090E22] border border-[#293451] flex items-center justify-center shrink-0">
+              <div className="w-12 h-12 rounded-xl bg-white dark:bg-[#090E22] border border-[#E2E8F0] dark:border-[#293451] shadow-xs flex items-center justify-center shrink-0">
                 <StudyHr3DIcon size={36} />
               </div>
               <div className="min-w-0">
-                <h2 className="text-base sm:text-lg font-semibold text-[#F4F6FF] truncate">
+                <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-[#F4F6FF] truncate">
                   Bonjour, {userName || 'Direction'}
                 </h2>
                 {filteredEmployees.length === 0 ? (
-                  <p className="text-xs sm:text-sm text-[#A3AEC7] mt-0.5">
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#A3AEC7] mt-0.5">
                     L'espace privé de votre entreprise est prêt. Enregistrez vos premiers employés et stagiaires pour démarrer la gestion.
                   </p>
                 ) : (

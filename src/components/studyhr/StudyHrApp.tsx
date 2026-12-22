@@ -13,8 +13,10 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Maximize2,
   Megaphone,
   Menu,
+  Minimize2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -58,6 +60,11 @@ import { StudyHrGuideView } from './StudyHrGuideView';
 import { studyHrApi } from '../../services/studyHrApi';
 import { useAuth } from '../../context/AuthContext';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import {
+  resetViewerExpand,
+  setViewerExpandLevel,
+  useViewerExpandLevel,
+} from '../../utils/viewerExpandManager';
 import { getWorkerApiUrl } from '../../services/api';
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import proLogo from '../../assets/pro-logo.jpg';
@@ -90,7 +97,16 @@ function normalizeLookup(val: string | undefined | null): string {
 
 export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPricing }) => {
   const auth = useAuth();
+  const viewerExpandLevel = useViewerExpandLevel();
   const { isDark, toggleDark } = useStudyCloudTheme();
+
+  // Plein écran automatique à l'entrée (comme MaintPro) + réinitialisation propre à la sortie
+  useEffect(() => {
+    setViewerExpandLevel(2);
+    return () => {
+      resetViewerExpand();
+    };
+  }, []);
 
   const [orgs, setOrgs] = useState<StudyHrOrganization[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
@@ -765,10 +781,17 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
   // ==================== CHARGEMENT INITIAL (ACCÈS DIRECT SANS ÉCRAN D'ENTRÉE POUR LES UTILISATEURS DÉJÀ LIÉS) ====================
   if (face === 'loading') {
     return (
-      <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden bg-[#050817]">
+      <div className="studyhr-shell w-full h-full flex flex-col overflow-hidden bg-[#050817]">
         <header className="h-14 px-3.5 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <button type="button" onClick={onBack} className={hrBtnSecondary}>
+            <button
+              type="button"
+              onClick={() => {
+                resetViewerExpand();
+                onBack();
+              }}
+              className={hrBtnSecondary}
+            >
               <ArrowLeft className="w-4 h-4" />
               <span>Retour</span>
             </button>
@@ -787,6 +810,15 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
               className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
             >
               {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
+              title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
+              aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
+              className="hidden sm:inline-flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
+            >
+              {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
             <img
               src={effectiveAvatarSrc}
@@ -1012,7 +1044,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
         </button>
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => {
+            resetViewerExpand();
+            onBack();
+          }}
           className="w-full flex items-center justify-center gap-2 h-9 px-2.5 rounded-lg bg-[#10172D] hover:bg-[#151E38] border border-[#293451] text-xs font-medium text-[#A3AEC7] hover:text-white transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
@@ -1026,10 +1061,10 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
 
   // ==================== SHELL PRINCIPAL DESKTOP + TABLETTE + MOBILE ====================
   return (
-    <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex overflow-hidden">
+    <div className="studyhr-shell w-full h-full flex overflow-hidden">
       {/* Sidebar Desktop */}
       <aside
-        className={`hidden lg:flex flex-col bg-[#090E22] border-r border-[#293451] shrink-0 transition-all duration-200 ${
+        className={`hidden lg:flex flex-col bg-[#090E22] border-r border-[#293451] shrink-0 h-full transition-all duration-200 ${
           sidebarCollapsed ? 'w-[68px]' : 'w-[244px]'
         }`}
       >
@@ -1038,7 +1073,13 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
 
       {/* Drawer Mobile / Tablette */}
       {mobileMenuOpen && (
-        <div className="fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-50 lg:hidden flex">
+        <div
+          className={`fixed inset-x-0 top-0 ${
+            viewerExpandLevel >= 3
+              ? 'bottom-0'
+              : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'
+          } z-[110] lg:hidden flex`}
+        >
           <div className="w-[265px] max-w-[85vw] bg-[#090E22] border-r border-[#293451] h-full shadow-2xl">
             {renderSidebarNav(true)}
           </div>
@@ -1047,7 +1088,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
       )}
 
       {/* Colonne principale : Topbar + Contenu */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#050817]">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[#050817]">
         {/* Topbar compacte harmonisée MaintPro */}
         <header className="h-14 px-2.5 sm:px-5 bg-[#090E22] border-b border-[#293451] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1266,6 +1307,31 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
               )}
             </div>
 
+            {/* Retour StudyCloud (harmonisé MaintPro) */}
+            <button
+              type="button"
+              onClick={() => {
+                resetViewerExpand();
+                onBack();
+              }}
+              title="Retour à StudyCloud"
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">StudyCloud</span>
+            </button>
+
+            {/* Bouton Zoom / Plein écran (masque ou réaffiche complètement la barre latérale StudyCloud comme MaintPro) */}
+            <button
+              type="button"
+              onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
+              title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
+              aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
+              className="hidden sm:inline-flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+
             {/* Profil utilisateur StudyCloud (visible sur mobile & desktop avec photo de profil ou logo par défaut) */}
             <div ref={profileRef} className="relative pl-1.5 border-l border-[#293451]">
               <button
@@ -1411,7 +1477,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
           className={
             isAiSection
               ? 'flex-1 min-h-0 overflow-hidden axio-native-theme'
-              : 'flex-1 overflow-y-auto studyhr-scroll px-3.5 py-4 pb-8 sm:p-6'
+              : 'flex-1 overflow-y-auto overflow-x-hidden studyhr-scroll px-3.5 py-4 pb-8 sm:p-6'
           }
         >
           {loading && !workspace ? (

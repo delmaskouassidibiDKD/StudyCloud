@@ -14,7 +14,9 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Maximize2,
   Megaphone,
+  Minimize2,
   Moon,
   RefreshCw,
   Save,
@@ -51,6 +53,7 @@ import {
 import { studyHrApi } from '../../services/studyHrApi';
 import { useAuth } from '../../context/AuthContext';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { setViewerExpandLevel, useViewerExpandLevel } from '../../utils/viewerExpandManager';
 import { getWorkerApiUrl } from '../../services/api';
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import proLogo from '../../assets/pro-logo.jpg';
@@ -181,6 +184,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
   onOpenSpaceSwitcher,
 }) => {
   const auth = useAuth();
+  const viewerExpandLevel = useViewerExpandLevel();
   const { isDark, toggleDark } = useStudyCloudTheme();
   const { organization, myEmployeeId, attendancePolicy } = workspace;
   const tenantId = organization.id;
@@ -467,7 +471,7 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
   const empStatusMeta = myEmp ? EMPLOYEE_STATUS_LABELS[myEmp.status] || EMPLOYEE_STATUS_LABELS.active : null;
 
   return (
-    <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden bg-[#050817]">
+    <div className="studyhr-shell w-full h-full flex flex-col overflow-hidden bg-[#050817]">
       {/* Topbar compacte Portail Collaborateur (52px) */}
       <header className="h-14 px-3 sm:px-6 bg-[#090E22] border-b border-[#293451] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -520,6 +524,16 @@ export const StudyHrEmployeePortal: React.FC<StudyHrEmployeePortalProps> = ({
             className="w-9 h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
           >
             {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
+            title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
+            aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
+            className="hidden sm:inline-flex w-9 h-9 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
+          >
+            {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
 
           <button

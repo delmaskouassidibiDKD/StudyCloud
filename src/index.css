@@ -1924,7 +1924,8 @@ html:not(.dark) .studyhr-shell .bg-\[\#090E22\]\/90 {
 }
 html:not(.dark) .studyhr-shell .bg-\[\#10172D\],
 html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/70,
-html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/60 {
+html:not(.dark) .studyhr-shell .bg-\[\#10172D\]\/60,
+html:not(.dark) .studyhr-shell .bg-\[\#0B1126\] {
   background-color: #F1F5F9 !important;
 }
 html:not(.dark) .studyhr-shell .bg-\[\#151E38\] {
@@ -1933,8 +1934,9 @@ html:not(.dark) .studyhr-shell .bg-\[\#151E38\] {
 html:not(.dark) .studyhr-shell .hover\:bg-\[\#10172D\]:hover {
   background-color: #EEF2FF !important;
 }
-html:not(.dark) .studyhr-shell .hover\:bg-\[\#151E38\]:hover {
-  background-color: #E2E8F0 !important;
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#151E38\]:hover,
+html:not(.dark) .studyhr-shell .hover\:bg-\[\#1D284A\]:hover {
+  background-color: #CBD5E1 !important;
 }
 html:not(.dark) .studyhr-shell .border-\[\#293451\],
 html:not(.dark) .studyhr-shell .border-\[\#293451\]\/60,

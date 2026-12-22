@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   KeyRound,
   MapPin,
+  Maximize2,
+  Minimize2,
   Moon,
   Search,
   ShieldCheck,
@@ -20,6 +22,7 @@ import { Field, hrBtnPrimary, hrBtnSecondary, hrInputClass } from './StudyHrUi';
 import { studyHrApi } from '../../services/studyHrApi';
 import { useAuth } from '../../context/AuthContext';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
+import { setViewerExpandLevel, useViewerExpandLevel } from '../../utils/viewerExpandManager';
 import { getWorkerApiUrl } from '../../services/api';
 import { isWallpaperAvatarPollution } from '../../utils/wallpaperHelper';
 import proLogo from '../../assets/pro-logo.jpg';
@@ -48,6 +51,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
   onJoinedCompany,
 }) => {
   const auth = useAuth();
+  const viewerExpandLevel = useViewerExpandLevel();
   const { isDark, toggleDark } = useStudyCloudTheme();
   const [mode, setMode] = useState<'choose' | 'create' | 'join'>(initialMode);
   const [busy, setBusy] = useState(false);
@@ -163,7 +167,7 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
   };
 
   return (
-    <div className="studyhr-shell fixed inset-x-0 top-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-40 flex flex-col overflow-hidden bg-[#050817]">
+    <div className="studyhr-shell w-full h-full flex flex-col overflow-hidden bg-[#050817]">
       {/* Topbar épurée */}
       <header className="h-14 px-3.5 sm:px-6 border-b border-[#293451] bg-[#090E22] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -201,6 +205,15 @@ export const StudyHrEntryView: React.FC<StudyHrEntryViewProps> = ({
             className="w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white flex items-center justify-center cursor-pointer"
           >
             {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewerExpandLevel(viewerExpandLevel >= 2 ? 1 : 2)}
+            title={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran (masquer la barre latérale StudyCloud)'}
+            aria-label={viewerExpandLevel >= 2 ? 'Réafficher la barre latérale StudyCloud' : 'Plein écran'}
+            className="hidden sm:inline-flex w-8 h-8 rounded-lg bg-[#10172D] border border-[#293451] text-[#A3AEC7] hover:text-white items-center justify-center cursor-pointer"
+          >
+            {viewerExpandLevel >= 2 ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
           <img
             src={effectiveAvatarSrc}
