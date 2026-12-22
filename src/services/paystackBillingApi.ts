@@ -132,12 +132,16 @@ export interface UserFeatureEntitlementRecord {
   starts_at: string;
   expires_at: string | null;
   grace_until: string | null;
+  is_permanent?: boolean | number;
   last_transaction_ref?: string;
 }
 
 export interface TeamCoveredAppRecord {
   app_key: string;
   app_name: string;
+  icon?: string;
+  organization_id?: string;
+  organization_name?: string;
   org_name: string;
   status: string;
   expires_at: string | null;
@@ -157,6 +161,7 @@ export interface AppAccessResponse {
   daysRemaining: number | null;
   coveredByOrganization?: boolean;
   coveredByOrgName?: string | null;
+  organizationName?: string | null;
   organizationBillingRequired?: boolean;
   features?: EvaluatedFeatureAccess[];
   unlockedFeatures?: string[];

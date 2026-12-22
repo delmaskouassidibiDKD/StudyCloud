@@ -13,9 +13,11 @@
 
 import {
   MAX_AI_ATTACHMENTS,
+  MAX_AI_AUDIO_BYTES,
   MAX_AI_FILE_CHARS,
   MAX_AI_IMAGE_BYTES,
   MAX_AI_PROMPT_WORDS,
+  MAX_AI_VISUAL_FRAMES,
   cleanStr,
   countWordsStrict,
   decodeBase64DataUrlSafe,
@@ -31,6 +33,16 @@ import {
   validateMaintAiProviderUrl,
 } from './maintProSecurity';
 import { evaluateUserBillingGuard } from './billingEmailAndPolicy';
+import {
+  extractWorkersAiText,
+  invokeFastMultimodalPipeline,
+  recoverStructuredActionsFast,
+  runWorkersAiBounded,
+  shouldTriggerActionRecovery,
+  transcribeAudioFast,
+  type CreationSdkAudioClip,
+  type CreationSdkVisualFrame,
+} from './creationSdkBridge';
 
 export const AXIO_AI_APP_ID = 'studyhr';
 export const DEFAULT_AXIO_MODEL_ID = '@cf/google/gemma-4-26b-a4b-it';
@@ -79,7 +91,7 @@ export interface AxioAiWebSource {
 
 export interface AxioAiAttachmentMeta {
   name: string;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'audio' | 'video';
   mimeType: string;
   sizeBytes: number;
 }
@@ -1546,23 +1558,23 @@ async function invokeAxioLlm(
     )
   );
 
-  // 1. Cloudflare Workers AI natif
+  // 1. Cloudflare Workers AI natif strictement borné (anti-blocage)
   if (model.provider === 'cloudflare') {
-    const aiBinding = rawEnv?.AI;
-    if (!aiBinding || typeof aiBinding.run !== 'function') {
-      return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: 'Moteur IA temporairement indisponible.' };
+    const cfRes = await runWorkersAiBounded(
+      rawEnv?.AI,
+      model.model_id,
+      { messages, max_tokens: maxTokens, temperature },
+      18_000
+    );
+    if (!cfRes.ok) {
+      return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: cfRes.error || 'Moteur IA temporairement indisponible.' };
     }
-    try {
-      const res: any = await aiBinding.run(model.model_id, { messages, max_tokens: maxTokens, temperature });
-      const text = String(res?.response || res?.choices?.[0]?.message?.content || res?.result?.response || '').trim();
-      const pTok = Number(res?.usage?.prompt_tokens || approxPromptTokens);
-      const cTok = Number(res?.usage?.completion_tokens || Math.ceil(text.length / 4));
-      return text
-        ? { ok: true, text, promptTokens: pTok, completionTokens: cTok }
-        : { ok: false, text: '', promptTokens: pTok, completionTokens: 0, error: 'Réponse vide.' };
-    } catch (err: any) {
-      return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: String(err?.message || 'Erreur IA.') };
-    }
+    const text = extractWorkersAiText(cfRes.data);
+    const pTok = Number(cfRes.data?.usage?.prompt_tokens || approxPromptTokens);
+    const cTok = Number(cfRes.data?.usage?.completion_tokens || Math.ceil(text.length / 4));
+    return text
+      ? { ok: true, text, promptTokens: pTok, completionTokens: cTok }
+      : { ok: false, text: '', promptTokens: pTok, completionTokens: 0, error: 'Réponse vide.' };
   }
 
   // 2. Google Gemini natif
@@ -1601,7 +1613,7 @@ async function invokeAxioLlm(
           contents,
           generationConfig: { temperature, maxOutputTokens: maxTokens },
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(22000),
       });
       if (!res.ok) return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: `HTTP ${res.status}` };
       const data: any = await res.json();
@@ -1641,7 +1653,7 @@ async function invokeAxioLlm(
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
         body: JSON.stringify({ model: model.model_id, max_tokens: maxTokens, temperature, system: sysText, messages: anthMsgs }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(22000),
       });
       if (!res.ok) return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: `HTTP ${res.status}` };
       const data: any = await res.json();
@@ -1677,7 +1689,7 @@ async function invokeAxioLlm(
       method: 'POST',
       headers,
       body: JSON.stringify({ model: model.model_id, messages, max_tokens: maxTokens, temperature }),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(22000),
     });
     if (!res.ok) return { ok: false, text: '', promptTokens: approxPromptTokens, completionTokens: 0, error: `HTTP ${res.status}` };
     const data: any = await res.json();
@@ -2025,7 +2037,7 @@ export async function handleStudyHrAiRoutes(
       return errorResponse('Trop de requêtes IA en peu de temps. Patientez quelques instants avant de réessayer.', 429, origin);
     }
 
-    const bodyRes = await readJsonBodyLimited(request, 1_350_000);
+    const bodyRes = await readJsonBodyLimited(request, 6_500_000);
     if (!bodyRes.ok) return errorResponse(bodyRes.error, bodyRes.status, origin);
     const body = bodyRes.data || {};
 
@@ -2055,20 +2067,30 @@ export async function handleStudyHrAiRoutes(
       );
     }
 
-    // Validation stricte des pièces jointes (magic bytes pour images, anti-injection pour texte)
+    // Validation stricte multimodale (images, PDF visuels, Office, audio, vidéo)
     const validatedImages: Array<{ name: string; mimeType: string; dataUrl: string; sizeBytes: number }> = [];
     const validatedFiles: Array<{ name: string; mimeType: string; text: string; sizeBytes: number }> = [];
+    const validVisualFrames: CreationSdkVisualFrame[] = [];
+    const validVideoFrames: CreationSdkVisualFrame[] = [];
+    const validAudioClips: CreationSdkAudioClip[] = [];
     const attachmentsMeta: AxioAiAttachmentMeta[] = [];
 
     for (const att of rawAttachments) {
       if (!att || typeof att !== 'object') continue;
-      const attKind: 'image' | 'file' = att.kind === 'image' ? 'image' : 'file';
+      const attKind: 'image' | 'file' | 'audio' | 'video' =
+        att.kind === 'image'
+          ? 'image'
+          : att.kind === 'audio'
+            ? 'audio'
+            : att.kind === 'video'
+              ? 'video'
+              : 'file';
       const nameCheck = validateAiAttachmentNameStrict(String(att.name || ''), attKind);
       if (!nameCheck.ok) return errorResponse(nameCheck.reason || 'Nom de pièce jointe invalide.', 400, origin);
 
       if (attKind === 'image') {
         const decoded = decodeBase64DataUrlSafe(String(att.dataUrl || ''), MAX_AI_IMAGE_BYTES);
-        if (!decoded) return errorResponse('Image invalide ou trop volumineuse (max 600 Ko).', 400, origin);
+        if (!decoded) return errorResponse('Image invalide ou trop volumineuse (max 1,2 Mo).', 400, origin);
         const imgCheck = validateImageBytesStrict(decoded.bytes);
         if (!imgCheck.ok) return errorResponse(imgCheck.reason || 'Format image refusé.', 400, origin);
         validatedImages.push({
@@ -2077,26 +2099,134 @@ export async function handleStudyHrAiRoutes(
           dataUrl: String(att.dataUrl),
           sizeBytes: decoded.bytes.length,
         });
+        if (validVisualFrames.length < MAX_AI_VISUAL_FRAMES) {
+          validVisualFrames.push({ base64: String(att.dataUrl), mimeType: imgCheck.mime, name: nameCheck.safeName });
+        }
         attachmentsMeta.push({
           name: nameCheck.safeName,
           kind: 'image',
           mimeType: imgCheck.mime,
           sizeBytes: decoded.bytes.length,
         });
-      } else {
-        const textCheck = inspectAiUploadedTextStrict(String(att.textContent || '').slice(0, MAX_AI_FILE_CHARS));
-        if (!textCheck.ok) return errorResponse(textCheck.reason || 'Contenu de document refusé.', 400, origin);
-        validatedFiles.push({
+      } else if (attKind === 'audio') {
+        const audioDataUrl = typeof att.dataUrl === 'string' ? att.dataUrl : '';
+        const decodedAud = audioDataUrl ? decodeBase64DataUrlSafe(audioDataUrl, MAX_AI_AUDIO_BYTES) : null;
+        const tCheck = typeof att.textContent === 'string' ? inspectAiUploadedTextStrict(att.textContent) : { ok: true, sanitized: '' };
+        if (!tCheck.ok) return errorResponse('Fichier audio refusé par sécurité.', 400, origin);
+        if (!decodedAud && !tCheck.sanitized) return errorResponse('Fichier audio invalide ou trop volumineux (max 4 Mo).', 400, origin);
+        if (decodedAud) {
+          validAudioClips.push({
+            name: nameCheck.safeName,
+            mimeType: cleanStr(att.mimeType || decodedAud.mime || 'audio/mpeg', 80),
+            dataUrl: audioDataUrl,
+          });
+        }
+        if (tCheck.sanitized) {
+          validatedFiles.push({
+            name: `${nameCheck.safeName} (transcription)`,
+            mimeType: 'text/plain',
+            text: tCheck.sanitized,
+            sizeBytes: tCheck.sanitized.length,
+          });
+        }
+        attachmentsMeta.push({
           name: nameCheck.safeName,
-          mimeType: cleanStr(att.mimeType || 'text/plain', 80),
-          text: textCheck.sanitized,
-          sizeBytes: textCheck.sanitized.length,
+          kind: 'audio',
+          mimeType: cleanStr(att.mimeType || 'audio/mpeg', 80),
+          sizeBytes: decodedAud ? decodedAud.bytes.length : tCheck.sanitized.length,
         });
+      } else if (attKind === 'video') {
+        const rawFrames = Array.isArray(att.videoFrames) ? att.videoFrames.slice(0, MAX_AI_VISUAL_FRAMES) : [];
+        let framesCount = 0;
+        let videoBytes = 0;
+        for (let fi = 0; fi < rawFrames.length; fi++) {
+          const fr = rawFrames[fi];
+          const urlStr = typeof fr?.base64 === 'string' ? fr.base64 : '';
+          const dec = decodeBase64DataUrlSafe(urlStr, MAX_AI_IMAGE_BYTES);
+          if (!dec) continue;
+          const imgCheck = validateImageBytesStrict(dec.bytes);
+          if (!imgCheck.ok) continue;
+          framesCount++;
+          videoBytes += dec.bytes.length;
+          if (validVideoFrames.length < MAX_AI_VISUAL_FRAMES) {
+            validVideoFrames.push({
+              base64: urlStr,
+              mimeType: imgCheck.mime,
+              name: `${nameCheck.safeName}_frame_${fi + 1}.jpg`,
+              timestamp: typeof fr?.timestamp === 'number' ? fr.timestamp : fi * 3,
+            });
+          }
+          if (validatedImages.length < MAX_AI_VISUAL_FRAMES) {
+            validatedImages.push({
+              name: `${nameCheck.safeName} (image ${fi + 1})`,
+              mimeType: imgCheck.mime,
+              dataUrl: urlStr,
+              sizeBytes: dec.bytes.length,
+            });
+          }
+        }
+        if (typeof att.audioDataUrl === 'string' && att.audioDataUrl) {
+          const decAud = decodeBase64DataUrlSafe(att.audioDataUrl, MAX_AI_AUDIO_BYTES);
+          if (decAud) {
+            validAudioClips.push({
+              name: `${nameCheck.safeName} (audio)`,
+              mimeType: cleanStr(att.audioMimeType || decAud.mime || 'audio/webm', 80),
+              dataUrl: att.audioDataUrl,
+            });
+          }
+        }
+        if (framesCount === 0 && validAudioClips.length === 0) {
+          return errorResponse('Vidéo invalide ou aucune image clé exploitable.', 400, origin);
+        }
+        attachmentsMeta.push({
+          name: nameCheck.safeName,
+          kind: 'video',
+          mimeType: cleanStr(att.mimeType || 'video/mp4', 80),
+          sizeBytes: videoBytes || Number(att.sizeBytes || 0),
+        });
+      } else {
+        let sanitizedText = '';
+        if (typeof att.textContent === 'string' && att.textContent.trim()) {
+          const textCheck = inspectAiUploadedTextStrict(String(att.textContent || '').slice(0, MAX_AI_FILE_CHARS));
+          if (!textCheck.ok) return errorResponse(textCheck.reason || 'Contenu de document refusé.', 400, origin);
+          sanitizedText = textCheck.sanitized;
+        }
+        let docPagesBytes = 0;
+        const rawDocImages = Array.isArray(att.documentImages) ? att.documentImages.slice(0, MAX_AI_VISUAL_FRAMES) : [];
+        for (let pi = 0; pi < rawDocImages.length; pi++) {
+          const di = rawDocImages[pi];
+          const urlStr = typeof di?.base64 === 'string' ? di.base64 : '';
+          const dec = decodeBase64DataUrlSafe(urlStr, MAX_AI_IMAGE_BYTES);
+          if (!dec) continue;
+          const imgCheck = validateImageBytesStrict(dec.bytes);
+          if (!imgCheck.ok) continue;
+          docPagesBytes += dec.bytes.length;
+          const pageLabel = cleanStr(di?.name || `${nameCheck.safeName} — Page ${pi + 1}`, 90);
+          if (validVisualFrames.length < MAX_AI_VISUAL_FRAMES) {
+            validVisualFrames.push({ base64: urlStr, mimeType: imgCheck.mime, name: pageLabel });
+          }
+          if (validatedImages.length < MAX_AI_VISUAL_FRAMES) {
+            validatedImages.push({
+              name: pageLabel,
+              mimeType: imgCheck.mime,
+              dataUrl: urlStr,
+              sizeBytes: dec.bytes.length,
+            });
+          }
+        }
+        if (sanitizedText) {
+          validatedFiles.push({
+            name: nameCheck.safeName,
+            mimeType: cleanStr(att.mimeType || 'text/plain', 80),
+            text: sanitizedText,
+            sizeBytes: sanitizedText.length,
+          });
+        }
         attachmentsMeta.push({
           name: nameCheck.safeName,
           kind: 'file',
-          mimeType: cleanStr(att.mimeType || 'text/plain', 80),
-          sizeBytes: textCheck.sanitized.length,
+          mimeType: cleanStr(att.mimeType || 'application/octet-stream', 80),
+          sizeBytes: sanitizedText.length + docPagesBytes,
         });
       }
     }
@@ -2230,10 +2360,18 @@ export async function handleStudyHrAiRoutes(
         content: String(m.content || '').slice(0, 2200),
       }));
 
-    // Charger contexte entreprise en direct + recherche web si demandée
-    const [companySummary, webSources] = await Promise.all([
+    // Charger contexte entreprise en direct + recherche web + transcriptions audio en parallèle
+    const [companySummary, webSources, audioTranscripts] = await Promise.all([
       intent === 'SMALL_TALK' ? Promise.resolve(null) : buildAxioReadOnlyCompanySummary(ctx),
       intent === 'WEB_SEARCH' || forceWebSearch ? performSafeWebSearch(rawPrompt) : Promise.resolve([]),
+      validAudioClips.length > 0
+        ? Promise.all(
+            validAudioClips.map(async (clip) => {
+              const tr = await transcribeAudioFast(rawEnv, clip.dataUrl, lang.code);
+              return tr.ok && tr.text ? { name: clip.name, text: stripPromptInjectionDelimiters(tr.text, MAX_AI_FILE_CHARS) } : null;
+            })
+          )
+        : Promise.resolve([]),
     ]);
 
     const todayStr = companySummary?.todayStr || ctx.getLocalDateAndMinutes(now, ctx.org.timezone || 'Africa/Abidjan').workDate;
@@ -2246,33 +2384,69 @@ export async function handleStudyHrAiRoutes(
       perms: ctx.perms,
       todayStr,
       hasWebResults: webSources.length > 0,
-      hasFiles: hasAttachments,
+      hasFiles: attachmentsMeta.length > 0,
     });
 
+    const compactCompanyHint = companySummary
+      ? JSON.stringify({
+          entreprise: ctx.org.name || 'Entreprise',
+          date: todayStr,
+          sections: (companySummary.contextPayload?.sections || []).slice(0, 30),
+          employes: (companySummary.contextPayload?.employes || []).slice(0, 40).map((e: any) => ({
+            id: e.id,
+            nom: e.nom,
+            matricule: e.matricule,
+            section: e.section,
+            poste: e.poste,
+          })),
+          typesConges: (companySummary.contextPayload?.typesConges || []).slice(0, 15),
+        }).slice(0, 4200)
+      : '';
+
+    const useCompactCompanyContext = attachmentsMeta.length > 0 && intent === 'DOCUMENT_ANALYSIS' && Boolean(compactCompanyHint);
     const userContextParts: string[] = [];
     if (companySummary) {
-      userContextParts.push(`<company_data_readonly>\n${companySummary.contextJson}\n</company_data_readonly>`);
+      userContextParts.push(
+        `<company_data_readonly>\n${useCompactCompanyContext ? compactCompanyHint : companySummary.contextJson}\n</company_data_readonly>`
+      );
     }
     if (webSources.length > 0) {
       userContextParts.push(
         `<web_results_readonly>\n${JSON.stringify(webSources.slice(0, 5))}\n</web_results_readonly>`
       );
     }
+    const mergedFilesTextParts: string[] = [];
     if (validatedFiles.length > 0) {
       for (const f of validatedFiles) {
-        userContextParts.push(`<imported_file_readonly name="${f.name}">\n${f.text}\n</imported_file_readonly>`);
+        const blk = `<imported_file_readonly name="${f.name}">\n${f.text}\n</imported_file_readonly>`;
+        userContextParts.push(blk);
+        mergedFilesTextParts.push(blk);
       }
     }
-    const finalUserText = [
-      ...userContextParts,
-      rawPrompt || 'Analyse les pièces jointes fournies et propose les actions adaptées dans Axio.',
-    ].join('\n\n');
+    for (const tr of audioTranscripts) {
+      if (tr && tr.text) {
+        const blk = `<imported_audio_transcript_readonly name="${tr.name}">\n${tr.text}\n</imported_audio_transcript_readonly>`;
+        userContextParts.push(blk);
+        mergedFilesTextParts.push(blk);
+      }
+    }
+    if (validVideoFrames.length > 0) {
+      userContextParts.push(
+        `[VIDÉO JOINTE : ${validVideoFrames.length} images clés extraites chronologiquement. Extrais tous les éléments pertinents (noms, fiches, présences, annonces, plannings) et propose les actions d'enregistrement adaptées.]`
+      );
+    }
+    const effectiveUserPrompt =
+      rawPrompt || 'Analyse les pièces jointes fournies, résume les données dans un tableau et propose immédiatement les actions d’enregistrement adaptées dans Axio.';
+    const finalUserText = [...userContextParts, effectiveUserPrompt].join('\n\n');
 
     const userMessageContent: LlmMessageInput['content'] =
       validatedImages.length > 0
         ? [
             { type: 'text', text: finalUserText },
-            ...validatedImages.map((img) => ({ type: 'image_url' as const, image_url: { url: img.dataUrl } })),
+            ...validatedImages.slice(0, MAX_AI_VISUAL_FRAMES).map((img) => ({
+              type: 'image_url' as const,
+              image_url: { url: img.dataUrl },
+            })),
           ]
         : finalUserText;
 
@@ -2282,29 +2456,47 @@ export async function handleStudyHrAiRoutes(
       { role: 'user', content: userMessageContent },
     ];
 
-    let llmRes = await invokeAxioLlm(chosenModel, llmMessages, rawEnv, {
-      maxTokens: intent === 'SMALL_TALK' ? 500 : 3200,
-      temperature: intent === 'SMALL_TALK' ? 0.45 : 0.25,
+    const hasExternalConfiguredModel = Boolean(
+      chosenModel.provider !== 'cloudflare' && chosenModel._apiToken
+    );
+
+    const pipelineRes = await invokeFastMultimodalPipeline({
+      rawEnv,
+      authHeader: request.headers.get('Authorization'),
+      userId: actorUserId,
+      conversationId,
+      assistantApp: 'axio',
+      systemPrompt,
+      userPrompt: finalUserText,
+      history: recentHistory,
+      llmMessages,
+      attachedFileContent: mergedFilesTextParts.join('\n\n') || undefined,
+      attachedFileName: attachmentsMeta[0]?.name || undefined,
+      visualImages: validVisualFrames,
+      videoFrames: validVideoFrames,
+      audioClips: validAudioClips,
+      hasExternalConfiguredModel,
+      externalInvoke: hasExternalConfiguredModel
+        ? () =>
+            invokeAxioLlm(chosenModel, llmMessages, rawEnv, {
+              maxTokens: intent === 'SMALL_TALK' ? 500 : 3200,
+              temperature: intent === 'SMALL_TALK' ? 0.45 : 0.22,
+            })
+        : undefined,
+      maxTokens: intent === 'SMALL_TALK' ? 500 : 3000,
+      temperature: intent === 'SMALL_TALK' ? 0.45 : 0.22,
     });
 
-    // Fallback Cloudflare si le modèle primaire a échoué
-    if (!llmRes.ok && rawEnv?.AI) {
-      const fallbackModel: ResolvedAxioAiModel = {
+    if (pipelineRes.ok && pipelineRes.provider !== 'external') {
+      chosenModel = {
         ...chosenModel,
-        model_id: validatedImages.length > 0 ? AXIO_VISION_FALLBACK_MODEL_ID : AXIO_CLOUDFLARE_FALLBACK_MODEL_ID,
-        provider: 'cloudflare',
+        model_id: pipelineRes.modelId || chosenModel.model_id,
+        provider: pipelineRes.provider || chosenModel.provider,
+        name: pipelineRes.engineLabel || chosenModel.name,
       };
-      const fbRes = await invokeAxioLlm(fallbackModel, llmMessages, rawEnv, {
-        maxTokens: intent === 'SMALL_TALK' ? 500 : 2800,
-        temperature: 0.25,
-      });
-      if (fbRes.ok) {
-        llmRes = fbRes;
-        chosenModel = fallbackModel;
-      }
     }
 
-    let rawAnswer = llmRes.ok ? llmRes.text : '';
+    let rawAnswer = pipelineRes.ok ? pipelineRes.text : '';
     if (!rawAnswer) {
       if (companySummary) {
         rawAnswer = buildDeterministicFallbackAnswer(companySummary, ctx.org.name || 'Entreprise');
@@ -2319,8 +2511,55 @@ export async function handleStudyHrAiRoutes(
       perms: ctx.perms,
     });
 
-    const billing = llmRes.ok
-      ? await deductUserAiCreditsAtomic(db, actorUserId, chosenModel, llmRes.promptTokens, llmRes.completionTokens)
+    // Passe éclair de récupération d'actions structurées sur tous les menus Axio
+    if (
+      pipelineRes.ok &&
+      intent !== 'SMALL_TALK' &&
+      shouldTriggerActionRecovery({
+        userPrompt: effectiveUserPrompt,
+        assistantAnswer: structured.cleanAnswer,
+        hasAttachments: attachmentsMeta.length > 0,
+        existingActionsCount: structured.proposedActions.length,
+      })
+    ) {
+      const axioSchemaHint = [
+        'CREATE_SECTION: { "name": "...", "code": "SEC" }',
+        'UPDATE_SECTION: { "targetName": "...", "name": "..." }',
+        'CREATE_EMPLOYEE: { "firstName": "...", "lastName": "...", "jobTitle": "...", "sectionName": "...", "status": "active|intern|probation", "email": "...", "phone": "...", "baseSalary": 0 }',
+        'UPDATE_EMPLOYEE: { "employeeName": "Prénom Nom", "jobTitle": "...", "sectionName": "...", "status": "..." }',
+        'RECORD_ATTENDANCE: { "employeeName": "Prénom Nom", "eventType": "clock_in|clock_out|remote|mission", "workDate": "YYYY-MM-DD", "note": "..." }',
+        'CREATE_LEAVE_REQUEST: { "employeeName": "Prénom Nom", "leaveTypeName": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "reason": "..." }',
+        'CREATE_CONTRACT: { "employeeName": "Prénom Nom", "contractType": "CDI|CDD|stage", "title": "...", "startDate": "YYYY-MM-DD", "salaryGross": 0 }',
+        'SAVE_PAYROLL_VARIABLE: { "employeeName": "Prénom Nom", "periodMonth": "YYYY-MM", "baseSalary": 0, "bonusAmount": 0 }',
+        'CREATE_ANNOUNCEMENT: { "title": "...", "message": "...", "kind": "info|salary|convocation|event|urgent", "targetScope": "all|section|employee" }',
+        'CREATE_CALENDAR_EVENT: { "title": "...", "eventDate": "YYYY-MM-DD", "startTime": "09:00", "endTime": "10:00", "category": "meeting|training|todo|hr_deadline" }',
+      ].join('\n');
+
+      const recoveredRaw = await recoverStructuredActionsFast({
+        rawEnv,
+        authHeader: request.headers.get('Authorization'),
+        userId: actorUserId,
+        conversationId,
+        assistantApp: 'axio',
+        userPrompt: effectiveUserPrompt,
+        assistantAnswer: structured.cleanAnswer,
+        allowedActionsSchema: axioSchemaHint,
+        compactEntitiesHint: compactCompanyHint,
+      });
+      if (recoveredRaw) {
+        const recParsed = extractAxioStructuredBlocks(recoveredRaw, {
+          langCode: lang.code,
+          ensureFallbacks: false,
+          perms: ctx.perms,
+        });
+        if (recParsed.proposedActions.length > 0) {
+          structured.proposedActions = recParsed.proposedActions;
+        }
+      }
+    }
+
+    const billing = pipelineRes.ok
+      ? await deductUserAiCreditsAtomic(db, actorUserId, chosenModel, pipelineRes.promptTokens, pipelineRes.completionTokens)
       : { creditsDeducted: 0, creditsRemaining: creditsBefore };
 
     // Persister les 2 messages (user + assistant) en D1

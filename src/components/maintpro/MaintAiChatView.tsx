@@ -45,17 +45,21 @@ import type {
   MaintAiProposedAction,
   MaintSection,
 } from './types';
+import {
+  ASSISTANT_MULTIMODAL_ACCEPT,
+  prepareAssistantAttachmentFast,
+} from '../../utils/assistantMultimodalExtractor';
 
 if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
   (pdfjsLib as any).GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 }
 
-const MAX_WORDS = 1200;
-const MAX_ATTACHMENTS = 2;
-const MAX_RAW_FILE_BYTES = 5 * 1024 * 1024; // 5 Mo avant compression / extraction
-const MAX_IMAGE_DIM = 1280;
-const MAX_COMPRESSED_IMAGE_BYTES = 520 * 1024; // ~520 Ko max envoyé
-const MAX_EXTRACTED_CHARS = 12000;
+const MAX_WORDS = 1500;
+const MAX_ATTACHMENTS = 4;
+const MAX_RAW_FILE_BYTES = 30 * 1024 * 1024; // Jusqu'à 30 Mo pour vidéos locales (keyframes extraites client)
+const MAX_IMAGE_DIM = 1520;
+const MAX_COMPRESSED_IMAGE_BYTES = 1100 * 1024;
+const MAX_EXTRACTED_CHARS = 24000;
 
 const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 const ALLOWED_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'txt', 'md']);
@@ -179,6 +183,7 @@ interface PendingAttachment extends MaintAiAttachmentInput {
   id: string;
   sizeBytes: number;
   previewUrl?: string;
+  visualPagesCount?: number;
 }
 
 export interface MaintAiActionExecResult {
@@ -413,7 +418,7 @@ async function extractTextFromUploadedFile(file: File, ext: string): Promise<str
  */
 const CollapsibleUserBubble: React.FC<{
   content: string;
-  attachments?: Array<{ name: string; kind: 'image' | 'file'; sizeBytes?: number }>;
+  attachments?: Array<{ name: string; kind: 'image' | 'file' | 'audio' | 'video'; sizeBytes?: number }>;
 }> = ({ content, attachments }) => {
   const isLong = content.length > 260 || content.split('\n').length > 4;
   const [expanded, setExpanded] = useState(false);
@@ -947,7 +952,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
     }
   };
 
-  // Import d'images (recadrées/compressées) et de fichiers (PDF, Word, Excel, CSV, TXT)
+  // Import multimodal rapide : images, PDF (texte + vision pages scannées/illustrées), Office, audio et vidéo
   const handleSelectFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
@@ -970,37 +975,25 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           continue;
         }
         if (file.size > MAX_RAW_FILE_BYTES) {
-          setErrorMsg(`« ${file.name} » dépasse la taille maximale autorisée (5 Mo).`);
+          setErrorMsg(`« ${file.name} » dépasse la taille maximale autorisée.`);
           continue;
         }
-        const checked = validateClientFileNameAndKind(file);
-        await verifyMagicBytes(file, checked.ext, checked.kind);
-        if (checked.kind === 'image') {
-          const compressed = await compressImageForChat(file);
-          added.push({
-            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            name: file.name,
-            kind: 'image',
-            mimeType: compressed.mimeType,
-            dataUrl: compressed.dataUrl,
-            previewUrl: compressed.dataUrl,
-            sizeBytes: compressed.sizeBytes,
-          });
-        } else {
-          const textContent = await extractTextFromUploadedFile(file, checked.ext);
-          if (!textContent.trim()) {
-            setErrorMsg(`Aucun texte exploitable détecté dans « ${file.name} ». S’il s’agit d’un scan, importez une image/photo.`);
-            continue;
-          }
-          added.push({
-            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            name: file.name,
-            kind: 'file',
-            mimeType: file.type || 'text/plain',
-            textContent,
-            sizeBytes: textContent.length,
-          });
-        }
+        const prepared = await prepareAssistantAttachmentFast(file);
+        added.push({
+          id: prepared.id,
+          name: prepared.name,
+          kind: prepared.kind,
+          mimeType: prepared.mimeType,
+          sizeBytes: prepared.sizeBytes,
+          dataUrl: prepared.dataUrl,
+          previewUrl: prepared.previewUrl,
+          textContent: prepared.textContent,
+          documentImages: prepared.documentImages,
+          videoFrames: prepared.videoFrames,
+          audioDataUrl: prepared.audioDataUrl,
+          audioMimeType: prepared.audioMimeType,
+          visualPagesCount: prepared.visualPagesCount,
+        });
       }
       if (added.length > 0) {
         setPendingAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
@@ -1072,8 +1065,13 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
           name: a.name,
           kind: a.kind,
           mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
           dataUrl: a.dataUrl,
           textContent: a.textContent,
+          documentImages: a.documentImages,
+          videoFrames: a.videoFrames,
+          audioDataUrl: a.audioDataUrl,
+          audioMimeType: a.audioMimeType,
         })),
       });
 
@@ -1750,9 +1748,18 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ) : (
                       <FileText className="w-4 h-4 text-[#2457D6] dark:text-blue-400 shrink-0" />
                     )}
-                    <div className="min-w-0 max-w-[160px]">
+                    <div className="min-w-0 max-w-[175px]">
                       <div className="font-semibold truncate text-[11.5px]">{att.name}</div>
-                      <div className="text-[10px] text-slate-500">{formatCompactSize(att.sizeBytes)}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {formatCompactSize(att.sizeBytes)}
+                        {att.kind === 'audio'
+                          ? ' · Audio'
+                          : att.kind === 'video'
+                            ? ` · Vidéo (${att.visualPagesCount || 1} vues)`
+                            : att.visualPagesCount
+                              ? ` · Vision (${att.visualPagesCount} p.)`
+                              : ''}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -1817,19 +1824,19 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ? 'Parlez maintenant, votre voix est transcrite en direct…'
                     : isTranscribing
                     ? 'Transcription de votre voix en cours…'
-                    : 'Écrivez ou parlez à Agent Delmas… (ex : analyse un devis, crée un emploi du temps, trace un graphique)'
+                    : 'Écrivez ou parlez à Agent Delmas… (ex : analyse une photo de tableau, PDF, audio ou vidéo)'
                 }
                 className="w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />
 
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <div className="flex items-center gap-1.5">
-                  {/* Importer image / fichier (recadré automatiquement) */}
+                  {/* Importer image, PDF visuel, Office, audio ou vidéo */}
                   <input
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
+                    accept={ASSISTANT_MULTIMODAL_ACCEPT}
                     onChange={(e) => void handleSelectFiles(e)}
                     className="hidden"
                   />
@@ -1837,7 +1844,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     type="button"
                     disabled={processingFile || pendingAttachments.length >= MAX_ATTACHMENTS}
                     onClick={() => fileInputRef.current?.click()}
-                    title="Importer une image (devis, fiche) ou un document (PDF, Word, Excel, CSV)"
+                    title="Importer une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
                     className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#293746] bg-white dark:bg-[#141E27] hover:bg-slate-100 dark:hover:bg-[#223241] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-[#C6D4DF] cursor-pointer"
                   >
                     {processingFile ? (
@@ -1845,7 +1852,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ) : (
                       <Paperclip className="w-3.5 h-3.5" />
                     )}
-                    <span className="hidden sm:inline">Fichier / Image</span>
+                    <span className="hidden sm:inline">Fichier / Média</span>
                   </button>
 
                   {/* Recherche sur Internet */}

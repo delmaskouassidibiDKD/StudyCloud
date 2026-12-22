@@ -1053,10 +1053,12 @@ const UNSAFE_OUTPUT_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 export const LIA_MANDATORY_SAFETY_NOTICE =
   'Agent Delmas vous accompagne dans votre suivi technique. Toute action d’enregistrement requiert votre validation explicite, et toute intervention ou remise en service exige consignation (LOTO) et validation d’un professionnel habilité.';
 
-export const MAX_AI_PROMPT_WORDS = 1200;
-export const MAX_AI_FILE_CHARS = 12000;
-export const MAX_AI_ATTACHMENTS = 2;
-export const MAX_AI_IMAGE_BYTES = 600 * 1024; // 600 Ko après recadrage/compression client
+export const MAX_AI_PROMPT_WORDS = 1500;
+export const MAX_AI_FILE_CHARS = 24000;
+export const MAX_AI_ATTACHMENTS = 4;
+export const MAX_AI_IMAGE_BYTES = 1200 * 1024; // 1.2 Mo max par image haute netteté après recadrage/compression client
+export const MAX_AI_AUDIO_BYTES = 4 * 1024 * 1024; // 4 Mo max par clip audio / vocal
+export const MAX_AI_VISUAL_FRAMES = 6; // Jusqu'à 6 pages PDF rendues ou keyframes vidéo par message
 
 export function countWordsStrict(text: string): number {
   const cleaned = String(text || '').trim();
@@ -1574,7 +1576,9 @@ export function detectPromptAttackOrExfiltration(prompt: string): { blocked: boo
 }
 
 const ALLOWED_AI_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
-const ALLOWED_AI_FILE_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'txt', 'md']);
+const ALLOWED_AI_FILE_EXTS = new Set(['pdf', 'docx', 'pptx', 'xlsx', 'xls', 'csv', 'txt', 'md']);
+const ALLOWED_AI_AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'ogg', 'webm', 'aac', 'opus']);
+const ALLOWED_AI_VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v']);
 const DANGEROUS_DOUBLE_EXT_RE = /\.(exe|bat|cmd|ps1|sh|js|mjs|cjs|vbs|scr|msi|dll|php|py|rb|pl|html|htm|svg|xml|xlsm|docm|pptm|jar|apk|hta)(\.|$)/i;
 
 /**
@@ -1582,7 +1586,7 @@ const DANGEROUS_DOUBLE_EXT_RE = /\.(exe|bat|cmd|ps1|sh|js|mjs|cjs|vbs|scr|msi|dl
  */
 export function validateAiAttachmentNameStrict(
   rawName: string,
-  kind: 'image' | 'file'
+  kind: 'image' | 'file' | 'audio' | 'video'
 ): { ok: boolean; safeName: string; ext: string; reason?: string } {
   const safeName = cleanStr(rawName || '', 120)
     .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
@@ -1601,7 +1605,14 @@ export function validateAiAttachmentNameStrict(
   }
   const parts = safeName.split('.');
   const ext = parts.length > 1 ? (parts[parts.length - 1] || '').toLowerCase() : '';
-  const allowed = kind === 'image' ? ALLOWED_AI_IMAGE_EXTS : ALLOWED_AI_FILE_EXTS;
+  const allowed =
+    kind === 'image'
+      ? ALLOWED_AI_IMAGE_EXTS
+      : kind === 'audio'
+        ? ALLOWED_AI_AUDIO_EXTS
+        : kind === 'video'
+          ? ALLOWED_AI_VIDEO_EXTS
+          : ALLOWED_AI_FILE_EXTS;
   if (!ext || !allowed.has(ext)) {
     return {
       ok: false,
@@ -1610,7 +1621,11 @@ export function validateAiAttachmentNameStrict(
       reason:
         kind === 'image'
           ? 'Seules les images PNG, JPEG et WebP sont autorisées.'
-          : 'Formats de documents acceptés : PDF, DOCX, XLSX, XLS, CSV, TXT, MD.',
+          : kind === 'audio'
+            ? 'Formats audio acceptés : MP3, WAV, M4A, OGG, WEBM, AAC.'
+            : kind === 'video'
+              ? 'Formats vidéo acceptés : MP4, WEBM, MOV.'
+              : 'Formats de documents acceptés : PDF, DOCX, PPTX, XLSX, XLS, CSV, TXT, MD.',
     };
   }
   return { ok: true, safeName, ext };

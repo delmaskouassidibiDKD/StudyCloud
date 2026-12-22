@@ -568,9 +568,9 @@ test('validateDelmasFileSelection & classifyDelmasUploadFile appliquent strictem
   assert.equal(DELMAS_UPLOAD_LIMITS.MAX_DOCUMENT_BYTES, 15 * MB);
   assert.equal(DELMAS_UPLOAD_LIMITS.MAX_TOTAL_BATCH_BYTES, 25 * MB);
 
-  // 1. Formats refusés : vidéos, archives, exécutables, SVG
+  // 1. Formats refusés : vidéos exotiques (.mkv), archives, exécutables, SVG
   for (const bad of [
-    { name: 'cours.mp4', type: 'video/mp4' },
+    { name: 'cours.mkv', type: 'video/x-matroska' },
     { name: 'archive.zip', type: 'application/zip' },
     { name: 'pack.rar', type: 'application/x-rar-compressed' },
     { name: 'setup.exe', type: 'application/x-msdownload' },
@@ -581,6 +581,8 @@ test('validateDelmasFileSelection & classifyDelmasUploadFile appliquent strictem
     assert.equal(cls.category, null, `${bad.name} doit être refusé`);
     assert.ok(cls.forbiddenReason && cls.forbiddenReason.length > 0);
   }
+  // 1b. Vidéo web standard (.mp4) acceptée pour extraction rapide d'images clés
+  assert.equal(classifyDelmasUploadFile('cours.mp4', 'video/mp4').category, 'video');
 
   // 2. Max 4 fichiers par envoi : 6 images -> seules les 4 premières sont acceptées
   const batch6 = validateDelmasFileSelection({

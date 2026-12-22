@@ -730,7 +730,7 @@ export interface AxioAiConversation {
 
 export interface AxioAiAttachmentMeta {
   name: string;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'audio' | 'video';
   mimeType: string;
   sizeBytes: number;
 }
@@ -738,6 +738,12 @@ export interface AxioAiAttachmentMeta {
 export interface AxioAiAttachmentInput extends AxioAiAttachmentMeta {
   dataUrl?: string;
   textContent?: string;
+  previewUrl?: string;
+  documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;
+  videoFrames?: Array<{ base64: string; mimeType: string; name?: string; timestamp?: number }>;
+  audioDataUrl?: string;
+  audioMimeType?: string;
+  visualPagesCount?: number;
 }
 
 export interface AxioAiWebSource {

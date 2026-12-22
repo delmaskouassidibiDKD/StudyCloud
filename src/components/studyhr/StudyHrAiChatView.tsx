@@ -44,6 +44,10 @@ import type {
   StudyHrSection,
   StudyHrWorkspacePayload,
 } from './types';
+import {
+  ASSISTANT_MULTIMODAL_ACCEPT,
+  prepareAssistantAttachmentFast,
+} from '../../utils/assistantMultimodalExtractor';
 
 interface ActionExecutionResult {
   action: AxioAiProposedAction;
@@ -61,9 +65,9 @@ interface StudyHrAiChatViewProps {
   onToast?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-const MAX_PROMPT_WORDS = 2000;
-const MAX_ATTACHMENTS = 3;
-const MAX_FILE_CHARS = 12000;
+const MAX_PROMPT_WORDS = 1500;
+const MAX_ATTACHMENTS = 4;
+const MAX_FILE_CHARS = 24000;
 
 const LANGUAGES: Array<{ code: string; short: string; label: string; speechLang: string }> = [
   { code: 'fr', short: 'FR', label: 'Français', speechLang: 'fr-FR' },
@@ -440,11 +444,21 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
     try {
       const added: AxioAiAttachmentInput[] = [];
       for (const file of files) {
-        if (file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name)) {
-          added.push(await compressImageForAi(file));
-        } else {
-          added.push(await extractDocumentTextForAi(file));
-        }
+        const prepared = await prepareAssistantAttachmentFast(file);
+        added.push({
+          name: prepared.name,
+          kind: prepared.kind,
+          mimeType: prepared.mimeType,
+          sizeBytes: prepared.sizeBytes,
+          dataUrl: prepared.dataUrl,
+          previewUrl: prepared.previewUrl,
+          textContent: prepared.textContent,
+          documentImages: prepared.documentImages,
+          videoFrames: prepared.videoFrames,
+          audioDataUrl: prepared.audioDataUrl,
+          audioMimeType: prepared.audioMimeType,
+          visualPagesCount: prepared.visualPagesCount,
+        });
       }
       setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
     } catch (err: any) {
@@ -1245,7 +1259,16 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
                   ) : (
                     <FileText className="h-3.5 w-3.5" />
                   )}
-                  <span className="max-w-[150px] truncate">{att.name}</span>
+                  <span className="max-w-[165px] truncate">
+                    {att.name}
+                    {att.kind === 'audio'
+                      ? ' · Audio'
+                      : att.kind === 'video'
+                        ? ` · Vidéo (${att.visualPagesCount || 1} vues)`
+                        : att.visualPagesCount
+                          ? ` · Vision (${att.visualPagesCount} p.)`
+                          : ''}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
@@ -1263,7 +1286,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
+              accept={ASSISTANT_MULTIMODAL_ACCEPT}
               onChange={handlePickFiles}
               className="hidden"
             />
@@ -1271,7 +1294,7 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               type="button"
               disabled={attaching || sending || attachments.length >= MAX_ATTACHMENTS}
               onClick={() => fileInputRef.current?.click()}
-              title="Joindre une photo, PDF, Word ou Excel"
+              title="Joindre une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-indigo-600 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-indigo-300"
             >
               {attaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}

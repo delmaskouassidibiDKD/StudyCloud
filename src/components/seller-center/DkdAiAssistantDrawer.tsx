@@ -57,6 +57,7 @@ import {
   blobToBase64,
   isPlaceholderExtractedText,
 } from '../../services/documentTextExtractor';
+import { extractVideoKeyframesFast } from '../../utils/assistantMultimodalExtractor';
 import {
   SellerCenterAPI,
   formatFcfa,
@@ -723,6 +724,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         const lowerName = file.name.toLowerCase();
         const isImg = mime.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(lowerName);
         const isAud = mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(lowerName);
+        const isVid = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(lowerName);
         const isPdf = mime.includes('pdf') || lowerName.endsWith('.pdf');
 
         let fileType = 'document';
@@ -742,6 +744,18 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         } else if (isAud) {
           fileType = 'audio';
           audioBase64 = await blobToBase64(file);
+        } else if (isVid) {
+          fileType = 'video';
+          const { frames } = await extractVideoKeyframesFast(file, 4);
+          if (frames.length > 0) {
+            documentImages = frames.map((fr, idx) => ({
+              base64: fr.base64,
+              mimeType: fr.mimeType || 'image/jpeg',
+              name: `${file.name} (frame ${idx + 1} @ ${fr.timestamp ?? 0}s)`,
+            }));
+            previewDataUrl = frames[0].base64;
+          }
+          extractedText = `Vidéo « ${file.name} » (${frames.length} image(s) clé(s) extraites pour analyse Vision rapide).`;
         } else {
           // Extraction complète + rendu visuel automatique des pages PDF scannées / illustrées
           const details = await extractDocumentDetails({
@@ -1076,6 +1090,14 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         documentBase64: resolvedDocBase64,
         documentMimeType: docTarget?.mimeType || (resolvedDocBase64 ? 'application/pdf' : undefined),
         documentImages: mergedDocumentImages.length > 0 ? mergedDocumentImages : undefined,
+        videoFrames: (() => {
+          const vf = currentAttachments
+            .filter((f) => f.fileType === 'video' && Array.isArray(f.documentImages))
+            .flatMap((f) => f.documentImages || [])
+            .slice(0, 4)
+            .map((fr, idx) => ({ base64: fr.base64, mimeType: fr.mimeType || 'image/jpeg', timestamp: idx }));
+          return vf.length > 0 ? vf : undefined;
+        })(),
         signal: controller.signal,
         abortSignal: controller.signal,
       });
@@ -1229,7 +1251,7 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus"
+            accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus,.mp4,.webm,.mov,.m4v"
             onChange={handleFileInputChange}
             className="hidden"
           />

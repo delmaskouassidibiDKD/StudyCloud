@@ -53,6 +53,7 @@ import {
   blobToBase64,
   isPlaceholderExtractedText,
 } from '../../services/documentTextExtractor';
+import { extractVideoKeyframesFast } from '../../utils/assistantMultimodalExtractor';
 import {
   TeacherGradebookAPI,
   compressImageToUpload,
@@ -1441,6 +1442,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         const isAud =
           mime.startsWith('audio/') ||
           /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(file.name);
+        const isVid =
+          mime.startsWith('video/') ||
+          /\.(mp4|webm|mov|m4v)$/i.test(file.name);
 
         let extractedText = '';
         let imageBase64: string | undefined = undefined;
@@ -1480,6 +1484,21 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
             fileBlobToUpload = file;
           }
           extractedText = '';
+        } else if (isVid) {
+          fileType = 'video';
+          const { frames } = await extractVideoKeyframesFast(file, 4);
+          if (frames.length > 0) {
+            documentImages = frames.map((fr, idx) => ({
+              base64: fr.base64,
+              mimeType: fr.mimeType || 'image/jpeg',
+              name: `${file.name} (frame ${idx + 1} @ ${fr.timestamp ?? 0}s)`,
+            }));
+            previewDataUrl = frames[0].base64;
+          }
+          if (origSize <= 25 * 1024 * 1024) {
+            fileBlobToUpload = file;
+          }
+          extractedText = `Vidéo « ${file.name} » (${frames.length} image(s) clé(s) extraites pour analyse Vision rapide).`;
         } else {
           // Extraction complète via documentTextExtractor (PDF avec rendu visuel auto des pages scannées/illustrées, Word, Excel, CSV, PowerPoint, Texte...)
           const details = await extractDocumentDetails({
@@ -2286,6 +2305,14 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         documentBase64: resolvedDocBase64,
         documentMimeType: firstDoc?.mimeType || (resolvedDocBase64 ? 'application/pdf' : undefined),
         documentImages: mergedDocumentImages.length > 0 ? mergedDocumentImages : undefined,
+        videoFrames: (() => {
+          const vf = currentAttachments
+            .filter((f) => f.fileType === 'video' && Array.isArray(f.documentImages))
+            .flatMap((f) => f.documentImages || [])
+            .slice(0, 4)
+            .map((fr, idx) => ({ base64: fr.base64, mimeType: fr.mimeType || 'image/jpeg', timestamp: idx }));
+          return vf.length > 0 ? vf : undefined;
+        })(),
         signal: controller.signal,
         abortSignal: controller.signal,
       });
@@ -2928,7 +2955,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus"
+        accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus,.mp4,.webm,.mov,.m4v"
         onChange={handleFileInputChange}
         className="hidden"
       />

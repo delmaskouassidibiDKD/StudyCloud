@@ -1176,7 +1176,45 @@ export default {
         );
         const rawHistory = (Array.isArray(body.history) ? body.history : (Array.isArray(body.messages) ? body.messages : [])).slice(-20);
         const docText = body.attachedFileContent || body.documentText || body.fileContent || "";
+        const skipCreationRouting = Boolean(body.skipCreationRouting || body.assistantApp);
         const workersai = createWorkersAI({ binding: env.AI });
+
+        // Collecte rapide des visuels (image principale, pages PDF rendues, keyframes vidéo)
+        const visualUrls: string[] = [];
+        const pushVisual = (raw: unknown, fallbackMime = "image/jpeg") => {
+          if (typeof raw !== "string" || !raw.trim() || visualUrls.length >= 6) return;
+          const v = raw.trim();
+          const dataUrl = v.startsWith("data:") ? v : `data:${fallbackMime};base64,${v}`;
+          if (!visualUrls.includes(dataUrl)) visualUrls.push(dataUrl);
+        };
+        if (body.imageBase64) pushVisual(body.imageBase64, body.mimeType || "image/jpeg");
+        if (Array.isArray(body.documentImages)) {
+          for (const di of body.documentImages.slice(0, 6)) {
+            if (di?.base64) pushVisual(di.base64, di.mimeType || "image/jpeg");
+          }
+        }
+        if (Array.isArray(body.videoFrames)) {
+          for (const vf of body.videoFrames.slice(0, 6)) {
+            if (vf?.base64) pushVisual(vf.base64, vf.mimeType || "image/jpeg");
+          }
+        }
+
+        // Transcription audio rapide via Cloudflare Whisper si audio joint
+        let audioTranscript = "";
+        if (typeof body.audioBase64 === "string" && body.audioBase64.trim() && env.AI) {
+          try {
+            const rawAud = body.audioBase64.trim();
+            const commaIdx = rawAud.indexOf(",");
+            const b64 = (commaIdx >= 0 ? rawAud.slice(commaIdx + 1) : rawAud).replace(/\s+/g, "");
+            const tr: any = await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
+              audio: b64,
+              task: "transcribe",
+            });
+            audioTranscript = String(tr?.text || tr?.result?.text || "").trim();
+          } catch (_audioErr) {
+            // Ignorer silencieusement si audio non décodable
+          }
+        }
 
         const customSystem = body.system || rawHistory.find((h: any) => h.role === "system")?.content;
         const defaultSystem = `Tu es l'intelligence pédagogique centrale autonome de StudyCloud (Delmas IA).
@@ -1218,12 +1256,17 @@ ${docText && !isContinuation ? `DOCUMENT FOURNI PAR L'ÉTUDIANT :\n"""\n${docTex
 
         let system = customSystem || defaultSystem;
 
+        const userTextFinal = [
+          message,
+          audioTranscript ? `\n\n[TRANSCRIPTION AUDIO JOINTE] :\n${audioTranscript}` : "",
+        ].filter(Boolean).join("");
+
         const messages = [
           ...rawHistory.filter((h: any) => h.role !== "system").map((h: any) => ({
             role: h.role === "user" ? ("user" as const) : ("assistant" as const),
             content: h.content
           })),
-          { role: "user" as const, content: message }
+          { role: "user" as const, content: userTextFinal }
         ];
 
         if (isContinuation) {
@@ -1238,15 +1281,56 @@ Tu as DÉJÀ rédigé la première partie dans le message précédent (fin du me
 3. COMMENCE DIRECTEMENT par le contenu utile sans phrase d'introduction.`;
         }
 
-        const textResult = await generateText({
-          model: workersai(PRIMARY_MODEL),
-          system,
-          messages,
-          maxOutputTokens: 2500,
-        });
+        let responseText = "";
+        let modelLabelUsed = "Delmas IA (Cloudflare Agent 70B)";
 
-        // Détection si l'IA a décidé de créer un module structuré
-        const parsedCreation = extractAndSanitizeJson(textResult.text);
+        // Voie Vision Multimodale Rapide (Images, PDF scannés/illustrés, Keyframes vidéo)
+        if (visualUrls.length > 0 && env.AI) {
+          const multimodalMessages = [
+            { role: "system", content: system },
+            ...rawHistory.filter((h: any) => h.role !== "system").map((h: any) => ({
+              role: h.role === "user" ? "user" : "assistant",
+              content: typeof h.content === "string" ? h.content : String(h.content || "")
+            })),
+            {
+              role: "user",
+              content: [
+                { type: "text", text: userTextFinal },
+                ...visualUrls.map((url) => ({ type: "image_url", image_url: { url } })),
+              ],
+            },
+          ];
+          try {
+            const visionRes: any = await env.AI.run("@cf/meta/llama-4-scout-17b-16e-instruct", {
+              messages: multimodalMessages,
+              max_tokens: 2800,
+              temperature: 0.22,
+            });
+            responseText = String(visionRes?.response || visionRes?.choices?.[0]?.message?.content || "").trim();
+            modelLabelUsed = "Delmas IA Vision Rapide (Llama 4 Scout)";
+          } catch (_visionErr) {
+            const gemmaRes: any = await env.AI.run("@cf/google/gemma-4-26b-a4b-it", {
+              messages: multimodalMessages,
+              max_tokens: 2800,
+              temperature: 0.22,
+            });
+            responseText = String(gemmaRes?.response || gemmaRes?.choices?.[0]?.message?.content || "").trim();
+            modelLabelUsed = "Delmas IA Vision (Gemma 4)";
+          }
+        }
+
+        if (!responseText) {
+          const textResult = await generateText({
+            model: workersai(PRIMARY_MODEL),
+            system,
+            messages,
+            maxOutputTokens: 2500,
+          });
+          responseText = textResult.text;
+        }
+
+        // Détection si l'IA a décidé de créer un module structuré (désactivé pour assistants métiers MaintPro / Axio)
+        const parsedCreation = skipCreationRouting ? null : extractAndSanitizeJson(responseText);
         if (parsedCreation && (parsedCreation.decision === "creation" || parsedCreation.mode === "creation" || parsedCreation.creation_data)) {
           const creationType = parsedCreation.creation_type || "questionnaire";
           const creationTitle = parsedCreation.creation_title || `Création IA`;
@@ -1263,7 +1347,7 @@ Tu as DÉJÀ rédigé la première partie dans le message précédent (fin du me
               creation_data: creationData,
               chat_response: chatMsg,
               response: chatMsg,
-              model: "Delmas IA (Cloudflare Agent 70B)"
+              model: modelLabelUsed
             }),
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
@@ -1273,10 +1357,10 @@ Tu as DÉJÀ rédigé la première partie dans le message précédent (fin du me
           JSON.stringify({
             success: true,
             mode: "chat",
-            response: textResult.text,
-            chat_response: textResult.text,
-            text: textResult.text,
-            model: "Delmas IA (Cloudflare Agent 70B)"
+            response: responseText,
+            chat_response: responseText,
+            text: responseText,
+            model: modelLabelUsed
           }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );

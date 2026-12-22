@@ -18,21 +18,24 @@ export const DEFAULT_TEACHER_DELMAS_KIMI_MODEL = '@cf/moonshotai/kimi-k2.7-code'
 export const DELMAS_UPLOAD_LIMITS = {
   MAX_FILES_PER_SEND: 4,
   MAX_AUDIO_PER_SEND: 1,
+  MAX_VIDEO_PER_SEND: 1,
   MAX_FILES_PER_CONVERSATION: 20,
   MAX_IMAGE_BYTES: 10 * 1024 * 1024,
   MAX_AUDIO_BYTES: 10 * 1024 * 1024,
+  MAX_VIDEO_BYTES: 20 * 1024 * 1024,
   MAX_DOCUMENT_BYTES: 15 * 1024 * 1024,
   MAX_TOTAL_BATCH_BYTES: 25 * 1024 * 1024,
 } as const;
 
-const DELMAS_FORBIDDEN_VIDEO_EXT_RE = /\.(?:mp4|mov|avi|mkv|webm|3gp|wmv|flv|m4v|mpeg|mpg)$/i;
+const DELMAS_ALLOWED_VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)$/i;
+const DELMAS_FORBIDDEN_VIDEO_EXT_RE = /\.(?:avi|mkv|3gp|wmv|flv|mpeg|mpg)$/i;
 const DELMAS_FORBIDDEN_ARCHIVE_EXT_RE = /\.(?:zip|rar|7z|tar|gz|bz2|xz|iso)$/i;
 const DELMAS_FORBIDDEN_EXEC_EXT_RE = /\.(?:exe|apk|dmg|msi|bat|cmd|sh|dll|com|scr|vbs|ps1|jar|deb|rpm|appimage)$/i;
 const DELMAS_ALLOWED_IMAGE_EXT_RE = /\.(?:jpe?g|png|webp|gif|bmp)$/i;
 const DELMAS_ALLOWED_AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|m4a|aac|flac|opus)$/i;
 const DELMAS_ALLOWED_DOC_EXT_RE = /\.(?:pdf|docx?|xlsx?|csv|pptx?|odt|ods|rtf|txt|md|json|xml)$/i;
 
-export type DelmasUploadCategory = 'image' | 'audio' | 'document';
+export type DelmasUploadCategory = 'image' | 'audio' | 'video' | 'document';
 
 export function classifyDelmasUploadFile(
   fileName: string,
@@ -41,10 +44,10 @@ export function classifyDelmasUploadFile(
   const name = String(fileName || '').trim();
   const mime = String(mimeType || '').trim().toLowerCase();
 
-  if (mime.startsWith('video/') || DELMAS_FORBIDDEN_VIDEO_EXT_RE.test(name)) {
+  if (DELMAS_FORBIDDEN_VIDEO_EXT_RE.test(name)) {
     return {
       category: null,
-      forbiddenReason: `« ${name || 'Fichier'} » : les vidéos ne sont pas prises en charge dans Assistant Delmas.`,
+      forbiddenReason: `« ${name || 'Fichier'} » : utilisez MP4, WebM ou MOV pour l'analyse vidéo rapide.`,
     };
   }
   if (
@@ -82,6 +85,14 @@ export function classifyDelmasUploadFile(
     return { category: 'audio' };
   }
   if (
+    mime === 'video/mp4' ||
+    mime === 'video/webm' ||
+    mime === 'video/quicktime' ||
+    DELMAS_ALLOWED_VIDEO_EXT_RE.test(name)
+  ) {
+    return { category: 'video' };
+  }
+  if (
     DELMAS_ALLOWED_DOC_EXT_RE.test(name) ||
     /pdf|msword|wordprocessingml|excel|spreadsheetml|powerpoint|presentationml|text\/|csv|opendocument/i.test(
       mime
@@ -92,7 +103,7 @@ export function classifyDelmasUploadFile(
 
   return {
     category: null,
-    forbiddenReason: `« ${name || 'Fichier'} » : format non pris en charge (acceptés : images, audio, PDF, Word, Excel, CSV, PowerPoint, texte).`,
+    forbiddenReason: `« ${name || 'Fichier'} » : format non pris en charge (acceptés : images, audio, vidéo MP4/WebM/MOV, PDF, Word, Excel, CSV, PowerPoint, texte).`,
   };
 }
 
@@ -101,7 +112,7 @@ function formatMbShort(bytes: number): string {
 }
 
 /**
- * Valide un lot de fichiers sélectionnés pour Assistant Delmas selon les 7 plafonds officiels.
+ * Valide un lot de fichiers sélectionnés pour Assistant Delmas selon les plafonds officiels.
  * Retourne les indices acceptés et la liste précise des motifs de refus en français.
  */
 export function validateDelmasFileSelection(params: {
@@ -118,6 +129,9 @@ export function validateDelmasFileSelection(params: {
   let pendingCount = params.existingPendingFiles.length;
   let pendingAudioCount = params.existingPendingFiles.filter(
     (f) => String(f.fileType || '').toLowerCase() === 'audio'
+  ).length;
+  let pendingVideoCount = params.existingPendingFiles.filter(
+    (f) => String(f.fileType || '').toLowerCase() === 'video'
   ).length;
   let pendingTotalBytes = params.existingPendingFiles.reduce(
     (sum, f) => sum + Math.max(0, Number(f.sizeBytes) || 0),
@@ -140,9 +154,11 @@ export function validateDelmasFileSelection(params: {
       continue;
     }
 
-    // 2. Plafond individuel par type (10 Mo image/audio, 15 Mo document)
+    // 2. Plafond individuel par type (10 Mo image/audio, 15 Mo document, 20 Mo vidéo)
     const maxAllowedBytes =
-      category === 'document'
+      category === 'video'
+        ? DELMAS_UPLOAD_LIMITS.MAX_VIDEO_BYTES
+        : category === 'document'
         ? DELMAS_UPLOAD_LIMITS.MAX_DOCUMENT_BYTES
         : category === 'audio'
         ? DELMAS_UPLOAD_LIMITS.MAX_AUDIO_BYTES
@@ -152,7 +168,13 @@ export function validateDelmasFileSelection(params: {
     if (size > maxAllowedBytes) {
       rejectedReasons.push(
         `« ${name} » fait ${formatMbShort(size)} (limite : ${maxAllowedMb} Mo max pour ${
-          category === 'image' ? 'une image' : category === 'audio' ? 'un audio' : 'un document'
+          category === 'image'
+            ? 'une image'
+            : category === 'audio'
+            ? 'un audio'
+            : category === 'video'
+            ? 'une vidéo'
+            : 'un document'
         }).`
       );
       continue;
@@ -162,6 +184,14 @@ export function validateDelmasFileSelection(params: {
     if (category === 'audio' && pendingAudioCount >= DELMAS_UPLOAD_LIMITS.MAX_AUDIO_PER_SEND) {
       rejectedReasons.push(
         `« ${name} » ignoré : maximum ${DELMAS_UPLOAD_LIMITS.MAX_AUDIO_PER_SEND} fichier audio par envoi.`
+      );
+      continue;
+    }
+
+    // 3b. Max 1 fichier vidéo par envoi
+    if (category === 'video' && pendingVideoCount >= DELMAS_UPLOAD_LIMITS.MAX_VIDEO_PER_SEND) {
+      rejectedReasons.push(
+        `« ${name} » ignoré : maximum ${DELMAS_UPLOAD_LIMITS.MAX_VIDEO_PER_SEND} fichier vidéo par envoi.`
       );
       continue;
     }
@@ -201,6 +231,7 @@ export function validateDelmasFileSelection(params: {
     acceptedIndices.push(i);
     pendingCount += 1;
     if (category === 'audio') pendingAudioCount += 1;
+    if (category === 'video') pendingVideoCount += 1;
     pendingTotalBytes += size;
     convCount += 1;
   }

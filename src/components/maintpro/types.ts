@@ -447,17 +447,22 @@ export interface MaintAiWebSource {
 
 export interface MaintAiAttachmentMeta {
   name: string;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'audio' | 'video';
   mimeType: string;
   sizeBytes: number;
 }
 
 export interface MaintAiAttachmentInput {
   name: string;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'audio' | 'video';
   mimeType: string;
+  sizeBytes?: number;
   dataUrl?: string;
   textContent?: string;
+  documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;
+  videoFrames?: Array<{ base64: string; mimeType: string; name?: string; timestamp?: number }>;
+  audioDataUrl?: string;
+  audioMimeType?: string;
 }
 
 export type MaintAiActionType =
