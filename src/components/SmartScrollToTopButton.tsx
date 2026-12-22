@@ -76,6 +76,12 @@ export const SmartScrollToTopButton: React.FC = () => {
         return;
       }
       if (el instanceof HTMLElement) {
+        // Ne jamais afficher le bouton "Remonter en haut" sur les chats IA (ils ont leur propre bouton "Descendre en bas")
+        if (el.closest('[data-ai-chat-scroll="true"]')) {
+          clearHideTimer();
+          setVisible(false);
+          return;
+        }
         // Ignorer les petits bandeaux horizontaux sans réel défilement vertical
         if (el.scrollHeight - el.clientHeight < 140) return;
         handleScrollTarget(el);

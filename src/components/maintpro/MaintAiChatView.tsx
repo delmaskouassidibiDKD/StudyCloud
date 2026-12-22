@@ -31,7 +31,6 @@ import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { DelmasRobot } from '../DelmasRobot';
 import { MaintProAPI, MaintProApiError } from '../../services/maintProApi';
-import { setNativeResizesContentMode } from '../../utils/mobileKeyboardManager';
 import {
   isNativeSpeechRecognitionSupported,
   transcribeAudioBlobWithCloudflare,
@@ -529,115 +528,75 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Remontée fluide du champ de saisie au-dessus du clavier virtuel mobile (mode natif identique au Menu Création)
-  const [keyboardLift, setKeyboardLift] = useState<number>(0);
+  // Remontée fluide du champ de saisie au-dessus du clavier virtuel mobile (copie exacte du Menu Création)
+  const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
-  const syncKeyboardLiftRef = useRef<(() => void) | null>(null);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (typeof window === 'undefined') return;
 
-    const isMobileViewport = window.innerWidth < 1024;
-    let nativeModeEnabled = false;
-    if (isMobileViewport) {
-      setNativeResizesContentMode(true);
-      document.documentElement.dataset.scMaintKb = '1';
-      nativeModeEnabled = true;
-    }
-
-    const lockWindowScroll = () => {
+    const handleScrollLock = () => {
       if (window.innerWidth >= 1024) return;
       if (window.scrollY !== 0) window.scrollTo(0, 0);
       if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
       if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
     };
 
-    const syncKeyboardLift = (explicitVkHeight?: number) => {
+    const updateKeyboardMetrics = () => {
       if (window.innerWidth >= 1024) {
-        setKeyboardLift(0);
+        setKeyboardOffset(0);
         setIsKeyboardOpen(false);
         return;
       }
-      const vv = window.visualViewport;
-      const layoutH = window.innerHeight;
-      const vvHeight = vv ? vv.height : layoutH;
-      const vvOffsetTop = vv ? vv.offsetTop || 0 : 0;
-      // Sur Android Chrome avec interactive-widget=resizes-content, window.innerHeight rétrécit déjà nativement
-      // au-dessus du clavier → vvDiff ≈ 0, donc le flex layout positionne la zone entière au pixel près (lift = 0).
-      // Sur iOS Safari (où window.innerHeight ne rétrécit pas), vvDiff > 70 → on applique le paddingBottom exact.
-      const vvDiff = Math.max(0, Math.round(layoutH - vvHeight - vvOffsetTop));
-      const isNativeMode = document.documentElement.dataset.scNativeKb === '1';
-      const kbOpenAttr = document.documentElement.dataset.kbOpen === '1';
+      if (window.visualViewport) {
+        const layoutH = window.innerHeight;
+        const visualH = window.visualViewport.height;
+        const offsetTop = window.visualViewport.offsetTop || 0;
+        const diff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
 
-      if (isNativeMode && vvDiff <= 70) {
-        setKeyboardLift(0);
-        setIsKeyboardOpen(kbOpenAttr || (typeof explicitVkHeight === 'number' && explicitVkHeight > 110));
-        if (kbOpenAttr) lockWindowScroll();
-        return;
+        if (diff > 75) {
+          setKeyboardOffset(diff);
+          setIsKeyboardOpen(true);
+        } else {
+          setKeyboardOffset(0);
+          setIsKeyboardOpen(false);
+        }
       }
-
-      const vkH = typeof explicitVkHeight === 'number' && explicitVkHeight > 0 ? Math.round(explicitVkHeight) : 0;
-      const effectiveOverlapKbH = Math.max(vvDiff, isNativeMode ? 0 : vkH);
-
-      if (effectiveOverlapKbH > 70) {
-        const containerBottom = chatRootRef.current
-          ? Math.round(chatRootRef.current.getBoundingClientRect().bottom)
-          : layoutH;
-        const visibleBottom = Math.min(Math.round(vvOffsetTop + vvHeight), layoutH - effectiveOverlapKbH);
-        const exactOverlap = Math.max(0, containerBottom - visibleBottom);
-        setKeyboardLift(exactOverlap);
-        setIsKeyboardOpen(true);
-        lockWindowScroll();
-      } else {
-        setKeyboardLift(0);
-        setIsKeyboardOpen(kbOpenAttr);
-      }
+      handleScrollLock();
     };
 
-    syncKeyboardLiftRef.current = () => syncKeyboardLift();
-
-    const onViewportChange = () => syncKeyboardLift();
-    const onScKbChange = (e: Event) => {
-      const kbH = Number((e as CustomEvent)?.detail?.kbH || 0);
-      syncKeyboardLift(kbH);
-    };
     const onVkGeometry = (e: any) => {
-      const h = Number(e?.target?.boundingRect?.height || 0);
-      syncKeyboardLift(h);
+      if (window.innerWidth >= 1024) return;
+      const h = e?.target?.boundingRect?.height || 0;
+      if (h > 75) {
+        setKeyboardOffset(Math.round(h));
+        setIsKeyboardOpen(true);
+      } else {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
+      }
     };
 
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && chatRootRef.current) {
-      ro = new ResizeObserver(() => syncKeyboardLift());
-      ro.observe(chatRootRef.current);
-    }
-
-    syncKeyboardLift();
-    window.visualViewport?.addEventListener('resize', onViewportChange);
-    window.visualViewport?.addEventListener('scroll', onViewportChange);
-    window.addEventListener('resize', onViewportChange);
-    window.addEventListener('sc-keyboard-change', onScKbChange);
     if ('virtualKeyboard' in navigator) {
       try {
+        (navigator as any).virtualKeyboard.overlaysContent = true;
         (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVkGeometry);
       } catch {}
     }
 
+    window.addEventListener('scroll', handleScrollLock, { passive: true });
+    window.visualViewport?.addEventListener('resize', updateKeyboardMetrics);
+    window.visualViewport?.addEventListener('scroll', updateKeyboardMetrics);
+
     return () => {
-      syncKeyboardLiftRef.current = null;
-      ro?.disconnect();
-      window.visualViewport?.removeEventListener('resize', onViewportChange);
-      window.visualViewport?.removeEventListener('scroll', onViewportChange);
-      window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('sc-keyboard-change', onScKbChange);
+      window.removeEventListener('scroll', handleScrollLock);
+      window.visualViewport?.removeEventListener('resize', updateKeyboardMetrics);
+      window.visualViewport?.removeEventListener('scroll', updateKeyboardMetrics);
       if ('virtualKeyboard' in navigator) {
         try {
           (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVkGeometry);
         } catch {}
-      }
-      if (nativeModeEnabled) {
-        delete document.documentElement.dataset.scMaintKb;
-        setNativeResizesContentMode(false);
       }
     };
   }, []);
@@ -645,12 +604,26 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
   const wordCount = useMemo(() => countWords(input), [input]);
   const isOverWordLimit = wordCount > MAX_WORDS;
 
-  const scrollToBottom = useCallback(() => {
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottomBtn(distanceFromBottom > 120);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = true) => {
     window.requestAnimationFrame(() => {
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+      const el = scrollContainerRef.current;
+      if (el) {
+        try {
+          el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+        } catch {
+          el.scrollTop = el.scrollHeight;
+        }
+      } else {
+        messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
       }
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      setShowScrollBottomBtn(false);
     });
   }, []);
 
@@ -1382,10 +1355,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
       {/* =================================================================== */}
       {/* 2. ZONE DE DISCUSSION PRINCIPALE — AÉRÉE, STYLE MENU CRÉATION       */}
       {/* =================================================================== */}
-      <div
-        className="flex-1 min-w-0 h-full flex flex-col overflow-hidden"
-        style={keyboardLift > 0 ? { paddingBottom: `${keyboardLift}px` } : undefined}
-      >
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Barre supérieure épurée (zéro surcharge, zéro chevauchement mobile) */}
         <div className="shrink-0 h-13 px-2.5 sm:px-6 border-b border-slate-200/80 dark:border-[#293746] flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -1458,7 +1428,10 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         {/* Flux des messages : réponses IA écrites directement sur le fond, sans boîte entourée */}
         <div
           ref={scrollContainerRef}
+          data-ai-chat-scroll="true"
+          onScroll={handleMessagesScroll}
           className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 py-5 sm:py-6"
+          style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset + 24}px` } : undefined}
         >
           {loadingMsgs ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-500 gap-2.5">
@@ -1704,14 +1677,33 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
         </div>
 
         {/* =================================================================== */}
-        {/* 3. CHAMP D'ENVOI FLOTTANT (REMONTE AVEC LE CLAVIER MOBILE, SANS TRAITS) */}
+        {/* 3. CHAMP D'ENVOI FLOTTANT (REMONTE AVEC LE CLAVIER MOBILE, SOLIDE)  */}
         {/* =================================================================== */}
         <div
           data-kb-self-managed="true"
           className={`shrink-0 px-3 sm:px-6 pt-1.5 relative z-30 bg-white dark:bg-[#141E27] ${
             isKeyboardOpen ? 'pb-1.5' : 'pb-2.5 sm:pb-3'
           }`}
+          style={{
+            transform: keyboardOffset > 0 ? `translateY(-${keyboardOffset}px)` : undefined,
+            transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1), padding-bottom 0.15s ease-out',
+          }}
         >
+          {/* Bouton compact "Descendre en bas" positionné juste au-dessus du champ */}
+          {showScrollBottomBtn && (
+            <div className="pointer-events-none absolute -top-11 inset-x-0 flex justify-center z-30">
+              <button
+                type="button"
+                onClick={() => scrollToBottom(true)}
+                aria-label="Revenir en bas de la conversation"
+                title="Revenir en bas"
+                className="pointer-events-auto w-8 h-8 rounded-full bg-white dark:bg-[#1B2632] text-slate-700 dark:text-[#E7EDF2] border border-slate-300 dark:border-[#344658] shadow-md hover:bg-[#2457D6] hover:text-white hover:border-[#2457D6] dark:hover:bg-blue-500 dark:hover:border-blue-500 flex items-center justify-center cursor-pointer transition-all active:scale-90"
+              >
+                <ChevronDown className="w-4 h-4 stroke-[2.5]" />
+              </button>
+            </div>
+          )}
+
           <div className="max-w-3xl mx-auto space-y-2">
             {(errorMsg || dictationError) && (
               <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 px-3.5 py-2 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
@@ -1781,7 +1773,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 e.preventDefault();
                 void handleSend();
               }}
-              className="rounded-2xl bg-slate-100/90 dark:bg-[#1B2632] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200/80 dark:ring-[#293746] focus-within:ring-[#2457D6]/70 dark:focus-within:ring-blue-400/70 transition-shadow p-2.5 space-y-1.5"
+              className="rounded-2xl bg-slate-100 dark:bg-[#1B2632] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200 dark:ring-[#293746] focus-within:ring-[#2457D6]/80 dark:focus-within:ring-blue-400/70 transition-shadow p-2.5 space-y-1.5"
             >
               <textarea
                 ref={textareaRef}
@@ -1790,27 +1782,13 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                 onChange={(e) => setInput(e.target.value)}
                 onFocus={() => {
                   if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                    setIsKeyboardOpen(true);
                     window.scrollTo(0, 0);
                     document.body.scrollTop = 0;
                     document.documentElement.scrollTop = 0;
-                    syncKeyboardLiftRef.current?.();
                     window.setTimeout(() => {
                       window.scrollTo(0, 0);
-                      syncKeyboardLiftRef.current?.();
-                      scrollToBottom();
-                    }, 90);
-                    window.setTimeout(() => {
-                      window.scrollTo(0, 0);
-                      syncKeyboardLiftRef.current?.();
-                      scrollToBottom();
-                    }, 260);
-                  }
-                }}
-                onBlur={() => {
-                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                    window.scrollTo(0, 0);
-                    window.setTimeout(() => syncKeyboardLiftRef.current?.(), 120);
+                      scrollToBottom(false);
+                    }, 120);
                   }
                 }}
                 onKeyDown={(e) => {
@@ -1826,7 +1804,7 @@ export const MaintAiChatView: React.FC<MaintAiChatViewProps> = ({
                     ? 'Transcription de votre voix en cours…'
                     : 'Écrivez ou parlez à Agent Delmas… (ex : analyse une photo de tableau, PDF, audio ou vidéo)'
                 }
-                className="w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
+                className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-[#E7EDF2] placeholder:text-slate-400 dark:placeholder:text-[#7E94A6] outline-none resize-none"
               />
 
               <div className="flex items-center justify-between gap-2 pt-0.5">

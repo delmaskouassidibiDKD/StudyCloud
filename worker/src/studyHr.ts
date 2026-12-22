@@ -4498,18 +4498,44 @@ export async function handleStudyHrRoutes(
     if (!ctx.perms.canManageRoles) return errorResponse('Seul le propriétaire ou l\'administrateur RH peut gérer les rôles.', 403, origin);
     const b = await getBody();
     const email = cleanStr(b.email, 140).toLowerCase();
+    const submittedName = cleanStr(b.fullName, 120);
     const role = cleanStr(b.role || 'employee', 32) as StudyHrRole;
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !VALID_ROLES.has(role)) {
       return errorResponse('Email valide et rôle reconnu requis.', 400, origin);
     }
+    if (!submittedName) {
+      return errorResponse('Le nom complet exact du compte StudyCloud est obligatoire pour des raisons de sécurité.', 400, origin);
+    }
 
-    const existingUser = await db.prepare(`SELECT id, name FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
-    const targetUserId = existingUser?.id || `pending_${randomId('usr')}`;
+    const existingUser = await db.prepare(`SELECT id, name, email FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
+    if (!existingUser || !existingUser.id) {
+      return errorResponse(
+        'Aucun compte StudyCloud trouvé avec cet e-mail. Le collaborateur doit d’abord créer un compte sur StudyCloud.',
+        404,
+        origin
+      );
+    }
+
+    const normalizeStrictAccountName = (val: unknown) =>
+      String(val || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLocaleLowerCase('fr-FR');
+    const accountNameRaw = cleanStr(existingUser.name, 120);
+    if (!accountNameRaw || normalizeStrictAccountName(submittedName) !== normalizeStrictAccountName(accountNameRaw)) {
+      return errorResponse(
+        'Le nom saisi ne correspond pas exactement au nom enregistré sur ce compte StudyCloud. Vérifiez l’orthographe exacte du nom pour confirmer l’identité.',
+        400,
+        origin
+      );
+    }
+
+    const targetUserId = String(existingUser.id);
     const roleCheck = canAssignRole({
       actorRole: ctx.role,
       actorIsOrgOwner: ctx.actorUserId === ctx.org.owner_user_id,
       targetRole: role,
-      targetIsOrgOwner: Boolean(existingUser?.id && existingUser.id === ctx.org.owner_user_id),
+      targetIsOrgOwner: Boolean(existingUser.id && existingUser.id === ctx.org.owner_user_id),
     });
     if (!roleCheck.ok) {
       return errorResponse(roleCheck.reason || 'Attribution de rôle refusée.', 403, origin);
@@ -4525,19 +4551,19 @@ export async function handleStudyHrRoutes(
       return errorResponse('Périmètre organisationnel invalide pour cette entreprise.', 400, origin);
     }
 
-    const fullName = cleanStr(b.fullName || existingUser?.name || email.split('@')[0], 120);
+    const fullName = accountNameRaw;
 
     const id = randomId('mem');
     await db
       .prepare(
         `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, company_id, site_id, department_id, employee_id, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-         ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = excluded.role, company_id = excluded.company_id, site_id = excluded.site_id, department_id = excluded.department_id, employee_id = excluded.employee_id, status = 'active'`
+         ON CONFLICT(tenant_id, user_id) DO UPDATE SET full_name = excluded.full_name, role = excluded.role, company_id = excluded.company_id, site_id = excluded.site_id, department_id = excluded.department_id, employee_id = excluded.employee_id, status = 'active'`
       )
       .bind(id, ctx.tenantId, targetUserId, email, fullName, role, b.companyId || null, b.siteId || null, b.departmentId || null, b.employeeId || null, Date.now())
       .run();
 
-    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'role.assign', 'membership', email, { role });
+    await logAudit(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, 'role.assign', 'membership', email, { role, verifiedStudyCloudUserId: targetUserId });
     return jsonResponse({ id }, 201, origin);
   }
 

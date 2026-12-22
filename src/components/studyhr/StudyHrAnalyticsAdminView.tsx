@@ -571,24 +571,65 @@ export const StudyHrAnalyticsAdminView: React.FC<Props> = ({
           )}
         </div>
 
-        <HrModal open={roleModalOpen} onClose={() => setRoleModalOpen(false)} title="Attribuer un rôle">
+        <HrModal
+          open={roleModalOpen}
+          onClose={() => setRoleModalOpen(false)}
+          title="Attribuer un rôle"
+          subtitle="Le collaborateur doit déjà posséder un compte StudyCloud. L'e-mail et le nom exact de son compte sont vérifiés côté serveur."
+        >
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              const cleanEmail = memForm.email.trim();
+              const cleanName = memForm.fullName.trim();
+              if (!cleanEmail || !cleanName) {
+                onToast('Veuillez saisir obligatoirement l’e-mail et le nom exact du compte StudyCloud.', 'error');
+                return;
+              }
               setBusy(true);
               try {
-                await studyHrApi.assignMembership(tenantId, memForm);
+                await studyHrApi.assignMembership(tenantId, {
+                  ...memForm,
+                  email: cleanEmail,
+                  fullName: cleanName,
+                });
                 setRoleModalOpen(false);
                 setMemForm({ email: '', fullName: '', role: 'hr_manager', siteId: '', departmentId: '', employeeId: '' });
-                onToast('Rôle attribué et journalisé.', 'success');
+                onToast('Collaborateur vérifié sur StudyCloud : rôle attribué et journalisé.', 'success');
                 await onRefresh();
-              } catch (err: any) { onToast(err?.message || 'Erreur.', 'error'); }
+              } catch (err: any) { onToast(err?.message || 'Erreur lors de la vérification du compte StudyCloud.', 'error'); }
               finally { setBusy(false); }
             }}
             className="space-y-3"
           >
-            <Field label="Email du collaborateur" required><input type="email" required value={memForm.email} onChange={(e) => setMemForm({ ...memForm, email: e.target.value })} className={hrInputClass} /></Field>
-            <Field label="Nom complet"><input value={memForm.fullName} onChange={(e) => setMemForm({ ...memForm, fullName: e.target.value })} className={hrInputClass} /></Field>
+            <Field
+              label="Email du compte StudyCloud"
+              required
+              hint="Adresse e-mail utilisée par le collaborateur pour se connecter à StudyCloud."
+            >
+              <input
+                type="email"
+                required
+                placeholder="ex: prenom.nom@exemple.com"
+                value={memForm.email}
+                onChange={(e) => setMemForm({ ...memForm, email: e.target.value })}
+                className={hrInputClass}
+              />
+            </Field>
+            <Field
+              label="Nom complet exact (tel que sur StudyCloud)"
+              required
+              hint="Sécurité : doit correspondre exactement au nom enregistré sur le compte StudyCloud du collaborateur."
+            >
+              <input
+                type="text"
+                required
+                placeholder="ex: Kouassi Delmas"
+                value={memForm.fullName}
+                onChange={(e) => setMemForm({ ...memForm, fullName: e.target.value })}
+                className={hrInputClass}
+              />
+            </Field>
             <Field label="Rôle">
               <select value={memForm.role} onChange={(e) => setMemForm({ ...memForm, role: e.target.value as StudyHrRole })} className={hrInputClass}>
                 {Object.entries(ROLE_LABELS_FR).filter(([k]) => k !== 'owner').map(([k, v]) => <option key={k} value={k}>{v}</option>)}

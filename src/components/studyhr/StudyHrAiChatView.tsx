@@ -32,7 +32,6 @@ import {
 } from 'lucide-react';
 import { DelmasRobot } from '../DelmasRobot';
 import { MaintAiRichContent } from '../maintpro/MaintAiRichContent';
-import { setNativeResizesContentMode } from '../../utils/mobileKeyboardManager';
 import { isNativeSpeechRecognitionSupported, transcribeAudioBlobWithCloudflare } from '../../services/liveVoiceEngine';
 import { studyHrApi } from '../../services/studyHrApi';
 import type {
@@ -283,9 +282,12 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // Gestion clavier mobile (parité exacte MaintAiChatView)
-  const [keyboardLift, setKeyboardLift] = useState<number>(0);
+  // Gestion clavier mobile (copie exacte du Menu Création : overlays-content + translateY fluide)
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
+  const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -293,34 +295,95 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
   const currentLangObj = useMemo(() => LANGUAGES.find((l) => l.code === language) || LANGUAGES[0], [language]);
   const promptWords = useMemo(() => countWords(prompt), [prompt]);
 
-  const scrollToBottom = useCallback(() => {
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }, 60);
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottomBtn(distanceFromBottom > 120);
   }, []);
 
-  // Clavier mobile natif + visualViewport lift
+  const scrollToBottom = useCallback((smooth = true) => {
+    window.requestAnimationFrame(() => {
+      const el = scrollContainerRef.current;
+      if (el) {
+        try {
+          el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+        } catch {
+          el.scrollTop = el.scrollHeight;
+        }
+      } else {
+        messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
+      }
+      setShowScrollBottomBtn(false);
+    });
+  }, []);
+
+  // Clavier mobile fluide identique au Menu Création (AssistantChat)
   useEffect(() => {
-    setNativeResizesContentMode(true);
-    let maxHeight = window.innerHeight;
-    const handleViewport = () => {
-      const vv = window.visualViewport;
-      if (!vv) {
-        setKeyboardLift(0);
+    if (typeof window === 'undefined') return;
+
+    const handleScrollLock = () => {
+      if (window.innerWidth >= 1024) return;
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
+      if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    };
+
+    const updateKeyboardMetrics = () => {
+      if (window.innerWidth >= 1024) {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
         return;
       }
-      if (window.innerHeight > maxHeight) maxHeight = window.innerHeight;
-      const diff = Math.round(maxHeight - vv.height - vv.offsetTop);
-      setKeyboardLift(diff > 95 ? Math.max(0, diff - 64) : 0);
+      if (window.visualViewport) {
+        const layoutH = window.innerHeight;
+        const visualH = window.visualViewport.height;
+        const offsetTop = window.visualViewport.offsetTop || 0;
+        const diff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+
+        if (diff > 75) {
+          setKeyboardOffset(diff);
+          setIsKeyboardOpen(true);
+        } else {
+          setKeyboardOffset(0);
+          setIsKeyboardOpen(false);
+        }
+      }
+      handleScrollLock();
     };
-    window.visualViewport?.addEventListener('resize', handleViewport);
-    window.visualViewport?.addEventListener('scroll', handleViewport);
-    window.addEventListener('resize', handleViewport);
+
+    const onVkGeometry = (e: any) => {
+      if (window.innerWidth >= 1024) return;
+      const h = e?.target?.boundingRect?.height || 0;
+      if (h > 75) {
+        setKeyboardOffset(Math.round(h));
+        setIsKeyboardOpen(true);
+      } else {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
+      }
+    };
+
+    if ('virtualKeyboard' in navigator) {
+      try {
+        (navigator as any).virtualKeyboard.overlaysContent = true;
+        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVkGeometry);
+      } catch {}
+    }
+
+    window.addEventListener('scroll', handleScrollLock, { passive: true });
+    window.visualViewport?.addEventListener('resize', updateKeyboardMetrics);
+    window.visualViewport?.addEventListener('scroll', updateKeyboardMetrics);
+
     return () => {
-      setNativeResizesContentMode(false);
-      window.visualViewport?.removeEventListener('resize', handleViewport);
-      window.visualViewport?.removeEventListener('scroll', handleViewport);
-      window.removeEventListener('resize', handleViewport);
+      window.removeEventListener('scroll', handleScrollLock);
+      window.visualViewport?.removeEventListener('resize', updateKeyboardMetrics);
+      window.visualViewport?.removeEventListener('scroll', updateKeyboardMetrics);
+      if ('virtualKeyboard' in navigator) {
+        try {
+          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVkGeometry);
+        } catch {}
+      }
     };
   }, []);
 
@@ -849,9 +912,9 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
 
       {/* Colonne principale du Chat */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Barre d'en-tête IA compacte */}
+        {/* Barre d'en-tête IA épurée (identique à MaintPro) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 dark:border-white/10 dark:bg-[#090E22]">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
@@ -860,22 +923,12 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             >
               <History className="h-4 w-4" />
             </button>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/15 to-violet-500/20">
-              <DelmasRobot size={26} variant="blue" />
+            <div className="shrink-0 flex items-center">
+              <DelmasRobot size={24} variant="blue" floating />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h2 className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                  Assistant IA Axio
-                </h2>
-                <span className="hidden rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 sm:inline dark:bg-emerald-500/20 dark:text-emerald-300">
-                  Temps réel
-                </span>
-              </div>
-              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                {workspace.organization.name} · Contrôle complet de tous les menus
-              </p>
-            </div>
+            <h2 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+              Assistant IA Axio
+            </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -962,7 +1015,13 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
         )}
 
         {/* Zone des messages scrollable */}
-        <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-4">
+        <div
+          ref={scrollContainerRef}
+          data-ai-chat-scroll="true"
+          onScroll={handleMessagesScroll}
+          className="flex-1 min-h-0 overflow-y-auto px-3 py-4 sm:px-6 space-y-4"
+          style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset + 24}px` } : undefined}
+        >
           {loadingMsgs ? (
             <div className="flex h-full items-center justify-center text-sm text-slate-400">
               <Loader2 className="mr-2 h-5 w-5 animate-spin text-indigo-500" />
@@ -970,8 +1029,8 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
             </div>
           ) : messages.length === 0 ? (
             <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-6 text-center">
-              <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-indigo-500/15 via-violet-500/15 to-cyan-500/15 shadow-sm">
-                <DelmasRobot size={48} variant="blue" floating />
+              <div className="mb-3 flex h-16 w-16 items-center justify-center">
+                <DelmasRobot size={56} variant="blue" floating />
               </div>
               <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
                 Que souhaitez-vous accomplir dans {workspace.organization.name} ?
@@ -979,15 +1038,14 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
               <p className="mt-1.5 max-w-lg text-xs text-slate-500 dark:text-slate-400">
                 Posez une question en direct sur les présences ou les effectifs, envoyez une photo ou un tableau Excel/PDF pour enregistrer des employés automatiquement, demandez une courbe ou pilotez tous vos menus.
               </p>
-              <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {QUICK_PROMPTS.map((q) => (
                   <button
                     key={q}
                     type="button"
                     onClick={() => handleSend(q)}
-                    className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-white p-3 text-left text-xs font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50/50 dark:border-white/10 dark:bg-[#0B122A] dark:text-slate-200 dark:hover:border-indigo-400/50 dark:hover:bg-indigo-500/10"
+                    className="rounded-3xl border border-slate-300/80 bg-white px-5 py-3.5 text-left text-[13px] font-medium leading-snug text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.05)] transition-all hover:-translate-y-0.5 hover:border-indigo-500 hover:bg-indigo-50/70 hover:text-indigo-900 hover:shadow-md cursor-pointer dark:border-white/15 dark:bg-[#131C3A] dark:text-slate-100 dark:shadow-none dark:hover:border-indigo-400/70 dark:hover:bg-indigo-500/15 dark:hover:text-white"
                   >
-                    <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
                     <span>{q}</span>
                   </button>
                 ))}
@@ -1239,134 +1297,196 @@ export const StudyHrAiChatView: React.FC<StudyHrAiChatViewProps> = ({
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Barre de saisie (remonte proprement avec le clavier mobile grâce à keyboardLift) */}
+        {/* Barre de saisie (parité exacte MaintPro + remontée clavier Menu Création) */}
         <div
-          className="shrink-0 border-t border-slate-200 bg-white px-3 py-2.5 sm:px-4 dark:border-white/10 dark:bg-[#090E22]"
-          style={keyboardLift > 0 ? { paddingBottom: `${keyboardLift + 10}px` } : undefined}
+          data-kb-self-managed="true"
+          className={`shrink-0 px-3 sm:px-6 pt-1.5 relative z-30 bg-white dark:bg-[#090E22] ${
+            isKeyboardOpen ? 'pb-1.5' : 'pb-2.5 sm:pb-3'
+          }`}
+          style={{
+            transform: keyboardOffset > 0 ? `translateY(-${keyboardOffset}px)` : undefined,
+            transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1), padding-bottom 0.15s ease-out',
+          }}
         >
-          {/* Aperçu des pièces jointes */}
-          {attachments.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {attachments.map((att, idx) => (
-                <div
-                  key={`${att.name}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
-                >
-                  {att.kind === 'image' ? (
-                    <ImageIcon className="h-3.5 w-3.5" />
-                  ) : att.name.match(/\.xlsx?$/i) ? (
-                    <FileSpreadsheet className="h-3.5 w-3.5" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5" />
-                  )}
-                  <span className="max-w-[165px] truncate">
-                    {att.name}
-                    {att.kind === 'audio'
-                      ? ' · Audio'
-                      : att.kind === 'video'
-                        ? ` · Vidéo (${att.visualPagesCount || 1} vues)`
-                        : att.visualPagesCount
-                          ? ` · Vision (${att.visualPagesCount} p.)`
-                          : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded-full p-0.5 hover:bg-indigo-200/70 dark:hover:bg-white/15"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+          {/* Bouton compact "Descendre en bas" positionné juste au-dessus du champ */}
+          {showScrollBottomBtn && (
+            <div className="pointer-events-none absolute -top-11 inset-x-0 flex justify-center z-30">
+              <button
+                type="button"
+                onClick={() => scrollToBottom(true)}
+                aria-label="Revenir en bas de la conversation"
+                title="Revenir en bas"
+                className="pointer-events-auto w-8 h-8 rounded-full bg-white dark:bg-[#141D38] text-slate-700 dark:text-slate-100 border border-slate-300 dark:border-white/20 shadow-md hover:bg-indigo-600 hover:text-white hover:border-indigo-600 dark:hover:bg-indigo-500 dark:hover:border-indigo-500 flex items-center justify-center cursor-pointer transition-all active:scale-90"
+              >
+                <ChevronDown className="w-4 h-4 stroke-[2.5]" />
+              </button>
             </div>
           )}
 
-          <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/15 dark:bg-[#0E1630]">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={ASSISTANT_MULTIMODAL_ACCEPT}
-              onChange={handlePickFiles}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={attaching || sending || attachments.length >= MAX_ATTACHMENTS}
-              onClick={() => fileInputRef.current?.click()}
-              title="Joindre une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-indigo-600 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-indigo-300"
-            >
-              {attaching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
-            </button>
+          <div className="max-w-3xl mx-auto space-y-2">
+            {/* Aperçu des pièces jointes */}
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {attachments.map((att, idx) => (
+                  <div
+                    key={`${att.name}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+                  >
+                    {att.kind === 'image' ? (
+                      <ImageIcon className="h-3.5 w-3.5" />
+                    ) : att.name.match(/\.xlsx?$/i) ? (
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" />
+                    )}
+                    <span className="max-w-[165px] truncate">
+                      {att.name}
+                      {att.kind === 'audio'
+                        ? ' · Audio'
+                        : att.kind === 'video'
+                          ? ` · Vidéo (${att.visualPagesCount || 1} vues)`
+                          : att.visualPagesCount
+                            ? ` · Vision (${att.visualPagesCount} p.)`
+                            : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      className="rounded-full p-0.5 hover:bg-indigo-200/70 dark:hover:bg-white/15 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setWebSearch((w) => !w)}
-              title="Activer la recherche Internet sécurisée"
-              className={`flex h-9 shrink-0 items-center gap-1 rounded-xl px-2 text-[11px] font-bold transition ${
-                webSearch
-                  ? 'bg-cyan-500/15 text-cyan-700 border border-cyan-400/40 dark:text-cyan-300'
-                  : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-white/10'
-              }`}
-            >
-              <Globe className="h-4 w-4" />
-              <span className="hidden sm:inline">Internet</span>
-            </button>
-
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSend();
               }}
-              placeholder="Demandez une analyse, une courbe, ou dites quoi enregistrer dans Axio..."
-              className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-500"
-            />
-
-            <button
-              type="button"
-              onClick={toggleVoiceRecording}
-              disabled={isTranscribing}
-              title={isRecording ? 'Arrêter la dictée' : 'Dicter à la voix'}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
-                isRecording
-                  ? 'animate-pulse bg-rose-600 text-white'
-                  : 'text-slate-500 hover:bg-slate-200/70 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-white/10'
-              }`}
+              className="rounded-2xl bg-slate-100 dark:bg-[#141D38] shadow-[0_2px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] ring-1 ring-slate-200 dark:ring-white/15 focus-within:ring-indigo-500/80 dark:focus-within:ring-indigo-400/70 transition-shadow p-2.5 space-y-1.5"
             >
-              {isTranscribing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : isRecording ? (
-                <MicOff className="h-4 w-4" />
-              ) : (
-                <Mic className="h-4 w-4" />
-              )}
-            </button>
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onFocus={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    window.scrollTo(0, 0);
+                    document.body.scrollTop = 0;
+                    document.documentElement.scrollTop = 0;
+                    window.setTimeout(() => {
+                      window.scrollTo(0, 0);
+                      scrollToBottom(false);
+                    }, 120);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={
+                  isRecording
+                    ? 'Parlez maintenant, votre voix est transcrite en direct…'
+                    : isTranscribing
+                      ? 'Transcription de votre voix en cours…'
+                      : 'Demandez une analyse, une courbe, ou dites quoi enregistrer dans Axio…'
+                }
+                className="sc-ai-composer-textarea w-full min-h-[42px] max-h-36 bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 outline-none resize-none"
+              />
 
-            <button
-              type="button"
-              disabled={sending || (!prompt.trim() && attachments.length === 0)}
-              onClick={() => handleSend()}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-40"
-              title="Envoyer"
-            >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            </button>
-          </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={ASSISTANT_MULTIMODAL_ACCEPT}
+                    onChange={handlePickFiles}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={attaching || sending || attachments.length >= MAX_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Joindre une image, PDF (même scanné), Word, Excel, PowerPoint, audio ou vidéo"
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] disabled:opacity-45 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {attaching ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">Fichier / Média</span>
+                  </button>
 
-          <div className="mx-auto mt-1 flex max-w-4xl items-center justify-between px-1 text-[10px] text-slate-400">
-            <span>
-              Validation manuelle requise avant toute écriture · Stockage & crédits liés à votre compte
-            </span>
-            <span className={promptWords > MAX_PROMPT_WORDS ? 'font-bold text-rose-500' : ''}>
-              {promptWords}/{MAX_PROMPT_WORDS} mots
-            </span>
+                  <button
+                    type="button"
+                    onClick={() => setWebSearch((w) => !w)}
+                    title="Activer ou désactiver la recherche sur Internet"
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                      webSearch
+                        ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-500 dark:border-indigo-400 text-indigo-700 dark:text-indigo-200'
+                        : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Internet</span>
+                  </button>
+
+                  {promptWords > 800 && (
+                    <span
+                      className={`text-[11px] font-medium tabular-nums px-1.5 ${
+                        promptWords > MAX_PROMPT_WORDS ? 'text-rose-500 font-bold' : 'text-slate-400'
+                      }`}
+                    >
+                      {promptWords}/{MAX_PROMPT_WORDS} mots
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleVoiceRecording}
+                    disabled={isTranscribing}
+                    title={isRecording ? 'Arrêter la dictée vocale' : 'Parler au micro pour écrire'}
+                    aria-label={isRecording ? 'Arrêter la dictée vocale' : 'Dictée vocale'}
+                    className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      isRecording
+                        ? 'bg-rose-600 hover:bg-rose-700 border-rose-600 text-white animate-pulse'
+                        : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#0D142B] hover:bg-slate-100 dark:hover:bg-[#1B274A] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isRecording ? (
+                      <MicOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {isTranscribing ? 'Transcription…' : isRecording ? 'Arrêter' : 'Micro'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={sending || promptWords > MAX_PROMPT_WORDS || (!prompt.trim() && attachments.length === 0)}
+                    className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    title="Envoyer"
+                  >
+                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>Envoyer</span>
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       </div>

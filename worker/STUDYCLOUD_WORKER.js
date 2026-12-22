@@ -36949,17 +36949,37 @@ async function handleStudyHrRoutes(request, url, path, method, deps) {
       if (!ctx.perms.canManageRoles) return errorResponse2("Seul le propri\xE9taire ou l'administrateur RH peut g\xE9rer les r\xF4les.", 403, origin);
       const b = await getBody();
       const email = cleanStr2(b.email, 140).toLowerCase();
+      const submittedName = cleanStr2(b.fullName, 120);
       const role = cleanStr2(b.role || "employee", 32);
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !VALID_ROLES.has(role)) {
         return errorResponse2("Email valide et r\xF4le reconnu requis.", 400, origin);
       }
-      const existingUser = await db.prepare(`SELECT id, name FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
-      const targetUserId = existingUser?.id || `pending_${randomId2("usr")}`;
+      if (!submittedName) {
+        return errorResponse2("Le nom complet exact du compte StudyCloud est obligatoire pour des raisons de s\xE9curit\xE9.", 400, origin);
+      }
+      const existingUser = await db.prepare(`SELECT id, name, email FROM users WHERE LOWER(email) = ? LIMIT 1`).bind(email).first().catch(() => null);
+      if (!existingUser || !existingUser.id) {
+        return errorResponse2(
+          "Aucun compte StudyCloud trouv\xE9 avec cet e-mail. Le collaborateur doit d\u2019abord cr\xE9er un compte sur StudyCloud.",
+          404,
+          origin
+        );
+      }
+      const normalizeStrictAccountName = (val) => String(val || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("fr-FR");
+      const accountNameRaw = cleanStr2(existingUser.name, 120);
+      if (!accountNameRaw || normalizeStrictAccountName(submittedName) !== normalizeStrictAccountName(accountNameRaw)) {
+        return errorResponse2(
+          "Le nom saisi ne correspond pas exactement au nom enregistr\xE9 sur ce compte StudyCloud. V\xE9rifiez l\u2019orthographe exacte du nom pour confirmer l\u2019identit\xE9.",
+          400,
+          origin
+        );
+      }
+      const targetUserId = String(existingUser.id);
       const roleCheck = canAssignRole({
         actorRole: ctx.role,
         actorIsOrgOwner: ctx.actorUserId === ctx.org.owner_user_id,
         targetRole: role,
-        targetIsOrgOwner: Boolean(existingUser?.id && existingUser.id === ctx.org.owner_user_id)
+        targetIsOrgOwner: Boolean(existingUser.id && existingUser.id === ctx.org.owner_user_id)
       });
       if (!roleCheck.ok) {
         return errorResponse2(roleCheck.reason || "Attribution de r\xF4le refus\xE9e.", 403, origin);
@@ -36973,14 +36993,14 @@ async function handleStudyHrRoutes(request, url, path, method, deps) {
       if (!okCmpM || !okSiteM || !okDeptM || !okEmpM) {
         return errorResponse2("P\xE9rim\xE8tre organisationnel invalide pour cette entreprise.", 400, origin);
       }
-      const fullName = cleanStr2(b.fullName || existingUser?.name || email.split("@")[0], 120);
+      const fullName = accountNameRaw;
       const id = randomId2("mem");
       await db.prepare(
         `INSERT INTO shr_memberships (id, tenant_id, user_id, email, full_name, role, company_id, site_id, department_id, employee_id, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-         ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = excluded.role, company_id = excluded.company_id, site_id = excluded.site_id, department_id = excluded.department_id, employee_id = excluded.employee_id, status = 'active'`
+         ON CONFLICT(tenant_id, user_id) DO UPDATE SET full_name = excluded.full_name, role = excluded.role, company_id = excluded.company_id, site_id = excluded.site_id, department_id = excluded.department_id, employee_id = excluded.employee_id, status = 'active'`
       ).bind(id, ctx.tenantId, targetUserId, email, fullName, role, b.companyId || null, b.siteId || null, b.departmentId || null, b.employeeId || null, Date.now()).run();
-      await logAudit2(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, "role.assign", "membership", email, { role });
+      await logAudit2(db, ctx.tenantId, ctx.actorUserId, ctx.actorName, ctx.role, "role.assign", "membership", email, { role, verifiedStudyCloudUserId: targetUserId });
       return jsonResponse2({ id }, 201, origin);
     }
     const memDel = path.match(/^\/api\/studyhr\/memberships\/([^/]+)$/);

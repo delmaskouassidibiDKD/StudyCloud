@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bell,
-  Bot,
   Building2,
   Calendar,
   ChevronDown,
@@ -57,6 +56,7 @@ import { StudyHrEntryView } from './StudyHrEntryView';
 import { StudyHrEmployeePortal } from './StudyHrEmployeePortal';
 import { StudyHrAiChatView } from './StudyHrAiChatView';
 import { StudyHrGuideView } from './StudyHrGuideView';
+import { DelmasRobot } from '../DelmasRobot';
 import { studyHrApi } from '../../services/studyHrApi';
 import { useAuth } from '../../context/AuthContext';
 import { useStudyCloudTheme } from '../../utils/studyCloudTheme';
@@ -737,7 +737,7 @@ export const StudyHrApp: React.FC<StudyHrAppProps> = ({ user, onBack, onOpenPric
         label: 'FICHIERS & OUTILS',
         items: [
           { id: 'documents', label: 'Fichiers & Contrats', icon: <FolderOpen className="w-4 h-4" /> },
-          { id: 'ai_assistant', label: 'Assistant IA', icon: <Bot className="w-4 h-4" /> },
+          { id: 'ai_assistant', label: 'Assistant IA', icon: <DelmasRobot size={18} variant="blue" floating /> },
           { id: 'guide', label: 'Guide d’utilisation', icon: <HelpCircle className="w-4 h-4" /> },
         ],
       },
