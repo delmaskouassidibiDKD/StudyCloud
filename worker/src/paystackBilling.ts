@@ -25,8 +25,24 @@ import {
   ensureStudyMarketAppSeeded,
   creditSellerAdWalletFromPaystack,
 } from './adEngine';
+import {
+  ensureAppMonetizationSchema,
+  evaluateAppAndFeaturesAccess,
+  fulfillFeaturePackEntitlements,
+  getUserFeatureEntitlementsAndTeamApps,
+  handleAdminMonetizedAppsRoutes,
+  parseJsonStringArray,
+  AppBillingScope,
+  EvaluatedFeatureAccess,
+} from './appMonetization';
 
-export { evaluateUserBillingGuard, verifyResendSvixSignature, computeResendSvixSignature };
+export {
+  evaluateUserBillingGuard,
+  verifyResendSvixSignature,
+  computeResendSvixSignature,
+  evaluateAppAndFeaturesAccess,
+  ensureAppMonetizationSchema,
+};
 
 export type BillingMode = 'auto' | 'manual' | 'infinite';
 export type RenewalMode = 'auto' | 'manual' | 'infinite';
@@ -107,12 +123,19 @@ export interface PaymentGatewayConfig {
 export interface AppAccessCheckResult {
   allowed: boolean;
   isPaidApp: boolean;
+  billingScope?: AppBillingScope;
   status: 'free' | 'active' | 'trial' | 'grace' | 'expired' | 'revoked' | 'none';
   reason?: string;
   app: any | null;
   entitlement: any | null;
   canStartTrial: boolean;
   daysRemaining: number | null;
+  coveredByOrganization?: boolean;
+  coveredByOwnerId?: string | null;
+  coveredByOrgName?: string | null;
+  organizationBillingRequired?: boolean;
+  features?: EvaluatedFeatureAccess[];
+  unlockedFeatures?: string[];
 }
 
 const DEFAULT_CALLBACK_URL = 'https://studycloud.dkd-technologies.com/?payment=paystack-return';
@@ -1024,6 +1047,8 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
   // Enregistrement officiel de StudyMarket + offres publicitaires dans Applications Monétisées
   await ensureStudyMarketAdTables(db).catch(() => {});
   await ensureStudyMarketAppSeeded(db).catch(() => {});
+  // Catalogue unifié multi-applications, fonctionnalités payantes & portée organisation
+  await ensureAppMonetizationSchema(db).catch(() => {});
 
   // Synchronisation rétroactive douce des drapeaux allow_auto / allow_manual / is_infinite sur les anciens plans
   for (const tbl of ['storage_subscription_plans', 'ai_subscription_plans', 'app_subscription_plans']) {
@@ -1960,131 +1985,11 @@ export async function checkUserAppAccess(
   db: any,
   userId: string,
   appKey: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  orgIdHint?: string | null
 ): Promise<AppAccessCheckResult> {
   await ensurePaystackBillingTables(db);
-  const cleanKey = sanitizeAppKey(appKey);
-  const app: any = await db
-    .prepare('SELECT * FROM monetized_apps WHERE app_key = ? LIMIT 1')
-    .bind(cleanKey)
-    .first()
-    .catch(() => null);
-
-  // Si l'application n'est pas déclarée payante (ou désactivée en mode gratuit), accès libre !
-  if (!app || Number(app.is_paid) !== 1) {
-    return {
-      allowed: true,
-      isPaidApp: false,
-      status: 'free',
-      app: app || null,
-      entitlement: null,
-      canStartTrial: false,
-      daysRemaining: null,
-    };
-  }
-
-  const ent: any = await db
-    .prepare('SELECT * FROM user_app_entitlements WHERE user_id = ? AND app_key = ? LIMIT 1')
-    .bind(String(userId), cleanKey)
-    .first()
-    .catch(() => null);
-
-  const trialDays = Math.max(0, Number(app.trial_days) || 0);
-  const graceDays = Math.max(0, Number(app.grace_period_days) || 0);
-
-  if (!ent) {
-    return {
-      allowed: false,
-      isPaidApp: true,
-      status: 'none',
-      reason: `Un abonnement ou un accès actif est requis pour utiliser ${app.name}.`,
-      app,
-      entitlement: null,
-      canStartTrial: trialDays > 0,
-      daysRemaining: null,
-    };
-  }
-
-  if (ent.status === 'revoked') {
-    return {
-      allowed: false,
-      isPaidApp: true,
-      status: 'revoked',
-      reason: `Votre accès à ${app.name} a été révoqué par l'administrateur.`,
-      app,
-      entitlement: ent,
-      canStartTrial: false,
-      daysRemaining: 0,
-    };
-  }
-
-  // Accès infini / à vie (expires_at === null ou vide)
-  if (!ent.expires_at || ent.access_type === 'infinite') {
-    const activeOk = ent.status === 'active' || ent.status === 'trial';
-    return {
-      allowed: activeOk,
-      isPaidApp: true,
-      status: activeOk ? (ent.status === 'trial' ? 'trial' : 'active') : 'expired',
-      app,
-      entitlement: ent,
-      canStartTrial: false,
-      daysRemaining: null,
-    };
-  }
-
-  const expiresMs = Date.parse(ent.expires_at);
-  if (Number.isFinite(expiresMs) && expiresMs > nowMs) {
-    const daysRemaining = Math.max(1, Math.ceil((expiresMs - nowMs) / (24 * 60 * 60 * 1000)));
-    return {
-      allowed: true,
-      isPaidApp: true,
-      status: ent.status === 'trial' ? 'trial' : 'active',
-      app,
-      entitlement: ent,
-      canStartTrial: false,
-      daysRemaining,
-    };
-  }
-
-  // Vérifier la période de grâce (uniquement pour les accès payants, pas pour un essai expiré)
-  if (ent.status !== 'trial' && graceDays > 0 && Number.isFinite(expiresMs)) {
-    const graceEndMs = ent.grace_until
-      ? Date.parse(ent.grace_until)
-      : expiresMs + graceDays * 24 * 60 * 60 * 1000;
-    if (Number.isFinite(graceEndMs) && graceEndMs > nowMs) {
-      const daysRemaining = Math.max(1, Math.ceil((graceEndMs - nowMs) / (24 * 60 * 60 * 1000)));
-      return {
-        allowed: true,
-        isPaidApp: true,
-        status: 'grace',
-        reason: `Période de grâce active (${daysRemaining} jour(s) restant(s) pour renouveler).`,
-        app,
-        entitlement: ent,
-        canStartTrial: false,
-        daysRemaining,
-      };
-    }
-  }
-
-  // Expiré : mettre à jour le statut proprement sans jamais supprimer les données de l'utilisateur
-  if (ent.status !== 'expired') {
-    await db
-      .prepare("UPDATE user_app_entitlements SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(ent.id)
-      .run()
-      .catch(() => {});
-  }
-
-  return {
-    allowed: false,
-    isPaidApp: true,
-    status: 'expired',
-    reason: `Votre accès à ${app.name} a expiré. Vos données restent intactes ; renouvelez pour continuer.`,
-    app,
-    entitlement: { ...ent, status: 'expired' },
-    canStartTrial: false,
-    daysRemaining: 0,
-  };
+  return evaluateAppAndFeaturesAccess(db, userId, appKey, { nowMs, orgIdHint });
 }
 
 // ============================================================================
@@ -3904,116 +3809,193 @@ async function fulfillPaidTransaction(
     resolvedAppName = String(appRow?.name || txRow.app_name || appKey);
     const graceDays = Math.max(0, Number(appRow?.grace_period_days ?? 5));
 
-    const existingEnt: any = await db
-      .prepare('SELECT * FROM user_app_entitlements WHERE user_id = ? AND app_key = ? LIMIT 1')
-      .bind(userId, appKey)
-      .first()
-      .catch(() => null);
+    const targetScope = String(loadedPlanRow?.target_scope || 'app_full').toLowerCase();
+    const includedFeatureKeys = parseJsonStringArray(loadedPlanRow?.included_feature_keys);
+    const isFeaturePackOnly = targetScope === 'feature_pack' && includedFeatureKeys.length > 0;
 
-    // Si l'utilisateur avait déjà un accès infini, on le préserve !
-    const isAlreadyInfinite =
-      existingEnt &&
-      existingEnt.status === 'active' &&
-      (existingEnt.access_type === 'infinite' || !existingEnt.expires_at);
+    if (isFeaturePackOnly) {
+      // Déblocage ciblé d'une ou plusieurs fonctionnalités internes sans écraser l'entitlement global de l'app
+      resolvedAppKey = `${appKey}::feature::${String(txRow.product_id || includedFeatureKeys[0])}`;
+      entitlementExpiresAt =
+        billingMode === 'infinite'
+          ? null
+          : computeEntitlementExpiration(billingMode, durationDays, null);
+      const featGraceUntil = entitlementExpiresAt
+        ? new Date(Date.parse(entitlementExpiresAt) + graceDays * 24 * 60 * 60 * 1000).toISOString()
+        : null;
 
-    if (billingMode === 'infinite' || isAlreadyInfinite) {
-      entitlementExpiresAt = null;
-    } else {
-      entitlementExpiresAt = computeEntitlementExpiration(
-        billingMode,
-        durationDays,
-        existingEnt?.status === 'active' ? existingEnt.expires_at : null
-      );
-    }
-
-    const graceUntil = entitlementExpiresAt
-      ? new Date(Date.parse(entitlementExpiresAt) + graceDays * 24 * 60 * 60 * 1000).toISOString()
-      : null;
-
-    const entId = existingEnt?.id || `ent_${appKey}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const finalAccessType = billingMode === 'infinite' || isAlreadyInfinite ? 'infinite' : billingMode;
-    const autoRenew = billingMode === 'auto' && reusable === 1 ? 1 : 0;
-
-    await db
-      .prepare(
-        `INSERT INTO user_app_entitlements (
-           id, user_id, app_key, plan_id, plan_name, status, access_type,
-           starts_at, expires_at, grace_until, auto_renew,
-           paystack_subscription_code, last_transaction_ref, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(user_id, app_key) DO UPDATE SET
-           plan_id = excluded.plan_id,
-           plan_name = excluded.plan_name,
-           status = 'active',
-           access_type = excluded.access_type,
-           starts_at = COALESCE(user_app_entitlements.starts_at, excluded.starts_at),
-           expires_at = excluded.expires_at,
-           grace_until = excluded.grace_until,
-           auto_renew = excluded.auto_renew,
-           paystack_subscription_code = CASE WHEN excluded.paystack_subscription_code != '' THEN excluded.paystack_subscription_code ELSE user_app_entitlements.paystack_subscription_code END,
-           last_transaction_ref = excluded.last_transaction_ref,
-           updated_at = CURRENT_TIMESTAMP`
-      )
-      .bind(
-        entId,
+      await fulfillFeaturePackEntitlements(db, {
         userId,
         appKey,
-        txRow.product_id || '',
-        txRow.product_name || '',
-        finalAccessType,
-        nowIso,
-        entitlementExpiresAt,
-        graceUntil,
-        autoRenew,
-        subCode,
-        txRow.reference
-      )
-      .run();
-
-    await db
-      .prepare(
-        `INSERT INTO user_purchases_history (
-           id, user_id, user_name, user_email, user_phone, pack_name,
-           storage_bought_mb, total_storage_mb, price_paid, currency,
-           payment_method, payment_reference, billing_cycle, renewal_date,
-           status, purchased_at, confirmed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`
-      )
-      .bind(
-        `pur_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        userId,
-        txRow.user_name || '',
-        txRow.user_email || '',
-        txRow.user_phone || '',
-        `${appRow?.name || txRow.app_name || appKey} — ${txRow.product_name}`,
-        paidMajor,
-        txRow.currency || 'XOF',
-        `${networkLabel} (Paystack)`,
-        txRow.reference,
-        txRow.billing_cycle || billingMode,
-        entitlementExpiresAt || 'Infini',
-        nowIso,
-        nowIso
-      )
-      .run()
-      .catch(() => {});
-
-    if (appKey === 'studymarket') {
-      const adCreditRes = await creditSellerAdWalletFromPaystack(db, {
-        userId,
-        amountFcfa: paidMajor,
-        reference: txRow.reference,
         planId: String(txRow.product_id || ''),
-        planName: String(txRow.product_name || 'Crédit Pub StudyMarket'),
-        campaignId: String(txRow.ad_campaign_id || ''),
+        planName: String(txRow.product_name || ''),
+        featureKeys: includedFeatureKeys,
+        accessType: billingMode === 'infinite' ? 'infinite' : billingMode,
+        expiresAt: entitlementExpiresAt,
+        graceUntil: featGraceUntil,
+        transactionRef: String(txRow.reference || ''),
+        nowIso,
       });
-      deliverySummary = adCreditRes.campaignActivated
-        ? `Paiement validé : ${paidMajor.toLocaleString('fr-FR')} FCFA crédités sur votre Carte Pub Visa et campagne soumise à validation.`
-        : `${paidMajor.toLocaleString('fr-FR')} FCFA crédités immédiatement sur votre Carte Pub Visa StudyMarket.`;
-    } else {
+
+      await db
+        .prepare(
+          `INSERT INTO user_purchases_history (
+             id, user_id, user_name, user_email, user_phone, pack_name,
+             storage_bought_mb, total_storage_mb, price_paid, currency,
+             payment_method, payment_reference, billing_cycle, renewal_date,
+             status, purchased_at, confirmed_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`
+        )
+        .bind(
+          `pur_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          userId,
+          txRow.user_name || '',
+          txRow.user_email || '',
+          txRow.user_phone || '',
+          `${appRow?.name || txRow.app_name || appKey} (Option) — ${txRow.product_name}`,
+          paidMajor,
+          txRow.currency || 'XOF',
+          `${networkLabel} (Paystack)`,
+          txRow.reference,
+          txRow.billing_cycle || billingMode,
+          entitlementExpiresAt || 'Infini',
+          nowIso,
+          nowIso
+        )
+        .run()
+        .catch(() => {});
+
       deliverySummary = entitlementExpiresAt
-        ? `Accès activé pour ${appRow?.name || txRow.app_name || appKey} jusqu'au ${new Date(entitlementExpiresAt).toLocaleDateString('fr-FR')}.`
-        : `Accès illimité (à vie) activé pour ${appRow?.name || txRow.app_name || appKey}.`;
+        ? `Option « ${txRow.product_name} » débloquée sur ${appRow?.name || txRow.app_name || appKey} jusqu'au ${new Date(entitlementExpiresAt).toLocaleDateString('fr-FR')}.`
+        : `Option « ${txRow.product_name} » débloquée définitivement (à vie) sur ${appRow?.name || txRow.app_name || appKey}.`;
+    } else {
+      const existingEnt: any = await db
+        .prepare('SELECT * FROM user_app_entitlements WHERE user_id = ? AND app_key = ? LIMIT 1')
+        .bind(userId, appKey)
+        .first()
+        .catch(() => null);
+
+      // Si l'utilisateur avait déjà un accès infini, on le préserve !
+      const isAlreadyInfinite =
+        existingEnt &&
+        existingEnt.status === 'active' &&
+        (existingEnt.access_type === 'infinite' || !existingEnt.expires_at);
+
+      if (billingMode === 'infinite' || isAlreadyInfinite) {
+        entitlementExpiresAt = null;
+      } else {
+        entitlementExpiresAt = computeEntitlementExpiration(
+          billingMode,
+          durationDays,
+          existingEnt?.status === 'active' ? existingEnt.expires_at : null
+        );
+      }
+
+      const graceUntil = entitlementExpiresAt
+        ? new Date(Date.parse(entitlementExpiresAt) + graceDays * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+
+      const entId = existingEnt?.id || `ent_${appKey}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const finalAccessType = billingMode === 'infinite' || isAlreadyInfinite ? 'infinite' : billingMode;
+      const autoRenew = billingMode === 'auto' && reusable === 1 ? 1 : 0;
+
+      await db
+        .prepare(
+          `INSERT INTO user_app_entitlements (
+             id, user_id, app_key, plan_id, plan_name, status, access_type,
+             starts_at, expires_at, grace_until, auto_renew,
+             paystack_subscription_code, last_transaction_ref, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+           ON CONFLICT(user_id, app_key) DO UPDATE SET
+             plan_id = excluded.plan_id,
+             plan_name = excluded.plan_name,
+             status = 'active',
+             access_type = excluded.access_type,
+             starts_at = COALESCE(user_app_entitlements.starts_at, excluded.starts_at),
+             expires_at = excluded.expires_at,
+             grace_until = excluded.grace_until,
+             auto_renew = excluded.auto_renew,
+             paystack_subscription_code = CASE WHEN excluded.paystack_subscription_code != '' THEN excluded.paystack_subscription_code ELSE user_app_entitlements.paystack_subscription_code END,
+             last_transaction_ref = excluded.last_transaction_ref,
+             updated_at = CURRENT_TIMESTAMP`
+        )
+        .bind(
+          entId,
+          userId,
+          appKey,
+          txRow.product_id || '',
+          txRow.product_name || '',
+          finalAccessType,
+          nowIso,
+          entitlementExpiresAt,
+          graceUntil,
+          autoRenew,
+          subCode,
+          txRow.reference
+        )
+        .run();
+
+      // Si cette formule inclut explicitement des options payantes, les débloquer automatiquement aussi
+      if (includedFeatureKeys.length > 0) {
+        await fulfillFeaturePackEntitlements(db, {
+          userId,
+          appKey,
+          planId: String(txRow.product_id || ''),
+          planName: String(txRow.product_name || ''),
+          featureKeys: includedFeatureKeys,
+          accessType: finalAccessType,
+          expiresAt: entitlementExpiresAt,
+          graceUntil,
+          transactionRef: String(txRow.reference || ''),
+          nowIso,
+        });
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO user_purchases_history (
+             id, user_id, user_name, user_email, user_phone, pack_name,
+             storage_bought_mb, total_storage_mb, price_paid, currency,
+             payment_method, payment_reference, billing_cycle, renewal_date,
+             status, purchased_at, confirmed_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`
+        )
+        .bind(
+          `pur_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          userId,
+          txRow.user_name || '',
+          txRow.user_email || '',
+          txRow.user_phone || '',
+          `${appRow?.name || txRow.app_name || appKey} — ${txRow.product_name}`,
+          paidMajor,
+          txRow.currency || 'XOF',
+          `${networkLabel} (Paystack)`,
+          txRow.reference,
+          txRow.billing_cycle || billingMode,
+          entitlementExpiresAt || 'Infini',
+          nowIso,
+          nowIso
+        )
+        .run()
+        .catch(() => {});
+
+      if (appKey === 'studymarket') {
+        const adCreditRes = await creditSellerAdWalletFromPaystack(db, {
+          userId,
+          amountFcfa: paidMajor,
+          reference: txRow.reference,
+          planId: String(txRow.product_id || ''),
+          planName: String(txRow.product_name || 'Crédit Pub StudyMarket'),
+          campaignId: String(txRow.ad_campaign_id || ''),
+        });
+        deliverySummary = adCreditRes.campaignActivated
+          ? `Paiement validé : ${paidMajor.toLocaleString('fr-FR')} FCFA crédités sur votre Carte Pub Visa et campagne soumise à validation.`
+          : `${paidMajor.toLocaleString('fr-FR')} FCFA crédités immédiatement sur votre Carte Pub Visa StudyMarket.`;
+      } else {
+        deliverySummary = entitlementExpiresAt
+          ? `Accès activé pour ${appRow?.name || txRow.app_name || appKey} jusqu'au ${new Date(entitlementExpiresAt).toLocaleDateString('fr-FR')}.`
+          : `Accès illimité (à vie) activé pour ${appRow?.name || txRow.app_name || appKey}.`;
+      }
     }
   }
 
@@ -4699,24 +4681,34 @@ export async function handlePaystackBillingRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // 2. GET /api/monetized-apps — Catalogue des applications + cartes de prix
+  // 2. GET /api/monetized-apps — Catalogue unifié des applications + cartes + fonctionnalités
   // --------------------------------------------------------------------------
   if (path === '/api/monetized-apps' && method === 'GET') {
     const onlyActive = url.searchParams.get('active_only') === '1';
-    const appsRes = await db
-      .prepare(
-        onlyActive
-          ? 'SELECT * FROM monetized_apps WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
-          : 'SELECT * FROM monetized_apps ORDER BY sort_order ASC, created_at ASC'
-      )
-      .all();
-    const plansRes = await db
-      .prepare(
-        onlyActive
-          ? 'SELECT * FROM app_subscription_plans WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
-          : 'SELECT * FROM app_subscription_plans ORDER BY sort_order ASC, created_at ASC'
-      )
-      .all();
+    const [appsRes, plansRes, featuresRes] = await Promise.all([
+      db
+        .prepare(
+          onlyActive
+            ? 'SELECT * FROM monetized_apps WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+            : 'SELECT * FROM monetized_apps ORDER BY sort_order ASC, created_at ASC'
+        )
+        .all(),
+      db
+        .prepare(
+          onlyActive
+            ? 'SELECT * FROM app_subscription_plans WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+            : 'SELECT * FROM app_subscription_plans ORDER BY sort_order ASC, created_at ASC'
+        )
+        .all(),
+      db
+        .prepare(
+          onlyActive
+            ? 'SELECT * FROM app_monetized_features WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+            : 'SELECT * FROM app_monetized_features ORDER BY sort_order ASC, created_at ASC'
+        )
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
 
     const plansByApp = new Map<string, any[]>();
     for (const p of plansRes.results || []) {
@@ -4726,26 +4718,62 @@ export async function handlePaystackBillingRoutes(
       plansByApp.set(k, list);
     }
 
-    const apps = (appsRes.results || []).map((a: any) => ({
-      ...a,
-      plans: plansByApp.get(String(a.app_key)) || [],
-    }));
+    const featuresByApp = new Map<string, any[]>();
+    for (const f of featuresRes.results || []) {
+      const k = String(f.app_key);
+      const list = featuresByApp.get(k) || [];
+      list.push(f);
+      featuresByApp.set(k, list);
+    }
+
+    // Si l'utilisateur est authentifié, joindre son statut d'accès réel par application (pour Abonnements)
+    const authUser = await getAuthUser(request).catch(() => null);
+    const uid = authUser?.userId ? String(authUser.userId) : '';
+    const apps = await Promise.all(
+      (appsRes.results || []).map(async (a: any) => {
+        const key = String(a.app_key);
+        let userAccess: any = null;
+        if (uid) {
+          const check = await evaluateAppAndFeaturesAccess(db, uid, key).catch(() => null);
+          if (check) {
+            userAccess = {
+              allowed: check.allowed,
+              status: check.status,
+              daysRemaining: check.daysRemaining,
+              canStartTrial: check.canStartTrial,
+              coveredByOrganization: check.coveredByOrganization,
+              coveredByOrgName: check.coveredByOrgName || null,
+              unlockedFeatures: check.unlockedFeatures,
+            };
+          }
+        }
+        return {
+          ...a,
+          billing_scope: String(a.billing_scope || 'user'),
+          category: String(a.category || 'application'),
+          plans: plansByApp.get(key) || [],
+          features: featuresByApp.get(key) || [],
+          userAccess,
+        };
+      })
+    );
 
     return jsonResponse({ success: true, apps }, 200, origin);
   }
 
   // --------------------------------------------------------------------------
-  // 3. GET /api/apps/access/:appKey — Contrôle d'accès réel pour une application
+  // 3. GET /api/apps/access/:appKey — Contrôle d'accès réel (Application + Fonctionnalités + Équipe)
   // --------------------------------------------------------------------------
   const accessMatch = path.match(/^\/api\/apps\/access\/([^/]+)$/);
   if (accessMatch && method === 'GET') {
     const appKey = sanitizeAppKey(decodeURIComponent(accessMatch[1]));
+    const orgIdHint = url.searchParams.get('orgId') || url.searchParams.get('org_id') || null;
     const authUser = await getAuthUser(request);
     if (!authUser?.userId) {
       return errorResponse('Authentification requise.', 401, origin);
     }
 
-    const access = await checkUserAppAccess(db, String(authUser.userId), appKey);
+    const access = await checkUserAppAccess(db, String(authUser.userId), appKey, Date.now(), orgIdHint);
     const guard = await evaluateUserBillingGuard(db, String(authUser.userId));
     const appExplicitlyBlocked = guard.blockedSubscriptions.some(
       (b) => b.productType === 'app' && b.appKey === appKey
@@ -4770,13 +4798,66 @@ export async function handlePaystackBillingRoutes(
       .bind(appKey)
       .all()
       .catch(() => ({ results: [] }));
+    const allPlans: any[] = plansRes.results || [];
+    const appPlans = allPlans.filter((p) => String(p.target_scope || 'app_full') !== 'feature_pack');
+    const featurePlans = allPlans.filter((p) => String(p.target_scope || 'app_full') === 'feature_pack');
     const config = await readPaymentGatewayConfig(db, rawEnv);
 
     return jsonResponse(
       {
         success: true,
         ...enforcedAccess,
-        plans: plansRes.results || [],
+        plans: appPlans.length > 0 ? appPlans : allPlans,
+        allPlans,
+        appPlans,
+        featurePlans,
+        paymentConfig: config,
+      },
+      200,
+      origin
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // 3b. GET /api/apps/access/:appKey/features/:featureKey — Contrôle ciblé d'une fonctionnalité interne
+  // --------------------------------------------------------------------------
+  const featAccessMatch = path.match(/^\/api\/apps\/access\/([^/]+)\/features\/([^/]+)$/);
+  if (featAccessMatch && method === 'GET') {
+    const appKey = sanitizeAppKey(decodeURIComponent(featAccessMatch[1]));
+    const featureKey = sanitizeAppKey(decodeURIComponent(featAccessMatch[2]));
+    const orgIdHint = url.searchParams.get('orgId') || url.searchParams.get('org_id') || null;
+    const authUser = await getAuthUser(request);
+    if (!authUser?.userId) {
+      return errorResponse('Authentification requise.', 401, origin);
+    }
+
+    const access = await checkUserAppAccess(db, String(authUser.userId), appKey, Date.now(), orgIdHint);
+    const feature = (access.features || []).find((f) => f.feature_key === featureKey) || null;
+    const allPlansRes = await db
+      .prepare(
+        'SELECT * FROM app_subscription_plans WHERE app_key = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+      )
+      .bind(appKey)
+      .all()
+      .catch(() => ({ results: [] }));
+    const allPlans: any[] = allPlansRes.results || [];
+    const unlockingPlans = feature
+      ? allPlans.filter((p) => feature.unlocking_plan_ids.includes(String(p.id)))
+      : allPlans;
+    const config = await readPaymentGatewayConfig(db, rawEnv);
+
+    const isUnlocked = feature ? feature.unlocked : access.allowed;
+    return jsonResponse(
+      {
+        success: true,
+        appKey,
+        featureKey,
+        app: access.app,
+        unlocked: isUnlocked,
+        allowed: isUnlocked,
+        status: feature ? feature.status : access.status,
+        feature,
+        plans: unlockingPlans.length > 0 ? unlockingPlans : allPlans,
         paymentConfig: config,
       },
       200,
@@ -6769,12 +6850,19 @@ export async function handlePaystackBillingRoutes(
       canEnableAuto: Number(s.is_infinite) !== 1 && Number(s.plan_allows_auto) === 1 && maskedPaymentMethods.length > 0,
     }));
 
+    const { featureEntitlements, teamCoveredApps } = await getUserFeatureEntitlementsAndTeamApps(
+      db,
+      userId
+    ).catch(() => ({ featureEntitlements: [], teamCoveredApps: [] }));
+
     return jsonResponse(
       {
         success: true,
         subscriptions,
         paymentMethods: maskedPaymentMethods,
         recentEvents: evRes.results || [],
+        featureEntitlements,
+        teamCoveredApps,
       },
       200,
       origin
@@ -8229,6 +8317,22 @@ export async function handlePaystackBillingRoutes(
     }
     const result = await processResendWebhookEvent(db, body);
     return jsonResponse({ success: true, ...result }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 19b. ROUTES ADMIN MONÉTISATION APPLICATIONS (/api/admin/billing/monetized-apps*)
+  // --------------------------------------------------------------------------
+  if (path.startsWith('/api/admin/billing/monetized-apps')) {
+    const adminAppsResp = await handleAdminMonetizedAppsRoutes(request, url, path, method, {
+      db,
+      rawEnv,
+      origin,
+      getAuthUser,
+      verifyAdminApiAuth,
+      jsonResponse,
+      errorResponse,
+    });
+    if (adminAppsResp) return adminAppsResp;
   }
 
   // --------------------------------------------------------------------------

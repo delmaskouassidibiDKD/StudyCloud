@@ -23,6 +23,7 @@ import {
   resolveAxioAiModels,
 } from './studyHrAi';
 import { evaluateUserBillingGuard } from './billingEmailAndPolicy';
+import { checkUserAppAccess } from './paystackBilling';
 import { detectPromptAttackOrExfiltration } from './maintProSecurity';
 
 export interface StudyHrDeps {
@@ -1793,6 +1794,26 @@ export async function handleStudyHrRoutes(
   const authUser = await getAuthUser(request);
   if (!authUser || !authUser.userId) {
     return errorResponse('Veuillez vous connecter pour accéder à votre espace entreprise.', 401, origin);
+  }
+
+  // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin a basculé 'axio' en Payant ; supporte l'héritage créateur/entreprise)
+  const tenantHint = request.headers.get('X-StudyHR-Tenant') || url.searchParams.get('tenantId') || null;
+  const axioAccess = await checkUserAppAccess(db, String(authUser.userId), 'axio', Date.now(), tenantHint).catch(() => null);
+  if (axioAccess && !axioAccess.allowed) {
+    return jsonResponse(
+      {
+        success: false,
+        code: 'APP_PAYMENT_REQUIRED',
+        appKey: 'axio',
+        status: axioAccess.status,
+        organizationBillingRequired: Boolean(axioAccess.organizationBillingRequired),
+        error:
+          axioAccess.reason ||
+          "Un accès ou abonnement actif est requis pour utiliser l'application Axio.",
+      },
+      402,
+      origin
+    );
   }
 
   const readBody = async (): Promise<any> => {

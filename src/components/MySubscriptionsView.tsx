@@ -57,6 +57,8 @@ import {
   loadPaystackInlinePop,
   MaskedPaymentMethodRecord,
   StorageDowngradeRequestRecord,
+  TeamCoveredAppRecord,
+  UserFeatureEntitlementRecord,
   updatePaymentMethodPermissions,
   updateSubscriptionRenewalMode,
   verifyLinkBankCard,
@@ -329,6 +331,8 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [subscriptions, setSubscriptions] = useState<ActiveSubscriptionRecord[]>([]);
+  const [featureEntitlements, setFeatureEntitlements] = useState<UserFeatureEntitlementRecord[]>([]);
+  const [teamCoveredApps, setTeamCoveredApps] = useState<TeamCoveredAppRecord[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<MaskedPaymentMethodRecord[]>([]);
   const [storageDowngrades, setStorageDowngrades] = useState<StorageDowngradeRequestRecord[]>([]);
   const [cancellationRefunds, setCancellationRefunds] = useState<CancellationRefundRecord[]>([]);
@@ -366,6 +370,8 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
     ]);
     if (res.success) {
       setSubscriptions(res.subscriptions);
+      setFeatureEntitlements(Array.isArray(res.featureEntitlements) ? res.featureEntitlements : []);
+      setTeamCoveredApps(Array.isArray(res.teamCoveredApps) ? res.teamCoveredApps : []);
       setPaymentMethods(res.paymentMethods);
       setRecentEvents(res.recentEvents);
     } else if (res.error) {
@@ -794,16 +800,16 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
 
   const counts = useMemo(
     () => ({
-      all: subscriptions.length,
+      all: subscriptions.length + teamCoveredApps.length,
       storage: subscriptions.filter((s) => s.product_type === 'storage').length,
       ai: subscriptions.filter((s) => s.product_type === 'ai').length,
-      app: subscriptions.filter((s) => s.product_type === 'app').length,
+      app: subscriptions.filter((s) => s.product_type === 'app').length + teamCoveredApps.length,
       downgrades: pendingDowngrades.length,
       cancellations: pendingCancellationRefunds.length,
       cards: paymentMethods.length,
       history: userVisibleEvents.length,
     }),
-    [subscriptions, pendingDowngrades, pendingCancellationRefunds, paymentMethods, userVisibleEvents]
+    [subscriptions, teamCoveredApps, pendingDowngrades, pendingCancellationRefunds, paymentMethods, userVisibleEvents]
   );
 
   const visibleSubscriptions = useMemo(() => {
@@ -845,7 +851,7 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
     },
     app: {
       title: 'Applications',
-      subtitle: `${counts.app} abonnement${counts.app > 1 ? 's' : ''} d'application (Moyennes et futures applications StudyCloud).`,
+      subtitle: `${counts.app} accès d'application (abonnements mensuels, paiements fixes à vie, options & licences entreprise).`,
     },
     downgrades: {
       title: 'Réduction de stockage',
@@ -2357,7 +2363,11 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
               <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
               <span>Chargement de vos abonnements...</span>
             </div>
-          ) : visibleSubscriptions.length === 0 ? (
+          ) : visibleSubscriptions.length === 0 &&
+            !(
+              (section === 'app' || section === 'all') &&
+              (teamCoveredApps.length > 0 || featureEntitlements.length > 0)
+            ) ? (
             /* =============================================================== */
             /* ÉTAT VIDE ÉPURÉ                                                 */
             /* =============================================================== */
@@ -2388,128 +2398,242 @@ export const MySubscriptionsView: React.FC<MySubscriptionsViewProps> = ({
               )}
             </div>
           ) : (
-            /* =============================================================== */
-            /* GRILLE DES ABONNEMENTS ACTIFS — MODÈLE SUPERPOSÉ STYLE IMAGE 3  */
-            /* =============================================================== */
-            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5">
-              {visibleSubscriptions.map((sub) => {
-                const isInf = Number(sub.is_infinite) === 1 || sub.renewal_mode === 'infinite';
-                const isAuto = !isInf && sub.renewal_mode === 'auto';
-                const cd = computeLiveCountdownLabel(sub);
-                const palette = getCardPalette(sub);
-                const statusPillLabel = isInf
-                  ? 'À vie'
-                  : sub.status === 'active'
-                  ? 'Actif'
-                  : sub.status === 'blocked'
-                  ? 'Bloqué'
-                  : sub.status === 'grace'
-                  ? 'Grâce'
-                  : sub.status;
-                const priceAmountFormatted = formatCurrencyAmount(
-                  sub.price_amount || 0,
-                  sub.currency || 'XOF'
-                );
-                const priceLine = `${priceAmountFormatted} · ${isInf ? 'Accès à vie' : isAuto ? 'Paiement automatique' : 'Paiement manuel'}`;
-                const priceLineShort = `${priceAmountFormatted} · ${isInf ? 'À vie' : isAuto ? 'Auto' : 'Manuel'}`;
-                const expiryDateOnly = sub.current_period_end
-                  ? formatDateTimeFr(sub.current_period_end).split(' à ')[0]
-                  : '';
-                const expiryLine = isInf
-                  ? 'Sans date d’expiration'
-                  : expiryDateOnly
-                  ? `Échéance : ${expiryDateOnly}`
-                  : `Moyen : ${sub.last_network_label || 'Paystack'}`;
-                const expiryLineShort = isInf
-                  ? 'Sans expiration'
-                  : expiryDateOnly
-                  ? `Fin : ${expiryDateOnly}`
-                  : sub.last_network_label || 'Paystack';
+            <div className="space-y-6">
+              {/* =============================================================== */}
+              {/* GRILLE DES ABONNEMENTS ACTIFS — MODÈLE SUPERPOSÉ STYLE IMAGE 3  */}
+              {/* =============================================================== */}
+              {visibleSubscriptions.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5">
+                  {visibleSubscriptions.map((sub) => {
+                    const isInf = Number(sub.is_infinite) === 1 || sub.renewal_mode === 'infinite';
+                    const isAuto = !isInf && sub.renewal_mode === 'auto';
+                    const cd = computeLiveCountdownLabel(sub);
+                    const palette = getCardPalette(sub);
+                    const statusPillLabel = isInf
+                      ? 'Paiement fixe'
+                      : sub.status === 'active'
+                      ? 'Actif'
+                      : sub.status === 'blocked'
+                      ? 'Expiré'
+                      : sub.status === 'grace'
+                      ? 'Grâce'
+                      : sub.status;
+                    const priceAmountFormatted = formatCurrencyAmount(
+                      sub.price_amount || 0,
+                      sub.currency || 'XOF'
+                    );
+                    const priceLine = `${priceAmountFormatted} · ${isInf ? 'Accès permanent' : isAuto ? 'Paiement automatique' : 'Paiement manuel'}`;
+                    const priceLineShort = `${priceAmountFormatted} · ${isInf ? 'Fixe' : isAuto ? 'Auto' : 'Manuel'}`;
+                    const expiryDateOnly = sub.current_period_end
+                      ? formatDateTimeFr(sub.current_period_end).split(' à ')[0]
+                      : '';
+                    const expiryLine = isInf
+                      ? 'Sans date d’expiration'
+                      : expiryDateOnly
+                      ? `Échéance : ${expiryDateOnly}`
+                      : `Moyen : ${sub.last_network_label || 'Paystack'}`;
+                    const expiryLineShort = isInf
+                      ? 'Sans expiration'
+                      : expiryDateOnly
+                      ? `Fin : ${expiryDateOnly}`
+                      : sub.last_network_label || 'Paystack';
 
-                return (
-                  <div
-                    key={sub.id}
-                    onClick={() => setSelectedSubId(sub.id)}
-                    style={{ boxShadow: palette.glow }}
-                    className="group relative rounded-[18px] sm:rounded-[26px] bg-[#FFFDF9] border border-white/40 overflow-hidden flex flex-col cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_24px_52px_-12px_rgba(8,22,52,0.58)]"
-                  >
-                    {/* Bandeau supérieur coloré façon Image 3 (Catégorie + Temps + Pilule statut) */}
-                    <div
-                      style={{ background: palette.headerGradient }}
-                      className="px-2.5 sm:px-5 pt-2.5 sm:pt-4 pb-5 sm:pb-8 flex items-start justify-between gap-1.5 sm:gap-2 relative"
-                    >
-                      <div className="min-w-0">
-                        <div className={`text-[11px] sm:text-[13px] font-extrabold tracking-tight truncate ${palette.headerTextCls}`}>
-                          {palette.categoryTitle}
-                        </div>
-                        <div className={`text-[9.5px] sm:text-[11px] font-semibold mt-0.5 tabular-nums truncate ${palette.headerSubCls}`}>
-                          {cd.short}
-                        </div>
-                      </div>
-                      <span
-                        className={`shrink-0 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[11px] font-bold backdrop-blur-sm ${palette.pillCls}`}
+                    return (
+                      <div
+                        key={sub.id}
+                        onClick={() => setSelectedSubId(sub.id)}
+                        style={{ boxShadow: palette.glow }}
+                        className="group relative rounded-[18px] sm:rounded-[26px] bg-[#FFFDF9] border border-white/40 overflow-hidden flex flex-col cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_24px_52px_-12px_rgba(8,22,52,0.58)]"
                       >
-                        {statusPillLabel}
-                      </span>
-                    </div>
-
-                    {/* Corps arrondi ivoire superposé par-dessus le bandeau coloré */}
-                    <div className="-mt-3 sm:-mt-4 rounded-[16px] sm:rounded-[24px] bg-[#FFFDF9] px-2.5 sm:px-5 pt-2.5 sm:pt-4 pb-2.5 sm:pb-4 flex-1 flex flex-col justify-between relative">
-                      <div>
-                        <h3 className="text-[13px] sm:text-[18px] font-extrabold tracking-tight text-[#1A1614] truncate leading-snug uppercase">
-                          {sub.plan_name}
-                        </h3>
-
-                        <ul className="mt-2 sm:mt-3 space-y-1.5 sm:space-y-2">
-                          <li className="flex items-center gap-1.5 sm:gap-2.5">
-                            <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full bg-[#1C1917] text-white flex items-center justify-center shrink-0">
-                              <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 stroke-[3]" />
-                            </span>
-                            <span className="text-[10px] sm:text-[12.5px] font-semibold text-[#292524] truncate">
-                              <span className="sm:hidden">{priceLineShort}</span>
-                              <span className="hidden sm:inline">{priceLine}</span>
-                            </span>
-                          </li>
-                          <li className="flex items-center gap-1.5 sm:gap-2.5">
-                            <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full bg-[#1C1917] text-white flex items-center justify-center shrink-0">
-                              <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 stroke-[3]" />
-                            </span>
-                            <span className="text-[10px] sm:text-[12.5px] font-medium text-[#44403C] truncate">
-                              <span className="sm:hidden">{cd.short} restants</span>
-                              <span className="hidden sm:inline">{cd.text}</span>
-                            </span>
-                          </li>
-                          <li className="flex items-center gap-1.5 sm:gap-2.5">
-                            <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full border border-[#D6CFC5] bg-transparent shrink-0" />
-                            <span className="text-[9.5px] sm:text-[12px] font-medium text-[#78716C] truncate">
-                              <span className="sm:hidden">{expiryLineShort}</span>
-                              <span className="hidden sm:inline">{expiryLine}</span>
-                            </span>
-                          </li>
-                        </ul>
-                      </div>
-
-                      {/* Bouton circulaire flottant en bas à droite (modèle Image 3) */}
-                      <div className="mt-2.5 sm:mt-4 flex items-center justify-between gap-1.5 sm:gap-2">
-                        <span className="text-[9.5px] sm:text-[11px] font-semibold text-[#A8A29E] truncate">
-                          {sub.last_network_label || 'StudyCloud'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedSubId(sub.id);
-                          }}
-                          title="Gérer cet abonnement"
-                          className="w-7 h-7 sm:w-9 sm:h-9 rounded-full border border-[#E7DFD5] bg-white group-hover:bg-[#1C1917] group-hover:border-[#1C1917] text-[#1C1917] group-hover:text-white shadow-xs flex items-center justify-center transition-all duration-200 cursor-pointer shrink-0"
+                        <div
+                          style={{ background: palette.headerGradient }}
+                          className="px-2.5 sm:px-5 pt-2.5 sm:pt-4 pb-5 sm:pb-8 flex items-start justify-between gap-1.5 sm:gap-2 relative"
                         >
-                          <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover:translate-x-0.5" />
-                        </button>
+                          <div className="min-w-0">
+                            <div className={`text-[11px] sm:text-[13px] font-extrabold tracking-tight truncate ${palette.headerTextCls}`}>
+                              {palette.categoryTitle}
+                            </div>
+                            <div className={`text-[9.5px] sm:text-[11px] font-semibold mt-0.5 tabular-nums truncate ${palette.headerSubCls}`}>
+                              {cd.short}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[11px] font-bold backdrop-blur-sm ${palette.pillCls}`}
+                          >
+                            {statusPillLabel}
+                          </span>
+                        </div>
+
+                        <div className="-mt-3 sm:-mt-4 rounded-[16px] sm:rounded-[24px] bg-[#FFFDF9] px-2.5 sm:px-5 pt-2.5 sm:pt-4 pb-2.5 sm:pb-4 flex-1 flex flex-col justify-between relative">
+                          <div>
+                            <h3 className="text-[13px] sm:text-[18px] font-extrabold tracking-tight text-[#1A1614] truncate leading-snug uppercase">
+                              {sub.plan_name}
+                            </h3>
+
+                            <ul className="mt-2 sm:mt-3 space-y-1.5 sm:space-y-2">
+                              <li className="flex items-center gap-1.5 sm:gap-2.5">
+                                <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full bg-[#1C1917] text-white flex items-center justify-center shrink-0">
+                                  <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 stroke-[3]" />
+                                </span>
+                                <span className="text-[10px] sm:text-[12.5px] font-semibold text-[#292524] truncate">
+                                  <span className="sm:hidden">{priceLineShort}</span>
+                                  <span className="hidden sm:inline">{priceLine}</span>
+                                </span>
+                              </li>
+                              <li className="flex items-center gap-1.5 sm:gap-2.5">
+                                <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full bg-[#1C1917] text-white flex items-center justify-center shrink-0">
+                                  <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 stroke-[3]" />
+                                </span>
+                                <span className="text-[10px] sm:text-[12.5px] font-medium text-[#44403C] truncate">
+                                  <span className="sm:hidden">{cd.short}</span>
+                                  <span className="hidden sm:inline">{cd.text}</span>
+                                </span>
+                              </li>
+                              <li className="flex items-center gap-1.5 sm:gap-2.5">
+                                <span className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px] rounded-full border border-[#D6CFC5] bg-transparent shrink-0" />
+                                <span className="text-[9.5px] sm:text-[12px] font-medium text-[#78716C] truncate">
+                                  <span className="sm:hidden">{expiryLineShort}</span>
+                                  <span className="hidden sm:inline">{expiryLine}</span>
+                                </span>
+                              </li>
+                            </ul>
+                          </div>
+
+                          <div className="mt-2.5 sm:mt-4 flex items-center justify-between gap-1.5 sm:gap-2">
+                            {sub.status === 'blocked' && onOpenRenewTarget ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenRenewTarget(sub.product_type, sub.app_key);
+                                }}
+                                className="px-2.5 py-1 rounded-full bg-[#FF6D29] hover:bg-[#E05015] text-white text-[10px] sm:text-[11px] font-bold cursor-pointer transition"
+                              >
+                                Réactiver
+                              </button>
+                            ) : (
+                              <span className="text-[9.5px] sm:text-[11px] font-semibold text-[#A8A29E] truncate">
+                                {sub.last_network_label || 'StudyCloud'}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedSubId(sub.id);
+                              }}
+                              title="Gérer cet abonnement"
+                              className="w-7 h-7 sm:w-9 sm:h-9 rounded-full border border-[#E7DFD5] bg-white group-hover:bg-[#1C1917] group-hover:border-[#1C1917] text-[#1C1917] group-hover:text-white shadow-xs flex items-center justify-center transition-all duration-200 cursor-pointer shrink-0"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover:translate-x-0.5" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Licences d'applications couvertes par une entreprise / un créateur */}
+              {(section === 'app' || section === 'all') && teamCoveredApps.length > 0 && (
+                <div className="bg-[#163466]/72 backdrop-blur-xl border border-white/18 rounded-2xl p-4 sm:p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-sky-200 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                      <span>Applications couvertes par votre entreprise ({teamCoveredApps.length})</span>
+                    </h3>
                   </div>
-                );
-              })}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {teamCoveredApps.map((item) => (
+                      <div
+                        key={`${item.app_key}-${item.organization_id || 'org'}`}
+                        className="rounded-xl bg-black/25 border border-white/12 p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-xl shrink-0">{item.icon || '📱'}</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">{item.app_name}</div>
+                            <div className="text-[11px] text-sky-200/80 truncate">
+                              {item.organization_name || 'Licence équipe'}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold">
+                          Inclus
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Options & Fonctionnalités internes débloquées */}
+              {(section === 'app' || section === 'all') && featureEntitlements.length > 0 && (
+                <div className="bg-[#163466]/72 backdrop-blur-xl border border-white/18 rounded-2xl p-4 sm:p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-200 flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-amber-300" />
+                      <span>Options &amp; fonctionnalités débloquées ({featureEntitlements.length})</span>
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {featureEntitlements.map((feat) => {
+                      const isPerm = Number(feat.is_permanent) === 1;
+                      const isExpiredFeat =
+                        !isPerm &&
+                        feat.expires_at &&
+                        Date.parse(feat.expires_at) <= Date.now();
+                      return (
+                        <div
+                          key={feat.id}
+                          className="rounded-xl bg-black/25 border border-white/12 p-3.5 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {feat.feature_name || feat.feature_key}
+                              </div>
+                              <div className="text-[11px] text-slate-300 truncate">
+                                {feat.app_name || feat.app_key}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isPerm
+                                  ? 'bg-amber-500/20 border border-amber-400/35 text-amber-200'
+                                  : isExpiredFeat
+                                  ? 'bg-rose-500/20 border border-rose-400/35 text-rose-200'
+                                  : 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-200'
+                              }`}
+                            >
+                              {isPerm ? 'Permanent' : isExpiredFeat ? 'Expiré' : 'Actif'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-300">
+                            <span>
+                              {isPerm
+                                ? 'Sans expiration'
+                                : feat.expires_at
+                                ? `Échéance : ${formatDateTimeFr(feat.expires_at).split(' à ')[0]}`
+                                : 'Actif'}
+                            </span>
+                            {isExpiredFeat && onOpenRenewTarget && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenRenewTarget('app', feat.app_key)}
+                                className="text-amber-300 hover:text-amber-200 font-bold cursor-pointer"
+                              >
+                                Renouveler →
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

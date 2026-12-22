@@ -1321,6 +1321,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
             const isSelected = selectedApp?.app_key === app.app_key;
             const activeOffersCount = (app.plans || []).filter((p) => p.is_active !== 0).length;
             const hasPaidOffers = activeOffersCount > 0 || Number(app.is_paid) === 1;
+            const isUnlocked = Boolean(app.userAccess?.allowed && Number(app.is_paid) === 1);
 
             return (
               <button
@@ -1339,7 +1340,11 @@ export const PricingView: React.FC<PricingViewProps> = ({
                 {!isSelected && (
                   <span
                     className={`absolute left-0 top-0 bottom-0 w-[3px] ${
-                      hasPaidOffers ? 'bg-[#FF6D29]' : 'bg-emerald-400'
+                      isUnlocked
+                        ? 'bg-emerald-400'
+                        : hasPaidOffers
+                        ? 'bg-[#FF6D29]'
+                        : 'bg-emerald-400'
                     }`}
                   />
                 )}
@@ -1351,9 +1356,19 @@ export const PricingView: React.FC<PricingViewProps> = ({
                   )}
                   <span className="truncate">{app.name}</span>
                 </div>
-                {activeOffersCount > 0 ? (
+                {isUnlocked ? (
                   <span
-                    className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    className={`shrink-0 text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
+                      isSelected
+                        ? 'bg-black/25 text-emerald-200'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    Actif
+                  </span>
+                ) : activeOffersCount > 0 ? (
+                  <span
+                    className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
                       isSelected
                         ? 'bg-black/25 text-white'
                         : 'bg-[#FF6D29]/15 text-[#FFB085]'
@@ -1533,6 +1548,44 @@ export const PricingView: React.FC<PricingViewProps> = ({
                       </div>
                     )}
 
+                    {/* En-tête de statut d'accès pour l'application sélectionnée */}
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-[#161316]/82 backdrop-blur-md rounded-2xl border border-white/12 px-4 py-3.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="text-2xl leading-none shrink-0">{selectedApp.icon || '📱'}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
+                              {selectedApp.name}
+                            </h2>
+                            {Number(selectedApp.is_paid) === 0 ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold">
+                                Gratuit
+                              </span>
+                            ) : selectedAppAccess?.allowed || selectedApp.userAccess?.allowed ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold">
+                                {(selectedAppAccess?.coveredByOrganization || selectedApp.userAccess?.coveredByOrganization)
+                                  ? 'Inclus via votre entreprise'
+                                  : (selectedAppAccess?.status || selectedApp.userAccess?.status) === 'trial'
+                                  ? 'Essai gratuit en cours'
+                                  : 'Accès déjà actif'}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-[#FF6D29]/15 border border-[#FF6D29]/35 text-[#FFB085] text-[10px] font-bold">
+                                {selectedApp.billing_scope === 'organization'
+                                  ? 'Licence Équipe / Entreprise'
+                                  : 'Application payante'}
+                              </span>
+                            )}
+                          </div>
+                          {selectedApp.description && (
+                            <p className="text-[11px] text-[#BABABA] mt-0.5 line-clamp-2">
+                              {selectedApp.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
                     {/* Bouton d'essai uniquement si configuré et disponible */}
                     {selectedAppAccess?.canStartTrial && Number(selectedApp.trial_days) > 0 && (
                       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-[#161316]/82 backdrop-blur-md rounded-2xl border border-[#FF6D29]/28 px-4 py-3">
@@ -1569,36 +1622,68 @@ export const PricingView: React.FC<PricingViewProps> = ({
 
                     {/* Cartes d'abonnement / achat créées dans le tableau de bord pour cette application */}
                     {selectedAppActivePlans.length > 0 ? (() => {
-                      const colCount =
-                        viewportWidth >= 1280
-                          ? Math.min(3, selectedAppActivePlans.length)
-                          : viewportWidth >= 768
-                          ? Math.min(2, selectedAppActivePlans.length)
-                          : 1;
-                      const columns = distributeMasonryColumns(
-                        selectedAppActivePlans,
-                        colCount,
-                        (plan) => estimatePlanCardWeight(plan)
+                      const appMainPlans = selectedAppActivePlans.filter(
+                        (p) => p.target_scope !== 'feature_pack'
                       );
-                      const gridCls =
-                        colCount === 3
-                          ? 'grid-cols-3'
-                          : colCount === 2
-                          ? 'grid-cols-2'
-                          : 'grid-cols-1 max-w-[400px] mx-auto';
+                      const appFeaturePlans = selectedAppActivePlans.filter(
+                        (p) => p.target_scope === 'feature_pack'
+                      );
+
+                      const renderPlanMasonry = (list: AppSubscriptionPlanRecord[]) => {
+                        const colCount =
+                          viewportWidth >= 1280
+                            ? Math.min(3, list.length)
+                            : viewportWidth >= 768
+                            ? Math.min(2, list.length)
+                            : 1;
+                        const columns = distributeMasonryColumns(
+                          list,
+                          colCount,
+                          (plan) => estimatePlanCardWeight(plan)
+                        );
+                        const gridCls =
+                          colCount === 3
+                            ? 'grid-cols-3'
+                            : colCount === 2
+                            ? 'grid-cols-2'
+                            : 'grid-cols-1 max-w-[400px] mx-auto';
+                        return (
+                          <div className={`grid ${gridCls} gap-5 items-start w-full`}>
+                            {columns.map((colPlans, colIdx) => (
+                              <div key={colIdx} className="flex flex-col gap-5 min-w-0">
+                                {colPlans.map((plan) => renderAppPlanCard(plan, selectedApp))}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      };
+
                       return (
-                        <div className={`grid ${gridCls} gap-5 items-start pb-20 w-full`}>
-                          {columns.map((colPlans, colIdx) => (
-                            <div key={colIdx} className="flex flex-col gap-5 min-w-0">
-                              {colPlans.map((plan) => renderAppPlanCard(plan, selectedApp))}
+                        <div className="space-y-8 pb-20">
+                          {appMainPlans.length > 0 && (
+                            <div className="space-y-3">
+                              {appFeaturePlans.length > 0 && (
+                                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#BABABA]">
+                                  Offres d&apos;accès à {selectedApp.name}
+                                </h3>
+                              )}
+                              {renderPlanMasonry(appMainPlans)}
                             </div>
-                          ))}
+                          )}
+                          {appFeaturePlans.length > 0 && (
+                            <div className="space-y-3">
+                              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#FFB085]">
+                                Options &amp; fonctionnalités additionnelles
+                              </h3>
+                              {renderPlanMasonry(appFeaturePlans)}
+                            </div>
+                          )}
                         </div>
                       );
                     })() : (
                       <div className="py-12 text-center bg-[#161316]/82 backdrop-blur-md rounded-2xl border border-white/12 px-6 max-w-md mx-auto mt-6">
                         <p className="text-sm font-semibold text-[#BABABA]">
-                          Pas d'achat pour cette application
+                          Pas d&apos;achat requis pour cette application
                         </p>
                       </div>
                     )}

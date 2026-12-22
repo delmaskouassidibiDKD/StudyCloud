@@ -21,6 +21,44 @@ export interface PaymentGatewayConfig {
   mode: 'test' | 'live' | 'unconfigured';
 }
 
+export type AppBillingScope = 'user' | 'organization';
+export type PlanTargetScope = 'app_full' | 'feature_pack';
+export type FeatureAccessMode = 'free' | 'included_in_app_plan' | 'paid_addon';
+
+export interface MonetizedFeatureRecord {
+  id: string;
+  app_key: string;
+  feature_key: string;
+  name: string;
+  description: string;
+  access_mode: FeatureAccessMode;
+  is_active: number;
+  sort_order?: number;
+}
+
+export interface EvaluatedFeatureAccess {
+  feature_key: string;
+  name: string;
+  description: string;
+  access_mode: FeatureAccessMode;
+  unlocked: boolean;
+  status: 'free' | 'active' | 'trial' | 'grace' | 'expired' | 'locked';
+  reason?: string;
+  expires_at: string | null;
+  covered_by_organization?: boolean;
+  unlocking_plan_ids: string[];
+}
+
+export interface MonetizedAppUserAccessSummary {
+  allowed: boolean;
+  status: 'free' | 'active' | 'trial' | 'grace' | 'expired' | 'revoked' | 'none';
+  daysRemaining: number | null;
+  canStartTrial: boolean;
+  coveredByOrganization: boolean;
+  coveredByOrgName: string | null;
+  unlockedFeatures: string[];
+}
+
 export interface MonetizedAppRecord {
   app_key: string;
   name: string;
@@ -31,6 +69,11 @@ export interface MonetizedAppRecord {
   grace_period_days: number;
   is_active: number;
   sort_order?: number;
+  billing_scope?: AppBillingScope;
+  category?: string;
+  source_catalog?: string;
+  features?: MonetizedFeatureRecord[];
+  userAccess?: MonetizedAppUserAccessSummary | null;
 }
 
 export interface AppSubscriptionPlanRecord {
@@ -51,6 +94,9 @@ export interface AppSubscriptionPlanRecord {
   allow_auto?: number;
   allow_manual?: number;
   is_infinite?: number;
+  pricing_model?: 'one_time' | 'subscription' | string;
+  target_scope?: PlanTargetScope;
+  included_feature_keys?: string | string[];
   features: string | Array<{ text: string; enabled?: boolean }>;
   is_active: number;
   sort_order?: number;
@@ -71,16 +117,63 @@ export interface UserAppEntitlementRecord {
   last_transaction_ref?: string;
 }
 
+export interface UserFeatureEntitlementRecord {
+  id: string;
+  user_id: string;
+  app_key: string;
+  app_name?: string;
+  feature_key: string;
+  feature_name?: string;
+  feature_description?: string;
+  plan_id: string;
+  plan_name: string;
+  status: 'active' | 'grace' | 'expired' | 'revoked';
+  access_type: string;
+  starts_at: string;
+  expires_at: string | null;
+  grace_until: string | null;
+  last_transaction_ref?: string;
+}
+
+export interface TeamCoveredAppRecord {
+  app_key: string;
+  app_name: string;
+  org_name: string;
+  status: string;
+  expires_at: string | null;
+  plan_name: string;
+}
+
 export interface AppAccessResponse {
   success: boolean;
   allowed: boolean;
   isPaidApp: boolean;
+  billingScope?: AppBillingScope;
   status: 'free' | 'active' | 'trial' | 'grace' | 'expired' | 'revoked' | 'none';
   reason?: string;
   app: MonetizedAppRecord | null;
   entitlement: UserAppEntitlementRecord | null;
   canStartTrial: boolean;
   daysRemaining: number | null;
+  coveredByOrganization?: boolean;
+  coveredByOrgName?: string | null;
+  organizationBillingRequired?: boolean;
+  features?: EvaluatedFeatureAccess[];
+  unlockedFeatures?: string[];
+  plans: AppSubscriptionPlanRecord[];
+  allPlans?: AppSubscriptionPlanRecord[];
+  appPlans?: AppSubscriptionPlanRecord[];
+  featurePlans?: AppSubscriptionPlanRecord[];
+  paymentConfig: PaymentGatewayConfig;
+}
+
+export interface AppFeatureAccessResponse {
+  success: boolean;
+  appKey: string;
+  featureKey: string;
+  app: MonetizedAppRecord | null;
+  unlocked: boolean;
+  feature: EvaluatedFeatureAccess | null;
   plans: AppSubscriptionPlanRecord[];
   paymentConfig: PaymentGatewayConfig;
 }
@@ -671,9 +764,15 @@ export async function getMonetizedApps(): Promise<Array<MonetizedAppRecord & { p
   return Array.isArray(json.apps) ? json.apps : [];
 }
 
-export async function checkAppAccess(appKey: string): Promise<AppAccessResponse> {
+export async function checkAppAccess(
+  appKey: string,
+  orgId?: string
+): Promise<AppAccessResponse> {
+  const qs = orgId
+    ? `orgId=${encodeURIComponent(orgId)}&_t=${Date.now()}`
+    : `_t=${Date.now()}`;
   const resp = await billingFetch(
-    `${getBaseApi()}/api/apps/access/${encodeURIComponent(appKey)}?_t=${Date.now()}`,
+    `${getBaseApi()}/api/apps/access/${encodeURIComponent(appKey)}?${qs}`,
     {
       method: 'GET',
       headers: getAuthHeaders(),
@@ -684,6 +783,28 @@ export async function checkAppAccess(appKey: string): Promise<AppAccessResponse>
     throw new Error(json?.error || "Impossible de vérifier l'accès à cette application.");
   }
   return json as AppAccessResponse;
+}
+
+export async function checkAppFeatureAccess(
+  appKey: string,
+  featureKey: string,
+  orgId?: string
+): Promise<AppFeatureAccessResponse> {
+  const qs = orgId
+    ? `orgId=${encodeURIComponent(orgId)}&_t=${Date.now()}`
+    : `_t=${Date.now()}`;
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/apps/access/${encodeURIComponent(appKey)}/features/${encodeURIComponent(featureKey)}?${qs}`,
+    {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || "Impossible de vérifier l'accès à cette fonctionnalité.");
+  }
+  return json as AppFeatureAccessResponse;
 }
 
 export async function startAppFreeTrial(appKey: string): Promise<AppAccessResponse> {
@@ -991,6 +1112,8 @@ export interface MySubscriptionsResponse {
     details_json?: string;
     created_at: string;
   }>;
+  featureEntitlements?: UserFeatureEntitlementRecord[];
+  teamCoveredApps?: TeamCoveredAppRecord[];
   error?: string;
 }
 
@@ -1445,3 +1568,261 @@ export function loadPaystackInlinePop(): Promise<any> {
 
   return paystackInlineLoaderPromise;
 }
+
+// ============================================================================
+// CLIENT API ADMIN — MONÉTISATION APPLICATIONS (TABLEAU DE BORD)
+// ============================================================================
+
+export interface AdminMonetizedAppStats {
+  activeSubscribers: number;
+  activeTrials: number;
+  expiredAccess: number;
+  paidTransactions: number;
+  totalRevenueFcfa: number;
+  activePlansCount: number;
+  paidFeaturesCount: number;
+}
+
+export interface AdminMonetizedAppRecord extends MonetizedAppRecord {
+  plans: AppSubscriptionPlanRecord[];
+  features: MonetizedFeatureRecord[];
+  stats?: AdminMonetizedAppStats;
+  entitlements?: Array<UserAppEntitlementRecord & { user_name?: string; user_email?: string }>;
+}
+
+function getAdminHeaders(adminKey?: string): Record<string, string> {
+  const base = getAuthHeaders();
+  if (adminKey && adminKey.trim()) {
+    return { ...base, 'X-Admin-Key': adminKey.trim() };
+  }
+  return base;
+}
+
+export async function checkMonetizationAdminAuth(
+  adminKey?: string
+): Promise<{ authorized: boolean; method?: string; error?: string }> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/check-auth?_t=${Date.now()}`,
+    {
+      method: 'GET',
+      headers: getAdminHeaders(adminKey),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    return { authorized: false, error: json?.error || 'Accès administrateur requis.' };
+  }
+  return { authorized: true, method: json.method };
+}
+
+export async function adminGetMonetizedApps(
+  opts?: { sync?: boolean; adminKey?: string }
+): Promise<AdminMonetizedAppRecord[]> {
+  const qs = `${opts?.sync ? 'sync=1&' : ''}_t=${Date.now()}`;
+  const resp = await billingFetch(`${getBaseApi()}/api/admin/billing/monetized-apps?${qs}`, {
+    method: 'GET',
+    headers: getAdminHeaders(opts?.adminKey),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || 'Impossible de charger les applications monétisables.');
+  }
+  return Array.isArray(json.apps) ? json.apps : [];
+}
+
+export async function adminRegisterMonetizedApp(
+  payload: {
+    app_key: string;
+    name: string;
+    icon?: string;
+    description?: string;
+    category?: string;
+    billing_scope?: AppBillingScope;
+    is_paid?: boolean;
+    trial_days?: number;
+    grace_period_days?: number;
+  },
+  adminKey?: string
+): Promise<MonetizedAppRecord> {
+  const resp = await billingFetch(`${getBaseApi()}/api/admin/billing/monetized-apps`, {
+    method: 'POST',
+    headers: getAdminHeaders(adminKey),
+    body: JSON.stringify(payload),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || "Impossible d'ajouter cette application.");
+  }
+  return json.app;
+}
+
+export async function adminGetMonetizedAppDetail(
+  appKey: string,
+  adminKey?: string
+): Promise<AdminMonetizedAppRecord> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}?_t=${Date.now()}`,
+    {
+      method: 'GET',
+      headers: getAdminHeaders(adminKey),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || "Impossible de charger les détails de l'application.");
+  }
+  return json.app;
+}
+
+export async function adminUpdateMonetizedApp(
+  appKey: string,
+  payload: Partial<{
+    name: string;
+    icon: string;
+    description: string;
+    category: string;
+    is_paid: boolean | number;
+    billing_scope: AppBillingScope;
+    trial_days: number;
+    grace_period_days: number;
+    is_active: boolean | number;
+  }>,
+  adminKey?: string
+): Promise<MonetizedAppRecord> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}`,
+    {
+      method: 'PUT',
+      headers: getAdminHeaders(adminKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || "Impossible d'enregistrer les réglages de l'application.");
+  }
+  return json.app;
+}
+
+export async function adminCreateAppPlan(
+  appKey: string,
+  payload: {
+    name: string;
+    badge?: string;
+    description?: string;
+    price: number;
+    primary_currency: 'XOF' | 'USD' | 'EUR';
+    currencies_enabled?: string[];
+    pricing_model: 'one_time' | 'subscription';
+    billing_mode: 'auto' | 'manual' | 'infinite';
+    allow_auto?: boolean;
+    allow_manual?: boolean;
+    is_infinite?: boolean;
+    duration_days: number;
+    target_scope: PlanTargetScope;
+    included_feature_keys: string[];
+    features: Array<{ text: string; enabled: boolean }>;
+    is_active?: boolean;
+    sort_order?: number;
+  },
+  adminKey?: string
+): Promise<AppSubscriptionPlanRecord> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}/plans`,
+    {
+      method: 'POST',
+      headers: getAdminHeaders(adminKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || 'Impossible de créer la carte de paiement.');
+  }
+  return json.plan;
+}
+
+export async function adminUpdateAppPlan(
+  appKey: string,
+  planId: string,
+  payload: Record<string, any>,
+  adminKey?: string
+): Promise<AppSubscriptionPlanRecord> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}/plans/${encodeURIComponent(planId)}`,
+    {
+      method: 'PUT',
+      headers: getAdminHeaders(adminKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || 'Impossible de modifier cette carte de paiement.');
+  }
+  return json.plan;
+}
+
+export async function adminDeleteAppPlan(
+  appKey: string,
+  planId: string,
+  adminKey?: string
+): Promise<void> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}/plans/${encodeURIComponent(planId)}`,
+    {
+      method: 'DELETE',
+      headers: getAdminHeaders(adminKey),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || 'Impossible de supprimer cette carte de paiement.');
+  }
+}
+
+export async function adminUpsertAppFeature(
+  appKey: string,
+  payload: {
+    feature_key?: string;
+    name: string;
+    description?: string;
+    access_mode: FeatureAccessMode;
+    is_active?: boolean;
+    sort_order?: number;
+  },
+  adminKey?: string
+): Promise<MonetizedFeatureRecord> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}/features`,
+    {
+      method: 'POST',
+      headers: getAdminHeaders(adminKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || "Impossible d'enregistrer cette fonctionnalité.");
+  }
+  return json.feature;
+}
+
+export async function adminDeleteAppFeature(
+  appKey: string,
+  featureKey: string,
+  adminKey?: string
+): Promise<void> {
+  const resp = await billingFetch(
+    `${getBaseApi()}/api/admin/billing/monetized-apps/${encodeURIComponent(appKey)}/features/${encodeURIComponent(featureKey)}`,
+    {
+      method: 'DELETE',
+      headers: getAdminHeaders(adminKey),
+    }
+  );
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.error || 'Impossible de supprimer cette fonctionnalité.');
+  }
+}
+

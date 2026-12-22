@@ -10,6 +10,7 @@
  */
 
 import { applyHardenedMediaHeaders } from './cloudMediaSecurity';
+import { checkUserAppAccess } from './paystackBilling';
 import {
   ASSET_CRITICALITIES,
   ASSET_STATUSES,
@@ -889,6 +890,24 @@ export async function handleMaintProRoutes(
   }
 
   await ensureMaintProTables(db);
+
+  // Contrôle d'accès monétisé côté serveur (actif uniquement si l'admin a basculé 'maintpro' en Payant)
+  const maintProAccess = await checkUserAppAccess(db, userId, 'maintpro').catch(() => null);
+  if (maintProAccess && !maintProAccess.allowed) {
+    return jsonResponse(
+      {
+        success: false,
+        code: 'APP_PAYMENT_REQUIRED',
+        appKey: 'maintpro',
+        status: maintProAccess.status,
+        error:
+          maintProAccess.reason ||
+          "Un accès ou abonnement actif est requis pour utiliser StudyCloud Maintenance (MaintPro).",
+      },
+      402,
+      origin
+    );
+  }
 
   const isWriteMethod = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
   const rl = await checkMaintProRateLimit(

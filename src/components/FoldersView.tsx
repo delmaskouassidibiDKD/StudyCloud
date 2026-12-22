@@ -2641,39 +2641,61 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
       {viewMode === 'studyhr-menu' && (
-        <React.Suspense fallback={<FoldersSubViewFallback />}>
-          <StudyHrApp
-            user={user}
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[64px] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+          <AppAccessGate
+            appKey="axio"
+            fallbackTitle="Axio"
             onBack={() => {
               resetViewerExpand();
               setActivePageIndex(espaceLibreIndex);
               setViewMode('home');
             }}
-            onOpenPricing={(tab = 'storage') => {
-              resetViewerExpand();
-              setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
-              setPreviousViewMode('studyhr-menu');
-              setViewMode('abondamment');
-            }}
-          />
-        </React.Suspense>
+          >
+            <React.Suspense fallback={<FoldersSubViewFallback />}>
+              <StudyHrApp
+                user={user}
+                onBack={() => {
+                  resetViewerExpand();
+                  setActivePageIndex(espaceLibreIndex);
+                  setViewMode('home');
+                }}
+                onOpenPricing={(tab = 'storage') => {
+                  resetViewerExpand();
+                  setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
+                  setPreviousViewMode('studyhr-menu');
+                  setViewMode('abondamment');
+                }}
+              />
+            </React.Suspense>
+          </AppAccessGate>
+        </div>
       )}
       {viewMode === 'cloud-pro-menu' && (
         <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[64px] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
-          <DriveProApp
+          <AppAccessGate
+            appKey="drive_pro"
+            fallbackTitle="Espace Cloud Pro"
             onBack={() => {
               resetViewerExpand();
               setActivePageIndex(espaceLibreIndex);
               setViewMode('home');
             }}
-            onOpenPricing={(tab = 'storage') => {
-              resetViewerExpand();
-              setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
-              setPreviousViewMode('cloud-pro-menu');
-              setViewMode('abondamment');
-            }}
-            user={user}
-          />
+          >
+            <DriveProApp
+              onBack={() => {
+                resetViewerExpand();
+                setActivePageIndex(espaceLibreIndex);
+                setViewMode('home');
+              }}
+              onOpenPricing={(tab = 'storage') => {
+                resetViewerExpand();
+                setPricingInitialTab(tab === 'ai' ? 'ai' : 'storage');
+                setPreviousViewMode('cloud-pro-menu');
+                setViewMode('abondamment');
+              }}
+              user={user}
+            />
+          </AppAccessGate>
         </div>
       )}
       {viewMode === 'storage-menu' && (
@@ -2697,12 +2719,24 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         />
       )}
       {viewMode === 'red-robot-menu' && (
-        <RedRobotMenuView
-          onBack={() => {
-            setActivePageIndex(espaceLibreIndex);
-            setViewMode('home');
-          }}
-        />
+        <div className={`sc-miniapp-host fixed inset-x-0 ${viewerExpandLevel >= 2 ? 'md:left-0 md:w-full z-[60]' : viewerExpandLevel >= 1 ? 'md:left-64 md:w-[calc(100%-16rem)] z-50' : 'md:left-64 md:w-[calc(100%-16rem)] z-30'} md:right-0 ${viewerExpandLevel >= 3 ? 'bottom-0' : 'bottom-[calc(64px+env(safe-area-inset-bottom,0px))] md:bottom-0'} ${viewerExpandLevel >= 1 ? 'top-0' : 'top-[64px] md:top-[68px]'} overflow-hidden transition-all duration-300`}>
+          <AppAccessGate
+            appKey="red_robot"
+            fallbackTitle="Applications IA & Studio IA"
+            onBack={() => {
+              resetViewerExpand();
+              setActivePageIndex(espaceLibreIndex);
+              setViewMode('home');
+            }}
+          >
+            <RedRobotMenuView
+              onBack={() => {
+                setActivePageIndex(espaceLibreIndex);
+                setViewMode('home');
+              }}
+            />
+          </AppAccessGate>
+        </div>
       )}
       {viewMode === 'dkd-store' && (
         <DkdStoreView
