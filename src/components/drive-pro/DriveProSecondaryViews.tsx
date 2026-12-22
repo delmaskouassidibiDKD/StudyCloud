@@ -175,7 +175,7 @@ export const DriveProDashboardView: React.FC<{
             </p>
           ) : (
             <div className="divide-y divide-[#293746]/60">
-              {recentFiles.map((rf) => (
+              {recentFiles.slice(0, 6).map((rf, idx) => (
                 <button
                   key={rf.id}
                   type="button"
@@ -189,7 +189,7 @@ export const DriveProDashboardView: React.FC<{
                       deletedAt: null,
                     })
                   }
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#1F2C39] px-2 -mx-2 rounded transition-colors cursor-pointer"
+                  className={`${idx >= 3 ? 'hidden md:flex' : 'flex'} w-full py-2.5 items-center justify-between gap-3 text-left hover:bg-[#1F2C39] px-2 -mx-2 rounded transition-colors cursor-pointer`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <DriveProFileIcon extension={rf.extension} mimeType={rf.mimeType} size={24} className="shrink-0" />

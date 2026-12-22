@@ -217,7 +217,7 @@ export const CLOUD_GRID = {
   split: 'grid grid-cols-3 md:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5',
   /** Grille média compacte en vue partagée */
   mediaSplit: 'grid grid-cols-3 min-[420px]:grid-cols-4 md:grid-cols-2 lg:grid-cols-3 gap-1.5 sm:gap-2.5',
-  /** Grille Récents sur l'accueil Espace Cloud (3×2 compact sur téléphone, 6 colonnes alignées sur desktop) */
+  /** Grille Récents sur l'accueil Espace Cloud (strictement 3 éléments sur 1 ligne sur téléphone, 6 sur 1 ligne sur desktop) */
   recents: 'grid grid-cols-3 sm:grid-cols-3 md:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3',
 } as const;
 

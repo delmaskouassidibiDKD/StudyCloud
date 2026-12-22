@@ -4270,6 +4270,24 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       setIsAudioPlaying(false);
       return;
     }
+    // Promouvoir tout fichier éligible consulté en tête des Récents (FIFO : le plus récent remplace le plus ancien)
+    if (
+      isRecentEligible(file) &&
+      !file.isTrash &&
+      !file.isSecure &&
+      !isItemDeleted(file.id) &&
+      !CloudDataStore.isRecentDismissed(file.id)
+    ) {
+      unmarkRecentLocallyDeleted(file.id);
+      const bumpedFile: FileItem = { ...file, updatedAt: Date.now() } as FileItem;
+      setCloudRecentFiles(prev => {
+        const next = [bumpedFile, ...prev.filter(f => f.id !== file.id && isRecentEligible(f))].slice(0, 6);
+        try {
+          CloudDataStore.setRecentFiles(next);
+        } catch {}
+        return next;
+      });
+    }
     const ext = (file.name || '').includes('.') ? (file.name || '').split('.').pop()?.toLowerCase() || '' : '';
     const isAud = Boolean(
       file.category === 'audio' ||
@@ -13855,7 +13873,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               </section>
             ) : (
               <>
-                {/* SECTION 1 : RÉCENTS (STRICTEMENT 6 ÉLÉMENTS CARRÉS UNIFIÉS SUR 1 LIGNE DESKTOP) */}
+                {/* SECTION 1 : RÉCENTS (STRICTEMENT 1 LIGNE : 3 MAX SUR TÉLÉPHONE, 6 MAX SUR ORDINATEUR — FIFO) */}
                 {loadingCategories.overview ? (
                   <section className="space-y-2 animate-in fade-in duration-200">
                     <div className={`flex items-center justify-between ${CLOUD_CARD.sectionDivider}`}>
@@ -13865,8 +13883,8 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                       </h2>
                     </div>
                     <div className={CLOUD_GRID.recents}>
-                      {[1, 2, 3, 4, 5, 6].map(i => (
-                        <div key={i} className={`${CLOUD_CARD.squareRadius} bg-white/80 dark:bg-stone-900/60 border border-stone-200/80 dark:border-white/10 p-2 flex flex-col justify-between overflow-hidden shadow-xs`}>
+                      {[1, 2, 3, 4, 5, 6].map((i, idx) => (
+                        <div key={i} className={`${idx >= 3 ? 'hidden md:flex' : 'flex'} ${CLOUD_CARD.squareRadius} bg-white/80 dark:bg-stone-900/60 border border-stone-200/80 dark:border-white/10 p-2 flex-col justify-between overflow-hidden shadow-xs`}>
                           <SkeletonWaveBox className="w-full flex-1 rounded-md mb-1.5" />
                           <div className="space-y-1">
                             <SkeletonWaveBox className="h-2.5 w-3/4 rounded-full" />
@@ -13884,14 +13902,22 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                       </h2>
                     </div>
 
-                    {/* Grille carrée unifiée : 3 colonnes propres sur mobile, 6 colonnes sur desktop */}
+                    {/* Grille carrée unifiée sur 1 seule ligne : 3 récents max sur téléphone, 6 max sur ordinateur */}
                     <div className={CLOUD_GRID.recents}>
-                      {displayedFiles.map((file) => {
+                      {displayedFiles.slice(0, 6).map((file, idx) => {
                         const isSaving = savingFileProgress[file.id] !== undefined;
                         const progressVal = savingFileProgress[file.id] || 0;
                         const mediaKind = resolveUnifiedMediaKind(file);
                         const isDoc = mediaKind === 'document';
                         const docTheme = isDoc ? getDocumentTheme(file) : null;
+                        const responsiveRowClass =
+                          isDoc && docTheme
+                            ? idx >= 3
+                              ? 'hidden md:flex'
+                              : 'flex'
+                            : idx >= 3
+                              ? 'hidden md:block'
+                              : 'block';
 
                         return (
                           <div
@@ -13904,9 +13930,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
                               }
                               handleRecentFileClick(file);
                             }}
-                            className={`group relative ${CLOUD_CARD.squareRadius} ${
+                            className={`group relative ${responsiveRowClass} ${CLOUD_CARD.squareRadius} ${
                               isDoc && docTheme
-                                ? `${docTheme.border} ${docTheme.shadow} p-1.5 sm:p-2 flex flex-col justify-between`
+                                ? `${docTheme.border} ${docTheme.shadow} p-1.5 sm:p-2 flex-col justify-between`
                                 : 'bg-[#0A0E18] border border-stone-300/80 dark:border-white/10 hover:border-blue-400/70 shadow-sm'
                             } transition-all duration-200 cursor-pointer select-none ${menuOpenId === file.id ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'
                               } ${isSaving ? 'cursor-wait' : 'hover:brightness-105'}`}

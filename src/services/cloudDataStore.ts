@@ -562,8 +562,8 @@ export const CloudDataStore = {
           const currentTrashIdSet = new Set<string>(currentState.trash.map(t => t.id));
 
           const candidates = [
-            ...(currentState.overview?.recentFiles || []),
             ...(currentState.recentFiles || []),
+            ...(currentState.overview?.recentFiles || []),
             ...currentState.documents,
             ...currentState.images,
             ...currentState.videos,
@@ -858,7 +858,7 @@ export const CloudDataStore = {
     persistToIndexedDB().catch(() => { });
     notify();
   },
-  setRecentFiles(recent: FileItem[]) { currentState = { ...currentState, recentFiles: recent }; persistToIndexedDB().catch(() => { }); notify(); },
+  setRecentFiles(recent: FileItem[]) { currentState = { ...currentState, recentFiles: (recent || []).slice(0, 6) }; persistToIndexedDB().catch(() => { }); notify(); },
   syncFavoritesFromServer(favIds: string[], items: FileItem[]) {
     const trashIds = new Set((currentState.trash || []).map(t => t.id));
     const nextFavSet = new Set<string>();
