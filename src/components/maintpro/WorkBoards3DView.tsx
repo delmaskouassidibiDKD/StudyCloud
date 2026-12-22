@@ -5,10 +5,16 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  BarChart3,
   Bold,
+  Calculator,
+  Calendar,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clipboard,
   Columns,
   Copy,
@@ -28,9 +34,11 @@ import {
   Plus,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Strikethrough,
   Table2,
@@ -61,11 +69,15 @@ import {
   createDailyBoardSheet,
   createDailyColumns,
   createDefaultWorkbook,
+  createMonthlyBoardSheet,
+  createMonthlyColumns,
   createWeeklyBoardSheet,
   createWeeklyColumns,
   deleteColumnFromSheet,
   deleteRowFromSheet,
+  formatMonthKeyFr,
   formatShortFrDate,
+  getCurrentMonthKey,
   getExcelColumnLetter,
   makeWorkBoardId,
   renameColumnInSheet,
@@ -76,6 +88,8 @@ import {
   sanitizeCssHexColor,
   sanitizeLoadedWorkbook,
   sanitizeSpreadsheetFormulaCell,
+  toggleRowDoneInSheet,
+  toggleSheetDoneColumn,
   updateCellStyleInSheet,
   updateCellValueInSheet,
   type CellAlign,
@@ -86,6 +100,12 @@ import {
   type WorkBoardSheet,
   type WorkBoardsWorkbook,
 } from './workBoardsTypes';
+import {
+  autoComputeSheetPercentages,
+  evaluateDeadlineRaw,
+  syncWorkbookToMonthly,
+} from './workBoardsAnalytics';
+import { WorkBoardsAnalyticsPanel } from './WorkBoardsAnalyticsPanel';
 
 interface WorkBoards3DViewProps {
   state: MaintProState;
@@ -106,6 +126,7 @@ type OpenPopover =
   | 'fillColor'
   | 'dimensions'
   | 'addCol'
+  | 'doneColumn'
   | 'export'
   | 'templates'
   | 'newSheet';
@@ -116,7 +137,9 @@ type SelectedResizeLine =
   | null;
 
 const DAYS_31 = Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0'));
+const WEEKS_5 = ['S1', 'S2', 'S3', 'S4', 'S5'] as const;
 const DEFAULT_ROW_HEIGHT = 38;
+const DONE_COL_WIDTH = 42;
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -180,6 +203,10 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   const [zoomPercent, setZoomPercent] = useState<number>(95);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [sideBySideMode, setSideBySideMode] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'boards' | 'analytics'>('boards');
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() => getCurrentMonthKey());
+  const selectedMonthKeyRef = useRef<string>(selectedMonthKey);
+  selectedMonthKeyRef.current = selectedMonthKey;
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
@@ -214,11 +241,43 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   const activeTouchCleanupRef = useRef<(() => void) | null>(null);
   const lastTouchHandleTsRef = useRef<number>(0);
   const justFinishedDragRef = useRef<boolean>(false);
+  const scrollHoldIntervalRef = useRef<number | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
   const cloudTimerRef = useRef<number | null>(null);
   const workbookRef = useRef<WorkBoardsWorkbook>(workbook);
   workbookRef.current = workbook;
+
+  const stopContinuousScroll = useCallback(() => {
+    if (scrollHoldIntervalRef.current !== null) {
+      window.clearInterval(scrollHoldIntervalRef.current);
+      scrollHoldIntervalRef.current = null;
+    }
+  }, []);
+
+  const scrollGridBy = useCallback((deltaX: number) => {
+    const el = gridContainerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: deltaX, behavior: 'smooth' });
+  }, []);
+
+  const startContinuousScroll = useCallback(
+    (direction: -1 | 1) => {
+      stopContinuousScroll();
+      const el = gridContainerRef.current;
+      if (!el) return;
+      el.scrollLeft += direction * 48;
+      scrollHoldIntervalRef.current = window.setInterval(() => {
+        const target = gridContainerRef.current;
+        if (!target) {
+          stopContinuousScroll();
+          return;
+        }
+        target.scrollLeft += direction * 36;
+      }, 36);
+    },
+    [stopContinuousScroll]
+  );
 
   // Two-finger pinch-to-zoom like Menu Moyennes!
   useTablePinchZoom(gridContainerRef, zoomPercent, setZoomPercent, {
@@ -306,10 +365,21 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     };
   }, [userId]);
 
+  useEffect(() => {
+    const onExternalUpdate = () => {
+      void reloadFromCloud();
+    };
+    window.addEventListener('maintpro-workboards-updated', onExternalUpdate);
+    return () => {
+      window.removeEventListener('maintpro-workboards-updated', onExternalUpdate);
+    };
+  }, [reloadFromCloud]);
+
   const persistToCloud = useCallback(
     (wb: WorkBoardsWorkbook) => {
+      const consolidated = syncWorkbookToMonthly(wb, selectedMonthKeyRef.current).workbook;
       setSaveState('saving');
-      void MaintProAPI.saveWorkboards(wb)
+      void MaintProAPI.saveWorkboards(consolidated)
         .then(() => {
           hasUnsavedChangesRef.current = false;
           setSaveState('saved');
@@ -351,13 +421,18 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
   useEffect(() => {
     return () => {
+      stopContinuousScroll();
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
       if (cloudTimerRef.current !== null) {
         window.clearTimeout(cloudTimerRef.current);
         if (hasUnsavedChangesRef.current) {
-          void MaintProAPI.saveWorkboards(workbookRef.current).catch(() => {});
+          const consolidated = syncWorkbookToMonthly(
+            workbookRef.current,
+            selectedMonthKeyRef.current
+          ).workbook;
+          void MaintProAPI.saveWorkboards(consolidated).catch(() => {});
         }
       }
       if (touchHoldTimerRef.current !== null) {
@@ -365,7 +440,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       }
       activeTouchCleanupRef.current?.();
     };
-  }, [userId]);
+  }, [userId, stopContinuousScroll]);
 
   const commitWorkbook = useCallback(
     (
@@ -1382,6 +1457,59 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
     }, 150);
   }, [visibleSheets, closePopover]);
 
+  const handleSyncToMonthly = useCallback(
+    (explicitMonthKey?: string, silent = false) => {
+      const targetMk = explicitMonthKey || selectedMonthKeyRef.current;
+      let syncedCount = 0;
+      commitWorkbook(
+        (prev) => {
+          const res = syncWorkbookToMonthly(prev, targetMk);
+          syncedCount = res.totalEntries;
+          return res.workbook;
+        },
+        { recordHistory: false, immediateSave: !silent }
+      );
+      if (!silent) {
+        onToast?.(
+          `Tableau du mois (${formatMonthKeyFr(targetMk)}) synchronisé : ${syncedCount} activité(s).`,
+          'success'
+        );
+      }
+    },
+    [commitWorkbook, onToast]
+  );
+
+  const handleAutoComputePercentages = useCallback(
+    (sheetId: string) => {
+      const targetSheet = workbookRef.current.sheets.find((s) => s.id === sheetId);
+      if (!targetSheet) return;
+      const result = autoComputeSheetPercentages(targetSheet);
+      commitWorkbook((prev) => {
+        const updatedSheets = prev.sheets.map((s) => (s.id === sheetId ? result.sheet : s));
+        return syncWorkbookToMonthly(
+          { ...prev, sheets: updatedSheets },
+          selectedMonthKeyRef.current
+        ).workbook;
+      });
+      onToast?.(result.summaryMessage, 'success');
+    },
+    [commitWorkbook, onToast]
+  );
+
+  const handleToggleDoneColumn = useCallback(
+    (scope: 'active' | 'all', visible?: boolean) => {
+      commitWorkbook((prev) => ({
+        ...prev,
+        sheets: prev.sheets.map((s) => {
+          if (scope === 'active' && s.id !== activeSheet.id) return s;
+          return toggleSheetDoneColumn(s, visible);
+        }),
+      }));
+      closePopover();
+    },
+    [activeSheet.id, commitWorkbook, closePopover]
+  );
+
   const handleCreateSheet = useCallback(
     (kind: WorkBoardKind, mode: 'blank' | 'duplicate' = 'blank') => {
       const id = makeWorkBoardId('sheet');
@@ -1396,6 +1524,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       } else if (kind === 'daily') {
         const count = workbook.sheets.filter((s) => s.kind === 'daily').length + 1;
         created = createDailyBoardSheet({ id, tabLabel: `Journaliers ${count}` });
+      } else if (kind === 'monthly') {
+        created = createMonthlyBoardSheet({
+          id,
+          monthKey: selectedMonthKeyRef.current,
+          tabLabel: `Mois — ${formatMonthKeyFr(selectedMonthKeyRef.current)}`,
+        });
       } else {
         const count = workbook.sheets.filter((s) => s.kind === 'weekly').length + 1;
         created = createWeeklyBoardSheet({ id, tabLabel: `Hebdo / Projets ${count}` });
@@ -1406,6 +1540,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         sheets: [...prev.sheets, created],
       }));
       setSideBySideMode(false);
+      setViewMode('boards');
       closePopover();
       onToast?.(`Tableau « ${created.tabLabel} » créé.`, 'success');
     },
@@ -1454,7 +1589,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
 
   const handleResetOriginalColumns = useCallback(() => {
     mutateSheet(activeSheet.id, (s) => {
-      const origCols = s.kind === 'daily' ? createDailyColumns() : createWeeklyColumns();
+      const origCols =
+        s.kind === 'daily'
+          ? createDailyColumns()
+          : s.kind === 'monthly'
+          ? createMonthlyColumns()
+          : createWeeklyColumns();
       const nextRows = s.rows.map((r, idx) => {
         const cells: Record<string, string> = {};
         for (const c of origCols) {
@@ -1480,7 +1620,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   const activeMetrics = useMemo(() => countSheetMetrics(activeSheet), [activeSheet]);
   const activeTrackerStats = useMemo(
     () =>
-      activeSheet.kind === 'daily'
+      activeSheet.kind === 'daily' || activeSheet.kind === 'monthly'
         ? computeDailyTrackerAverage(activeSheet.dailyTracker)
         : { average: null, filledDays: 0 },
     [activeSheet]
@@ -1509,7 +1649,12 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         const sVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
         const pVal = pCol ? String(row.cells[pCol.id] || '').trim().toUpperCase() : '';
         const isDone =
-          sVal === 'OK' || sVal === 'FAIT' || sVal === 'CLOS' || sVal === 'TERMINE' || sVal === 'TERMINÉ';
+          Boolean(row.done) ||
+          sVal === 'OK' ||
+          sVal === 'FAIT' ||
+          sVal === 'CLOS' ||
+          sVal === 'TERMINE' ||
+          sVal === 'TERMINÉ';
 
         if (statusFilter === 'DONE') return isDone;
         if (statusFilter === 'OPEN') return !isDone;
@@ -1665,9 +1810,17 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
   // Render a single maintenance board frame (100% Light + True Dark Mode!)
   const renderBoardFrame = (sheet: WorkBoardSheet) => {
     const displayedRows = getFilteredRows(sheet);
-    const totalBoardWidth = sheet.columns.reduce((sum, c) => sum + c.width, 0) + 48;
+    const showDoneCol = sheet.showDoneColumn !== false;
+    const totalBoardWidth =
+      sheet.columns.reduce((sum, c) => sum + c.width, 0) + 48 + (showDoneCol ? DONE_COL_WIDTH : 0);
     const trackerStats =
-      sheet.kind === 'daily' ? computeDailyTrackerAverage(sheet.dailyTracker) : null;
+      sheet.kind === 'daily' || sheet.kind === 'monthly'
+        ? computeDailyTrackerAverage(sheet.dailyTracker)
+        : null;
+    const sheetMetrics = countSheetMetrics(sheet);
+    const dateCol = sheet.columns.find((c) => c.key === 'date');
+    const deadlineCol = sheet.columns.find((c) => c.key === 'deadline');
+    const sCol = sheet.columns.find((c) => c.key === 's' || c.label.toUpperCase() === 'S');
     const isThisSheetActive = activeSheet.id === sheet.id;
 
     return (
@@ -1770,61 +1923,77 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                 : '#0f172a';
 
             return (
-              <div
-                key={col.id}
-                style={{
-                  width: `${col.width}px`,
-                  minWidth: `${col.width}px`,
-                  maxWidth: `${col.width}px`,
-                  backgroundColor: col.headerBg || undefined,
-                }}
-                onClick={() => setActiveTarget({ kind: 'header', sheetId: sheet.id, colId: col.id })}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (col.isRowIndex) return;
-                  setRenamingColKey(renameKey);
-                  setRenamingColValue(col.label);
-                }}
-                title={
-                  col.isRowIndex
-                    ? 'Numéro de ligne automatique'
-                    : `Colonne ${getExcelColumnLetter(cIdx)} (${col.label}) — Double-clic pour renommer · Glisser le bord droit pour agrandir/réduire`
-                }
-                className={`relative min-h-10 border-r border-slate-300 dark:border-[#293746] flex items-center justify-center px-1.5 py-1.5 text-center cursor-pointer transition-colors ${
-                  isHeaderSelected
-                    ? 'bg-blue-100 dark:bg-blue-500/25 ring-2 ring-inset ring-blue-500 z-10'
-                    : isColOfActiveCell
-                    ? 'bg-sky-50 dark:bg-blue-500/10'
-                    : 'hover:bg-slate-200/70 dark:hover:bg-[#223140]'
-                }`}
-              >
-                {isRenamingThis ? (
-                  <input
-                    autoFocus
-                    type="text"
-                    value={renamingColValue}
-                    onChange={(e) => setRenamingColValue(e.target.value)}
-                    onBlur={() => commitColumnRename(sheet.id, col.id, renamingColValue)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        commitColumnRename(sheet.id, col.id, renamingColValue);
-                      } else if (e.key === 'Escape') {
-                        setRenamingColKey(null);
-                      }
-                    }}
-                    className="mp-wb-cell w-full bg-white dark:bg-[#141E27] border border-blue-500 rounded px-1 py-0.5 text-xs font-black uppercase text-center text-slate-900 dark:text-[#E7EDF2] outline-none"
-                  />
-                ) : (
-                  <span
-                    style={{ color: resolvedHeaderColor }}
-                    className="font-black text-xs sm:text-[12.5px] tracking-wider uppercase truncate"
-                  >
-                    {col.label}
-                  </span>
-                )}
+              <React.Fragment key={col.id}>
+                <div
+                  style={{
+                    width: `${col.width}px`,
+                    minWidth: `${col.width}px`,
+                    maxWidth: `${col.width}px`,
+                    backgroundColor: col.headerBg || undefined,
+                  }}
+                  onClick={() => setActiveTarget({ kind: 'header', sheetId: sheet.id, colId: col.id })}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (col.isRowIndex) return;
+                    setRenamingColKey(renameKey);
+                    setRenamingColValue(col.label);
+                  }}
+                  title={
+                    col.isRowIndex
+                      ? 'Numéro de ligne automatique'
+                      : `Colonne ${getExcelColumnLetter(cIdx)} (${col.label}) — Double-clic pour renommer · Glisser le bord droit pour agrandir/réduire`
+                  }
+                  className={`relative min-h-10 border-r border-slate-300 dark:border-[#293746] flex items-center justify-center px-1.5 py-1.5 text-center cursor-pointer transition-colors ${
+                    isHeaderSelected
+                      ? 'bg-blue-100 dark:bg-blue-500/25 ring-2 ring-inset ring-blue-500 z-10'
+                      : isColOfActiveCell
+                      ? 'bg-sky-50 dark:bg-blue-500/10'
+                      : 'hover:bg-slate-200/70 dark:hover:bg-[#223140]'
+                  }`}
+                >
+                  {isRenamingThis ? (
+                    <input
+                      autoFocus
+                      type="text"
+                      value={renamingColValue}
+                      onChange={(e) => setRenamingColValue(e.target.value)}
+                      onBlur={() => commitColumnRename(sheet.id, col.id, renamingColValue)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitColumnRename(sheet.id, col.id, renamingColValue);
+                        } else if (e.key === 'Escape') {
+                          setRenamingColKey(null);
+                        }
+                      }}
+                      className="mp-wb-cell w-full bg-white dark:bg-[#141E27] border border-blue-500 rounded px-1 py-0.5 text-xs font-black uppercase text-center text-slate-900 dark:text-[#E7EDF2] outline-none"
+                    />
+                  ) : (
+                    <span
+                      style={{ color: resolvedHeaderColor }}
+                      className="font-black text-xs sm:text-[12.5px] tracking-wider uppercase truncate"
+                    >
+                      {col.label}
+                    </span>
+                  )}
 
-                {renderColResizeHandle(sheet, col, true)}
-              </div>
+                  {renderColResizeHandle(sheet, col, true)}
+                </div>
+
+                {/* Colonne protégée des cases à cocher "Tâche faite" — gérée uniquement via le menu en haut */}
+                {showDoneCol && cIdx === 0 && (
+                  <div
+                    style={{
+                      width: `${DONE_COL_WIDTH}px`,
+                      minWidth: `${DONE_COL_WIDTH}px`,
+                      maxWidth: `${DONE_COL_WIDTH}px`,
+                    }}
+                    title="Cases à cocher (colonne protégée — activer/désactiver uniquement via le menu « Cases » en haut)"
+                    className="min-h-10 border-r border-slate-300 dark:border-[#293746] bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-center text-emerald-700 dark:text-emerald-400 select-none"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                  </div>
+                )}
+              </React.Fragment>
             );
           })}
 
@@ -1860,6 +2029,27 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
               const rowHeight = Math.max(30, Math.min(320, row.height || DEFAULT_ROW_HEIGHT));
               const useMultiline = rowHeight > 44;
 
+              const rowSVal = sCol ? String(row.cells[sCol.id] || '').trim().toUpperCase() : '';
+              const isRowDone = Boolean(
+                row.done ||
+                  rowSVal === 'OK' ||
+                  rowSVal === 'FAIT' ||
+                  rowSVal === 'CLOS' ||
+                  rowSVal === 'TERMINE' ||
+                  rowSVal === 'TERMINÉ'
+              );
+              const rowDateVal = dateCol ? String(row.cells[dateCol.id] || '').trim() : '';
+              const rowDeadlineVal = deadlineCol ? String(row.cells[deadlineCol.id] || '').trim() : '';
+              const deadlineEval = rowDeadlineVal
+                ? evaluateDeadlineRaw({
+                    dateStr: rowDateVal,
+                    deadlineStr: rowDeadlineVal,
+                    done: isRowDone,
+                    completedAt: row.completedAt,
+                    referenceMonthKey: sheet.monthKey || selectedMonthKey,
+                  })
+                : null;
+
               return (
                 <div
                   key={row.id}
@@ -1867,6 +2057,8 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                   className={`group relative flex items-stretch transition-colors ${
                     isRowActive
                       ? 'bg-blue-50/40 dark:bg-blue-500/10'
+                      : isRowDone
+                      ? 'bg-emerald-50/35 dark:bg-emerald-950/15 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/25'
                       : 'bg-white dark:bg-[#1B2632] hover:bg-slate-50/80 dark:hover:bg-[#1F2C39]'
                   }`}
                 >
@@ -1946,69 +2138,141 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                       fontFamily: cellStyle.fontFamily || 'Inter, sans-serif',
                     };
 
-                    return (
-                      <div
-                        key={col.id}
-                        style={{
-                          width: `${col.width}px`,
-                          minWidth: `${col.width}px`,
-                          maxWidth: `${col.width}px`,
-                          backgroundColor: semanticBg || undefined,
-                        }}
-                        onClick={() =>
-                          setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
-                        }
-                        className={`relative border-r border-slate-300 dark:border-[#293746] flex items-center ${
-                          isCellActive ? 'ring-2 ring-inset ring-blue-500 z-10' : ''
-                        } ${col.isRowIndex ? 'bg-slate-50 dark:bg-[#141E27]' : ''}`}
-                      >
-                        {col.isRowIndex ? (
-                          <span className="w-full text-center font-mono tabular-nums text-xs font-black text-slate-600 dark:text-[#9AAAB6] select-none">
-                            {cellValue || rIdx + 1}
-                          </span>
-                        ) : isCellMultiline ? (
-                          <textarea
-                            data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
-                            value={cellValue}
-                            onFocus={() =>
-                              setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
-                            }
-                            onChange={(e) =>
-                              mutateSheet(sheet.id, (s) =>
-                                updateCellValueInSheet(s, row.id, col.id, e.target.value)
-                              )
-                            }
-                            onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
-                            style={sharedStyle}
-                            className="mp-wb-cell w-full h-full px-2 py-1.5 bg-transparent outline-none resize-none leading-snug overflow-y-auto"
-                          />
-                        ) : (
-                          <input
-                            type="text"
-                            list={listId}
-                            data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
-                            value={cellValue}
-                            onFocus={() =>
-                              setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
-                            }
-                            onChange={(e) =>
-                              mutateSheet(sheet.id, (s) =>
-                                updateCellValueInSheet(s, row.id, col.id, e.target.value)
-                              )
-                            }
-                            onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
-                            style={sharedStyle}
-                            className={`mp-wb-cell w-full h-full px-2 py-1 bg-transparent outline-none ${
-                              col.key === 'date' || col.key === 'deadline' || col.key === 'p' || col.key === 'r'
-                                ? 'tabular-nums'
-                                : ''
-                            }`}
-                          />
-                        )}
+                    const showDeadlineTag =
+                      col.key === 'deadline' &&
+                      deadlineEval &&
+                      (deadlineEval.verdict === 'LATE_DONE' ||
+                        deadlineEval.verdict === 'OVERDUE' ||
+                        deadlineEval.verdict === 'ON_TIME');
 
-                        {/* Poignée verticale de redimensionnement directement sur la bordure de chaque case ! */}
-                        {renderColResizeHandle(sheet, col, false)}
-                      </div>
+                    return (
+                      <React.Fragment key={col.id}>
+                        <div
+                          style={{
+                            width: `${col.width}px`,
+                            minWidth: `${col.width}px`,
+                            maxWidth: `${col.width}px`,
+                            backgroundColor: semanticBg || undefined,
+                          }}
+                          onClick={() =>
+                            setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
+                          }
+                          title={
+                            showDeadlineTag && deadlineEval
+                              ? `${deadlineEval.label}${
+                                  deadlineEval.plannedIntervalDays !== null
+                                    ? ` · Prévu : ${deadlineEval.plannedIntervalDays} j`
+                                    : ''
+                                }${
+                                  deadlineEval.actualIntervalDays !== null
+                                    ? ` · Réel : ${deadlineEval.actualIntervalDays} j`
+                                    : ''
+                                }`
+                              : undefined
+                          }
+                          className={`relative border-r border-slate-300 dark:border-[#293746] flex items-center ${
+                            isCellActive ? 'ring-2 ring-inset ring-blue-500 z-10' : ''
+                          } ${col.isRowIndex ? 'bg-slate-50 dark:bg-[#141E27]' : ''}`}
+                        >
+                          {col.isRowIndex ? (
+                            <span className="w-full text-center font-mono tabular-nums text-xs font-black text-slate-600 dark:text-[#9AAAB6] select-none">
+                              {cellValue || rIdx + 1}
+                            </span>
+                          ) : isCellMultiline ? (
+                            <textarea
+                              data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
+                              value={cellValue}
+                              onFocus={() =>
+                                setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
+                              }
+                              onChange={(e) =>
+                                mutateSheet(sheet.id, (s) =>
+                                  updateCellValueInSheet(s, row.id, col.id, e.target.value)
+                                )
+                              }
+                              onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
+                              style={sharedStyle}
+                              className="mp-wb-cell w-full h-full px-2 py-1.5 bg-transparent outline-none resize-none leading-snug overflow-y-auto"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              list={listId}
+                              data-wb-cell={`${sheet.id}::${row.id}::${col.id}`}
+                              value={cellValue}
+                              onFocus={() =>
+                                setActiveTarget({ kind: 'cell', sheetId: sheet.id, rowId: row.id, colId: col.id })
+                              }
+                              onChange={(e) =>
+                                mutateSheet(sheet.id, (s) =>
+                                  updateCellValueInSheet(s, row.id, col.id, e.target.value)
+                                )
+                              }
+                              onKeyDown={(e) => handleCellKeyDown(e, sheet, displayedRows, rIdx, cIdx)}
+                              style={sharedStyle}
+                              className={`mp-wb-cell w-full h-full px-2 py-1 bg-transparent outline-none ${
+                                col.key === 'date' || col.key === 'deadline' || col.key === 'p' || col.key === 'r'
+                                  ? 'tabular-nums'
+                                  : ''
+                              }`}
+                            />
+                          )}
+
+                          {showDeadlineTag && deadlineEval && (
+                            <span
+                              className={`pointer-events-none absolute right-1 top-0.5 text-[9px] font-bold px-1 rounded tabular-nums ${
+                                deadlineEval.verdict === 'ON_TIME'
+                                  ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-100/90 dark:bg-emerald-950/80'
+                                  : deadlineEval.verdict === 'LATE_DONE'
+                                  ? 'text-amber-700 dark:text-amber-300 bg-amber-100/90 dark:bg-amber-950/80'
+                                  : 'text-red-700 dark:text-red-300 bg-red-100/90 dark:bg-red-950/80'
+                              }`}
+                            >
+                              {deadlineEval.verdict === 'ON_TIME'
+                                ? '✓'
+                                : `+${deadlineEval.delayDays}j`}
+                            </span>
+                          )}
+
+                          {/* Poignée verticale de redimensionnement directement sur la bordure de chaque case ! */}
+                          {renderColResizeHandle(sheet, col, false)}
+                        </div>
+
+                        {/* Case à cocher protégée "Tâche faite" (synchronisée avec le statut OK et la date réelle) */}
+                        {showDoneCol && cIdx === 0 && (
+                          <div
+                            style={{
+                              width: `${DONE_COL_WIDTH}px`,
+                              minWidth: `${DONE_COL_WIDTH}px`,
+                              maxWidth: `${DONE_COL_WIDTH}px`,
+                            }}
+                            className="border-r border-slate-300 dark:border-[#293746] flex items-center justify-center bg-slate-50/40 dark:bg-[#141E27]/60"
+                          >
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={isRowDone}
+                              aria-label={isRowDone ? 'Tâche terminée' : 'Marquer cette tâche comme faite'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                mutateSheet(sheet.id, (s) => toggleRowDoneInSheet(s, row.id));
+                              }}
+                              title={
+                                isRowDone
+                                  ? `Terminée${row.completedAt ? ` le ${row.completedAt}` : ''} — Cliquer pour décocher`
+                                  : 'Cocher lorsque la tâche est faite'
+                              }
+                              className={`w-4.5 h-4.5 rounded-xs border-2 flex items-center justify-center transition cursor-pointer ${
+                                isRowDone
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white dark:bg-[#1B2632] border-slate-400 dark:border-[#52687C] hover:border-emerald-500'
+                              }`}
+                            >
+                              {isRowDone && <Check className="w-3 h-3 stroke-[3]" />}
+                            </button>
+                          </div>
+                        )}
+                      </React.Fragment>
                     );
                   })}
 
@@ -2061,18 +2325,45 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           </span>
         </div>
 
-        {/* DAILY 31-DAY PERFORMANCE TRACKER (01..31) */}
-        {sheet.kind === 'daily' && (
+        {/* DAILY / MONTHLY 31-DAY PERFORMANCE TRACKER (01..31) + BOUTON RÉFLÉCHIR & CALCULER % */}
+        {(sheet.kind === 'daily' || sheet.kind === 'monthly') && (
           <div className="border-t-2 border-slate-800 dark:border-[#354857] bg-slate-50 dark:bg-[#141E27] px-2.5 py-2">
-            <div className="flex items-center justify-between mb-1.5 gap-2">
-              <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-700 dark:text-[#C6D4DF]">
-                Suivi journalier du mois (01 → 31) — Taux de réalisation (%)
-              </span>
-              {trackerStats && trackerStats.average !== null && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2457D6] text-white text-[10.5px] font-black font-mono tabular-nums">
-                  Moy. mois : {trackerStats.average}% ({trackerStats.filledDays} j)
+            <div className="flex flex-wrap items-center justify-between mb-1.5 gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-700 dark:text-[#C6D4DF]">
+                  Suivi journalier du mois (01 → 31) — Taux de réalisation (%)
                 </span>
-              )}
+                <span className="text-[10.5px] font-semibold text-slate-500 dark:text-[#9AAAB6] tabular-nums">
+                  ({sheetMetrics.doneRows}/{sheetMetrics.filledRows} faites · {sheetMetrics.percentDone}%)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAutoComputePercentages(sheet.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold transition cursor-pointer"
+                  title="Analyser les tâches cochées et remplir automatiquement les pourcentages du tableau"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  <span>Réfléchir &amp; calculer %</span>
+                </button>
+                {sheet.kind === 'monthly' && (
+                  <button
+                    type="button"
+                    onClick={() => handleSyncToMonthly(sheet.monthKey || selectedMonthKey)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 text-[11px] font-semibold transition cursor-pointer"
+                    title="Consolider automatiquement les travaux journaliers et hebdo dans ce mois"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Actualiser le mois</span>
+                  </button>
+                )}
+                {trackerStats && trackerStats.average !== null && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 dark:bg-[#223242] text-white text-[10.5px] font-black font-mono tabular-nums">
+                    Moy. mois : {trackerStats.average}% ({trackerStats.filledDays} j)
+                  </span>
+                )}
+              </div>
             </div>
             <div className="overflow-x-auto">
               <div className="grid grid-cols-[repeat(31,minmax(32px,1fr))] border border-slate-700 dark:border-[#354857] bg-white dark:bg-[#141E27]">
@@ -2117,30 +2408,84 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
           </div>
         )}
 
-        {/* WEEKLY NOTES & PERMANENCES */}
+        {/* WEEKLY PERCENTAGE BAR (S1..S5) + NOTES & PERMANENCES */}
         {sheet.kind === 'weekly' && (
-          <div className="border-t-2 border-slate-800 dark:border-[#354857] bg-slate-50 dark:bg-[#141E27] px-3 py-2">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10.5px] font-black uppercase tracking-wider text-red-700 dark:text-red-400">
-                Dépannages / Permanences &amp; Consignes d’atelier
-              </span>
-              <span className="text-[10px] font-medium text-slate-500 dark:text-[#7E94A6]">
-                Zone libre modifiable
-              </span>
+          <div className="border-t-2 border-slate-800 dark:border-[#354857] bg-slate-50 dark:bg-[#141E27] px-3 py-2 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-700 dark:text-[#C6D4DF]">
+                  Avancement hebdomadaire (S1 → S5)
+                </span>
+                <span className="text-[10.5px] font-semibold text-slate-500 dark:text-[#9AAAB6] tabular-nums">
+                  {sheetMetrics.doneRows}/{sheetMetrics.filledRows} faites · {sheetMetrics.percentDone}%
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleAutoComputePercentages(sheet.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold transition cursor-pointer"
+                title="Analyser les tâches cochées et remplir automatiquement les pourcentages S1..S5"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>Réfléchir &amp; calculer %</span>
+              </button>
             </div>
-            <textarea
-              rows={2}
-              value={sheet.footerNotes || ''}
-              onChange={(e) =>
-                mutateSheet(sheet.id, (s) => ({
-                  ...s,
-                  footerNotes: e.target.value,
-                  updatedAt: new Date().toISOString(),
-                }))
-              }
-              placeholder="Ex: Dépannage Balayeuse — Équipe A · Permanence Samedi..."
-              className="mp-wb-cell w-full rounded border border-slate-300 dark:border-[#293746] focus:border-[#2457D6] bg-white dark:bg-[#1B2632] px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-[#E7EDF2] outline-none resize-y"
-            />
+            <div className="grid grid-cols-5 border border-slate-700 dark:border-[#354857] bg-white dark:bg-[#141E27]">
+              {WEEKS_5.map((wk) => {
+                const val = sheet.weeklyTracker?.[wk] ?? '';
+                return (
+                  <div
+                    key={`wk-${wk}`}
+                    className="border-r last:border-r-0 border-slate-300 dark:border-[#293746] flex flex-col"
+                  >
+                    <div className="border-b border-slate-300 dark:border-[#293746] bg-slate-100 dark:bg-[#18222D] text-center text-[10px] font-mono font-black text-slate-800 dark:text-[#C6D4DF] py-0.5 select-none">
+                      {wk}
+                    </div>
+                    <input
+                      type="text"
+                      value={val}
+                      onChange={(e) =>
+                        mutateSheet(sheet.id, (s) => ({
+                          ...s,
+                          weeklyTracker: { ...(s.weeklyTracker || {}), [wk]: e.target.value },
+                          updatedAt: new Date().toISOString(),
+                        }))
+                      }
+                      placeholder="—"
+                      aria-label={`Avancement ${wk}`}
+                      className={`mp-wb-cell w-full h-7 text-center text-[11px] font-mono tabular-nums outline-none px-1 ${getTrackerPercentClasses(
+                        val,
+                        isDark
+                      )}`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-1 border-t border-slate-200 dark:border-[#293746]">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10.5px] font-black uppercase tracking-wider text-red-700 dark:text-red-400">
+                  Dépannages / Permanences &amp; Consignes d’atelier
+                </span>
+                <span className="text-[10px] font-medium text-slate-500 dark:text-[#7E94A6]">
+                  Zone libre modifiable
+                </span>
+              </div>
+              <textarea
+                rows={2}
+                value={sheet.footerNotes || ''}
+                onChange={(e) =>
+                  mutateSheet(sheet.id, (s) => ({
+                    ...s,
+                    footerNotes: e.target.value,
+                    updatedAt: new Date().toISOString(),
+                  }))
+                }
+                placeholder="Ex: Dépannage Balayeuse — Équipe A · Permanence Samedi..."
+                className="mp-wb-cell w-full rounded border border-slate-300 dark:border-[#293746] focus:border-[#2457D6] bg-white dark:bg-[#1B2632] px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-[#E7EDF2] outline-none resize-y"
+              />
+            </div>
           </div>
         )}
       </div>
@@ -2279,49 +2624,116 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {workbook.sheets.length >= 2 && (
+          {/* Switch Tableaux | Statistiques & Courbes */}
+          <div className="inline-flex items-center bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md p-0.5">
             <button
               type="button"
-              onClick={() => setSideBySideMode((v) => !v)}
-              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
-                sideBySideMode
-                  ? 'bg-[#2457D6] text-white border-[#2457D6]'
-                  : 'bg-slate-100 dark:bg-[#141E27] hover:bg-slate-200 dark:hover:bg-[#263744] text-slate-800 dark:text-[#E7EDF2] border-slate-300 dark:border-[#293746]'
+              onClick={() => setViewMode('boards')}
+              className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-semibold transition cursor-pointer ${
+                viewMode === 'boards'
+                  ? 'bg-white dark:bg-[#223242] text-[#2457D6] dark:text-blue-400 shadow-2xs'
+                  : 'text-slate-600 dark:text-[#9AAAB6] hover:text-slate-900 dark:hover:text-white'
               }`}
-              title="Afficher les 2 tableaux côte à côte"
+              title="Vue Tableaux de suivi"
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">{sideBySideMode ? 'Vue 1 tableau' : 'Vue 2 tableaux'}</span>
-            </button>
-          )}
-
-          {/* Contrôle Zoom */}
-          <div className="flex items-center bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md p-0.5">
-            <button
-              type="button"
-              onClick={() => setZoomPercent((z) => Math.max(50, z - 10))}
-              className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
-              title="Zoom arrière (-10%)"
-            >
-              <Minus className="w-3 h-3 stroke-[2.5]" />
+              <Table2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Tableaux</span>
             </button>
             <button
               type="button"
-              onClick={() => setZoomPercent(95)}
-              className="px-1.5 text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] hover:text-[#2457D6] dark:hover:text-blue-400 cursor-pointer min-w-[38px] text-center"
-              title="Réinitialiser le zoom"
+              onClick={() => {
+                handleSyncToMonthly(selectedMonthKey, true);
+                setViewMode('analytics');
+              }}
+              className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-semibold transition cursor-pointer ${
+                viewMode === 'analytics'
+                  ? 'bg-[#2457D6] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-[#9AAAB6] hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Voir les courbes d’avancement, pannes récurrentes, coûts et délais"
             >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomPercent((z) => Math.min(150, z + 10))}
-              className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
-              title="Zoom avant (+10%)"
-            >
-              <Plus className="w-3 h-3 stroke-[2.5]" />
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Statistiques</span>
             </button>
           </div>
+
+          {viewMode === 'boards' && (
+            <>
+              {/* Boutons de défilement horizontal gauche / droite (clic ou appui maintenu) */}
+              <div className="flex items-center bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md p-0.5">
+                <button
+                  type="button"
+                  onClick={() => scrollGridBy(-280)}
+                  onMouseDown={() => startContinuousScroll(-1)}
+                  onMouseUp={stopContinuousScroll}
+                  onMouseLeave={stopContinuousScroll}
+                  onTouchStart={() => startContinuousScroll(-1)}
+                  onTouchEnd={stopContinuousScroll}
+                  className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
+                  title="Glisser le tableau vers la gauche (clic ou maintenir)"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 stroke-[2.5]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollGridBy(280)}
+                  onMouseDown={() => startContinuousScroll(1)}
+                  onMouseUp={stopContinuousScroll}
+                  onMouseLeave={stopContinuousScroll}
+                  onTouchStart={() => startContinuousScroll(1)}
+                  onTouchEnd={stopContinuousScroll}
+                  className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
+                  title="Glisser le tableau vers la droite (clic ou maintenir)"
+                >
+                  <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+                </button>
+              </div>
+
+              {workbook.sheets.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setSideBySideMode((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                    sideBySideMode
+                      ? 'bg-[#2457D6] text-white border-[#2457D6]'
+                      : 'bg-slate-100 dark:bg-[#141E27] hover:bg-slate-200 dark:hover:bg-[#263744] text-slate-800 dark:text-[#E7EDF2] border-slate-300 dark:border-[#293746]'
+                  }`}
+                  title="Afficher les 2 tableaux côte à côte"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">{sideBySideMode ? 'Vue 1 tableau' : 'Vue 2 tableaux'}</span>
+                </button>
+              )}
+
+              {/* Contrôle Zoom */}
+              <div className="flex items-center bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setZoomPercent((z) => Math.max(50, z - 10))}
+                  className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
+                  title="Zoom arrière (-10%)"
+                >
+                  <Minus className="w-3 h-3 stroke-[2.5]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoomPercent(95)}
+                  className="px-1.5 text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] hover:text-[#2457D6] dark:hover:text-blue-400 cursor-pointer min-w-[38px] text-center"
+                  title="Réinitialiser le zoom"
+                >
+                  {zoomPercent}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoomPercent((z) => Math.min(150, z + 10))}
+                  className="w-6 h-6 flex items-center justify-center rounded hover:bg-white dark:hover:bg-[#263744] text-slate-700 dark:text-[#C6D4DF] cursor-pointer transition"
+                  title="Zoom avant (+10%)"
+                >
+                  <Plus className="w-3 h-3 stroke-[2.5]" />
+                </button>
+              </div>
+            </>
+          )}
 
           {/* Bouton Export (SmartFloatingPopover au-dessus de tout !) */}
           <button
@@ -2351,343 +2763,407 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         </div>
       </header>
 
-      {/* =================================================================== */}
-      {/* 2. RUBAN D'OUTILS PRO (ZÉRO CHEVAUCHEMENT, MENUS PORTAL FLOTTANTS)  */}
-      {/* =================================================================== */}
-      <section className="bg-slate-100 dark:bg-[#18222D] border-b border-slate-200 dark:border-[#293746] px-2.5 py-1.5 flex items-center gap-2.5 text-slate-700 dark:text-[#C6D4DF] shrink-0 overflow-x-auto z-20">
-        {/* GROUPE 1 : PRESSE-PAPIERS */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
-          <button
-            type="button"
-            onClick={handleCopyTableTSV}
-            className={ribbonIconBtn(copiedBanner)}
-            title="Copier le tableau (format Excel / TSV)"
-          >
-            {copiedBanner ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={handlePasteFromClipboard}
-            className={ribbonIconBtn(false)}
-            title="Coller depuis Excel / Presse-papiers"
-          >
-            <Clipboard className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* GROUPE 2 : POLICE & MISE EN FORME */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
-          <select
-            value={activeStyle.fontFamily || 'Inter'}
-            onChange={(e) => applyStylePatch({ fontFamily: e.target.value })}
-            className="h-7 px-1.5 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md text-[11px] font-medium text-slate-800 dark:text-[#E7EDF2] outline-none cursor-pointer max-w-[96px]"
-            title="Police de la cellule"
-          >
-            {WORKBOARD_FONT_FAMILIES.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-          <select
-            value={activeStyle.fontSize || 12}
-            onChange={(e) => applyStylePatch({ fontSize: Number(e.target.value) })}
-            className="h-7 px-1 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] outline-none cursor-pointer"
-            title="Taille de police"
-          >
-            {WORKBOARD_FONT_SIZES.map((sz) => (
-              <option key={sz} value={sz}>
-                {sz}
-              </option>
-            ))}
-          </select>
-
-          <button type="button" onClick={() => applyStylePatch({ bold: !activeStyle.bold })} className={ribbonIconBtn(Boolean(activeStyle.bold))} title="Gras">
-            <Bold className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => applyStylePatch({ italic: !activeStyle.italic })} className={ribbonIconBtn(Boolean(activeStyle.italic))} title="Italique">
-            <Italic className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => applyStylePatch({ underline: !activeStyle.underline })} className={ribbonIconBtn(Boolean(activeStyle.underline))} title="Souligné">
-            <Underline className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => applyStylePatch({ strike: !activeStyle.strike })} className={ribbonIconBtn(Boolean(activeStyle.strike))} title="Barré">
-            <Strikethrough className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Couleur du texte (SmartFloatingPopover) */}
-          <button
-            type="button"
-            onClick={(e) => togglePopover('textColor', e.currentTarget)}
-            className={`${ribbonBtn} ${openPopover === 'textColor' ? 'ring-2 ring-blue-500' : ''}`}
-            title="Couleur du texte"
-          >
-            <Type className="w-3.5 h-3.5" />
-            <span
-              className="w-2.5 h-2.5 rounded-xs border border-slate-400"
-              style={{ backgroundColor: activeStyle.color || (isDark ? '#E7EDF2' : '#0f172a') }}
-            />
-          </button>
-
-          {/* Couleur de fond (SmartFloatingPopover) */}
-          <button
-            type="button"
-            onClick={(e) => togglePopover('fillColor', e.currentTarget)}
-            className={`${ribbonBtn} ${openPopover === 'fillColor' ? 'ring-2 ring-blue-500' : ''}`}
-            title="Couleur de remplissage (case, ligne ou colonne)"
-          >
-            <PaintBucket className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span
-              className="w-2.5 h-2.5 rounded-xs border border-slate-400"
-              style={{ backgroundColor: activeStyle.bgColor || (isDark ? '#1B2632' : '#ffffff') }}
-            />
-          </button>
-
-          {/* Alignements */}
-          <div className="flex items-center border-l border-slate-300 dark:border-[#293746] pl-1 gap-0.5">
-            {(
-              [
-                { id: 'left', icon: AlignLeft, label: 'Aligner à gauche' },
-                { id: 'center', icon: AlignCenter, label: 'Centrer' },
-                { id: 'right', icon: AlignRight, label: 'Aligner à droite' },
-              ] as const
-            ).map((al) => {
-              const Icon = al.icon;
-              return (
-                <button
-                  key={al.id}
-                  type="button"
-                  onClick={() => applyStylePatch({ align: al.id })}
-                  className={ribbonIconBtn(activeStyle.align === al.id)}
-                  title={al.label}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() =>
-                applyStylePatch({
-                  bold: false,
-                  italic: false,
-                  underline: false,
-                  strike: false,
-                  color: undefined,
-                  bgColor: undefined,
-                  align: undefined,
-                  fontSize: undefined,
-                  fontFamily: undefined,
-                })
-              }
-              className={ribbonIconBtn(false)}
-              title="Effacer la mise en forme de la case"
-            >
-              <Eraser className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* GROUPE 3 : DIMENSIONS, LIGNES & COLONNES */}
-        <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
-          <button
-            type="button"
-            onClick={(e) => togglePopover('dimensions', e.currentTarget)}
-            className={`${ribbonBtn} ${openPopover === 'dimensions' ? 'ring-2 ring-blue-500' : ''}`}
-            title="Agrandir ou réduire la largeur d’une colonne ou la hauteur d’une ligne"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
-            <span>Taille case</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleAddRow(activeSheet.id, 'below')}
-            className={ribbonBtn}
-            title="Ajouter une ligne sous la sélection"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
-            <span>Ligne</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleDeleteSelectedRow()}
-            className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
-            title="Supprimer la ligne sélectionnée"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>Suppr. ligne</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => togglePopover('addCol', e.currentTarget)}
-            className={`${ribbonBtn} ${openPopover === 'addCol' ? 'ring-2 ring-blue-500' : ''}`}
-            title="Ajouter une nouvelle colonne"
-          >
-            <Columns className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>+ Colonne</span>
-          </button>
-          <button
-            type="button"
-            onClick={startRenameSelectedColumn}
-            className={ribbonBtn}
-            title="Renommer la colonne sélectionnée"
-          >
-            <Pencil className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={handleDeleteSelectedColumn}
-            className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
-            title="Supprimer la colonne sélectionnée"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>Suppr. col.</span>
-          </button>
-        </div>
-
-        {/* GROUPE 4 : RECHERCHE, FILTRE & OUTILS ATELIER */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="relative flex items-center">
-            <Search className="w-3 h-3 text-slate-400 dark:text-[#7E94A6] absolute left-2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filtrer machine, équipe..."
-              className="h-7 pl-6 pr-5 w-36 sm:w-44 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] focus:border-[#2457D6] rounded-md text-[11px] text-slate-800 dark:text-[#E7EDF2] outline-none"
-            />
-            {searchQuery && (
+      {viewMode === 'analytics' ? (
+        <WorkBoardsAnalyticsPanel
+          workbook={workbook}
+          selectedMonthKey={selectedMonthKey}
+          onChangeMonthKey={(mk) => {
+            setSelectedMonthKey(mk);
+            handleSyncToMonthly(mk, true);
+          }}
+          maintTasks={state.tasks || []}
+          onSyncMonth={() => handleSyncToMonthly(selectedMonthKey)}
+          onBackToBoards={() => setViewMode('boards')}
+        />
+      ) : (
+        <>
+          {/* =================================================================== */}
+          {/* 2. RUBAN D'OUTILS PRO (ZÉRO CHEVAUCHEMENT, MENUS PORTAL FLOTTANTS)  */}
+          {/* =================================================================== */}
+          <section className="bg-slate-100 dark:bg-[#18222D] border-b border-slate-200 dark:border-[#293746] px-2.5 py-1.5 flex items-center gap-2.5 text-slate-700 dark:text-[#C6D4DF] shrink-0 overflow-x-auto z-20">
+            {/* GROUPE 1 : PRESSE-PAPIERS */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                onClick={handleCopyTableTSV}
+                className={ribbonIconBtn(copiedBanner)}
+                title="Copier le tableau (format Excel / TSV)"
               >
-                <X className="w-3 h-3" />
+                {copiedBanner ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
-            )}
-          </div>
-
-          <div className="inline-flex items-center bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md overflow-hidden">
-            <Filter className="w-3 h-3 text-slate-400 dark:text-[#7E94A6] ml-1.5 shrink-0" />
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-              className="mp-status-select h-7 px-1.5 text-[11px] font-semibold text-slate-700 dark:text-[#E7EDF2] bg-transparent outline-none cursor-pointer"
-              title="Filtrer les lignes par statut"
-            >
-              <option value="ALL">Tout afficher</option>
-              <option value="OPEN">En cours</option>
-              <option value="DONE">Terminés (OK)</option>
-              <option value="P1">Priorité 1</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleImportMaintProTasks}
-            className="h-7 px-2.5 rounded-md bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-600/50 text-[11px] font-semibold text-amber-900 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
-            title="Importer les ordres de travail dans ce tableau"
-          >
-            <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-            <span>Importer OT</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => togglePopover('templates', e.currentTarget)}
-            className={`${ribbonBtn} ${openPopover === 'templates' ? 'ring-2 ring-blue-500' : ''}`}
-            title="Modèles et réinitialisation"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Options</span>
-          </button>
-        </div>
-      </section>
-
-      {/* =================================================================== */}
-      {/* 3. BARRE DE FORMULE (COORDONNÉE | fx | CHAMP ÉDITABLE)              */}
-      {/* =================================================================== */}
-      <div className="bg-white dark:bg-[#1B2632] border-b border-slate-200 dark:border-[#293746] px-2.5 py-1 flex items-center gap-2 shrink-0 z-10">
-        <div className="min-w-[105px] max-w-[165px] px-2 py-0.5 bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] text-center truncate">
-          {formulaBarMeta.coord}
-        </div>
-        <div className="text-xs font-serif italic font-black text-slate-400 dark:text-[#7E94A6] px-1 border-r border-slate-300 dark:border-[#293746] select-none">
-          fx
-        </div>
-        <input
-          type="text"
-          value={formulaBarMeta.value}
-          disabled={!formulaBarMeta.editable}
-          onChange={(e) => handleFormulaBarChange(e.target.value)}
-          placeholder="Cliquez sur une case du tableau pour éditer son contenu ou son en-tête..."
-          className="mp-wb-cell flex-1 min-w-0 text-xs font-medium text-slate-900 dark:text-[#E7EDF2] bg-transparent outline-none disabled:text-slate-400 dark:disabled:text-[#6C8090]"
-        />
-      </div>
-
-      {/* =================================================================== */}
-      {/* 4. ESPACE FEUILLE TABLEUR (PINCH-TO-ZOOM + REDIMENSIONNEMENT)       */}
-      {/* =================================================================== */}
-      <div
-        ref={gridContainerRef}
-        onTouchStart={handleGridTouchStartForResize}
-        className="flex-1 min-h-0 overflow-auto bg-[#e2e8f0]/75 dark:bg-[#141E27] relative"
-      >
-        {/* Bandeau flottant mobile lorsqu'une ligne de redimensionnement est sélectionnée */}
-        {selectedLine && (
-          <div
-            data-wb-resize-pill="true"
-            className="sticky top-2 left-1/2 -translate-x-1/2 z-50 w-fit mx-auto mb-1 px-3 py-1 rounded-md bg-[#2457D6] text-white text-xs font-semibold shadow-lg flex items-center gap-2"
-          >
-            <span>
-              {selectedLine.type === 'col'
-                ? 'Glissez la ligne bleue pour élargir/réduire la colonne'
-                : 'Glissez la ligne bleue pour allonger/réduire la ligne'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedLine(null)}
-              className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer"
-            >
-              OK
-            </button>
-          </div>
-        )}
-
-        <div className="inline-block min-w-full pb-16 pr-14" style={{ zoom: `${zoomPercent}%` }}>
-          {/* En-têtes de colonnes A, B, C... */}
-          <div className="flex items-center sticky top-0 z-20 select-none bg-[#f8fafc] dark:bg-[#18222D] border-b border-slate-300 dark:border-[#293746]">
-            <div className="w-9 h-6 bg-[#f1f5f9] dark:bg-[#1B2632] border-r border-slate-300 dark:border-[#293746] text-[10px] flex items-center justify-center font-mono text-slate-500 dark:text-[#7E94A6] shrink-0 sticky left-0 z-30">
-              ◢
-            </div>
-            {Array.from({ length: maxColsVisible }).map((_, c) => (
-              <div
-                key={`xl-c-${c}`}
-                className="w-20 h-6 border-r border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0"
+              <button
+                type="button"
+                onClick={handlePasteFromClipboard}
+                className={ribbonIconBtn(false)}
+                title="Coller depuis Excel / Presse-papiers"
               >
-                {getExcelColumnLetter(c)}
-              </div>
-            ))}
-          </div>
+                <Clipboard className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
-          <div className="flex items-stretch">
-            {/* Gouttière numéros de lignes 1, 2, 3... */}
-            <div className="flex flex-col shrink-0 self-stretch select-none sticky left-0 z-10 bg-[#f8fafc] dark:bg-[#18222D] border-r border-slate-300 dark:border-[#293746]">
-              {Array.from({ length: maxRowsVisible }).map((_, r) => (
-                <div
-                  key={`xl-r-${r}`}
-                  className="w-9 h-10 border-b border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10px] font-semibold flex items-center justify-center shrink-0"
+            {/* GROUPE 2 : POLICE & MISE EN FORME */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
+              <select
+                value={activeStyle.fontFamily || 'Inter'}
+                onChange={(e) => applyStylePatch({ fontFamily: e.target.value })}
+                className="h-7 px-1.5 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md text-[11px] font-medium text-slate-800 dark:text-[#E7EDF2] outline-none cursor-pointer max-w-[96px]"
+                title="Police de la cellule"
+              >
+                {WORKBOARD_FONT_FAMILIES.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={activeStyle.fontSize || 12}
+                onChange={(e) => applyStylePatch({ fontSize: Number(e.target.value) })}
+                className="h-7 px-1 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] outline-none cursor-pointer"
+                title="Taille de police"
+              >
+                {WORKBOARD_FONT_SIZES.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}
+                  </option>
+                ))}
+              </select>
+
+              <button type="button" onClick={() => applyStylePatch({ bold: !activeStyle.bold })} className={ribbonIconBtn(Boolean(activeStyle.bold))} title="Gras">
+                <Bold className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => applyStylePatch({ italic: !activeStyle.italic })} className={ribbonIconBtn(Boolean(activeStyle.italic))} title="Italique">
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => applyStylePatch({ underline: !activeStyle.underline })} className={ribbonIconBtn(Boolean(activeStyle.underline))} title="Souligné">
+                <Underline className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => applyStylePatch({ strike: !activeStyle.strike })} className={ribbonIconBtn(Boolean(activeStyle.strike))} title="Barré">
+                <Strikethrough className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Couleur du texte (SmartFloatingPopover) */}
+              <button
+                type="button"
+                onClick={(e) => togglePopover('textColor', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'textColor' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Couleur du texte"
+              >
+                <Type className="w-3.5 h-3.5" />
+                <span
+                  className="w-2.5 h-2.5 rounded-xs border border-slate-400"
+                  style={{ backgroundColor: activeStyle.color || (isDark ? '#E7EDF2' : '#0f172a') }}
+                />
+              </button>
+
+              {/* Couleur de fond (SmartFloatingPopover) */}
+              <button
+                type="button"
+                onClick={(e) => togglePopover('fillColor', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'fillColor' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Couleur de remplissage (case, ligne ou colonne)"
+              >
+                <PaintBucket className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span
+                  className="w-2.5 h-2.5 rounded-xs border border-slate-400"
+                  style={{ backgroundColor: activeStyle.bgColor || (isDark ? '#1B2632' : '#ffffff') }}
+                />
+              </button>
+
+              {/* Alignements */}
+              <div className="flex items-center border-l border-slate-300 dark:border-[#293746] pl-1 gap-0.5">
+                {(
+                  [
+                    { id: 'left', icon: AlignLeft, label: 'Aligner à gauche' },
+                    { id: 'center', icon: AlignCenter, label: 'Centrer' },
+                    { id: 'right', icon: AlignRight, label: 'Aligner à droite' },
+                  ] as const
+                ).map((al) => {
+                  const Icon = al.icon;
+                  return (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => applyStylePatch({ align: al.id })}
+                      className={ribbonIconBtn(activeStyle.align === al.id)}
+                      title={al.label}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyStylePatch({
+                      bold: false,
+                      italic: false,
+                      underline: false,
+                      strike: false,
+                      color: undefined,
+                      bgColor: undefined,
+                      align: undefined,
+                      fontSize: undefined,
+                      fontFamily: undefined,
+                    })
+                  }
+                  className={ribbonIconBtn(false)}
+                  title="Effacer la mise en forme de la case"
                 >
-                  {r + 1}
-                </div>
-              ))}
+                  <Eraser className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
-            <div className="relative p-4 sm:p-6 flex items-start gap-6 shrink-0">
-              {visibleSheets.map((sheet) => renderBoardFrame(sheet))}
+            {/* GROUPE 3 : DIMENSIONS, CASES PROTÉGÉES, LIGNES & COLONNES */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-slate-300 dark:border-[#293746] shrink-0">
+              <button
+                type="button"
+                onClick={(e) => togglePopover('doneColumn', e.currentTarget)}
+                className={`h-7 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition shrink-0 ${
+                  activeSheet.showDoneColumn !== false
+                    ? 'border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                    : 'border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] text-slate-700 dark:text-[#C6D4DF]'
+                } ${openPopover === 'doneColumn' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Activer ou masquer la colonne protégée de cases à cocher « Fait »"
+              >
+                <CheckSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Cases</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => togglePopover('dimensions', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'dimensions' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Agrandir ou réduire la largeur d’une colonne ou la hauteur d’une ligne"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
+                <span>Taille case</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddRow(activeSheet.id, 'below')}
+                className={ribbonBtn}
+                title="Ajouter une ligne sous la sélection"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
+                <span>Ligne</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteSelectedRow()}
+                className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
+                title="Supprimer la ligne sélectionnée"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Suppr. ligne</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => togglePopover('addCol', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'addCol' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Ajouter une nouvelle colonne"
+              >
+                <Columns className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>+ Colonne</span>
+              </button>
+              <button
+                type="button"
+                onClick={startRenameSelectedColumn}
+                className={ribbonBtn}
+                title="Renommer la colonne sélectionnée"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteSelectedColumn}
+                className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#293746] bg-white dark:bg-[#1B2632] hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
+                title="Supprimer la colonne sélectionnée"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Suppr. col.</span>
+              </button>
+            </div>
+
+            {/* GROUPE 4 : RECHERCHE, FILTRE & OUTILS ATELIER */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="relative flex items-center">
+                <Search className="w-3 h-3 text-slate-400 dark:text-[#7E94A6] absolute left-2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filtrer machine, équipe..."
+                  className="h-7 pl-6 pr-5 w-36 sm:w-44 bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] focus:border-[#2457D6] rounded-md text-[11px] text-slate-800 dark:text-[#E7EDF2] outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="inline-flex items-center bg-white dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded-md overflow-hidden">
+                <Filter className="w-3 h-3 text-slate-400 dark:text-[#7E94A6] ml-1.5 shrink-0" />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  className="mp-status-select h-7 px-1.5 text-[11px] font-semibold text-slate-700 dark:text-[#E7EDF2] bg-transparent outline-none cursor-pointer"
+                  title="Filtrer les lignes par statut"
+                >
+                  <option value="ALL">Tout afficher</option>
+                  <option value="OPEN">En cours</option>
+                  <option value="DONE">Terminés (OK)</option>
+                  <option value="P1">Priorité 1</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleImportMaintProTasks}
+                className="h-7 px-2.5 rounded-md bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-600/50 text-[11px] font-semibold text-amber-900 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer transition shrink-0"
+                title="Importer les ordres de travail dans ce tableau"
+              >
+                <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                <span>Importer OT</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => togglePopover('templates', e.currentTarget)}
+                className={`${ribbonBtn} ${openPopover === 'templates' ? 'ring-2 ring-blue-500' : ''}`}
+                title="Modèles et réinitialisation"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Options</span>
+              </button>
+            </div>
+          </section>
+
+          {/* =================================================================== */}
+          {/* 3. BARRE DE FORMULE (COORDONNÉE | fx | CHAMP ÉDITABLE)              */}
+          {/* =================================================================== */}
+          <div className="bg-white dark:bg-[#1B2632] border-b border-slate-200 dark:border-[#293746] px-2.5 py-1 flex items-center gap-2 shrink-0 z-10">
+            <div className="min-w-[105px] max-w-[165px] px-2 py-0.5 bg-slate-100 dark:bg-[#141E27] border border-slate-300 dark:border-[#293746] rounded text-[11px] font-mono font-bold text-slate-800 dark:text-[#E7EDF2] text-center truncate">
+              {formulaBarMeta.coord}
+            </div>
+            <div className="text-xs font-serif italic font-black text-slate-400 dark:text-[#7E94A6] px-1 border-r border-slate-300 dark:border-[#293746] select-none">
+              fx
+            </div>
+            <input
+              type="text"
+              value={formulaBarMeta.value}
+              disabled={!formulaBarMeta.editable}
+              onChange={(e) => handleFormulaBarChange(e.target.value)}
+              placeholder="Cliquez sur une case du tableau pour éditer son contenu ou son en-tête..."
+              className="mp-wb-cell flex-1 min-w-0 text-xs font-medium text-slate-900 dark:text-[#E7EDF2] bg-transparent outline-none disabled:text-slate-400 dark:disabled:text-[#6C8090]"
+            />
+          </div>
+
+          {/* =================================================================== */}
+          {/* 4. ESPACE FEUILLE TABLEUR + BOUTONS FLOTTANTS GAUCHE / DROITE       */}
+          {/* =================================================================== */}
+          <div className="flex-1 min-h-0 relative flex flex-col">
+            <div
+              ref={gridContainerRef}
+              onTouchStart={handleGridTouchStartForResize}
+              className="flex-1 min-h-0 overflow-auto bg-[#e2e8f0]/75 dark:bg-[#141E27] relative"
+            >
+              {/* Bandeau flottant mobile lorsqu'une ligne de redimensionnement est sélectionnée */}
+              {selectedLine && (
+                <div
+                  data-wb-resize-pill="true"
+                  className="sticky top-2 left-1/2 -translate-x-1/2 z-50 w-fit mx-auto mb-1 px-3 py-1 rounded-md bg-[#2457D6] text-white text-xs font-semibold shadow-lg flex items-center gap-2"
+                >
+                  <span>
+                    {selectedLine.type === 'col'
+                      ? 'Glissez la ligne bleue pour élargir/réduire la colonne'
+                      : 'Glissez la ligne bleue pour allonger/réduire la ligne'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLine(null)}
+                    className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+
+              <div className="inline-block min-w-full pb-16 pr-14" style={{ zoom: `${zoomPercent}%` }}>
+                {/* En-têtes de colonnes A, B, C... */}
+                <div className="flex items-center sticky top-0 z-20 select-none bg-[#f8fafc] dark:bg-[#18222D] border-b border-slate-300 dark:border-[#293746]">
+                  <div className="w-9 h-6 bg-[#f1f5f9] dark:bg-[#1B2632] border-r border-slate-300 dark:border-[#293746] text-[10px] flex items-center justify-center font-mono text-slate-500 dark:text-[#7E94A6] shrink-0 sticky left-0 z-30">
+                    ◢
+                  </div>
+                  {Array.from({ length: maxColsVisible }).map((_, c) => (
+                    <div
+                      key={`xl-c-${c}`}
+                      className="w-20 h-6 border-r border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10.5px] font-semibold flex items-center justify-center shrink-0"
+                    >
+                      {getExcelColumnLetter(c)}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-stretch">
+                  {/* Gouttière numéros de lignes 1, 2, 3... */}
+                  <div className="flex flex-col shrink-0 self-stretch select-none sticky left-0 z-10 bg-[#f8fafc] dark:bg-[#18222D] border-r border-slate-300 dark:border-[#293746]">
+                    {Array.from({ length: maxRowsVisible }).map((_, r) => (
+                      <div
+                        key={`xl-r-${r}`}
+                        className="w-9 h-10 border-b border-slate-300 dark:border-[#293746] bg-[#f8fafc] dark:bg-[#18222D] text-slate-500 dark:text-[#7E94A6] font-mono text-[10px] font-semibold flex items-center justify-center shrink-0"
+                      >
+                        {r + 1}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="relative p-4 sm:p-6 flex items-start gap-6 shrink-0">
+                    {visibleSheets.map((sheet) => renderBoardFrame(sheet))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Boutons flottants rapides Gauche / Droite pour glisser facilement sur PC */}
+            <div className="absolute bottom-3 right-4 z-30 flex items-center gap-1 rounded-lg bg-white/95 dark:bg-[#1B2632]/95 border border-slate-300 dark:border-[#354857] shadow-lg p-1 backdrop-blur-xs">
+              <button
+                type="button"
+                onClick={() => scrollGridBy(-320)}
+                onMouseDown={() => startContinuousScroll(-1)}
+                onMouseUp={stopContinuousScroll}
+                onMouseLeave={stopContinuousScroll}
+                onTouchStart={() => startContinuousScroll(-1)}
+                onTouchEnd={stopContinuousScroll}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-slate-100 dark:bg-[#141E27] hover:bg-[#2457D6] hover:text-white text-slate-700 dark:text-[#E7EDF2] text-[11px] font-semibold transition cursor-pointer"
+                title="Glisser le tableau vers la gauche (clic ou appui maintenu)"
+              >
+                <ChevronLeft className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Gauche</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollGridBy(320)}
+                onMouseDown={() => startContinuousScroll(1)}
+                onMouseUp={stopContinuousScroll}
+                onMouseLeave={stopContinuousScroll}
+                onTouchStart={() => startContinuousScroll(1)}
+                onTouchEnd={stopContinuousScroll}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-slate-100 dark:bg-[#141E27] hover:bg-[#2457D6] hover:text-white text-slate-700 dark:text-[#E7EDF2] text-[11px] font-semibold transition cursor-pointer"
+                title="Glisser le tableau vers la droite (clic ou appui maintenu)"
+              >
+                <span>Droite</span>
+                <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+              </button>
             </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* =================================================================== */}
       {/* 5. BARRE D'ONGLETS EN BAS + COMPTEURS D'ATELIER                     */}
@@ -2695,7 +3171,7 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       <footer className="bg-slate-100 dark:bg-[#18222D] border-t border-slate-200 dark:border-[#293746] px-2.5 py-1 flex items-center justify-between gap-2 shrink-0 z-20">
         <div className="flex items-center gap-1 overflow-x-auto min-w-0">
           {workbook.sheets.map((sheet) => {
-            const isSelected = !sideBySideMode && workbook.activeSheetId === sheet.id;
+            const isSelected = viewMode === 'boards' && !sideBySideMode && workbook.activeSheetId === sheet.id;
             const stats = countSheetMetrics(sheet);
             const isRenaming = renamingTabId === sheet.id;
 
@@ -2703,7 +3179,11 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
               <div
                 key={sheet.id}
                 onClick={() => {
+                  setViewMode('boards');
                   setSideBySideMode(false);
+                  if (sheet.kind === 'monthly') {
+                    handleSyncToMonthly(sheet.monthKey || selectedMonthKey, true);
+                  }
                   setWorkbook((prev) => ({ ...prev, activeSheetId: sheet.id }));
                 }}
                 onDoubleClick={() => {
@@ -2717,13 +3197,17 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
                     : 'bg-slate-200/60 dark:bg-[#141E27] hover:bg-slate-200 dark:hover:bg-[#1F2C39] text-slate-600 dark:text-[#9AAAB6] border-transparent'
                 }`}
               >
-                <Table2
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    sheet.kind === 'daily'
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-[#2457D6] dark:text-blue-400'
-                  }`}
-                />
+                {sheet.kind === 'monthly' ? (
+                  <Calendar className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Table2
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      sheet.kind === 'daily'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-[#2457D6] dark:text-blue-400'
+                    }`}
+                  />
+                )}
                 {isRenaming ? (
                   <input
                     autoFocus
@@ -3199,6 +3683,69 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
       </SmartFloatingPopover>
 
       <SmartFloatingPopover
+        open={openPopover === 'doneColumn'}
+        anchorEl={popoverAnchorEl}
+        onClose={closePopover}
+        preferredSide="bottom"
+        preferredAlign="start"
+        zIndex={99999}
+        dataPopoverId="wb-done-column"
+        className="w-72 rounded-lg bg-white dark:bg-[#1B2632] border border-slate-200 dark:border-[#354857] shadow-2xl p-3 text-xs text-slate-800 dark:text-[#E7EDF2] space-y-2.5"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#293746] pb-2">
+          <span className="font-bold flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            Cases à cocher (Fait)
+          </span>
+          <span
+            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+              activeSheet.showDoneColumn !== false
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-100 dark:bg-[#141E27] text-slate-500 dark:text-[#9AAAB6]'
+            }`}
+          >
+            {activeSheet.showDoneColumn !== false ? 'Activé' : 'Masqué'}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-500 dark:text-[#9AAAB6] leading-relaxed">
+          Cette colonne protégée permet de cocher les tâches déjà terminées. Elle ne peut pas être supprimée par erreur depuis le tableau : seul ce menu permet de l’afficher ou la masquer.
+        </p>
+
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => handleToggleDoneColumn('active')}
+            className="w-full h-8 px-3 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>
+              {activeSheet.showDoneColumn !== false
+                ? 'Masquer sur ce tableau'
+                : 'Afficher sur ce tableau'}
+            </span>
+          </button>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleToggleDoneColumn('all', true)}
+              className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#354857] hover:bg-slate-100 dark:hover:bg-[#263744] text-[11px] font-semibold cursor-pointer"
+            >
+              Activer partout
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleDoneColumn('all', false)}
+              className="h-7 px-2 rounded-md border border-slate-300 dark:border-[#354857] hover:bg-slate-100 dark:hover:bg-[#263744] text-[11px] font-semibold cursor-pointer"
+            >
+              Masquer partout
+            </button>
+          </div>
+        </div>
+      </SmartFloatingPopover>
+
+      <SmartFloatingPopover
         open={openPopover === 'newSheet'}
         anchorEl={popoverAnchorEl}
         onClose={closePopover}
@@ -3223,6 +3770,14 @@ export const WorkBoards3DView: React.FC<WorkBoards3DViewProps> = ({
         >
           <Plus className="w-3.5 h-3.5 text-[#2457D6] dark:text-blue-400" />
           <span>Nouveau Tableau Hebdo. / Projets</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleCreateSheet('monthly', 'blank')}
+          className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-[#263744] font-semibold flex items-center gap-2 cursor-pointer"
+        >
+          <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span>Nouveau Tableau du Mois</span>
         </button>
         <div className="my-1 border-t border-slate-200 dark:border-[#293746]" />
         <button

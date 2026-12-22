@@ -871,35 +871,161 @@ async function deductUserAiCreditsAtomic(
   }
 }
 
-function summarizeWorkboardsCompact(rawPayloadJson: string): Array<{ title: string; kind: string; columns: string[]; rows: number; sampleRows: string[] }> {
-  if (!rawPayloadJson) return [];
+function summarizeWorkboardsCompact(rawPayloadJson: string): {
+  sheets: Array<{
+    title: string;
+    tabLabel: string;
+    kind: string;
+    monthKey?: string;
+    columns: string[];
+    totalRows: number;
+    filledRows: number;
+    doneRows: number;
+    dailyTrackerFilled?: Record<string, string>;
+    weeklyTracker?: Record<string, string>;
+    sampleRows: string[];
+  }>;
+  monthlyArchivesSummary: Array<{
+    monthKey: string;
+    label: string;
+    totalActivities: number;
+    doneActivities: number;
+    completionPct: number;
+    totalCostFcfa: number;
+    topRecurringProblems: Array<{ problem: string; count: number }>;
+    topRecurringMachines: Array<{ machine: string; count: number }>;
+  }>;
+} {
+  if (!rawPayloadJson) return { sheets: [], monthlyArchivesSummary: [] };
   try {
     const parsed = JSON.parse(rawPayloadJson);
-    const sheets = Array.isArray(parsed?.sheets) ? parsed.sheets : [];
-    return sheets.slice(0, 6).map((sh: any) => {
+    const rawSheets = Array.isArray(parsed?.sheets) ? parsed.sheets : [];
+    const sheets = rawSheets.slice(0, 8).map((sh: any) => {
       const cols = Array.isArray(sh.columns) ? sh.columns : [];
       const rows = Array.isArray(sh.rows) ? sh.rows : [];
+      const indexColIds = new Set(cols.filter((c: any) => c?.isRowIndex).map((c: any) => c.id));
+      const sCol = cols.find((c: any) => c?.key === 's' || String(c?.label || '').trim().toUpperCase() === 'S');
+      let filledRows = 0;
+      let doneRows = 0;
       const sampleRows: string[] = [];
-      for (const r of rows.slice(0, 12)) {
+
+      rows.forEach((r: any, idx: number) => {
         const vals = cols
-          .slice(0, 6)
+          .slice(0, 10)
+          .filter((c: any) => !indexColIds.has(c.id))
           .map((c: any) => {
             const v = stripPromptInjectionDelimiters(r?.cells?.[c.id] || '', 45);
-            return v ? `${stripPromptInjectionDelimiters(c.label, 20)}:${v}` : '';
+            return v ? `${stripPromptInjectionDelimiters(c.label, 18)}:${v}` : '';
           })
           .filter(Boolean);
-        if (vals.length > 0) sampleRows.push(vals.join(' | '));
+        const sVal = sCol ? String(r?.cells?.[sCol.id] || '').trim().toUpperCase() : '';
+        const isDone = Boolean(r?.done || sVal === 'OK' || sVal === 'FAIT' || sVal === 'CLOS');
+        if (vals.length > 0 || isDone) {
+          filledRows++;
+          if (isDone) doneRows++;
+          if (sampleRows.length < 20) {
+            const extras: string[] = [];
+            if (isDone) extras.push('Fait:OUI');
+            if (Number(r?.costFcfa || 0) > 0) extras.push(`Cout:${Math.round(Number(r.costFcfa))}FCFA`);
+            sampleRows.push(`L${idx + 1} | ${[...vals, ...extras].join(' | ')}`);
+          }
+        }
+      });
+
+      const dailyTrackerFilled: Record<string, string> = {};
+      if (sh?.dailyTracker && typeof sh.dailyTracker === 'object') {
+        for (const [d, v] of Object.entries(sh.dailyTracker as Record<string, unknown>)) {
+          const sv = stripPromptInjectionDelimiters(String(v || ''), 10);
+          if (sv) dailyTrackerFilled[d] = sv;
+        }
       }
+      const weeklyTracker: Record<string, string> = {};
+      if (sh?.weeklyTracker && typeof sh.weeklyTracker === 'object') {
+        for (const [wk, v] of Object.entries(sh.weeklyTracker as Record<string, unknown>)) {
+          const sv = stripPromptInjectionDelimiters(String(v || ''), 10);
+          if (sv) weeklyTracker[wk] = sv;
+        }
+      }
+
       return {
-        title: stripPromptInjectionDelimiters(sh.title || sh.bannerTitle || 'Feuille', 50),
-        kind: String(sh.kind || 'CUSTOM'),
-        columns: cols.slice(0, 10).map((c: any) => stripPromptInjectionDelimiters(c.label, 25)),
-        rows: rows.length,
-        sampleRows: sampleRows.slice(0, 8),
+        title: stripPromptInjectionDelimiters(sh.bannerTitle || sh.title || 'Feuille', 55),
+        tabLabel: stripPromptInjectionDelimiters(sh.tabLabel || sh.title || 'Feuille', 35),
+        kind: String(sh.kind || 'daily'),
+        ...(sh.monthKey ? { monthKey: stripPromptInjectionDelimiters(sh.monthKey, 10) } : {}),
+        columns: cols.slice(0, 12).map((c: any) => stripPromptInjectionDelimiters(c.label, 22)),
+        totalRows: rows.length,
+        filledRows,
+        doneRows,
+        ...(Object.keys(dailyTrackerFilled).length > 0 ? { dailyTrackerFilled } : {}),
+        ...(Object.keys(weeklyTracker).length > 0 ? { weeklyTracker } : {}),
+        sampleRows,
       };
     });
+
+    const monthlyArchivesSummary: Array<{
+      monthKey: string;
+      label: string;
+      totalActivities: number;
+      doneActivities: number;
+      completionPct: number;
+      totalCostFcfa: number;
+      topRecurringProblems: Array<{ problem: string; count: number }>;
+      topRecurringMachines: Array<{ machine: string; count: number }>;
+    }> = [];
+
+    if (parsed?.monthlyArchives && typeof parsed.monthlyArchives === 'object') {
+      const monthKeys = Object.keys(parsed.monthlyArchives).sort().reverse().slice(0, 12);
+      for (const mk of monthKeys) {
+        const arch = parsed.monthlyArchives[mk];
+        if (!arch || !Array.isArray(arch.entries)) continue;
+        const entries = arch.entries;
+        let doneActivities = 0;
+        let totalCostFcfa = 0;
+        const probMap = new Map<string, { label: string; count: number }>();
+        const machMap = new Map<string, { label: string; count: number }>();
+
+        for (const e of entries) {
+          if (e?.done) doneActivities++;
+          totalCostFcfa += Number(e?.costFcfa || 0);
+          const pLabel = stripPromptInjectionDelimiters(e?.problem || '', 60);
+          if (pLabel) {
+            const pk = pLabel.toLowerCase();
+            const cur = probMap.get(pk);
+            if (cur) cur.count++;
+            else probMap.set(pk, { label: pLabel, count: 1 });
+          }
+          const mLabel = stripPromptInjectionDelimiters(e?.zone || '', 50);
+          if (mLabel) {
+            const mkKey = mLabel.toLowerCase();
+            const cur = machMap.get(mkKey);
+            if (cur) cur.count++;
+            else machMap.set(mkKey, { label: mLabel, count: 1 });
+          }
+        }
+
+        const totalActivities = entries.length;
+        monthlyArchivesSummary.push({
+          monthKey: stripPromptInjectionDelimiters(mk, 10),
+          label: stripPromptInjectionDelimiters(arch.label || mk, 30),
+          totalActivities,
+          doneActivities,
+          completionPct: totalActivities > 0 ? Math.round((doneActivities / totalActivities) * 100) : 0,
+          totalCostFcfa: Math.round(totalCostFcfa),
+          topRecurringProblems: Array.from(probMap.values())
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 6)
+            .map((x) => ({ problem: x.label, count: x.count })),
+          topRecurringMachines: Array.from(machMap.values())
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 6)
+            .map((x) => ({ machine: x.label, count: x.count })),
+        });
+      }
+    }
+
+    return { sheets, monthlyArchivesSummary };
   } catch {
-    return [];
+    return { sheets: [], monthlyArchivesSummary: [] };
   }
 }
 
@@ -2220,11 +2346,16 @@ export async function handleMaintProAiRoutes(
       '(chartType autorisés : "bar", "line", "pie". Limite-toi à 2 graphiques par réponse sauf si l’utilisateur en demande davantage, et veille toujours à finir ta réponse proprement.)',
       '',
       'CAPACITÉ D’ACTIONS SÉCURISÉES AVEC ACCORD UTILISATEUR :',
-      '- Tu peux proposer d’enregistrer des données dans StudyCloud Maintenance : créer ou remplir un tableau de suivi / emploi du temps, enregistrer des travailleurs/membres d’équipe, créer des équipements, planifier des ordres de travail, signaler des alertes/demandes, ajouter des pièces magasin ou pièces manquantes, créer un plan préventif, ou enregistrer un devis/facture (toujours en BROUILLON).',
-      '- Si l’utilisateur importe une image (ex : photo d’un devis, fiche d’équipe, planning) ou un fichier : commence par analyser clairement son contenu (en tableau si utile). Si des informations importantes manquent ou sont ambiguës, POSE d’abord 1 à 3 questions courtes avant d’enregistrer. Si les données sont suffisamment claires, résume ce que tu proposes d’enregistrer et termine par UN bloc ` ```actions ` JSON valide que l’utilisateur pourra accepter d’un clic.',
+      '- Tu disposes d’un contrôle complet sur les **Tableaux de suivi** (Journalier, Hebdo / Projets, Activités du Mois) et les autres modules de StudyCloud Maintenance : créer un tableau, ajouter des lignes (avec case cochée `done`, coût `costFcfa`, couleur de ligne `rowBg`, et synchronisation automatique dans Activités du Mois), modifier des cellules ou cocher/décocher des tâches existantes, mettre en forme/colorier/redimensionner une cellule/ligne/colonne, ajouter une colonne personnalisée, synchroniser & recalculer les pourcentages du mois, ainsi que créer travailleurs, équipements, ordres de travail, demandes, stocks, pièces manquantes, plans préventifs ou devis/factures (toujours en BROUILLON).',
+      '- PHOTO / IMAGE DE TABLEAU OU FICHE : Si l’utilisateur importe une photo d’un tableau de travaux, d’un cahier de pannes, d’un devis ou d’une fiche d’équipe, extrais fidèlement toutes les lignes visibles, affiche un récapitulatif clair en tableau Markdown, et propose immédiatement un bloc ` ```actions ` (par ex. `ADD_WORKBOARD_ROWS` avec `syncToMonth: true` pour remplir directement le tableau et le consolider dans Activités du Mois). Si des informations importantes sont illisibles ou ambiguës, pose d’abord 1 à 3 questions courtes.',
+      '- ANALYSE MENSUELLE & PANNES RÉCURRENTES : Utilise `tableauxDeSuivi.sheets` et `tableauxDeSuivi.monthlyArchivesSummary` pour répondre précisément sur les pannes qui reviennent souvent, les machines les plus problématiques, les délais, les coûts (FCFA) par rapport aux pourcentages d’avancement, et comparer plusieurs mois avec un bloc ` ```chart `.',
       '- Format strict du bloc ` ```actions ` (tableau JSON d’objets `{ "type": "...", "payload": { ... } }`) :',
-      '  • CREATE_WORKBOARD_SHEET : { "title": "Emploi du temps", "columns": ["Jour","Tâche","Responsable","Statut"], "rows": [["Lundi","Inspection pompe","Kouassi","À faire"]] }',
-      '  • ADD_WORKBOARD_ROWS : { "sheetName": "", "rows": [{"Équipement":"Compresseur","Problème":"Fuite air","Statut":"EC"}] }',
+      '  • CREATE_WORKBOARD_SHEET : { "title": "Activités Décembre", "kind": "daily|weekly|monthly", "monthKey": "2026-12", "columns": ["N°","DATE","ZON./MAC.","PROBLEME","ACTION","EQUIPE","DELAI","S"], "rows": [["1","15-12","Schnell 2","Palan HS","Réparer","Akessé","15-12","OK"]] }',
+      '  • ADD_WORKBOARD_ROWS : { "sheetName": "Travaux Journaliers", "syncToMonth": true, "rows": [{"DATE":"15-12","ZON./MAC.":"Compresseur","PROBLEME":"Fuite air","ACTION":"Changer joint","EQUIPE":"Kouassi","DELAI":"16-12","S":"OK","done":true,"costFcfa":35000,"rowBg":"#dcfce7"}] }',
+      '  • UPDATE_WORKBOARD_CELLS : { "sheetName": "Travaux Journaliers", "updates": [{"rowNumber": 1, "done": true, "costFcfa": 25000, "cells": {"S": "OK", "ACTION": "Moteur réparé"}}] }',
+      '  • FORMAT_WORKBOARD : { "sheetName": "Travaux Journaliers", "target": "cell|row|column", "rowNumber": 1, "columnName": "PROBLEME", "style": {"bold":true,"color":"#dc2626","bgColor":"#fee2e2","align":"center","fontSize":13}, "width": 240, "height": 48 }',
+      '  • ADD_WORKBOARD_COLUMN : { "sheetName": "Travaux Journaliers", "label": "COÛT (FCFA)", "width": 120, "headerColor": "#1d4ed8" }',
+      '  • SYNC_WORKBOARD_MONTH : { "monthKey": "2026-12", "autoComputePercentages": true }',
       '  • CREATE_TASK : { "title": "...", "assetName": "...", "maintenanceType": "CORRECTIF|PREVENTIF|INSPECTION", "priority": "NORMALE|HAUTE|URGENTE", "scheduledDate": "YYYY-MM-DD", "dueDate": "YYYY-MM-DD", "description": "..." }',
       '  • CREATE_REQUEST : { "title": "...", "assetName": "...", "location": "...", "priority": "NORMALE|HAUTE|URGENTE", "description": "..." }',
       '  • CREATE_TEAM_MEMBER : { "name": "...", "role": "CHEF|TECHNICIEN|MAGASINIER|OPERATEUR", "specialty": "...", "phone": "...", "hourlyRateFcfa": 0, "certifications": [{"name":"Habilitation B2V","expiresAt":"2027-06-30"}] }',

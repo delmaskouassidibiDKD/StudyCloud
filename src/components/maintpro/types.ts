@@ -463,6 +463,10 @@ export interface MaintAiAttachmentInput {
 export type MaintAiActionType =
   | 'CREATE_WORKBOARD_SHEET'
   | 'ADD_WORKBOARD_ROWS'
+  | 'UPDATE_WORKBOARD_CELLS'
+  | 'FORMAT_WORKBOARD'
+  | 'ADD_WORKBOARD_COLUMN'
+  | 'SYNC_WORKBOARD_MONTH'
   | 'CREATE_TASK'
   | 'CREATE_REQUEST'
   | 'CREATE_TEAM_MEMBER'

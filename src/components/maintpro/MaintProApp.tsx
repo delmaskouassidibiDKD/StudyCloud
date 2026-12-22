@@ -79,13 +79,30 @@ import {
   isTaskClosedStatus,
 } from './types';
 import {
+  addColumnToSheet,
+  applyStyleToColumnInSheet,
+  applyStyleToRowInSheet,
   createDefaultWorkbook,
+  createEmptyDailyTracker,
+  createEmptyWeeklyTracker,
+  getCurrentMonthKey,
   makeWorkBoardId,
+  renumberSheetRows,
+  resizeColumnInSheet,
+  resizeRowInSheet,
   sanitizeLoadedWorkbook,
+  toggleRowDoneInSheet,
+  updateCellStyleInSheet,
+  updateCellValueInSheet,
   type WorkBoardColumn,
   type WorkBoardRow,
   type WorkBoardSheet,
+  type WorkBoardsWorkbook,
 } from './workBoardsTypes';
+import {
+  autoComputeSheetPercentages,
+  syncWorkbookToMonthly,
+} from './workBoardsAnalytics';
 import { MaintPro3DIcon } from './MaintPro3DIcon';
 import { DashboardView } from './DashboardView';
 import { DailyScheduleView } from './DailyScheduleView';
@@ -1234,6 +1251,51 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '');
 
+    const findTargetSheet = (wb: WorkBoardsWorkbook, rawName: unknown): WorkBoardSheet => {
+      const targetName = normKey(String(rawName || ''));
+      if (targetName) {
+        const direct = wb.sheets.find(
+          (s) => normKey(s.tabLabel).includes(targetName) || normKey(s.bannerTitle).includes(targetName)
+        );
+        if (direct) return direct;
+        if (targetName.includes('journal') || targetName.includes('jour')) {
+          const daily = wb.sheets.find((s) => s.kind === 'daily');
+          if (daily) return daily;
+        }
+        if (targetName.includes('hebdo') || targetName.includes('projet')) {
+          const weekly = wb.sheets.find((s) => s.kind === 'weekly');
+          if (weekly) return weekly;
+        }
+        if (targetName.includes('mois') || targetName.includes('mensuel') || targetName.includes('activite')) {
+          const monthly = wb.sheets.find((s) => s.kind === 'monthly');
+          if (monthly) return monthly;
+        }
+      }
+      return wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+    };
+
+    const findTargetColumn = (sheet: WorkBoardSheet, rawColName: unknown): WorkBoardColumn | undefined => {
+      const cNorm = normKey(String(rawColName || ''));
+      if (!cNorm) return undefined;
+      return sheet.columns.find((col) => {
+        const lNorm = normKey(col.label);
+        const kNorm = normKey(col.key);
+        return (
+          lNorm === cNorm ||
+          kNorm === cNorm ||
+          (lNorm.length >= 2 && (cNorm.includes(lNorm) || lNorm.includes(cNorm)))
+        );
+      });
+    };
+
+    const notifyWorkboardsUpdated = () => {
+      try {
+        window.dispatchEvent(new CustomEvent('maintpro-workboards-updated'));
+      } catch {
+        // ignore in non-browser environment
+      }
+    };
+
     for (const act of actions) {
       try {
         const p = act.payload || {};
@@ -1249,7 +1311,8 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             key: `col_${idx + 1}`,
             label: lbl,
             width: idx === 0 && lbl.length <= 4 ? 58 : 155,
-            align: idx === 0 && lbl.length <= 4 ? 'center' : 'left',
+            defaultAlign: idx === 0 && lbl.length <= 4 ? 'center' : 'left',
+            ...(idx === 0 && lbl.length <= 4 ? { isRowIndex: true } : {}),
           }));
           const rawRows: any[] = Array.isArray(p.rows) ? p.rows : [];
           const rows: WorkBoardRow[] = (rawRows.length > 0 ? rawRows : [[]]).map((r) => {
@@ -1261,24 +1324,31 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
             return { id: makeWorkBoardId('row'), cells, styles: {} };
           });
           const title = String(p.title || 'Tableau Agent Delmas').trim().slice(0, 80);
-          const newSheet: WorkBoardSheet = {
+          const kind = p.kind === 'daily' || p.kind === 'monthly' || p.kind === 'weekly' ? p.kind : 'weekly';
+          const monthKey = typeof p.monthKey === 'string' ? p.monthKey : getCurrentMonthKey();
+          const newSheet: WorkBoardSheet = renumberSheetRows({
             id: makeWorkBoardId('sheet'),
-            kind: 'weekly',
+            kind,
             tabLabel: title.slice(0, 26),
             bannerTitle: title,
-            leftTag: 'SUIVI',
-            rightTag: todayIso,
+            leftTag: kind === 'monthly' ? 'BILAN MOIS' : 'SUIVI',
+            rightTag: kind === 'monthly' ? monthKey : todayIso,
             columns,
             rows,
+            showDoneColumn: true,
+            monthKey,
+            ...(kind === 'daily' || kind === 'monthly' ? { dailyTracker: createEmptyDailyTracker() } : {}),
+            weeklyTracker: createEmptyWeeklyTracker(),
             footerNotes: '',
             updatedAt: new Date().toISOString(),
-          };
-          const nextWb = {
+          });
+          const syncedWb = syncWorkbookToMonthly({
             ...currentWb,
             activeSheetId: newSheet.id,
             sheets: [...currentWb.sheets, newSheet],
-          };
-          await MaintProAPI.saveWorkboards(nextWb);
+          }).workbook;
+          await MaintProAPI.saveWorkboards(syncedWb);
+          notifyWorkboardsUpdated();
           mutated = true;
           results.push({
             actionId: act.id,
@@ -1290,20 +1360,16 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
         } else if (act.type === 'ADD_WORKBOARD_ROWS') {
           const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
           const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
-          const targetName = normKey(String(p.sheetName || ''));
-          const targetSheet =
-            (targetName
-              ? currentWb.sheets.find(
-                  (s) => normKey(s.tabLabel).includes(targetName) || normKey(s.bannerTitle).includes(targetName)
-                )
-              : null) ||
-            currentWb.sheets.find((s) => s.id === currentWb.activeSheetId) ||
-            currentWb.sheets[0];
+          const targetSheet = findTargetSheet(currentWb, p.sheetName);
 
-          const rawRows: Array<Record<string, string>> = Array.isArray(p.rows) ? p.rows : [];
+          const rawRows: Array<Record<string, any>> = Array.isArray(p.rows) ? p.rows : [];
           const addedRows: WorkBoardRow[] = rawRows.map((rowObj, rIdx) => {
             const cells: Record<string, string> = {};
-            const objEntries = Object.entries(rowObj || {}).map(([k, v]) => [normKey(k), String(v ?? '')] as const);
+            const metaKeys = new Set(['done', 'costFcfa', 'rowBg', 'completedAt']);
+            const objEntries = Object.entries(rowObj || {})
+              .filter(([k]) => !metaKeys.has(k))
+              .map(([k, v]) => [normKey(k), String(v ?? '')] as const);
+            let statusIsDone = false;
             targetSheet.columns.forEach((col, cIdx) => {
               const cNorm = normKey(col.label);
               const kNorm = normKey(col.key);
@@ -1312,30 +1378,227 @@ export const MaintProApp: React.FC<MaintProAppProps> = ({ onBack, onOpenPricing,
               );
               if (found) {
                 cells[col.id] = found[1];
+                if ((kNorm === 's' || cNorm === 's') && ['OK', 'FAIT', 'CLOS'].includes(found[1].trim().toUpperCase())) {
+                  statusIsDone = true;
+                }
               } else if (cIdx === 0 && (cNorm === 'n' || cNorm === 'no' || kNorm === 'num')) {
                 cells[col.id] = String(targetSheet.rows.length + rIdx + 1);
               } else {
                 cells[col.id] = '';
               }
             });
-            return { id: makeWorkBoardId('row'), cells, styles: {} };
+            const isDone = rowObj?.done !== undefined ? Boolean(rowObj.done) : statusIsDone;
+            const sCol = targetSheet.columns.find((c) => c.key === 's' || c.label.trim().toUpperCase() === 'S');
+            if (isDone && sCol && !cells[sCol.id]) {
+              cells[sCol.id] = 'OK';
+            }
+            const costNum = Number(rowObj?.costFcfa || 0);
+            const costCol = targetSheet.columns.find((c) => c.key === 'cost' || normKey(c.label).includes('cout'));
+            if (costNum > 0 && costCol && !cells[costCol.id]) {
+              cells[costCol.id] = String(Math.round(costNum));
+            }
+            return {
+              id: makeWorkBoardId('row'),
+              cells,
+              styles: {},
+              ...(isDone ? { done: true, completedAt: rowObj?.completedAt || todayIso } : {}),
+              ...(costNum > 0 ? { costFcfa: Math.round(costNum) } : {}),
+              ...(typeof rowObj?.rowBg === 'string' && rowObj.rowBg ? { rowBg: rowObj.rowBg } : {}),
+            };
           });
-          const nextSheets = currentWb.sheets.map((s) =>
-            s.id === targetSheet.id
-              ? { ...s, rows: [...s.rows, ...addedRows], updatedAt: new Date().toISOString() }
-              : s
-          );
-          await MaintProAPI.saveWorkboards({
+
+          // Remplace d'abord les lignes complètement vides en bas si nécessaire ou ajoute proprement
+          const indexIds = new Set(targetSheet.columns.filter((c) => c.isRowIndex).map((c) => c.id));
+          const isRowBlank = (r: WorkBoardRow) =>
+            !r.done &&
+            !Object.entries(r.cells).some(([cid, v]) => !indexIds.has(cid) && String(v || '').trim().length > 0);
+          const mergedRows = [...targetSheet.rows];
+          for (const newRow of addedRows) {
+            const firstBlankIdx = mergedRows.findIndex(isRowBlank);
+            if (firstBlankIdx >= 0) {
+              mergedRows[firstBlankIdx] = newRow;
+            } else {
+              mergedRows.push(newRow);
+            }
+          }
+
+          const updatedTarget = renumberSheetRows({
+            ...targetSheet,
+            rows: mergedRows,
+            updatedAt: new Date().toISOString(),
+          });
+          let nextWb: WorkBoardsWorkbook = {
             ...currentWb,
             activeSheetId: targetSheet.id,
-            sheets: nextSheets,
-          });
+            sheets: currentWb.sheets.map((s) => (s.id === targetSheet.id ? updatedTarget : s)),
+          };
+          if (p.syncToMonth !== false) {
+            nextWb = syncWorkbookToMonthly(nextWb).workbook;
+          }
+          await MaintProAPI.saveWorkboards(nextWb);
+          notifyWorkboardsUpdated();
           mutated = true;
           results.push({
             actionId: act.id,
             label: act.label,
             ok: true,
-            detail: `${addedRows.length} ligne(s) ajoutée(s) dans « ${targetSheet.tabLabel} ».`,
+            detail: `${addedRows.length} ligne(s) ajoutée(s) dans « ${targetSheet.tabLabel} »${p.syncToMonth !== false ? ' et consolidées dans Activités du Mois' : ''}.`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'UPDATE_WORKBOARD_CELLS') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          let targetSheet = findTargetSheet(currentWb, p.sheetName);
+          const updates: Array<any> = Array.isArray(p.updates) ? p.updates : [];
+          let touched = 0;
+
+          for (const upd of updates) {
+            const rowIdx = Math.max(0, Number(upd?.rowNumber || 1) - 1);
+            const row = targetSheet.rows[rowIdx];
+            if (!row) continue;
+            if (upd.cells && typeof upd.cells === 'object') {
+              for (const [colKey, val] of Object.entries(upd.cells as Record<string, string>)) {
+                const col = findTargetColumn(targetSheet, colKey);
+                if (col && !col.isRowIndex) {
+                  targetSheet = updateCellValueInSheet(targetSheet, row.id, col.id, String(val ?? ''));
+                }
+              }
+            }
+            if (upd.done !== undefined) {
+              targetSheet = toggleRowDoneInSheet(targetSheet, row.id, Boolean(upd.done));
+            }
+            if (upd.costFcfa !== undefined || upd.completedAt) {
+              const costVal = upd.costFcfa !== undefined ? Math.max(0, Math.round(Number(upd.costFcfa))) : undefined;
+              const costCol = targetSheet.columns.find((c) => c.key === 'cost' || normKey(c.label).includes('cout'));
+              targetSheet = {
+                ...targetSheet,
+                rows: targetSheet.rows.map((r) => {
+                  if (r.id !== row.id) return r;
+                  const nextCells = { ...r.cells };
+                  if (costVal !== undefined && costCol) {
+                    nextCells[costCol.id] = costVal > 0 ? String(costVal) : '';
+                  }
+                  return {
+                    ...r,
+                    ...(costVal !== undefined ? { costFcfa: costVal } : {}),
+                    ...(upd.completedAt ? { completedAt: String(upd.completedAt) } : {}),
+                    cells: nextCells,
+                  };
+                }),
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            touched++;
+          }
+
+          const syncedWb = syncWorkbookToMonthly({
+            ...currentWb,
+            activeSheetId: targetSheet.id,
+            sheets: currentWb.sheets.map((s) => (s.id === targetSheet.id ? targetSheet : s)),
+          }).workbook;
+          await MaintProAPI.saveWorkboards(syncedWb);
+          notifyWorkboardsUpdated();
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `${touched} ligne(s) mise(s) à jour dans « ${targetSheet.tabLabel} ».`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'FORMAT_WORKBOARD') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          let targetSheet = findTargetSheet(currentWb, p.sheetName);
+          const target: 'cell' | 'row' | 'column' =
+            p.target === 'cell' || p.target === 'column' ? p.target : 'row';
+          const rowIdx = p.rowNumber ? Math.max(0, Number(p.rowNumber) - 1) : -1;
+          const targetRow = rowIdx >= 0 ? targetSheet.rows[rowIdx] : undefined;
+          const targetCol = p.columnName ? findTargetColumn(targetSheet, p.columnName) : undefined;
+          const stylePatch = p.style && typeof p.style === 'object' ? p.style : undefined;
+
+          if (target === 'cell' && targetRow && targetCol && stylePatch) {
+            targetSheet = updateCellStyleInSheet(targetSheet, targetRow.id, targetCol.id, stylePatch);
+          } else if (target === 'row' && targetRow) {
+            if (stylePatch) {
+              targetSheet = applyStyleToRowInSheet(targetSheet, targetRow.id, stylePatch);
+              if (stylePatch.bgColor) {
+                targetSheet = {
+                  ...targetSheet,
+                  rows: targetSheet.rows.map((r) =>
+                    r.id === targetRow.id ? { ...r, rowBg: stylePatch.bgColor } : r
+                  ),
+                };
+              }
+            }
+            if (p.height !== undefined) {
+              targetSheet = resizeRowInSheet(targetSheet, targetRow.id, Number(p.height));
+            }
+          } else if (target === 'column' && targetCol) {
+            if (stylePatch) {
+              targetSheet = applyStyleToColumnInSheet(targetSheet, targetCol.id, stylePatch);
+            }
+            if (p.width !== undefined) {
+              targetSheet = resizeColumnInSheet(targetSheet, targetCol.id, Number(p.width));
+            }
+          }
+
+          await MaintProAPI.saveWorkboards({
+            ...currentWb,
+            activeSheetId: targetSheet.id,
+            sheets: currentWb.sheets.map((s) => (s.id === targetSheet.id ? targetSheet : s)),
+          });
+          notifyWorkboardsUpdated();
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Mise en forme appliquée sur « ${targetSheet.tabLabel} ».`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'ADD_WORKBOARD_COLUMN') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          const targetSheet = findTargetSheet(currentWb, p.sheetName);
+          const colLabel = String(p.label || 'NOUVELLE COL.').trim();
+          const { sheet: updatedSheet } = addColumnToSheet(targetSheet, colLabel, {
+            width: p.width ? Number(p.width) : 120,
+            headerColor: p.headerColor || undefined,
+          });
+          await MaintProAPI.saveWorkboards({
+            ...currentWb,
+            activeSheetId: updatedSheet.id,
+            sheets: currentWb.sheets.map((s) => (s.id === updatedSheet.id ? updatedSheet : s)),
+          });
+          notifyWorkboardsUpdated();
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: `Colonne « ${colLabel.toUpperCase()} » ajoutée dans « ${updatedSheet.tabLabel} ».`,
+            targetSection: 'workboards',
+          });
+        } else if (act.type === 'SYNC_WORKBOARD_MONTH') {
+          const wbRes = await MaintProAPI.getWorkboards().catch(() => ({ workbook: null }));
+          const currentWb = sanitizeLoadedWorkbook(wbRes?.workbook) || createDefaultWorkbook(false);
+          let nextWb: WorkBoardsWorkbook = currentWb;
+          if (p.autoComputePercentages !== false) {
+            nextWb = {
+              ...nextWb,
+              sheets: nextWb.sheets.map((sh) => autoComputeSheetPercentages(sh).sheet),
+            };
+          }
+          nextWb = syncWorkbookToMonthly(nextWb, typeof p.monthKey === 'string' ? p.monthKey : undefined).workbook;
+          await MaintProAPI.saveWorkboards(nextWb);
+          notifyWorkboardsUpdated();
+          mutated = true;
+          results.push({
+            actionId: act.id,
+            label: act.label,
+            ok: true,
+            detail: 'Bilan Activités du Mois consolidé et pourcentages recalculés.',
             targetSection: 'workboards',
           });
         } else if (act.type === 'CREATE_TASK') {

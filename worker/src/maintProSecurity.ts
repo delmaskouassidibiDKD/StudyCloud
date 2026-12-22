@@ -208,11 +208,41 @@ export function sanitizeWorkboardPayload(
   };
   const safeAlign = (v: unknown): 'left' | 'center' | 'right' | undefined =>
     v === 'left' || v === 'center' || v === 'right' ? v : undefined;
+  const safeMonthKey = (v: unknown): string | undefined => {
+    const s = cleanStr(v, 10);
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(s) ? s : undefined;
+  };
+  const safeIdRef = (v: unknown): string | undefined => {
+    const s = cleanStr(v, 64);
+    return SAFE_WB_ID_RE.test(s) && !FORBIDDEN_OBJ_KEYS.has(s) ? s : undefined;
+  };
+  const sanitizeDailyTracker = (rawTracker: unknown): Record<string, string> | undefined => {
+    if (!rawTracker || typeof rawTracker !== 'object' || Array.isArray(rawTracker)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [d, v] of Object.entries(rawTracker as Record<string, unknown>)) {
+      if (FORBIDDEN_OBJ_KEYS.has(d)) continue;
+      if (/^(0[1-9]|[12][0-9]|3[01])$/.test(d)) {
+        out[d] = cleanStr(v, 12);
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+  const sanitizeWeeklyTracker = (rawTracker: unknown): Record<string, string> | undefined => {
+    if (!rawTracker || typeof rawTracker !== 'object' || Array.isArray(rawTracker)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [wk, v] of Object.entries(rawTracker as Record<string, unknown>)) {
+      if (FORBIDDEN_OBJ_KEYS.has(wk)) continue;
+      if (/^S[1-5]$/.test(wk)) {
+        out[wk] = cleanStr(v, 12);
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
 
   const sheets = src.sheets.slice(0, 20).map((sh: any, sIdx: number) => {
     const rawId = cleanStr(sh?.id, 64);
     const id = SAFE_WB_ID_RE.test(rawId) && !FORBIDDEN_OBJ_KEYS.has(rawId) ? rawId : `sheet_${sIdx + 1}`;
-    const kind = sh?.kind === 'weekly' ? 'weekly' : 'daily';
+    const kind = sh?.kind === 'weekly' ? 'weekly' : sh?.kind === 'monthly' ? 'monthly' : 'daily';
 
     const columns = (Array.isArray(sh?.columns) ? sh.columns : []).slice(0, 40).map((c: any, cIdx: number) => {
       const cRawId = cleanStr(c?.id, 64);
@@ -259,22 +289,31 @@ export function sanitizeWorkboardPayload(
           if (Object.keys(cleanSt).length > 0) styles[k] = cleanSt;
         }
       }
+      const completedAt = isValidIsoDate(r?.completedAt) ? String(r.completedAt).trim() : undefined;
+      const costFcfa =
+        r?.costFcfa !== undefined && r?.costFcfa !== null && r?.costFcfa !== ''
+          ? Math.round(clampNum(r.costFcfa, 0, 1_000_000_000, 0))
+          : undefined;
+      const rowBg = safeColor(r?.rowBg);
+      const sourceSheetId = safeIdRef(r?.sourceSheetId);
+      const sourceRowId = safeIdRef(r?.sourceRowId);
       return {
         id: rid,
         cells,
         styles,
+        ...(rowBg ? { rowBg } : {}),
         ...(r?.height !== undefined ? { height: Math.round(clampNum(r.height, 30, 320, 38)) } : {}),
+        ...(r?.done !== undefined ? { done: Boolean(r.done) } : {}),
+        ...(completedAt ? { completedAt } : {}),
+        ...(costFcfa !== undefined ? { costFcfa } : {}),
+        ...(sourceSheetId ? { sourceSheetId } : {}),
+        ...(sourceRowId ? { sourceRowId } : {}),
       };
     });
 
-    const dailyTracker: Record<string, string> | undefined =
-      kind === 'daily' && sh?.dailyTracker && typeof sh.dailyTracker === 'object' && !Array.isArray(sh.dailyTracker)
-        ? Object.fromEntries(
-            Object.entries(sh.dailyTracker as Record<string, unknown>)
-              .filter(([d]) => /^(0[1-9]|[12][0-9]|3[01])$/.test(d))
-              .map(([d, v]) => [d, cleanStr(v, 12)])
-          )
-        : undefined;
+    const dailyTracker = kind === 'daily' || kind === 'monthly' ? sanitizeDailyTracker(sh?.dailyTracker) : undefined;
+    const weeklyTracker = sanitizeWeeklyTracker(sh?.weeklyTracker);
+    const monthKey = safeMonthKey(sh?.monthKey);
 
     return {
       id,
@@ -285,15 +324,73 @@ export function sanitizeWorkboardPayload(
       rightTag: cleanStr(sh?.rightTag || '', 40),
       columns,
       rows,
+      showDoneColumn: sh?.showDoneColumn !== false,
+      ...(monthKey ? { monthKey } : {}),
       ...(dailyTracker ? { dailyTracker } : {}),
+      ...(weeklyTracker ? { weeklyTracker } : {}),
       ...(sh?.footerNotes !== undefined ? { footerNotes: cleanStr(sh.footerNotes, 2000) } : {}),
       updatedAt: cleanStr(sh?.updatedAt || new Date().toISOString(), 40),
     };
   });
 
+  const monthlyArchives: Record<string, any> = {};
+  if (src.monthlyArchives && typeof src.monthlyArchives === 'object' && !Array.isArray(src.monthlyArchives)) {
+    let count = 0;
+    for (const [rawKey, rawArch] of Object.entries(src.monthlyArchives as Record<string, any>)) {
+      if (count >= 36) break;
+      if (FORBIDDEN_OBJ_KEYS.has(rawKey)) continue;
+      const mk = safeMonthKey(rawKey);
+      if (!mk || !rawArch || typeof rawArch !== 'object' || Array.isArray(rawArch)) continue;
+      const entries = (Array.isArray(rawArch.entries) ? rawArch.entries : [])
+        .slice(0, 400)
+        .filter((e: any) => e && typeof e === 'object' && !Array.isArray(e))
+        .map((e: any, eIdx: number) => {
+          const eid = safeIdRef(e.id) || `entry_${mk}_${eIdx + 1}`;
+          const sourceKind = e.sourceKind === 'weekly' ? 'weekly' : e.sourceKind === 'monthly' ? 'monthly' : 'daily';
+          const completedAt = isValidIsoDate(e.completedAt) ? String(e.completedAt).trim() : undefined;
+          return {
+            id: eid,
+            sourceSheetId: safeIdRef(e.sourceSheetId) || 'sheet_daily_main',
+            sourceRowId: safeIdRef(e.sourceRowId) || eid,
+            sourceKind,
+            date: cleanStr(e.date, 30),
+            zone: cleanStr(e.zone, 140),
+            problem: cleanStr(e.problem, 260),
+            action: cleanStr(e.action, 260),
+            priority: cleanStr(e.priority, 20),
+            rValue: cleanStr(e.rValue, 20),
+            team: cleanStr(e.team, 140),
+            deadline: cleanStr(e.deadline, 30),
+            status: cleanStr(e.status, 30),
+            done: Boolean(e.done),
+            ...(completedAt ? { completedAt } : {}),
+            costFcfa: Math.round(clampNum(e.costFcfa, 0, 1_000_000_000, 0)),
+            monthKey: safeMonthKey(e.monthKey) || mk,
+            updatedAt: cleanStr(e.updatedAt || new Date().toISOString(), 40),
+          };
+        });
+      const archDaily = sanitizeDailyTracker(rawArch.dailyTracker) || {};
+      const archWeekly = sanitizeWeeklyTracker(rawArch.weeklyTracker);
+      monthlyArchives[mk] = {
+        monthKey: mk,
+        label: cleanStr(rawArch.label || mk, 50),
+        updatedAt: cleanStr(rawArch.updatedAt || new Date().toISOString(), 40),
+        dailyTracker: archDaily,
+        ...(archWeekly ? { weeklyTracker: archWeekly } : {}),
+        entries,
+      };
+      count++;
+    }
+  }
+
   const activeRaw = cleanStr(src.activeSheetId, 64);
   const activeSheetId = sheets.some((s: any) => s.id === activeRaw) ? activeRaw : sheets[0].id;
-  const workbook = { version: 1, activeSheetId, sheets };
+  const workbook = {
+    version: 1,
+    activeSheetId,
+    sheets,
+    ...(Object.keys(monthlyArchives).length > 0 ? { monthlyArchives } : {}),
+  };
   const json = JSON.stringify(workbook);
   const sizeBytes = new TextEncoder().encode(json).byteLength;
   if (sizeBytes > maxBytes) {
@@ -970,6 +1067,10 @@ export function countWordsStrict(text: string): number {
 export type SafeMaintAiActionType =
   | 'CREATE_WORKBOARD_SHEET'
   | 'ADD_WORKBOARD_ROWS'
+  | 'UPDATE_WORKBOARD_CELLS'
+  | 'FORMAT_WORKBOARD'
+  | 'ADD_WORKBOARD_COLUMN'
+  | 'SYNC_WORKBOARD_MONTH'
   | 'CREATE_TASK'
   | 'CREATE_REQUEST'
   | 'CREATE_TEAM_MEMBER'
@@ -991,6 +1092,10 @@ export interface SanitizedMaintAiAction {
 const ALLOWED_AI_ACTION_TYPES = new Set<string>([
   'CREATE_WORKBOARD_SHEET',
   'ADD_WORKBOARD_ROWS',
+  'UPDATE_WORKBOARD_CELLS',
+  'FORMAT_WORKBOARD',
+  'ADD_WORKBOARD_COLUMN',
+  'SYNC_WORKBOARD_MONTH',
   'CREATE_TASK',
   'CREATE_REQUEST',
   'CREATE_TEAM_MEMBER',
@@ -1003,7 +1108,7 @@ const ALLOWED_AI_ACTION_TYPES = new Set<string>([
 
 /**
  * Valide et nettoie strictement les propositions d'actions IA :
- * - Allowlist de 10 actions additives sûres uniquement (JAMAIS de suppression, jamais de modification de facture validée/payée, jamais de modification système)
+ * - Allowlist de 14 actions sûres uniquement (JAMAIS de suppression, jamais de modification de facture validée/payée, jamais de modification système)
  * - Devis/factures forcés en statut BROUILLON
  * - Plafonné à 12 actions maximum par réponse
  */
@@ -1011,6 +1116,13 @@ export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAi
   if (!Array.isArray(rawList)) return [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const out: SanitizedMaintAiAction[] = [];
+
+  const safeHex = (v: unknown): string | undefined => {
+    const s = String(v ?? '').trim();
+    return SAFE_HEX_COLOR_RE.test(s) ? s : undefined;
+  };
+  const safeAlign = (v: unknown): 'left' | 'center' | 'right' | undefined =>
+    v === 'left' || v === 'center' || v === 'right' ? v : undefined;
 
   for (let i = 0; i < Math.min(rawList.length, 12); i++) {
     const item: any = rawList[i];
@@ -1022,6 +1134,11 @@ export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAi
 
     if (rawType === 'CREATE_WORKBOARD_SHEET') {
       const title = cleanStr(p.title || p.bannerTitle || 'Nouveau tableau', 80) || 'Nouveau tableau';
+      const kind = p.kind === 'daily' || p.kind === 'monthly' || p.kind === 'weekly' ? p.kind : 'weekly';
+      const monthKey =
+        typeof p.monthKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p.monthKey.trim())
+          ? p.monthKey.trim()
+          : undefined;
       const cols = Array.isArray(p.columns)
         ? p.columns
             .slice(0, 14)
@@ -1043,19 +1160,33 @@ export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAi
         label: `Créer le tableau « ${title} »`,
         summary: `${cols.length} colonnes · ${rows.length} ligne(s) pré-remplie(s) dans Tableaux de suivi`,
         targetSection: 'workboards',
-        payload: { title, columns: cols, rows },
+        payload: { title, kind, ...(monthKey ? { monthKey } : {}), columns: cols, rows },
       });
     } else if (rawType === 'ADD_WORKBOARD_ROWS') {
       const sheetName = cleanStr(p.sheetName || p.tabLabel || '', 80);
+      const syncToMonth = p.syncToMonth !== false;
       const rows = Array.isArray(p.rows)
         ? p.rows
             .slice(0, 30)
             .map((r: any) => {
               if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
-              const cleanRow: Record<string, string> = {};
-              for (const [k, v] of Object.entries(r).slice(0, 14)) {
+              const cleanRow: Record<string, any> = {};
+              for (const [k, v] of Object.entries(r).slice(0, 18)) {
                 if (FORBIDDEN_OBJ_KEYS.has(k)) continue;
-                cleanRow[cleanStr(k, 40)] = cleanStr(v, 220);
+                const cleanKey = cleanStr(k, 40);
+                if (!cleanKey) continue;
+                if (cleanKey === 'done') {
+                  cleanRow.done = Boolean(v);
+                } else if (cleanKey === 'costFcfa') {
+                  cleanRow.costFcfa = Math.round(clampNum(v, 0, 1_000_000_000, 0));
+                } else if (cleanKey === 'rowBg') {
+                  const bg = safeHex(v);
+                  if (bg) cleanRow.rowBg = bg;
+                } else if (cleanKey === 'completedAt') {
+                  if (isValidIsoDate(v)) cleanRow.completedAt = String(v).trim();
+                } else {
+                  cleanRow[cleanKey] = cleanStr(v, 220);
+                }
               }
               return Object.keys(cleanRow).length > 0 ? cleanRow : null;
             })
@@ -1066,9 +1197,119 @@ export function sanitizeProposedMaintActions(rawList: unknown): SanitizedMaintAi
         id,
         type: 'ADD_WORKBOARD_ROWS',
         label: `Ajouter ${rows.length} ligne(s) au tableau${sheetName ? ` « ${sheetName} »` : ''}`,
-        summary: `Enregistrement dans Tableaux de suivi`,
+        summary: syncToMonth
+          ? 'Enregistrement dans Tableaux de suivi + consolidation Activités du Mois'
+          : 'Enregistrement dans Tableaux de suivi',
         targetSection: 'workboards',
-        payload: { sheetName, rows },
+        payload: { sheetName, rows, syncToMonth },
+      });
+    } else if (rawType === 'UPDATE_WORKBOARD_CELLS') {
+      const sheetName = cleanStr(p.sheetName || p.tabLabel || '', 80);
+      const rawUpdates = Array.isArray(p.updates) ? p.updates : [];
+      const updates = rawUpdates
+        .slice(0, 40)
+        .map((u: any) => {
+          if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+          const rowNumber = Math.round(clampNum(u.rowNumber ?? u.row ?? 0, 1, 400, 0));
+          if (rowNumber < 1) return null;
+          const cells: Record<string, string> = {};
+          if (u.cells && typeof u.cells === 'object' && !Array.isArray(u.cells)) {
+            for (const [k, v] of Object.entries(u.cells).slice(0, 14)) {
+              if (FORBIDDEN_OBJ_KEYS.has(k)) continue;
+              const ck = cleanStr(k, 40);
+              if (ck) cells[ck] = cleanStr(v, 300);
+            }
+          }
+          const hasDone = u.done !== undefined;
+          const hasCost = u.costFcfa !== undefined && u.costFcfa !== null && u.costFcfa !== '';
+          const completedAt = isValidIsoDate(u.completedAt) ? String(u.completedAt).trim() : undefined;
+          if (Object.keys(cells).length === 0 && !hasDone && !hasCost && !completedAt) return null;
+          return {
+            rowNumber,
+            ...(Object.keys(cells).length > 0 ? { cells } : {}),
+            ...(hasDone ? { done: Boolean(u.done) } : {}),
+            ...(hasCost ? { costFcfa: Math.round(clampNum(u.costFcfa, 0, 1_000_000_000, 0)) } : {}),
+            ...(completedAt ? { completedAt } : {}),
+          };
+        })
+        .filter(Boolean);
+      if (updates.length === 0) continue;
+      out.push({
+        id,
+        type: 'UPDATE_WORKBOARD_CELLS',
+        label: `Mettre à jour ${updates.length} ligne(s)${sheetName ? ` dans « ${sheetName} »` : ''}`,
+        summary: 'Modification de cellules, statuts ou cases cochées + recalcul mensuel',
+        targetSection: 'workboards',
+        payload: { sheetName, updates },
+      });
+    } else if (rawType === 'FORMAT_WORKBOARD') {
+      const sheetName = cleanStr(p.sheetName || p.tabLabel || '', 80);
+      const target: 'cell' | 'row' | 'column' =
+        p.target === 'cell' || p.target === 'column' ? p.target : 'row';
+      const rowNumber =
+        p.rowNumber !== undefined ? Math.round(clampNum(p.rowNumber, 1, 400, 1)) : undefined;
+      const columnName = cleanStr(p.columnName || p.column || '', 50) || undefined;
+      const rawStyle = p.style && typeof p.style === 'object' ? p.style : {};
+      const style: Record<string, any> = {};
+      if (rawStyle.bold !== undefined) style.bold = Boolean(rawStyle.bold);
+      if (rawStyle.italic !== undefined) style.italic = Boolean(rawStyle.italic);
+      if (rawStyle.underline !== undefined) style.underline = Boolean(rawStyle.underline);
+      if (rawStyle.strike !== undefined) style.strike = Boolean(rawStyle.strike);
+      if (safeHex(rawStyle.color)) style.color = safeHex(rawStyle.color);
+      if (safeHex(rawStyle.bgColor)) style.bgColor = safeHex(rawStyle.bgColor);
+      if (safeAlign(rawStyle.align)) style.align = safeAlign(rawStyle.align);
+      if (rawStyle.fontSize !== undefined) style.fontSize = Math.round(clampNum(rawStyle.fontSize, 8, 28, 12));
+      const width = p.width !== undefined ? Math.round(clampNum(p.width, 38, 560, 120)) : undefined;
+      const height = p.height !== undefined ? Math.round(clampNum(p.height, 30, 320, 38)) : undefined;
+      if (Object.keys(style).length === 0 && width === undefined && height === undefined) continue;
+      if (target === 'cell' && (!rowNumber || !columnName)) continue;
+      if (target === 'row' && !rowNumber) continue;
+      if (target === 'column' && !columnName) continue;
+      out.push({
+        id,
+        type: 'FORMAT_WORKBOARD',
+        label: `Mettre en forme ${target === 'column' ? `la colonne « ${columnName} »` : target === 'cell' ? `la cellule (L${rowNumber} · ${columnName})` : `la ligne ${rowNumber}`}${sheetName ? ` — ${sheetName}` : ''}`,
+        summary: 'Couleurs, styles ou dimensions appliqués au tableau',
+        targetSection: 'workboards',
+        payload: {
+          sheetName,
+          target,
+          ...(rowNumber !== undefined ? { rowNumber } : {}),
+          ...(columnName ? { columnName } : {}),
+          ...(Object.keys(style).length > 0 ? { style } : {}),
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+        },
+      });
+    } else if (rawType === 'ADD_WORKBOARD_COLUMN') {
+      const sheetName = cleanStr(p.sheetName || p.tabLabel || '', 80);
+      const label = cleanStr(p.label || p.columnName || '', 40);
+      if (!label) continue;
+      const width = p.width !== undefined ? Math.round(clampNum(p.width, 48, 420, 120)) : 120;
+      const headerColor = safeHex(p.headerColor);
+      out.push({
+        id,
+        type: 'ADD_WORKBOARD_COLUMN',
+        label: `Ajouter la colonne « ${label} »${sheetName ? ` dans « ${sheetName} »` : ''}`,
+        summary: `Nouvelle colonne personnalisée (${width}px)`,
+        targetSection: 'workboards',
+        payload: { sheetName, label, width, ...(headerColor ? { headerColor } : {}) },
+      });
+    } else if (rawType === 'SYNC_WORKBOARD_MONTH') {
+      const monthKey =
+        typeof p.monthKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p.monthKey.trim())
+          ? p.monthKey.trim()
+          : undefined;
+      const autoComputePercentages = p.autoComputePercentages !== false;
+      out.push({
+        id,
+        type: 'SYNC_WORKBOARD_MONTH',
+        label: `Synchroniser le bilan mensuel${monthKey ? ` (${monthKey})` : ''}`,
+        summary: autoComputePercentages
+          ? 'Consolidation Journalier + Hebdo → Activités du Mois + calcul automatique des %'
+          : 'Consolidation Journalier + Hebdo → Activités du Mois',
+        targetSection: 'workboards',
+        payload: { ...(monthKey ? { monthKey } : {}), autoComputePercentages },
       });
     } else if (rawType === 'CREATE_TASK') {
       const title = cleanStr(p.title, 180);

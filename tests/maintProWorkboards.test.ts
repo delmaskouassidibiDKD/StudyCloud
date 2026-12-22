@@ -1,0 +1,278 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addColumnToSheet,
+  createDailyBoardSheet,
+  createDefaultWorkbook,
+  deleteColumnFromSheet,
+  toggleRowDoneInSheet,
+  toggleSheetDoneColumn,
+  updateCellValueInSheet,
+} from '../src/components/maintpro/workBoardsTypes';
+import {
+  autoComputeSheetPercentages,
+  computeMonthlyAnalytics,
+  evaluateDeadlineRaw,
+  parseWorkBoardDate,
+  syncWorkbookToMonthly,
+} from '../src/components/maintpro/workBoardsAnalytics';
+import {
+  sanitizeProposedMaintActions,
+  sanitizeWorkboardPayload,
+} from '../worker/src/maintProSecurity';
+
+test('1. Protected task checkbox column: toggles done/S=OK, controlled only by toggleSheetDoneColumn, cannot be deleted by deleteColumnFromSheet', () => {
+  let sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 3 });
+  assert.equal(sheet.showDoneColumn, true);
+
+  const row1 = sheet.rows[0];
+  sheet = updateCellValueInSheet(sheet, row1.id, 'col_problem', 'Palan HS');
+  sheet = toggleRowDoneInSheet(sheet, row1.id);
+  assert.equal(sheet.rows[0].done, true);
+  assert.equal(sheet.rows[0].cells.col_s, 'OK');
+  assert.match(String(sheet.rows[0].completedAt || ''), /^\d{4}-\d{2}-\d{2}$/);
+
+  // Untoggle clears S=OK and completedAt
+  sheet = toggleRowDoneInSheet(sheet, row1.id, false);
+  assert.equal(sheet.rows[0].done, false);
+  assert.equal(sheet.rows[0].cells.col_s, '');
+  assert.equal(sheet.rows[0].completedAt, undefined);
+
+  // deleteColumnFromSheet cannot remove N° nor affect showDoneColumn
+  const afterDeleteNum = deleteColumnFromSheet(sheet, 'col_num');
+  assert.equal(afterDeleteNum.columns.length, sheet.columns.length);
+  assert.equal(afterDeleteNum.showDoneColumn, true);
+
+  // Only dedicated top toggle hides/shows the protected checkbox column
+  const hidden = toggleSheetDoneColumn(sheet, false);
+  assert.equal(hidden.showDoneColumn, false);
+  const shown = toggleSheetDoneColumn(hidden, true);
+  assert.equal(shown.showDoneColumn, true);
+});
+
+test('2. Deadline & interval evaluation: ON_TIME, LATE_DONE (+X j), OVERDUE, planned vs actual interval', () => {
+  // Done on time (started 10-12, deadline 15-12, completed 14-12 => planned 5j, actual 4j, delay -1j)
+  const onTime = evaluateDeadlineRaw({
+    dateStr: '10-12',
+    deadlineStr: '15-12',
+    done: true,
+    completedAt: '2026-12-14',
+    referenceMonthKey: '2026-12',
+    todayIso: '2026-12-20',
+  });
+  assert.equal(onTime.verdict, 'ON_TIME');
+  assert.equal(onTime.plannedIntervalDays, 5);
+  assert.equal(onTime.actualIntervalDays, 4);
+  assert.ok(onTime.delayDays <= 0);
+
+  // Done late (started 10-12, deadline 12-12, completed 15-12 => +3 j)
+  const lateDone = evaluateDeadlineRaw({
+    dateStr: '10-12',
+    deadlineStr: '12-12',
+    done: true,
+    completedAt: '2026-12-15',
+    referenceMonthKey: '2026-12',
+    todayIso: '2026-12-20',
+  });
+  assert.equal(lateDone.verdict, 'LATE_DONE');
+  assert.equal(lateDone.delayDays, 3);
+  assert.match(lateDone.label, /\+3\s*j/);
+
+  // Overdue not done (deadline 15-12, today 20-12 => +5 j)
+  const overdue = evaluateDeadlineRaw({
+    dateStr: '10-12',
+    deadlineStr: '15-12',
+    done: false,
+    referenceMonthKey: '2026-12',
+    todayIso: '2026-12-20',
+  });
+  assert.equal(overdue.verdict, 'OVERDUE');
+  assert.equal(overdue.delayDays, 5);
+
+  const parsed = parseWorkBoardDate('15-12', '2026-12');
+  assert.equal(parsed?.iso, '2026-12-15');
+  assert.equal(parsed?.weekKey, 'S3');
+});
+
+test('3. Auto percentage engine: computes daily (01..31), weekly (S1..S5), and custom % column', () => {
+  let sheet = createDailyBoardSheet({ withSampleData: false, rowCount: 4 });
+  sheet.monthKey = '2026-12';
+  const added = addColumnToSheet(sheet, 'Avancement %');
+  sheet = added.sheet;
+  const pctColId = added.newColId;
+
+  // Day 05: 2 tasks -> 1 done (100%), 1 EC (50%) => day 05 = 75%
+  sheet = updateCellValueInSheet(sheet, sheet.rows[0].id, 'col_date', '05-12');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[0].id, 'col_zone', 'Schnell 2');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[0].id, 'col_problem', 'Palan HS');
+  sheet = toggleRowDoneInSheet(sheet, sheet.rows[0].id, true);
+
+  sheet = updateCellValueInSheet(sheet, sheet.rows[1].id, 'col_date', '05-12');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[1].id, 'col_zone', 'DEM 3');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[1].id, 'col_problem', 'Fuite huile');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[1].id, 'col_s', 'EC');
+
+  // Day 18: 1 task done => day 18 = 100%
+  sheet = updateCellValueInSheet(sheet, sheet.rows[2].id, 'col_date', '18-12');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[2].id, 'col_zone', 'Schnell 2');
+  sheet = updateCellValueInSheet(sheet, sheet.rows[2].id, 'col_problem', 'Palan HS');
+  sheet = toggleRowDoneInSheet(sheet, sheet.rows[2].id, true);
+
+  const res = autoComputeSheetPercentages(sheet);
+  assert.equal(res.totalCount, 3);
+  assert.equal(res.doneCount, 2);
+  assert.equal(res.sheet.dailyTracker?.['05'], '75%');
+  assert.equal(res.sheet.dailyTracker?.['18'], '100%');
+  assert.equal(res.sheet.weeklyTracker?.S1, '75%');
+  assert.equal(res.sheet.weeklyTracker?.S3, '100%');
+  assert.equal(res.sheet.rows[0].cells[pctColId], '100%');
+  assert.equal(res.sheet.rows[1].cells[pctColId], '50%');
+  assert.equal(res.sheet.rows[2].cells[pctColId], '100%');
+});
+
+test('4. Monthly consolidation & analytics: recurring breakdowns, recurring machines, costs vs %, multi-month archives', () => {
+  const wb = createDefaultWorkbook(false);
+  const daily = wb.sheets.find((s) => s.kind === 'daily')!;
+  daily.monthKey = '2026-12';
+
+  // Populate 3 rows across December (2 recurring "Palan HS" on "Schnell 2", 1 "Fuite air" on "Compresseur")
+  daily.rows[0].cells.col_date = '04-12';
+  daily.rows[0].cells.col_zone = 'Schnell 2';
+  daily.rows[0].cells.col_problem = 'Palan HS';
+  daily.rows[0].cells.col_action = 'Remplacer câble';
+  daily.rows[0].cells.col_deadline = '05-12';
+  daily.rows[0].done = true;
+  daily.rows[0].completedAt = '2026-12-05';
+  daily.rows[0].costFcfa = 45000;
+
+  daily.rows[1].cells.col_date = '12-12';
+  daily.rows[1].cells.col_zone = 'Schnell 2';
+  daily.rows[1].cells.col_problem = 'Palan HS';
+  daily.rows[1].cells.col_action = 'Réparer moteur palan';
+  daily.rows[1].cells.col_deadline = '13-12';
+  daily.rows[1].done = true;
+  daily.rows[1].completedAt = '2026-12-15'; // +2j late
+  daily.rows[1].costFcfa = 60000;
+
+  daily.rows[2].cells.col_date = '18-12';
+  daily.rows[2].cells.col_zone = 'Compresseur';
+  daily.rows[2].cells.col_problem = 'Fuite air';
+  daily.rows[2].cells.col_action = 'Joint torique';
+  daily.rows[2].cells.col_deadline = '20-12';
+  daily.rows[2].done = false;
+  daily.rows[2].costFcfa = 15000;
+
+  const consolidated = syncWorkbookToMonthly(wb, '2026-12').workbook;
+  const monthlySheet = consolidated.sheets.find((s) => s.kind === 'monthly');
+  assert.ok(monthlySheet, 'Monthly consolidated sheet must exist');
+  assert.ok(consolidated.monthlyArchives?.['2026-12'], 'Monthly archive 2026-12 must be populated');
+  assert.equal(consolidated.monthlyArchives?.['2026-12'].entries.length, 3);
+
+  const analytics = computeMonthlyAnalytics(consolidated, '2026-12', [], '2026-12-19');
+  assert.equal(analytics.kpis.totalActivities, 3);
+  assert.equal(analytics.kpis.doneActivities, 2);
+  assert.equal(analytics.kpis.totalCostFcfa, 120000);
+  assert.equal(analytics.kpis.onTimeCount, 1);
+  assert.equal(analytics.kpis.lateDoneCount, 1);
+  assert.equal(analytics.recurringProblems[0].problem, 'Palan HS');
+  assert.equal(analytics.recurringProblems[0].count, 2);
+  assert.equal(analytics.recurringMachines[0].machine, 'Schnell 2');
+  assert.equal(analytics.recurringMachines[0].count, 2);
+  assert.equal(analytics.recurringMachines[0].isRecurring, true);
+  assert.equal(analytics.weeklyCostVsProgress.length, 5);
+});
+
+test('5. Backend sanitizeWorkboardPayload preserves monthly sheets, done, costs, weeklyTracker, monthlyArchives & blocks prototype pollution', () => {
+  const wb = createDefaultWorkbook(false);
+  const daily = wb.sheets[0];
+  daily.monthKey = '2026-12';
+  daily.rows[0].cells.col_date = '15-12';
+  daily.rows[0].cells.col_zone = 'DEM 3';
+  daily.rows[0].cells.col_problem = 'Savonnière HS';
+  daily.rows[0].done = true;
+  daily.rows[0].completedAt = '2026-12-15';
+  daily.rows[0].costFcfa = 32500;
+  daily.rows[0].rowBg = '#dcfce7';
+  const synced = syncWorkbookToMonthly(wb, '2026-12').workbook;
+
+  // Inject malicious fields to ensure sanitizer strips them
+  const rawPayload: any = JSON.parse(JSON.stringify(synced));
+  rawPayload.sheets[0].rows[0].rowBg = 'javascript:alert(1)';
+  rawPayload.monthlyArchives['__proto__'] = { polluted: true };
+
+  const res = sanitizeWorkboardPayload(rawPayload);
+  assert.equal(res.ok, true);
+  const cleanDaily = res.workbook.sheets.find((s: any) => s.kind === 'daily');
+  const cleanMonthly = res.workbook.sheets.find((s: any) => s.kind === 'monthly');
+  assert.ok(cleanMonthly, 'monthly sheet kind must be preserved');
+  assert.equal(cleanDaily.showDoneColumn, true);
+  assert.equal(cleanDaily.monthKey, '2026-12');
+  assert.equal(cleanDaily.rows[0].done, true);
+  assert.equal(cleanDaily.rows[0].completedAt, '2026-12-15');
+  assert.equal(cleanDaily.rows[0].costFcfa, 32500);
+  assert.equal(cleanDaily.rows[0].rowBg, undefined, 'Invalid hex rowBg must be stripped');
+  assert.ok(res.workbook.monthlyArchives?.['2026-12'], 'monthlyArchives must be preserved');
+  assert.equal(Object.prototype.hasOwnProperty.call(res.workbook.monthlyArchives, '__proto__'), false);
+});
+
+test('6. Backend sanitizeProposedMaintActions validates all 6 workboard AI actions and rejects destructive types', () => {
+  const actions = sanitizeProposedMaintActions([
+    {
+      type: 'CREATE_WORKBOARD_SHEET',
+      payload: { title: 'Suivi Décembre', kind: 'monthly', monthKey: '2026-12', columns: ['N°', 'Machine', 'Panne'], rows: [['1', 'Schnell 2', 'Palan HS']] },
+    },
+    {
+      type: 'ADD_WORKBOARD_ROWS',
+      payload: {
+        sheetName: 'Travaux Journaliers',
+        syncToMonth: true,
+        rows: [{ DATE: '15-12', 'ZON./MAC.': 'DEM 3', PROBLEME: 'Palan HS', done: true, costFcfa: 25000, rowBg: '#dcfce7' }],
+      },
+    },
+    {
+      type: 'UPDATE_WORKBOARD_CELLS',
+      payload: {
+        sheetName: 'Travaux Journaliers',
+        updates: [{ rowNumber: 1, done: true, costFcfa: 30000, cells: { S: 'OK', ACTION: 'Réparé' } }],
+      },
+    },
+    {
+      type: 'FORMAT_WORKBOARD',
+      payload: {
+        sheetName: 'Travaux Journaliers',
+        target: 'row',
+        rowNumber: 1,
+        style: { bold: true, color: '#dc2626', bgColor: '#fee2e2', fontSize: 13 },
+        height: 46,
+      },
+    },
+    {
+      type: 'ADD_WORKBOARD_COLUMN',
+      payload: { sheetName: 'Travaux Journaliers', label: 'COÛT (FCFA)', width: 120, headerColor: '#1d4ed8' },
+    },
+    {
+      type: 'SYNC_WORKBOARD_MONTH',
+      payload: { monthKey: '2026-12', autoComputePercentages: true },
+    },
+    {
+      type: 'DELETE_WORKBOARD_SHEET',
+      payload: { sheetName: 'Travaux Journaliers' },
+    },
+  ]);
+
+  assert.equal(actions.length, 6, 'All 6 safe workboard actions accepted; destructive DELETE_WORKBOARD_SHEET rejected');
+  assert.deepEqual(
+    actions.map((a) => a.type),
+    [
+      'CREATE_WORKBOARD_SHEET',
+      'ADD_WORKBOARD_ROWS',
+      'UPDATE_WORKBOARD_CELLS',
+      'FORMAT_WORKBOARD',
+      'ADD_WORKBOARD_COLUMN',
+      'SYNC_WORKBOARD_MONTH',
+    ]
+  );
+  assert.equal(actions[1].payload.rows[0].done, true);
+  assert.equal(actions[1].payload.rows[0].costFcfa, 25000);
+  assert.equal(actions[1].payload.rows[0].rowBg, '#dcfce7');
+});
