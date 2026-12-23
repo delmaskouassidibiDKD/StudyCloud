@@ -840,6 +840,78 @@ function resolveOpenAiCompatibleBaseUrl(model: DashboardAiModelSpec): string {
   return 'https://openrouter.ai/api/v1';
 }
 
+/**
+ * Corrige le bug de `workers-ai-provider@4.0.1` en streaming :
+ * certains modèles Workers AI (GLM 4.7 Flash, Gemma 4, etc.) renvoient dans le MÊME chunk SSE
+ * à la fois `response` ET `choices[0].delta.content`, ce qui doublait chaque mot et cassait le JSON.
+ * Ce wrapper 100 % Edge (`TransformStream`) supprime `response` dès que `choices[0].delta` est présent.
+ */
+function createDeduplicatedWorkersAiBinding(rawBinding: any): any {
+  if (!rawBinding || typeof rawBinding.run !== 'function') return rawBinding;
+  const encoder = new TextEncoder();
+
+  const dedupeSseStream = (source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const sanitizeSseLine = (rawLine: string): string => {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith('data:')) return rawLine;
+      const payloadStr = trimmed.slice(5).trim();
+      if (!payloadStr || payloadStr === '[DONE]') return rawLine;
+      try {
+        const obj = JSON.parse(payloadStr);
+        if (
+          obj &&
+          typeof obj === 'object' &&
+          Array.isArray(obj.choices) &&
+          obj.choices[0]?.delta &&
+          'response' in obj
+        ) {
+          delete obj.response;
+          return `data: ${JSON.stringify(obj)}`;
+        }
+      } catch {
+        // Ligne SSE partielle ou non JSON : retransmise telle quelle
+      }
+      return rawLine;
+    };
+
+    return source.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          buffer += decoder.decode(chunk, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            controller.enqueue(encoder.encode(`${sanitizeSseLine(line)}\n`));
+          }
+        },
+        flush(controller) {
+          const rest = buffer + decoder.decode();
+          if (rest) {
+            controller.enqueue(encoder.encode(sanitizeSseLine(rest)));
+          }
+        },
+      })
+    );
+  };
+
+  return {
+    run: async (model: string, inputs: any, options?: any) => {
+      const res = await rawBinding.run(model, inputs, options);
+      if (inputs?.stream === true && res && typeof (res as ReadableStream).pipeThrough === 'function') {
+        return dedupeSseStream(res as ReadableStream<Uint8Array>);
+      }
+      return res;
+    },
+    toMarkdown:
+      typeof rawBinding.toMarkdown === 'function'
+        ? (...args: any[]) => rawBinding.toMarkdown(...args)
+        : undefined,
+  };
+}
+
 export function createDashboardLanguageModel(
   model: DashboardAiModelSpec,
   rawEnv: any
@@ -848,10 +920,10 @@ export function createDashboardLanguageModel(
   const modelId = String(model.model_id || '').trim();
   if (!modelId) return null;
 
-  // 1. Cloudflare Workers AI via `workers-ai-provider`
+  // 1. Cloudflare Workers AI via `workers-ai-provider` (avec déduplication SSE Edge anti-doublons)
   if (provider === 'cloudflare' || modelId.startsWith('@cf/')) {
     if (!rawEnv?.AI) return null;
-    const workersai = createWorkersAI({ binding: rawEnv.AI });
+    const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(rawEnv.AI) });
     return workersai(modelId as any);
   }
 
@@ -1239,33 +1311,46 @@ async function extractVisualMarkdownWithWorkersAiSdk(params: {
     return { ok: false, text: '', promptTokens: 0, completionTokens: 0, modelId: '' };
   }
 
-  const workersai = createWorkersAI({ binding: params.rawEnv.AI });
+  const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(params.rawEnv.AI) });
   const domainHint =
     params.assistantApp === 'maintpro'
-      ? 'maintenance industrielle (tableau de suivi, DATE, ZON./MAC., PROBLEME, ACTION, EQUIPE, DELAI, S, PRIX FCFA, LIEU, devis, facture, plaque machine, schéma)'
+      ? 'maintenance industrielle (tableau blanc manuscrit ou imprimé de suivi : N°, DATE, ZON./MAC., PROBLEME, E/ETAT, ACTION, P/PRIORITE, R/RAPPORTER, EQUIPE, DELAI, OK/SATISFAIT/S, PRIX FCFA, LIEU, devis, facture, plaque machine)'
       : 'gestion d’entreprise RH (employés, matricules, postes, sections, horaires, présences, congés, contrats, paie, annonces)';
 
   const ocrSystem = [
-    'Tu es un lecteur visuel OCR haute précision.',
+    'Tu es un lecteur visuel OCR expert en écriture manuscrite, tableaux blancs d’atelier et documents scannés.',
     `Domaine : ${domainHint}.`,
-    'Transcris fidèlement TOUT ce qui est visible sur les images (texte, tableaux complets ligne par ligne en Markdown, chiffres, dates, noms, montants, anomalies visibles).',
-    'Ne résume pas, ne saute aucune ligne, n’invente aucune donnée absente de l’image.',
+    'RÈGLES STRICTES :',
+    '- Examine TRÈS ATTENTIVEMENT chaque cellule sous les en-têtes (même l’écriture manuscrite fine, pâle, au feutre bleu/noir/rouge ou inclinée).',
+    '- Transcris FIDÈLEMENT TOUTES les colonnes ET TOUTES les lignes visibles en un tableau Markdown complet, ligne par ligne.',
+    '- Si un mot manuscrit est partiellement lisible, transcris ta meilleure lecture fidèle (avec (?) uniquement si vraiment illisible) plutôt que de prétendre que le tableau est vide.',
+    '- Ne saute AUCUNE ligne, ne résume pas, et n’invente aucune donnée absente de l’image.',
   ].join('\n');
 
   const ocrMessages = buildVercelModelMessages({
     history: [],
-    userPrompt: `Extrais fidèlement tout le contenu visible sur ces images pour répondre à : "${params.rawUserPrompt.slice(0, 350)}"`,
+    userPrompt: `Lis attentivement chaque ligne (y compris l'écriture manuscrite) visible sur ces images et transcris le tableau complet en Markdown pour répondre à : "${params.rawUserPrompt.slice(0, 350)}"`,
     visualBytes: params.visualBytes,
   });
 
+  const looksLikeEmptyTableRead = (txt: string): boolean => {
+    const clean = txt.trim();
+    if (clean.length < 180) return true;
+    const pipeLines = clean.split('\n').filter((l) => l.includes('|')).length;
+    // Un tableau qui n'a que l'en-tête + séparateur (<= 2 lignes "|") est probablement une lecture ratée
+    if (pipeLines > 0 && pipeLines <= 2) return true;
+    return /tableau\s+(est\s+)?(vide|vierge)|aucune\s+(ligne|donnée)\s+(n'est\s+)?(remplie|inscrite|visible)/i.test(clean);
+  };
+
+  let bestOcr: { ok: boolean; text: string; promptTokens: number; completionTokens: number; modelId: string } | null = null;
   const visionCandidates = [EDGE_CF_AGENT_DELMAS_ID, EDGE_CF_SCOUT_VISION_ID];
   for (const vid of visionCandidates) {
     const r = await runSingleSdkCall({
       languageModel: workersai(vid as any),
       systemPrompt: ocrSystem,
       messages: ocrMessages,
-      maxTokens: 2200,
-      temperature: 0.1,
+      maxTokens: 2800,
+      temperature: 0.05,
       timeoutMs: 22_000,
       estPromptTokens: approxTokens(ocrSystem, params.visualBytes.length),
       engineLabel: 'Workers AI Vision',
@@ -1274,15 +1359,22 @@ async function extractVisualMarkdownWithWorkersAiSdk(params: {
       expectVision: true,
     });
     if (r.ok && r.text) {
-      return {
+      const candidate = {
         ok: true,
         text: r.text,
         promptTokens: r.promptTokens,
         completionTokens: r.completionTokens,
         modelId: vid,
       };
+      if (!bestOcr || candidate.text.length > bestOcr.text.length) {
+        bestOcr = candidate;
+      }
+      if (!looksLikeEmptyTableRead(r.text)) {
+        return candidate;
+      }
     }
   }
+  if (bestOcr) return bestOcr;
 
   // Ultime secours Edge : env.AI.toMarkdown() directement sur les images
   if (typeof params.rawEnv.AI.toMarkdown === 'function') {
@@ -1468,7 +1560,7 @@ export async function generateWithEdgeAiSdk(params: {
   // En mode non-streaming : course parallèle `Promise.any` pour réponse ultra-rapide !
   // ==========================================================================
   if (params.rawEnv?.AI) {
-    const workersai = createWorkersAI({ binding: params.rawEnv.AI });
+    const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(params.rawEnv.AI) });
 
     if (hasVisuals) {
       // Llama 4 Scout est le modèle Vision Workers AI le plus rapide en latence premier token
@@ -1639,7 +1731,7 @@ export async function recoverActionsWithEdgeSdk(params: {
   compactEntitiesHint?: string;
 }): Promise<string> {
   if (!params.rawEnv?.AI) return '';
-  const workersai = createWorkersAI({ binding: params.rawEnv.AI });
+  const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(params.rawEnv.AI) });
   const system = [
     'Tu es un générateur strict de bloc JSON ```actions.',
     'Retourne UNIQUEMENT un bloc ```actions contenant un tableau JSON valide d’objets { "type": "...", "label": "...", "summary": "...", "payload": { ... } }.',

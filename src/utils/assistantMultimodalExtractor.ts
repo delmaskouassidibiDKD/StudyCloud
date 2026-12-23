@@ -99,12 +99,12 @@ export function detectAssistantAttachmentKind(file: File): AssistantMediaKind {
 }
 
 /**
- * Optimise une image pour la Vision IA (netteté OCR maximale en JPEG rapide 1024px < 180 Ko — divise par 2 le temps de lecture Vision).
+ * Optimise une image pour la Vision IA (netteté OCR haute précision 1600px < 480 Ko — garde les tableaux manuscrits parfaitement lisibles).
  */
 export async function compressImageForVisionFast(
   fileOrBlob: Blob,
-  maxSide = 1024,
-  maxBytes = 180_000
+  maxSide = 1600,
+  maxBytes = 480_000
 ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const objectUrl = URL.createObjectURL(fileOrBlob);
   try {
@@ -126,11 +126,11 @@ export async function compressImageForVisionFast(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    let quality = 0.8;
+    let quality = 0.88;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
     let bytes = approxDataUrlBytes(dataUrl);
-    while (bytes > maxBytes && quality > 0.45) {
-      quality -= 0.09;
+    while (bytes > maxBytes && quality > 0.55) {
+      quality -= 0.08;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
       bytes = approxDataUrlBytes(dataUrl);
     }
@@ -141,13 +141,13 @@ export async function compressImageForVisionFast(
 }
 
 /**
- * Compresse et normalise un dataUrl existant en JPEG rapide (< 180 Ko, max 1024px)
- * afin d'accélérer la lecture Vision IA sur tous les fournisseurs.
+ * Compresse et normalise un dataUrl existant en JPEG net (< 480 Ko, max 1600px)
+ * afin d'assurer une lecture OCR fiable des tableaux manuscrits et documents scannés.
  */
 export async function ensureCompactVisualDataUrl(
   dataUrl: string,
-  maxSide = 1024,
-  maxBytes = 180_000
+  maxSide = 1600,
+  maxBytes = 480_000
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
   const isAlreadyCompactJpeg =
@@ -261,13 +261,13 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
   const kind = detectAssistantAttachmentKind(file);
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  // 1. IMAGES : compression instantanée locale 1024px (< 180 Ko) — évite le double upload réseau ;
+  // 1. IMAGES : compression nette locale 1600px (< 480 Ko) — préserve la lecture manuscrite sans double upload réseau ;
   //    le Worker valide directement les magic bytes et convertit en Uint8Array lors de l'appel IA !
   if (kind === 'image') {
     if (file.size > 15 * 1024 * 1024) {
       throw new Error(`L'image « ${file.name} » dépasse 15 Mo.`);
     }
-    const compressed = await compressImageForVisionFast(file, 1024, 180_000);
+    const compressed = await compressImageForVisionFast(file, 1600, 480_000);
     return {
       id,
       name: file.name,
@@ -447,7 +447,7 @@ export async function prepareAssistantAttachmentFast(file: File): Promise<Prepar
         const normalized = di.base64.startsWith('data:')
           ? di.base64
           : `data:${di.mimeType || 'image/jpeg'};base64,${di.base64}`;
-        const compact = await ensureCompactVisualDataUrl(normalized, 1024, 220_000);
+        const compact = await ensureCompactVisualDataUrl(normalized, 1440, 420_000);
         compactDocImages.push({
           base64: compact,
           mimeType: 'image/jpeg',
